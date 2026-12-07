@@ -13,6 +13,7 @@ import tools.HarnessSandbox.ProgramLock;
 import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -22,6 +23,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * JF-731: what a loosened stdio MCP server's start runs, as {@link LoosenedServerPrograms#lockFor} finds it in a tree of
@@ -463,6 +466,72 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of(present(pastLimit)), lock(pastLimit.toString(), List.of(), Map.of()).locked());
     }
 
+    /**
+     * Linux hands the interpreter what follows its name as one argument, so {@code env} looks that up whole; a line with
+     * no newline in its 256 bytes keeps 255 and starts where the interpreter's name ends inside them, with that argument
+     * cut short (measured on Linux 7.0.14: env ran a program named by the cut argument). macOS splits the rest at spaces
+     * and tabs, and starts no cut line. Neither strips a carriage return.
+     */
+    @Test
+    void aShebangLineNamesWhatEachKernelStarts() {
+        var env = "#!/usr/bin/env ";
+        var cutArgument = env + "p".repeat(600);
+        assertEquals(List.of("/usr/bin/env", "p".repeat(255 - env.length())), interpreter(cutArgument, false));
+        assertEquals(List.of(), interpreter(cutArgument, true));
+
+        var cutInterpreter = "#!" + "/x".repeat(300);
+        assertEquals(List.of(), interpreter(cutInterpreter, false));
+        assertEquals(List.of(), interpreter(cutInterpreter, true));
+
+        var cutAfterOptions = "#!/bin/sh -x" + " ".repeat(600);
+        assertEquals(List.of("/bin/sh"), interpreter(cutAfterOptions, false));
+        assertEquals(List.of(), interpreter(cutAfterOptions, true));
+
+        assertEquals(List.of("/usr/bin/env", "python3 -u"), interpreter(env + "python3 -u\n", false));
+        assertEquals(List.of("/usr/bin/env", "python3"), interpreter(env + "python3 -u\n", true));
+        assertEquals(List.of("/usr/bin/env", "python3"), interpreter(env + "-S python3 -u\n", false));
+        assertEquals(List.of("/usr/bin/env", "python3"), interpreter(env + "-S python3 -u\n", true));
+        assertEquals(List.of("/usr/bin/env", "node\r"), interpreter(env + "node\r\n", false));
+        assertEquals(List.of("/usr/bin/env", "node\r"), interpreter(env + "node\r\n", true));
+
+        var newlineAtTheLimit = env + "q".repeat(255 - env.length()) + "\n";
+        assertEquals(List.of("/usr/bin/env", "q".repeat(255 - env.length())), interpreter(newlineAtTheLimit, false));
+        assertEquals(List.of(), interpreter("echo no shebang\n", false));
+    }
+
+    private static List<String> interpreter(String head, boolean mac) {
+        return LoosenedServerPrograms.interpreter(head.getBytes(StandardCharsets.UTF_8), mac);
+    }
+
+    /**
+     * Each link on the way from a server's program to its file is locked where a command could point it elsewhere: one
+     * a link in a folder no command writes leads to, and one a link at the program's own name leads to. A link in such
+     * a folder is followed though nothing could change it there.
+     */
+    @Test
+    void everyLinkALinkLeadsThroughIsLockedWhereACommandCouldRepointIt() throws IOException {
+        var real = executable(root.resolve("real/server"), ELF);
+        var named = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("server"),
+                Path.of("../real/server"));
+        var readOnly = Files.createDirectories(root.resolve("ro"));
+        var entry = Files.createSymbolicLink(readOnly.resolve("server"), Path.of("../links/server"));
+        var release = executable(root.resolve("releases/v1/server"), ELF);
+        var current = Files.createSymbolicLink(Files.createDirectories(root.resolve("rw")).resolve("app"),
+                Path.of("../releases/v1"));
+        var app = Files.createSymbolicLink(readOnly.resolve("app"), Path.of("../rw/app"));
+        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, changes every link");
+
+            assertEquals(List.of(new LockedPath(named, Shape.LINK), new LockedPath(entry, Shape.LINK), present(real)),
+                    lock(entry.toString(), List.of(), Map.of()).locked());
+            assertEquals(List.of(new LockedPath(current, Shape.LINK), present(release)),
+                    lock(app.resolve("server").toString(), List.of(), Map.of()).locked());
+        } finally {
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
     /** A path of {@code length} characters under {@code base}, in folders short enough for any file system. */
     private static Path pathOfLength(Path base, int length) {
         var path = base;
@@ -730,6 +799,32 @@ class LoosenedServerProgramsTest extends UnitTest {
                         "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE),
                         Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(Path.of("/home/op/.Xauthority"))));
+    }
+
+    /**
+     * A loosened server's own runner files sit in a folder every sandbox hides, which its fence opens to it alone, for
+     * reading and writing, right after the hidden folders' rules, with the metadata of each hidden folder above it, which
+     * BSD {@code mkdir -p} reads: on Linux bound back writable over their tmpfs. A folder outside every hidden one,
+     * already the workspaces' to write, takes no rule.
+     */
+    @Test
+    void aServersOwnFolderInsideAHiddenOneIsOpenedToItAlone() {
+        var runnerFiles = Path.of("/srv/jclaw/workspace/.mcp-runner-files");
+        var own = runnerFiles.resolve("7").toString();
+        var fence = new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), Path.of("/srv/jclaw/workspace"),
+                List.of(Path.of("/srv/jclaw/data"), runnerFiles), List.of(), 4242L);
+        var opened = fence.withOwnFolders(List.of(Path.of(own), Path.of("/srv/jclaw/workspace/main/x")));
+        var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
+
+        var hiddenRule = "(deny file-read* file-write* (subpath \"" + runnerFiles + "\"))\n";
+        assertEquals(HarnessSandbox.mainFenceMacosProfile(fence, tmux).replace(hiddenRule, hiddenRule
+                        + "(allow file-read-metadata (literal \"" + runnerFiles + "\"))\n"
+                        + "(allow file-read* file-write* (subpath \"" + own + "\"))\n"),
+                HarnessSandbox.mainFenceMacosProfile(opened, tmux));
+        var argv = new ArrayList<>(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence, null, false, List.of(),
+                List.of()));
+        argv.addAll(argv.indexOf(runnerFiles.toString()) + 1, List.of("--bind", own, own));
+        assertEquals(argv, HarnessSandbox.mainFenceLinuxArgv(List.of("true"), opened, null, false, List.of(), List.of()));
     }
 
     /** With nothing locked the fence is the one it was before JF-731, on both hosts. */

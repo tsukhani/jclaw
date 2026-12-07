@@ -34,7 +34,8 @@ public final class SandboxHiddenRoots {
      * backup directory and the folder of {@link KeptSkillFiles}, the credentials skill updates kept,
      * either of which an operator may move out of {@code data/}, and the folder in the workspace root
      * where JClaw builds an agent's copy of a skill ({@link WorkspaceFiles#skillStagingRoot}), which
-     * holds the credentials an update carries over. Canonical, because Seatbelt matches
+     * holds the credentials an update carries over, and the one holding loosened MCP servers' own runner
+     * files ({@link WorkspaceFiles#mcpRunnerFilesRoot}). Canonical, because Seatbelt matches
      * after symlink resolution. A root nested in another is kept, so
      * {@link #beneath} sees the default {@code data/backups}.
      */
@@ -62,6 +63,7 @@ public final class SandboxHiddenRoots {
         roots.add(canonical(DatabaseService.backupsDir()));
         roots.add(canonical(KeptSkillFiles.root()));
         roots.add(canonical(WorkspaceFiles.skillStagingRoot()));
+        roots.add(canonical(WorkspaceFiles.mcpRunnerFilesRoot()));
         return List.copyOf(roots);
     }
 

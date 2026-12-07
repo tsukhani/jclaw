@@ -11,8 +11,8 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   deny reads of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube`, `~/.netrc`, and
   reads and writes of JClaw's `data/`, `certs/`, `conf/`, `logs/`, backup and kept-skill-files
   directories and of the workspace root's `.skill-staging/`, where JClaw builds an agent's copy of a
-  skill before renaming it into place (JF-406) (`utils.SandboxHiddenRoots`), reopening a write root or
-  allowance beneath one.
+  skill before renaming it into place (JF-406), and `.mcp-runner-files/`, a loosened MCP server's own
+  runner files (JF-731) (`utils.SandboxHiddenRoots`), reopening a write root or allowance beneath one.
 - **Linux** — `bwrap --ro-bind / / --tmpfs $HOME --bind <writeRoot> <writeRoot>`, then a tmpfs
   over each of those JClaw directories: the visible
   filesystem is built from nothing, so secrets are *absent* rather than merely denied. Mount
@@ -708,12 +708,22 @@ its own, and a loosened server that still runs behind the fence, which gets ever
 (`startFor`), so it cannot take on another's wider trust. Where its npm or uv runner would write a cache, or uv's tools
 or Pythons, that another loosened server's start runs from, it starts with runner files of its own in
 `.mcp-runner-files/<id>` under the workspace root (`asTheyRun`, `ownRunnerFiles`; a variable its own settings set
-stands), which every other process behind the fence finds locked, so its first start downloads again; two loosened
+stands), so its first start downloads again. Every sandbox hides `.mcp-runner-files`
+(`WorkspaceFiles.mcpRunnerFilesRoot`, one of `SandboxHiddenRoots` and of `ownSecretFolders`), and only that server's
+fence opens its folder, for reading and writing (`MainFence.ownFolders`: on macOS an allow after the hidden folders'
+deny, with the hidden folder's own metadata, since BSD `mkdir -p` stops at a folder it cannot stat, measured; on Linux
+a bind over their tmpfs), so no other process behind the fence fills it with a package before the server first starts
+from it, and `startFor` removes a link at either name before making it; two loosened
 servers sharing one uv project cannot move it, so a fenced one cannot sync the other's `.venv`. Locked, as the
 server's `PATH` finds them (for one run unfenced, JClaw's own `PATH` too, which the JDK searches for the command): the
-command and each interpreter a `#!` line names, four deep (as far as the kernel reads it: 512 bytes on macOS, past
-which it does not start the script, measured; 256 on Linux), with every link a lookup passes through, among the
-folders above too, such as a `current` folder link or Homebrew's `opt/<formula>`, and the folder holding each pinned;
+command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`interpreter(byte[], boolean)`,
+measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs and starts no script whose first 512
+bytes hold no newline; Linux passes the rest of the line to the interpreter as one argument, so `env` runs a program
+only when that argument is one word (`env python3 -u` names `python3 -u`, which env then looks up whole), and a line
+with no newline in its first 256 bytes keeps 255 of them and starts only if the interpreter's name ends inside them.
+Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
+`current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
+leads through one it can locks the second; the folder holding each is pinned;
 the installation above a program's `bin` folder (npm's package for `npx`, the node beside it), or only
 the program's own file where that folder holds many programs' (`/`, `/usr`, `/usr/local`, `/opt/homebrew`,
 Linuxbrew's, the home folder, `~/.local`, `~/go`, `~/.cargo`, `~/.bun`, `~/.deno`), or in a conda environment (one
@@ -767,7 +777,10 @@ approved persona edit and the operator's own workspace save go, a scrape job's c
 and video, and app staging, which also refuses a destination holding one (`refusesReplacing`). Each of them, and the
 tools writing a file of their own naming (browser and Chrome screenshots, Chrome recordings, terminal QR images),
 opens the file without following a link in its last name (`utils.NoFollowWrite`), so a link a command left there is
-not written through. A link swapped in among the folders above between the check and the write is not covered. Uploads,
+not written through, and refuses a file another name shares (`nlink > 1`), as `WorkspacePathGuard.acquireContained`
+does, so a hard link a command made to a server's program is not written through either: by path just before the open,
+since Java cannot read the link count of an open file, the same window the guard accepts. A link swapped in among the
+folders above between the check and the write is not covered. Uploads,
 voice and WhatsApp media and image attachments take random names, and their copies and moves replace a link rather
 than follow it. The costs the operator accepted: the Main
 Agent cannot edit a loosened server's script or upgrade the node, uv tool or Python it runs, or install npm packages

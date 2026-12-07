@@ -81,6 +81,15 @@ public final class WorkspaceFiles {
         return workspaceRoot().toAbsolutePath().normalize().resolve(".skill-staging");
     }
 
+    /**
+     * Where a loosened stdio MCP server behind the fence keeps runner files of its own, one folder per server (JF-731):
+     * in no agent's workspace, and hidden by every sandbox ({@link utils.SandboxHiddenRoots}), so no process behind the
+     * fence fills one with a package before its server first starts from it. Only that server's fence opens its folder.
+     */
+    public static Path mcpRunnerFilesRoot() {
+        return workspaceRoot().toAbsolutePath().normalize().resolve(".mcp-runner-files");
+    }
+
     /** Recursive byte size of the workspace root as last counted; see {@link WorkspaceSizeGauge}. */
     public static WorkspaceSizeGauge.Reading workspaceSize() {
         return sizeGauge.read();

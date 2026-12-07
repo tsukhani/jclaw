@@ -43,10 +43,12 @@ public final class McpServerFence {
         if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
         var whole = SubprocessEnv.filteredHostEnv();
         HarnessSandbox.ProgramLock programs;
+        List<Path> ownFolders = List.of();
         if (loosened(server)) {
             var own = LoosenedServerPrograms.startFor(server);
             programs = own.lock();
             whole.putAll(own.runnerFiles());
+            ownFolders = own.ownFolders();
         } else {
             // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
             programs = LoosenedServerPrograms.current();
@@ -58,7 +60,7 @@ public final class McpServerFence {
         whole.putAll(env);
         try {
             return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server),
-                    server.mayOpenApps, whole, programs);
+                    server.mayOpenApps, whole, programs, ownFolders);
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"

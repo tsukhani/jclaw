@@ -730,9 +730,11 @@ public final class HarnessSandbox {
      *                 link, for a stdio MCP server the operator lets open apps (JF-718); an app it opens runs outside
      *                 the fence
      * @param programs what a loosened stdio MCP server's start runs, locked against the process (JF-731)
+     * @param ownFolders folders inside a hidden one the process alone reads and writes: for a loosened stdio MCP server
+     *                 behind the fence, its own runner files (JF-731)
      */
     public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
-                            boolean launchServices, ProgramLock programs) {
+                            boolean launchServices, ProgramLock programs, List<Path> ownFolders) {
 
         /** The fence with LaunchServices closed and no program locked, as for the Main Agent's commands. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
@@ -742,7 +744,7 @@ public final class HarnessSandbox {
         /** The fence with no program locked. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
                          boolean launchServices) {
-            this(readOnly, writable, hidden, readable, jvmPid, launchServices, ProgramLock.NONE);
+            this(readOnly, writable, hidden, readable, jvmPid, launchServices, ProgramLock.NONE, List.of());
         }
 
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
@@ -769,11 +771,19 @@ public final class HarnessSandbox {
             if (more.isEmpty()) return this;
             var all = new ArrayList<>(readable);
             all.addAll(more);
-            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices, programs);
+            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices, programs, ownFolders);
         }
 
         public MainFence withLaunchServices() {
-            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true, programs);
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true, programs, ownFolders);
+        }
+
+        /** This fence with {@code folders}, canonical, its process's own ({@link #ownFolders}). */
+        public MainFence withOwnFolders(List<Path> folders) {
+            if (folders.isEmpty()) return this;
+            var all = new ArrayList<>(ownFolders);
+            for (var folder : folders) all.add(SandboxHiddenRoots.canonical(folder));
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices, programs, List.copyOf(all));
         }
 
         /**
@@ -787,7 +797,7 @@ public final class HarnessSandbox {
             var pinned = lock.pinned().stream()
                     .filter(p -> !own.contains(p) && !beneathOrAt(p, hidden) && !alreadyReadOnly(p)).toList();
             return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices,
-                    new ProgramLock(kept, pinned, lock.ownCaches()));
+                    new ProgramLock(kept, pinned, lock.ownCaches()), ownFolders);
         }
 
         /** Whether {@link #withPrograms} keeps {@code path} locked. */
@@ -900,7 +910,7 @@ public final class HarnessSandbox {
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
                                             ProgramLock programs) {
-        return wrapFenced(argv, workspaceRoot, List.of(), false, environment, programs);
+        return wrapFenced(argv, workspaceRoot, List.of(), false, environment, programs, List.of());
     }
 
     /**
@@ -931,18 +941,31 @@ public final class HarnessSandbox {
      */
     public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
                                             boolean mayOpenApps, Map<String, String> environment, ProgramLock programs) {
-        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment, programs);
+        return wrapMcpServer(argv, workspaceRoot, readable, mayOpenApps, environment, programs, List.of());
     }
 
+    /**
+     * {@link #wrapMcpServer(List, File, List, boolean, Map, ProgramLock)} with {@code ownFolders} inside a hidden folder
+     * opened to the server alone, for reading and writing: a loosened server's own runner files (JF-731).
+     */
+    @SuppressWarnings("java:S107") // one server's whole fence, each part resolved by the caller
+    public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
+                                            boolean mayOpenApps, Map<String, String> environment, ProgramLock programs,
+                                            List<Path> ownFolders) {
+        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment, programs, ownFolders);
+    }
+
+    @SuppressWarnings("java:S107") // one fence's whole shape, each part resolved by the caller
     private static FencedStart wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable,
                                           boolean launchServices, Map<String, String> environment,
-                                          ProgramLock programs) {
+                                          ProgramLock programs, List<Path> ownFolders) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new FencedStart(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
-        var fence = MainFence.current(workspaceRoot).withReadable(extraReadable).withPrograms(programs);
+        var fence = MainFence.current(workspaceRoot).withReadable(extraReadable).withPrograms(programs)
+                .withOwnFolders(ownFolders);
         if (launchServices) fence = fence.withLaunchServices();
         if (ready.mechanism().equals(BWRAP)) {
             var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
@@ -953,7 +976,7 @@ public final class HarnessSandbox {
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid(),
-                    fence.launchServices(), fence.programs());
+                    fence.launchServices(), fence.programs(), fence.ownFolders());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
@@ -1601,8 +1624,8 @@ public final class HarnessSandbox {
     /**
      * The Main Agent's Seatbelt profile, public so a test can pin its text. Rules take effect as
      * {@link #macosProfile(File, List, String, List, boolean, List)} says: the program files lose their writes, the
-     * workspaces get them back, the secret folders lose everything after that, and a readable path inside one gets
-     * its reads back.
+     * workspaces get them back, the secret folders lose everything after that, a readable path inside one gets its
+     * reads back, and a folder of the process's own inside one its reads and writes.
      *
      * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
      * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), the tmux folders
@@ -1627,6 +1650,17 @@ public final class HarnessSandbox {
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
+        }
+        for (var p : fence.ownFolders()) {
+            var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
+            if (reopened == null) continue;
+            // BSD mkdir -p stats each folder on the way down and stops at one it cannot (measured): the folders above
+            // give their metadata, never their listing.
+            for (var above = reopened.getParent(); above != null && fence.hidden().stream().anyMatch(above::startsWith);
+                 above = above.getParent()) {
+                sb.append("(allow file-read-metadata (literal \"").append(escapeSeatbelt(above.toString())).append("\"))\n");
+            }
+            sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
         }
         sb.append(macProgramLock(fence.programs()));
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
@@ -1673,10 +1707,11 @@ public final class HarnessSandbox {
      * whole filesystem as it is, each folder above a cookie file that the command could rename bound over itself
      * before anything can be mounted beneath it, the same-user services' folders emptied over it, the program files
      * read-only, the workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back
-     * read-only over its tmpfs, and {@code /dev/null} over each cookie file and JClaw's attach socket last, where no
-     * bind of a folder above one can bring it back. The run has a user namespace of its own whoever starts it, in
-     * which the kernel refuses {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the
-     * other way to the host's {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
+     * read-only over its tmpfs and a folder of the process's own writable, and {@code /dev/null} over each cookie file
+     * and JClaw's attach socket last, where no bind of a folder above one can bring it back. The run has a user
+     * namespace of its own whoever starts it, in which the kernel refuses {@code /proc/<pid>/root} and
+     * {@code /proc/<pid>/cwd} of every process outside, the other way to the host's {@code /tmp}; a root bwrap's
+     * commands have no capabilities in it, so no real root either.
      *
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
      * point: right after the root bind, or for one in the workspaces right after theirs, as a later bind of a folder
@@ -1710,6 +1745,10 @@ public final class HarnessSandbox {
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--ro-bind", reopened.toString(), reopened.toString()));
+        }
+        for (var p : fence.ownFolders()) {
+            var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
+            if (reopened != null) out.addAll(List.of("--bind", reopened.toString(), reopened.toString()));
         }
         for (var l : fence.programs().locked()) {
             var p = l.path().toString();
@@ -3214,7 +3253,8 @@ public final class HarnessSandbox {
      * skill copies are built in.
      */
     public static List<Path> ownSecretFolders() {
-        return List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), WorkspaceFiles.skillStagingRoot());
+        return List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), WorkspaceFiles.skillStagingRoot(),
+                WorkspaceFiles.mcpRunnerFilesRoot());
     }
 
     /**

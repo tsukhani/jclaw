@@ -33,6 +33,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * What a loosened stdio MCP server's start runs (JF-731). While a server runs without the fence, may read files in
@@ -66,12 +67,17 @@ public final class LoosenedServerPrograms {
      */
     private static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
 
+    private static final int MAC_SHEBANG_BYTES = 512;
+    private static final int LINUX_SHEBANG_BYTES = 256;
+
     /**
      * The longest {@code #!} line the kernel reads, its newline included: 512 bytes on macOS, where a longer one does
      * not start (ENOEXEC, measured on macOS 27.2.1), and Linux's 256, past which it starts the interpreter only when
      * that word ends inside them.
      */
-    public static final int SHEBANG_BYTES = MAC ? 512 : 256;
+    public static final int SHEBANG_BYTES = MAC ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;
+
+    private static final Pattern SPACES_OR_TABS = Pattern.compile("[ \t]+");
 
     /** How many links one path's lookup is followed through, as the kernel's own limit on macOS and Linux. */
     private static final int LINK_DEPTH = 32;
@@ -165,9 +171,10 @@ public final class LoosenedServerPrograms {
     /**
      * How a loosened server that still runs behind the fence starts: under every other loosened server's lock, so it
      * cannot change what one trusted more widely runs; and with {@code runnerFiles} over its environment where its npm or
-     * uv runner would otherwise write what another loosened server's start runs, as a shared cache is ({@link #asTheyRun}).
+     * uv runner would otherwise write what another loosened server's start runs, as a shared cache is ({@link #asTheyRun}),
+     * in {@code ownFolders}, which every sandbox hides and its fence opens to it alone.
      */
-    public record OwnStart(ProgramLock lock, Map<String, String> runnerFiles) {}
+    public record OwnStart(ProgramLock lock, Map<String, String> runnerFiles, List<Path> ownFolders) {}
 
     /**
      * The lock for this install now: the loosened stdio servers' starts, enabled or not, since the Main Agent may turn a
@@ -200,15 +207,18 @@ public final class LoosenedServerPrograms {
         var fence = mainFence();
         var lock = others.isEmpty() ? ProgramLock.NONE
                 : fence.withPrograms(lockFor(others, host, fence::mayLock)).programs();
-        if (!own) return new OwnStart(lock, Map.of());
+        if (!own) return new OwnStart(lock, Map.of(), List.of());
         var folder = ownRoot.resolve(String.valueOf(server.id));
         try {
-            // Made outside the fence: where another server's folder is missing too, its lock pins the folder holding both.
+            // A link at either name would carry the server's runner files to a folder a process behind the fence writes.
+            for (var name : List.of(ownRoot, folder)) {
+                if (Files.isSymbolicLink(name)) Files.delete(name);
+            }
             Files.createDirectories(folder);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return new OwnStart(lock, ownRunnerFiles(folder));
+        return new OwnStart(lock, ownRunnerFiles(folder), List.of(folder));
     }
 
     /**
@@ -249,9 +259,8 @@ public final class LoosenedServerPrograms {
         return new Start(server.start().command(), server.start().args(), env, server.start().runUnfenced());
     }
 
-    /** In the workspace root, which the fence leaves writable, and in no agent's workspace: no agent's name starts with a dot. */
     private static Path ownRunnerRoot() {
-        return WorkspaceFiles.workspaceRoot().toAbsolutePath().normalize().resolve(".mcp-runner-files");
+        return WorkspaceFiles.mcpRunnerFilesRoot();
     }
 
     /**
@@ -571,7 +580,7 @@ public final class LoosenedServerPrograms {
          * what it leads to.
          */
         private Path linkAndTarget(Path path, Shape missing) {
-            linksOn(path, false, 0);
+            linksOn(path, true, 0);
             var entry = entry(path);
             var real = SandboxHiddenRoots.canonical(path);
             if (!real.equals(entry)) put(entry, Shape.MISSING_FILE);
@@ -583,7 +592,8 @@ public final class LoosenedServerPrograms {
          * Each link a lookup of {@code path} passes through, its last name only where {@code withLast}, and those on the
          * way to where each leads: a command that pointed one elsewhere, such as a {@code current} folder link or
          * Homebrew's {@code opt/<formula>}, would carry the paths beneath it to files of its own. A link in a folder the
-         * process cannot write, such as macOS's {@code /var}, it cannot replace.
+         * process cannot write, such as macOS's {@code /var}, it cannot replace, but where it leads may pass through one
+         * it can.
          */
         private void linksOn(Path path, boolean withLast, int depth) {
             var at = path.getRoot();
@@ -591,8 +601,8 @@ public final class LoosenedServerPrograms {
             var names = path.getNameCount() - (withLast ? 0 : 1);
             for (int i = 0; i < names; i++) {
                 var next = at.resolve(path.getName(i));
-                if (Files.isSymbolicLink(next) && Files.isWritable(at)) {
-                    put(next, Shape.MISSING_FILE);
+                if (Files.isSymbolicLink(next)) {
+                    if (Files.isWritable(at)) put(next, Shape.MISSING_FILE);
                     try {
                         linksOn(at.resolve(Files.readSymbolicLink(next)).normalize(), true, depth + 1);
                     } catch (IOException _) {
@@ -766,27 +776,77 @@ public final class LoosenedServerPrograms {
         } catch (IOException _) {
             return List.of();
         }
-        var text = new String(head, StandardCharsets.UTF_8);
-        if (!text.startsWith("#!")) return List.of();
-        var end = text.indexOf('\n');
-        var cut = end < 0 && head.length == SHEBANG_BYTES;
-        if (cut && MAC) return List.of();
-        var words = (end < 0 ? text.substring(2) : text.substring(2, end)).strip().split("\\s+");
-        // Linux starts a cut line's interpreter only where its name ends before the cut.
-        if (cut && !Character.isWhitespace(text.charAt(text.length() - 1))) {
-            words = Arrays.copyOf(words, words.length - 1);
+        return interpreter(head, MAC);
+    }
+
+    /**
+     * {@link #interpreter(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
+     * {@code mac}; public so a test can pin both on any host. Both end the line at a newline and part words at spaces
+     * and tabs alone, keeping a carriage return. macOS hands the interpreter each word after its name, and starts no line
+     * lacking a newline in its 512 bytes (measured on macOS 27.2.1). Linux hands it the rest of the line as one argument,
+     * which {@code env} looks up whole unless it opens with an option, and of a line lacking a newline in its 256 bytes
+     * keeps 255, starting it only where the interpreter's name ends inside them (fs/binfmt_script.c; measured on Linux
+     * 7.0.14: env ran a program named by the cut argument, and one named {@code echo x} for {@code env echo x}).
+     */
+    public static List<String> interpreter(byte[] start, boolean mac) {
+        var limit = mac ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;
+        var length = Math.min(start.length, limit);
+        if (length < 2 || start[0] != '#' || start[1] != '!') return List.of();
+        var end = indexOf(start, (byte) '\n', length);
+        if (end < 0 && length == limit) {
+            if (mac) return List.of();
+            end = limit - 1;
+            if (!interpreterEndsBefore(start, end)) return List.of();
+        } else if (end < 0) {
+            end = length;
         }
-        if (words.length == 0 || words[0].isEmpty()) return List.of();
-        if (!"env".equals(baseName(words[0]))) return List.of(words[0]);
-        for (int i = 1; i < words.length; i++) {
-            var word = words[i];
+        var nul = indexOf(start, (byte) 0, end);
+        var line = trimSpacesAndTabs(new String(start, 2, (nul < 0 ? end : nul) - 2, StandardCharsets.UTF_8));
+        if (line.isEmpty()) return List.of();
+        var words = SPACES_OR_TABS.split(line);
+        var name = words[0];
+        if (!"env".equals(baseName(name))) return List.of(name);
+        var envArgs = Arrays.asList(words).subList(1, words.length);
+        if (!mac && words.length > 1) {
+            var argument = trimSpacesAndTabs(line.substring(name.length()));
+            if (!argument.startsWith("-")) return argument.contains("=") ? List.of(name) : List.of(name, argument);
+            envArgs = Arrays.asList(SPACES_OR_TABS.split(argument));
+        }
+        for (int i = 0; i < envArgs.size(); i++) {
+            var word = envArgs.get(i);
             if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
                 i++;
             } else if (!word.startsWith("-") && !word.contains("=")) {
-                return List.of(words[0], word);
+                return List.of(name, word);
             }
         }
-        return List.of(words[0]);
+        return List.of(name);
+    }
+
+    /** Whether the interpreter's name, after any spaces and tabs past the {@code #!}, ends before {@code end}. */
+    private static boolean interpreterEndsBefore(byte[] line, int end) {
+        var i = 2;
+        while (i < end && (line[i] == ' ' || line[i] == '\t')) i++;
+        if (i == end) return false;
+        for (; i < end; i++) {
+            if (line[i] == ' ' || line[i] == '\t' || line[i] == 0) return true;
+        }
+        return false;
+    }
+
+    private static int indexOf(byte[] bytes, byte wanted, int end) {
+        for (int i = 2; i < end; i++) {
+            if (bytes[i] == wanted) return i;
+        }
+        return -1;
+    }
+
+    private static String trimSpacesAndTabs(String text) {
+        var from = 0;
+        var to = text.length();
+        while (from < to && (text.charAt(from) == ' ' || text.charAt(from) == '\t')) from++;
+        while (to > from && (text.charAt(to - 1) == ' ' || text.charAt(to - 1) == '\t')) to--;
+        return text.substring(from, to);
     }
 
     private static @Nullable String setting(Map<String, String> env, String... names) {

@@ -1,6 +1,7 @@
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import mcp.LoosenedServerPrograms;
 import mcp.McpServerFence;
 import models.Agent;
 import models.McpServer;
@@ -284,8 +285,78 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals(own.resolve("uv").toString(), started(McpServerFence.start(listed,
                 List.of("/usr/bin/printenv", "UV_CACHE_DIR"), settings)));
         assertEquals("wrote", started(McpServerFence.start(listed, writing(own.resolve("uv/entry")), settings)));
-        assertEquals("refused", started(McpServerFence.start(unsaved(Loosening.NONE), writing(own.resolve("uv/other")),
-                Map.of())), "its own cache is locked for a server the Main Agent can start");
+        var unloosened = started(McpServerFence.start(unsaved(Loosening.NONE), writing(own.resolve("uv/other")), Map.of()));
+        assertPlantedNowhere("refused".equals(unloosened), unloosened, own.resolve("uv/other"));
+    }
+
+    /**
+     * The runner files JClaw gives a loosened server behind the fence are hidden from every other process behind it,
+     * before the server first uses them as after: otherwise the Main Agent's command, or another server, could fill
+     * them with a package of its own while the server still uses the operator's cache, and the server would run that
+     * package once another loosened server shares its cache. On Linux the hidden folder is an empty tmpfs of the
+     * process's own, so the write lands there and goes with it.
+     */
+    @Test
+    void noOtherProcessBehindTheFenceCanPlantALoosenedServersOwnRunnerFiles() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "echo,mkdir");
+        executable(root.resolve("uv/bin/uvx"));
+        var settings = Map.of("PATH", root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString());
+        var listed = seed(Loosening.LISTED_FILE, "uvx", List.of("a-mcp"), settings);
+        var own = remember(WorkspaceFiles.workspaceRoot().toAbsolutePath().normalize().resolve(".mcp-runner-files")
+                .resolve(String.valueOf(listed.id)));
+        var other = seed(Loosening.MAY_OPEN_APPS, script.toString(), List.of(), Map.of());
+
+        var planted = own.resolve("uv/planted");
+        var mkdir = "mkdir -p " + planted.getParent() + " && echo x > " + planted;
+        for (var loosenedBeside : List.of(false, true)) {
+            if (loosenedBeside) {
+                seed(Loosening.RUN_UNFENCED, "uvx", List.of("b-mcp"), settings);
+                assertEquals("wrote", started(McpServerFence.start(listed, writing(own.resolve("uv/entry")), settings)));
+                assertEquals("x\n", Files.readString(own.resolve("uv/entry")));
+            }
+            var command = run(mkdir);
+            assertPlantedNowhere(command.get("exitCode").getAsInt() != 0, command.toString(), planted);
+            var server = started(McpServerFence.start(other, writing(planted), Map.of()));
+            assertPlantedNowhere("refused".equals(server), server, planted);
+        }
+    }
+
+    /**
+     * A link left at a loosened server's own runner folder is replaced by a folder before the server starts, so its
+     * runner files land where only its fence can write, not where the link led.
+     */
+    @Test
+    void aLinkAtAServersOwnRunnerFolderIsReplacedBeforeItStarts() throws Exception {
+        executable(root.resolve("uv/bin/uvx"));
+        var settings = Map.of("PATH", root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString());
+        var listed = seed(Loosening.LISTED_FILE, "uvx", List.of("a-mcp"), settings);
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("b-mcp"), settings);
+        var own = remember(WorkspaceFiles.mcpRunnerFilesRoot().resolve(String.valueOf(listed.id)));
+        var elsewhere = Files.createDirectories(root.resolve("elsewhere"));
+        Files.createDirectories(own.getParent());
+        Files.createSymbolicLink(own, elsewhere);
+
+        var start = LoosenedServerPrograms.startFor(listed);
+
+        assertEquals(List.of(own), start.ownFolders());
+        assertFalse(Files.isSymbolicLink(own));
+        assertTrue(Files.isDirectory(own, LinkOption.NOFOLLOW_LINKS));
+        assertEquals(own.resolve("uv").toString(), start.runnerFiles().get("UV_CACHE_DIR"));
+        try (var left = Files.list(elsewhere)) {
+            assertEquals(List.of(), left.toList());
+        }
+    }
+
+    /**
+     * A write into a folder every sandbox hides reaches nothing on the host: on macOS it is refused, and on Linux it
+     * lands in the process's own empty tmpfs.
+     */
+    private static void assertPlantedNowhere(boolean refused, String outcome, Path planted) {
+        if (!onLinux()) assertTrue(refused, outcome);
+        assertFalse(Files.exists(planted, LinkOption.NOFOLLOW_LINKS), planted + " reached the host: " + outcome);
     }
 
     /**
@@ -377,6 +448,33 @@ class LoosenedServerProgramLockTest extends UnitTest {
             assertFalse(Files.exists(npmrc, LinkOption.NOFOLLOW_LINKS), "APFS would serve it to npm as its settings");
             assertEquals(ORIGINAL, Files.readString(npx));
         }
+    }
+
+    /**
+     * A hard link a command made to a server's script before the operator loosened the server is the script's file under
+     * another name, which no lock on the script's path covers. The file tool's path guard refuses a file with a second
+     * name; so does every other agent write, here a generated image first written to a {@code .partial} name beside the
+     * one the model picked, which no guard resolves.
+     */
+    @Test
+    void noAgentWriteGoesThroughAHardLinkToWhatALoosenedServerStarts() throws IOException {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("server.js"));
+        var written = Files.createLink(folder.resolve("notes.txt"), serverJs);
+        var partial = Files.createLink(folder.resolve("image.png.partial"), serverJs);
+        seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        var image = workspace.relativize(folder.resolve("image.png")).toString();
+
+        assertEquals(ToolErrorTemplates.FS_PATH_REFUSED, errorCode(main(), action("writeFile",
+                workspace.relativize(written).toString(), "planted")));
+        var refused = assertThrows(IllegalArgumentException.class, () -> GeneratedMediaFile.write(Agent.MAIN_AGENT_NAME,
+                image, "planted".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("could not write '" + image + "': " + SandboxHiddenRoots.canonical(partial) + ": another name shares this file (a hard link), so"
+                + " writing it would change that file too", refused.getMessage());
+
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+        assertFalse(Files.exists(folder.resolve("image.png"), LinkOption.NOFOLLOW_LINKS));
     }
 
     // ===== the other tools that write a path the model picks =====

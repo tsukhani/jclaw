@@ -1813,9 +1813,9 @@ class HarnessSandboxTest extends UnitTest {
 
     /** The production argv creates each before hiding it, as the test below shows for one. */
     @Test
-    void jclawsOwnSecretFoldersAreTheBackupsTheFilesSkillUpdatesKeptAndTheFolderSkillCopiesAreBuiltIn() {
-        assertEquals(List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), services.WorkspaceFiles.skillStagingRoot()),
-                HarnessSandbox.ownSecretFolders());
+    void jclawsOwnSecretFoldersAreTheBackupsKeptSkillFilesSkillCopiesAndLoosenedServersRunnerFiles() {
+        assertEquals(List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), services.WorkspaceFiles.skillStagingRoot(),
+                services.WorkspaceFiles.mcpRunnerFilesRoot()), HarnessSandbox.ownSecretFolders());
     }
 
     /**
