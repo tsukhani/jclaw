@@ -21,6 +21,8 @@ import services.TaskExecutor;
 import services.TaskFireDeadline;
 import services.Tx;
 import services.scrape.ScrapeJobService;
+import services.scrape.ScrapeReason;
+import services.scrape.ScrapeRung;
 import tools.WebScrapeTool;
 import tools.scrape.CrawlListener;
 import tools.scrape.ScrapeJobRequest;
@@ -145,6 +147,7 @@ class BackgroundWorkTest extends UnitTest {
             r.runtime = "acp";
             r.startedAt = NOW.minusSeconds(60);
         });
+        // No process runs this row, as after a restart until reconcile queues it again, so it shows the time it recorded.
         var crawling = scrapeJob(agent, chat, "https://crawling.test/", j -> {
             j.state = ScrapeJob.State.RUNNING;
             j.createdAt = NOW.minusSeconds(90);
@@ -173,7 +176,7 @@ class BackgroundWorkTest extends UnitTest {
                 new Item(Kind.SUBAGENT, subagent, "research", helper.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(120).toString(), null, 120_000, null, false, helperChat, helper.id, null),
                 new Item(Kind.SCRAPE, crawling, "https://crawling.test/", agent.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(90).toString(), null, 75_000, null, false, null, null, null),
+                        NOW.minusSeconds(90).toString(), null, 45_000, null, false, null, null, null),
                 new Item(Kind.CODING, coding, coder.name, coder.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
                 new Item(Kind.TASK, taskRun, "nightly-digest", agent.name, Status.RUNNING, "RUNNING",
@@ -672,6 +675,39 @@ class BackgroundWorkTest extends UnitTest {
         }
     }
 
+    @Test
+    void aRunningScrapeJobsTimeIsWhatEarlierRunsTookPlusThisRunsEvenOnceARecordedPageRewroteItsRow() throws Exception {
+        var agent = agent("bw-scrape-time");
+        var chat = chat(agent, "web", null);
+        var crawl = new PagedCrawl();
+        var id = Tx.run(() -> {
+            var job = ScrapeJobService.submitForTest(agent, chat, request("https://paged.test/"), false,
+                    crawl, (a, c, n, o) -> {});
+            // What earlier runs took, as a resumed job's row holds it when it is queued again.
+            job.runtimeMillis = 40_000;
+            job.save();
+            return job.id;
+        });
+        liveJobs.add(id);
+        assertTrue(crawl.paged.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        var row = Tx.run(() -> (ScrapeJob) ScrapeJob.findById(id));
+        assertTrue(row.runtimeMillis >= 40_000 + PagedCrawl.PAGE_AFTER_MS,
+                "the page rewrote the row's time to this run's so far: " + row.runtimeMillis);
+
+        var thirtySecondsIn = row.startedAt.plusSeconds(30);
+        var running = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), thirtySecondsIn, EVERYONE)).running();
+        assertEquals(List.of("SCRAPE#" + id + " RUNNING " + (40_000 + 30_000)),
+                running.stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.elapsedMs()).toList());
+
+        crawl.release.countDown();
+        await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "the job ends");
+        var ran = Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).runtimeMillis);
+        var ended = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE)).ended();
+        assertEquals(List.of("SCRAPE#" + id + " COMPLETED " + ran),
+                ended.stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.elapsedMs()).toList(),
+                "an ended job's time is the one its row recorded");
+    }
+
     // ==================== fixtures ====================
 
     private Agent agent(String prefix) {
@@ -832,6 +868,35 @@ class BackgroundWorkTest extends UnitTest {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);
+        }
+    }
+
+    /** Records one page partway into its run, then holds its job RUNNING until the test releases it. */
+    private final class PagedCrawl implements ScrapeJobService.Crawler {
+        /**
+         * How far into the run the page lands. The listener times a run on {@code System.nanoTime}, which no test clock
+         * binds, so the run must really last this long for the page to write a time the row did not have.
+         */
+        static final long PAGE_AFTER_MS = 50;
+        final CountDownLatch paged = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        PagedCrawl() {
+            releases.add(release);
+        }
+
+        @Override
+        public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener, CrawlListener.Resume resume) {
+            try {
+                Thread.sleep(PAGE_AFTER_MS);
+                var url = request.url().toString();
+                listener.page(new CrawlListener.Page(url, url, 0, ScrapeRung.PLAIN, ScrapeReason.OK, "# Paged", null));
+                paged.countDown();
+                if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new WebScrapeTool.JobCrawl("Scraped 1 page\n", null, null);
         }
     }
 

@@ -303,11 +303,7 @@ public final class BackgroundWork {
     private static Entry entry(ScrapeJob job, Instant now) {
         var status = statusOf(job.state);
         var ended = status.ended() ? job.completedAt : null;
-        long elapsed = job.runtimeMillis;
-        if (job.state == ScrapeJob.State.RUNNING && job.startedAt != null) {
-            // The row holds the time earlier runs took until this one finishes.
-            elapsed += Duration.between(job.startedAt, now).toMillis();
-        }
+        var elapsed = ScrapeJobService.runtimeMillis(job, now);
         var outcome = switch (job.state) {
             case SUCCEEDED -> oneLine(job.summary);
             case FAILED -> oneLine(job.errorMessage);

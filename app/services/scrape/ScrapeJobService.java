@@ -21,6 +21,7 @@ import utils.GsonHolder;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -94,6 +95,8 @@ public final class ScrapeJobService {
     private static final class Running {
         final Long jobId;
         volatile Stop stop = Stop.NONE;
+        /** The row's runtime when this run started, which each page it records then rewrites; null until it starts. */
+        volatile @Nullable Long runtimeAtStart;
 
         Running(Long jobId) {
             this.jobId = jobId;
@@ -325,6 +328,18 @@ public final class ScrapeJobService {
         return running != null && running.stop == Stop.CANCEL;
     }
 
+    /**
+     * The time {@code job} has spent running as of {@code now}, leaving out the time it waited or was paused. While
+     * this process runs it, that is the runtime its row held when this run started plus the time since; otherwise it
+     * is the row's, which a RUNNING row no process runs stopped adding to at its last page.
+     */
+    public static long runtimeMillis(ScrapeJob job, Instant now) {
+        var running = ACTIVE.get(job.id);
+        var atStart = running == null ? null : running.runtimeAtStart;
+        if (atStart == null || job.state != ScrapeJob.State.RUNNING || job.startedAt == null) return job.runtimeMillis;
+        return atStart + Duration.between(job.startedAt, now).toMillis();
+    }
+
     public enum DeleteResult { DELETED, NOT_FINISHED, NOT_FOUND }
 
     private record Deletion(DeleteResult result, @Nullable String agentName) {}
@@ -364,7 +379,7 @@ public final class ScrapeJobService {
         var collaborators = COLLABORATORS.getOrDefault(id, PRODUCTION);
         Finished finished = null;
         try {
-            var start = Tx.run(() -> markRunning(id));
+            var start = Tx.run(() -> markRunning(running));
             if (start != null) {
                 var listener = new JobListener(id, start, running);
                 WebScrapeTool.JobCrawl crawl = null;
@@ -399,7 +414,8 @@ public final class ScrapeJobService {
      * {@link #LOCK} is released, so a read-then-write here could start a job that is no longer
      * waiting; the update waits on that row instead and then matches nothing.
      */
-    private static @Nullable Start markRunning(Long id) {
+    private static @Nullable Start markRunning(Running running) {
+        var id = running.jobId;
         int started = JPA.em().createQuery("UPDATE ScrapeJob j SET j.state = :running, j.startedAt = :now "
                         + "WHERE j.id = :id AND j.state = :pending")
                 .setParameter("running", ScrapeJob.State.RUNNING)
@@ -410,6 +426,8 @@ public final class ScrapeJobService {
         if (started == 0) return null;
         ScrapeJob job = ScrapeJob.findById(id);
         if (job == null) return null;
+        // Before the commit, so no reader finds the row RUNNING without it.
+        running.runtimeAtStart = job.runtimeMillis;
         BackgroundWork.announce(job);
         var request = ScrapeJobRequest.fromJson(job.options);
         List<ScrapeJobPage> pages = ScrapeJobPage.find(PAGES_IN_ORDER, job).fetch();
