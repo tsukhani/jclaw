@@ -6,6 +6,7 @@ import agents.ToolRegistry;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.AgentSkillConfig;
@@ -818,15 +819,18 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 + "\" 2>&1\n" + command;
         var shell = List.of("/bin/sh", "-c", script);
         var environment = new LinkedHashMap<>(env);
-        // The fence leaves the home folder writable, so a fenced command keeps its own caches.
-        if (confinement != Confinement.FENCE) environment.putAll(confinedCaches(workspace));
+        var programs = confinement == Confinement.FENCE ? LoosenedServerPrograms.current() : HarnessSandbox.ProgramLock.NONE;
+        // The fence leaves the home folder writable, so a fenced command keeps the operator's caches unless a loosened
+        // server's start runs from them (JF-731).
+        if (confinement != Confinement.FENCE || programs.ownCaches()) environment.putAll(confinedCaches(workspace));
         if (confinement == Confinement.CUSTOM_AGENT) environment.putAll(customAgentConfig(workspace));
         environment.put(OUTPUT_ENV, output.toString());
         // Wrapped with the whole environment: the process a sandbox starts with gets only part of it.
         List<String> argv;
         Map<String, String> started;
         if (confinement == Confinement.FENCE) {
-            var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(), environment);
+            var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(), environment,
+                    programs);
             argv = fenced.argv();
             started = fenced.environment();
         } else {
@@ -859,9 +863,10 @@ public class ShellExecTool implements ToolRegistry.Tool {
     /**
      * Package caches for a confined run. The sandbox refuses writes to {@code ~/.cache} and
      * {@code ~/.npm}, and bwrap gives {@code /tmp} a fresh tmpfs per run, so the workspace is the
-     * one writable place a cache outlives the run.
+     * one writable place a cache outlives the run. A fenced process gets them too while a loosened
+     * stdio MCP server's start runs from the operator's caches, which its fence then locks (JF-731).
      */
-    private static Map<String, String> confinedCaches(Path workspace) {
+    public static Map<String, String> confinedCaches(Path workspace) {
         var cache = workspace.resolve(".cache");
         return Map.of(
                 "XDG_CACHE_HOME", cache.toString(),

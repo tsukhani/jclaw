@@ -1,9 +1,11 @@
 package mcp;
 
+import models.Agent;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
+import tools.ShellExecTool;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
@@ -39,11 +41,17 @@ public final class McpServerFence {
      */
     public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
         if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
+        // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
+        var programs = loosened(server) ? HarnessSandbox.ProgramLock.NONE : LoosenedServerPrograms.current();
         var whole = SubprocessEnv.filteredHostEnv();
+        if (programs.ownCaches()) {
+            whole.putAll(ShellExecTool.confinedCaches(
+                    WorkspaceFiles.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
+        }
         whole.putAll(env);
         try {
             return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server),
-                    server.mayOpenApps, whole);
+                    server.mayOpenApps, whole, programs);
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"
@@ -78,6 +86,11 @@ public final class McpServerFence {
         if (!changes || !agentOriginated) return null;
         return "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio server"
                 + " starts behind, the same fence the Main Agent's own commands run behind.";
+    }
+
+    /** Whether the operator has loosened {@code server}'s fence in any of the three ways only the operator may. */
+    public static boolean loosened(McpServer server) {
+        return server.runUnfenced || server.mayOpenApps || !server.fenceReadableFiles().isEmpty();
     }
 
     /**

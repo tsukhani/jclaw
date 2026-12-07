@@ -1,10 +1,12 @@
 package tools;
 
 import com.google.gson.JsonObject;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import utils.ErrorTemplate;
+import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -56,6 +58,16 @@ final class FsPaths {
      * outside it meets none of the workspace's own rules, as the Main Agent's shell meets none.
      */
     static TargetPath resolvePath(Agent agent, String path, boolean mutating) {
+        var resolved = resolveUnlocked(agent, path, mutating);
+        // JF-731: what a loosened stdio MCP server's start runs is as read-only here as behind the Main Agent's fence.
+        if (mutating && resolved.error() == null
+                && LoosenedServerPrograms.current().covers(SandboxHiddenRoots.canonical(resolved.resolvedTarget()))) {
+            return TargetPath.err(ToolErrorTemplates.fsServerProgram(path));
+        }
+        return resolved;
+    }
+
+    private static TargetPath resolveUnlocked(Agent agent, String path, boolean mutating) {
         var workspace = AgentService.workspacePath(agent.name);
         if (FsGlobalPaths.isGlobal(path) && FsGlobalPaths.allowed(agent)) {
             var global = FsGlobalPaths.resolve(agent, path, mutating);

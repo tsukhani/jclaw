@@ -696,17 +696,44 @@ folder of its own (`fenceTmuxName`), which the Main Agent's commands cannot reac
 reads those files, or opens an app, for any client. Only the operator sets any of the three, and while one holds only
 the operator changes the server's transport, command, arguments or environment (`McpServerFence.changeRefusal`,
 `startChangeRefusal`).
-The lock covers how the server starts, not the program files its command names. Left open (JF-731), measured on macOS
-27.2.1 and in the dev image (bubblewrap 0.11.1, uid 1000) with a throwaway listed file: a command behind the Main
-Agent's fence rewrote in place the package `npx` keeps in `~/.npm/_npx`, the environment `uvx` keeps in `~/.cache/uv`
-and a script in the home folder, and the server's next start ran each change. uv reused the changed environment unpinned
-too, and under `@latest` and `--refresh`, since it does not read an installed version's files again (measured on the
-Mac). With the file listed, or the server run unfenced, the changed code read the file and left a copy in the home
-folder for the fenced command to read; behind the plain fence, or with only `mayOpenApps`, its read was refused. The
-fenced command can also end the server with a SIGTERM to a process started outside it (measured on both, on Linux
-without the fence's seccomp filter, which refuses only a SIGQUIT to JClaw), and the connection manager starts a server
-again once its transport dies, so the change need not wait for a restart. On the Mac measured, the fence also left
-`node` and npm (under `~/.nvm`) and `uvx` (under `/opt/homebrew`, which the operator's account owns) writable.
+The start lock does not reach the files the server's program is made of, and a command behind the Main Agent's fence
+could change them: measured on macOS 27.2.1 and in the dev image (bubblewrap 0.11.1, uid 1000), it rewrote in place
+the package `npx` keeps in `~/.npm/_npx`, the environment `uvx` keeps in `~/.cache/uv` and a script in the home
+folder, and the server's next start ran each change with what the operator let the server do. uv reuses a changed
+environment unpinned, under `@latest` and under `--refresh`, and a fenced command can end the server with a SIGTERM,
+after which the connection manager starts it again. So while any stdio server is loosened, `mcp.LoosenedServerPrograms`
+locks what its start runs (JF-731, the operator's ruling of 2026-12-07) for every process behind the Main Agent's
+fence: its commands, and a stdio server the operator has not loosened, which the Main Agent can start with a command of
+its own. A loosened server's own fence locks nothing. Locked, as the server's `PATH` finds them (for one run unfenced,
+JClaw's own `PATH` too, which the JDK searches for the command): the command and each interpreter a `#!` line names,
+four deep, with the link that named each; the installation above a program's `bin` folder (npm's package for `npx`,
+the node beside it), or only the program's own file where that folder holds many programs' (`/`, `/usr`,
+`/usr/local`, `/opt/homebrew`, Linuxbrew's, the home folder, `~/.local`); the same name in every `PATH` folder ahead of
+where it was found, or in every folder where it was found nowhere; each argument naming a file, a `--name=value` one's
+value included; and for `npx` and `npm` their cache and user configuration, for `uvx` and `uv` their cache, tools,
+Pythons and configuration, where the server's environment puts them. `MainFence.withPrograms` keeps a lock off the
+fence's own paths: one that is or holds the program files, the workspaces or a hidden folder, one in a hidden folder,
+and one already read-only. Each folder above a locked path that the process could rename or make is pinned. On macOS a
+locked path is `(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
+`(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant, renaming the folder, a hard
+link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were refused, a file beside
+written. On Linux a pinned folder is bound onto itself, since the kernel renames and removes no mount point, and a
+locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty read-only tmpfs, since
+bwrap resolves every bind's source before it makes anything; bwrap leaves each missing one on the host, empty, where
+the process could have made it. In the dev image append, replace, remove, renaming the folder and the pinned one above
+it, a hard link, a program planted ahead and a write into a missing cache were refused, a file beside written. While
+npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace
+(`ShellExecTool.confinedCaches`). The file tool refuses a write to a locked path for every agent
+(`fs_server_program`). The costs the operator accepted: the Main Agent cannot edit a loosened server's script or
+upgrade the node, uv tool or Python it runs, and its first `npx` or `uvx` of each package downloads again. Left open:
+code such a program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's site-packages
+or a module `python -m` names; a program a shell command line names (`sh -c`, `bash -lc`); runners other than npm's and
+uv's (`pnpm dlx`, `bunx`, `pipx run`); on Linux a link, which no mount pins, such as the one `uv tool install` leaves in
+`~/.local/bin`; a folder along a `PATH` entry that is a link; a process started before the server was loosened, such as
+a tmux server or a background command, which keeps the fence it started with; and the Main Agent's commands under
+`shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's script may sit (JF-791).
+`LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
+`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
 `McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run
 on the host; `SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server

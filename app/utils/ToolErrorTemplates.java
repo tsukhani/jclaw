@@ -42,6 +42,7 @@ public final class ToolErrorTemplates {
     public static final String FS_CREDENTIALS = "fs_credentials";
     public static final String FS_JCLAW_FOLDER = "fs_jclaw_folder";
     public static final String FS_PROGRAM_FILES = "fs_program_files";
+    public static final String FS_SERVER_PROGRAM = "fs_server_program";
     public static final String FS_NOT_FOUND = "fs_not_found";
     public static final String FS_NOT_A_DIRECTORY = "fs_not_a_directory";
     public static final String FS_TOO_LARGE = "fs_too_large";
@@ -253,6 +254,21 @@ public final class ToolErrorTemplates {
                 "JClaw's code, its framework and the Gradle caches load on the next restart, so they stay read-only. "
                         + "The workspaces inside them can be changed.",
                 null);
+    }
+
+    /**
+     * JF-731: a write to what a stdio MCP server the operator has loosened runs at its start, which no agent may change
+     * while it can do more than the agent's own commands.
+     */
+    public static ErrorTemplate fsServerProgram(String path) {
+        return new ErrorTemplate(FS_SERVER_PROGRAM,
+                ("'%s' is part of a program an MCP server starts, and the operator lets that server do more than your"
+                        + " own commands can, so no agent tool changes it.").formatted(path),
+                "Changed code would run with what the operator let that server do the next time it starts. The program"
+                        + " stays read-only while the server runs without the fence, may read files in JClaw's own folders"
+                        + " or may open apps.",
+                "Ask the operator to change the program, or to turn those settings off for the server while you work on"
+                        + " it.");
     }
 
     public static ErrorTemplate fsCredentials(String path) {

@@ -728,13 +728,20 @@ public final class HarnessSandbox {
      * @param launchServices whether LaunchServices stays open on macOS, so the process can open an app, a file or a
      *                 link, for a stdio MCP server the operator lets open apps (JF-718); an app it opens runs outside
      *                 the fence
+     * @param programs what a loosened stdio MCP server's start runs, locked against the process (JF-731)
      */
     public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
-                            boolean launchServices) {
+                            boolean launchServices, ProgramLock programs) {
 
-        /** The fence with LaunchServices closed, as for the Main Agent's commands. */
+        /** The fence with LaunchServices closed and no program locked, as for the Main Agent's commands. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
             this(readOnly, writable, hidden, readable, jvmPid, false);
+        }
+
+        /** The fence with no program locked. */
+        public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
+                         boolean launchServices) {
+            this(readOnly, writable, hidden, readable, jvmPid, launchServices, ProgramLock.NONE);
         }
 
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
@@ -761,12 +768,80 @@ public final class HarnessSandbox {
             if (more.isEmpty()) return this;
             var all = new ArrayList<>(readable);
             all.addAll(more);
-            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices);
+            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices, programs);
         }
 
         public MainFence withLaunchServices() {
-            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true);
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true, programs);
         }
+
+        /**
+         * This fence with {@code lock}'s paths locked, but for those the fence keeps as they are: a path that is or holds
+         * one of its own, which a lock would make read-only or, bound on Linux from the host, show again; a path in a
+         * hidden folder, which a Linux bind would show; and one already read-only, outside the workspaces.
+         */
+        public MainFence withPrograms(ProgramLock lock) {
+            var kept = lock.locked().stream().filter(l -> mayLock(l.path())).toList();
+            var own = ownPaths();
+            var pinned = lock.pinned().stream()
+                    .filter(p -> !own.contains(p) && !beneathOrAt(p, hidden) && !alreadyReadOnly(p)).toList();
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices,
+                    new ProgramLock(kept, pinned, lock.ownCaches()));
+        }
+
+        /** Whether {@link #withPrograms} keeps {@code path} locked. */
+        public boolean mayLock(Path path) {
+            return ownPaths().stream().noneMatch(p -> p.startsWith(path)) && !beneathOrAt(path, hidden)
+                    && !alreadyReadOnly(path);
+        }
+
+        private List<Path> ownPaths() {
+            var own = new ArrayList<>(readOnly);
+            own.add(writable);
+            own.addAll(hidden);
+            own.addAll(readable);
+            return own;
+        }
+
+        private boolean alreadyReadOnly(Path path) {
+            return beneathOrAt(path, readOnly) && !path.startsWith(writable);
+        }
+
+        private static boolean beneathOrAt(Path path, List<Path> roots) {
+            return roots.stream().anyMatch(path::startsWith);
+        }
+    }
+
+    /**
+     * What a loosened stdio MCP server's start runs, locked for the processes behind the Main Agent's fence (JF-731):
+     * while a server runs without the fence, may read files in JClaw's own folders or may open apps, a command that
+     * changed its program would have that program do what the operator let the server do, at its next start.
+     * {@code mcp.LoosenedServerPrograms} finds the paths, canonical, as Seatbelt and bwrap match them.
+     *
+     * @param locked    paths a process neither changes nor makes, each a file, or a folder with all it holds
+     * @param pinned    the folders above a locked path a process could rename or make, which would carry the path away
+     *                  or put a link of its own at its name: none is made, renamed or removed. Shallowest first.
+     * @param ownCaches whether the process gets package caches of its own, as a confined run does, since the
+     *                  operator's npm or uv caches are locked
+     */
+    public record ProgramLock(List<LockedPath> locked, List<Path> pinned, boolean ownCaches) {
+
+        public static final ProgramLock NONE = new ProgramLock(List.of(), List.of(), false);
+
+        /** Whether {@code canonical} is a locked path or lies in one. */
+        public boolean covers(Path canonical) {
+            return locked.stream().anyMatch(l -> canonical.startsWith(l.path()));
+        }
+    }
+
+    /**
+     * A {@link ProgramLock} path and what stood there when the lock was made. On Linux bwrap makes a mount's missing
+     * destination on the host, so a missing path is made, empty and read-only to the process, only where the process
+     * could make it; and a mount lands where a link leads, never on the link, so a {@link Shape#LINK} is locked on macOS
+     * alone (its target is a path of the lock's own).
+     */
+    public record LockedPath(Path path, Shape shape) {
+        public enum Shape { PRESENT, LINK, MISSING_FILE, MISSING_FOLDER }
     }
 
     /**
@@ -784,7 +859,16 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment) {
-        return wrapFenced(argv, workspaceRoot, List.of(), false, environment);
+        return wrapMainFence(argv, workspaceRoot, environment, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #wrapMainFence(List, File, Map)} with {@code programs} locked against the command (JF-731), as
+     * {@link MainFence#withPrograms} keeps them.
+     */
+    public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
+                                            ProgramLock programs) {
+        return wrapFenced(argv, workspaceRoot, List.of(), false, environment, programs);
     }
 
     /**
@@ -806,17 +890,27 @@ public final class HarnessSandbox {
      */
     public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
                                             boolean mayOpenApps, Map<String, String> environment) {
-        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment);
+        return wrapMcpServer(argv, workspaceRoot, readable, mayOpenApps, environment, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #wrapMcpServer(List, File, List, boolean, Map)} with {@code programs} locked against the server, as for a
+     * server the Main Agent's commands can start, whose fence the operator has not loosened (JF-731).
+     */
+    public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
+                                            boolean mayOpenApps, Map<String, String> environment, ProgramLock programs) {
+        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment, programs);
     }
 
     private static FencedStart wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable,
-                                          boolean launchServices, Map<String, String> environment) {
+                                          boolean launchServices, Map<String, String> environment,
+                                          ProgramLock programs) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new FencedStart(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
-        var fence = MainFence.current(workspaceRoot).withReadable(extraReadable);
+        var fence = MainFence.current(workspaceRoot).withReadable(extraReadable).withPrograms(programs);
         if (launchServices) fence = fence.withLaunchServices();
         if (ready.mechanism().equals(BWRAP)) {
             var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
@@ -827,7 +921,7 @@ public final class HarnessSandbox {
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid(),
-                    fence.launchServices());
+                    fence.launchServices(), fence.programs());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
@@ -1502,6 +1596,7 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
         }
+        sb.append(macProgramLock(fence.programs()));
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
         if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
         sb.append(MAC_DENY_APPLE_EVENTS);
@@ -1509,6 +1604,23 @@ public final class HarnessSandbox {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }
         return sb.append(macDenyOwnJvmAttach(fence.jvmPid())).toString();
+    }
+
+    /**
+     * A {@link ProgramLock} in Seatbelt rules, after the workspaces' write grant so they hold inside it. A locked path
+     * refuses every write and a hard link to what it holds, since a link elsewhere writes the same file; Seatbelt matches
+     * the canonical path, so a case variant, a symbolic link and a clone are refused too (measured on macOS 27.2.1). It
+     * matches by path, so a pinned folder may be neither renamed nor removed, which would carry a locked path out from
+     * under its rule, nor made where it is missing, which would let a link of the process's own stand at its name.
+     */
+    private static String macProgramLock(ProgramLock lock) {
+        var sb = new StringBuilder();
+        for (var l : lock.locked()) sb.append(rule("deny", "file-write* file-link", l.path().toString()));
+        for (var p : lock.pinned()) {
+            sb.append("(deny file-write-create file-write-unlink (literal \"").append(escapeSeatbelt(p.toString()))
+                    .append("\"))\n");
+        }
+        return sb.toString();
     }
 
     /**
@@ -1534,6 +1646,12 @@ public final class HarnessSandbox {
      * which the kernel refuses {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the
      * other way to the host's {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
      *
+     * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
+     * point: right after the root bind, or for one in the workspaces right after theirs, as a later bind of a folder
+     * above one would hide it. Its locked paths are bound read-only after the readable paths, before the X cookies and
+     * the attach socket: a missing file as {@code /dev/null}, and a missing folder as an empty read-only tmpfs, since
+     * bwrap resolves every bind's source before it makes anything (measured on bubblewrap 0.11.1).
+     *
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
      *                       shared {@code /tmp}
@@ -1547,23 +1665,48 @@ public final class HarnessSandbox {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
-        for (var folder : cookieFolders) out.addAll(pinned(folder));
+        var programPins = fence.programs().pinned();
+        pinOutermostFirst(out, cookieFolders, programPins.stream().filter(p -> !p.startsWith(fence.writable())).toList());
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
         // That bind comes from the host, where no folder is pinned. A read-only one needs no pin: no rename works there.
-        for (var folder : cookieFolders) {
-            if (folder.startsWith(fence.writable()) && !folder.equals(fence.writable())) out.addAll(pinned(folder));
-        }
+        pinOutermostFirst(out,
+                cookieFolders.stream().filter(f -> f.startsWith(fence.writable()) && !f.equals(fence.writable())).toList(),
+                programPins.stream().filter(p -> p.startsWith(fence.writable())).toList());
         for (var p : fence.hidden()) out.addAll(List.of("--tmpfs", p.toString()));
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--ro-bind", reopened.toString(), reopened.toString()));
         }
+        for (var l : fence.programs().locked()) {
+            var p = l.path().toString();
+            out.addAll(switch (l.shape()) {
+                case PRESENT -> List.of("--ro-bind", p, p);
+                case LINK -> List.<String>of();
+                case MISSING_FILE -> List.of("--ro-bind", "/dev/null", p);
+                case MISSING_FOLDER -> List.of("--tmpfs", p, "--remount-ro", p);
+            });
+        }
         for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
         return inOwnUserNamespace(out);
+    }
+
+    /**
+     * Each cookie folder bound over itself ({@link #pinned}), and each folder a {@link ProgramLock} pins made where
+     * missing and bound onto itself, so the process can neither rename nor remove it; outermost first, both kinds
+     * together, since a bind from the host over a folder would undo the bind of one below it.
+     */
+    private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, List<Path> programFolders) {
+        var pins = new ArrayList<Map.Entry<Path, List<String>>>();
+        for (var folder : cookieFolders) pins.add(Map.entry(folder, pinned(folder)));
+        for (var p : programFolders) {
+            pins.add(Map.entry(p, List.of("--dir", p.toString(), "--bind", p.toString(), p.toString())));
+        }
+        pins.sort(Comparator.comparingInt(pin -> pin.getKey().getNameCount()));
+        for (var pin : pins) out.addAll(pin.getValue());
     }
 
     /**
