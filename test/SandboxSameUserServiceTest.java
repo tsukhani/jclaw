@@ -384,11 +384,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-708: macOS refuses the Apple Events a sandboxed process sends, under a bare {@code (allow default)} too, so a
-     * fenced command cannot have an app started outside run a command for it (measured on 27.2.1 for Open Documents and
-     * for a read sent to Finder, whose consent the operator had given). A throwaway applet that copies the hidden file
-     * when asked to open a document stands in. Open Documents needs no consent, so neither run here asks for any: a
-     * handler of the applet's own waited on a consent prompt, which no test can answer.
+     * JF-708: the fence refuses every Apple Event a command sends, so it cannot have an app started outside run a
+     * command for it. The refusal is {@code -600}, where macOS alone answers {@code -10004}, so it is the fence's rule.
+     * A throwaway applet that copies the hidden file when asked to open a document stands in. Open Documents needs no
+     * consent, so neither run here asks for any.
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -410,7 +409,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var fenced = run(command, Map.of());
 
             assertEquals(0, exit(fenced), fenced.toString());
-            assertEquals("-10004: Jf708Probe got an error: A privilege violation occurred.", output(fenced));
+            assertEquals("-600: Jf708Probe got an error: Application isn\u2019t running.", output(fenced));
             Thread.sleep(2_000);
             assertFalse(Files.exists(copy), "the applet ran the command");
             unfenced();
@@ -424,6 +423,24 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             Files.deleteIfExists(copy);
             deleteTree(folder);
         }
+    }
+
+    /** JF-708: AppleScript that sends no event to another app runs fenced as it does unfenced. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacAFencedCommandsAppleScriptStillRunsWhatNeedsNoOtherApp() {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "osascript");
+        var command = "osascript -e 'return (do shell script \"echo inside\") & \" \" & (POSIX path of (path to home folder))"
+                + " & \" \" & (2 + 3)'";
+        var expected = "inside " + System.getProperty("user.home") + "/ 5";
+
+        var fenced = run(command, Map.of());
+
+        assertEquals(0, exit(fenced), fenced.toString());
+        assertEquals(expected, output(fenced));
+        unfenced();
+        assertEquals(expected, output(run(command, Map.of())));
     }
 
     private static final String LSREGISTER =

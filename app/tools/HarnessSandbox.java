@@ -232,6 +232,15 @@ public final class HarnessSandbox {
      */
     private static final String MAC_DENY_LAUNCH_SERVICES = "(deny lsopen)\n";
 
+    /**
+     * The Main Agent's fence sends no Apple Event (the operator's ruling, JF-708). macOS already refuses a sandboxed
+     * sender's event with {@code -10004}, but one that needs the operator's consent first waits on a prompt, whose Allow
+     * would go to the responsible app, for code outside the fence to use later (inferred). With this rule each fails at
+     * once with {@code -600}, while AppleScript that targets only itself still runs, and so does {@code open} where
+     * {@link MainFence#launchServices} allows it, since LaunchServices sends its event (measured on 27.2.1).
+     */
+    private static final String MAC_DENY_APPLE_EVENTS = "(deny appleevent-send)\n";
+
     /** What {@link #fenceTmuxName} hashes for a fence that leaves LaunchServices open: Seatbelt's name for it. */
     private static final String LAUNCH_SERVICES_GRANT = "lsopen";
 
@@ -707,9 +716,10 @@ public final class HarnessSandbox {
      * Wrap the Main Agent's {@code exec} when {@link #SHELL_SANDBOX_KEY} does not confine it (JF-325). The command
      * keeps everything it had, network, home folder and paths outside the workspace included, except JClaw's own
      * files ({@link MainFence}), the services that run as JClaw's own user and would start a process for it outside
-     * the fence (on Linux {@link #mainFenceServiceMounts}, on macOS a tmux server, a screen session and LaunchServices,
-     * {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails
-     * closed: where no sandbox starts the run is refused, never launched unfenced.
+     * the fence (on Linux {@link #mainFenceServiceMounts}, on macOS a tmux server, a screen session, LaunchServices and
+     * an app's Apple Events, {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw
+     * ({@link MainFenceSignalFilter}). It fails closed: where no sandbox starts the run is refused, never launched
+     * unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
@@ -1018,9 +1028,10 @@ public final class HarnessSandbox {
      *
      * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
      * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), the tmux folders
-     * of other fences ({@link #macDenyOtherFenceFolders}), and LaunchServices, which starts an app outside it for
+     * of other fences ({@link #macDenyOtherFenceFolders}), LaunchServices, which starts an app outside it for
      * whoever asks ({@code open}; the operator's ruling, JF-697), unless {@link MainFence#launchServices} leaves it
-     * open for a stdio MCP server the operator lets open apps (JF-718).
+     * open for a stdio MCP server the operator lets open apps (JF-718), and every Apple Event
+     * ({@link #MAC_DENY_APPLE_EVENTS}), that server's included.
      *
      * <p>macOS runs no setuid program inside a sandbox (measured: {@code ps}, {@code top}, {@code sudo},
      * {@code crontab}, {@code su} and {@code traceroute} all fail with EPERM under a bare {@code (allow default)}), so
@@ -1041,6 +1052,7 @@ public final class HarnessSandbox {
         }
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
         if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
+        sb.append(MAC_DENY_APPLE_EVENTS);
         for (var viewer : MAC_SETUID_VIEWERS) {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }

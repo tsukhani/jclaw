@@ -370,24 +370,34 @@ way (JF-712, below), but not tmux's, whose socket their socket rules already ref
 `onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn` and
 `onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp` probe each with an unfenced control,
 `ShellExecSandboxTest` covers the folder's cases and the sweep, and
-`SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. Apple Events
-need no rule (JF-708): macOS refuses the events a sandboxed process sends with `-10004`, a privilege violation, under a
-bare `(allow default)` too. A fenced Open Documents sent to a throwaway applet started outside ran nothing, where
-unfenced the applet copied the hidden file
-(`SandboxSameUserServiceTest.onMacAnAppStartedOutsideRunsNothingForAFencedCommandsAppleEvent`), and a read sent to
-Finder, whose consent the operator had given, was refused the same way (measured on 27.2.1). An event that needs the
-operator's consent, as a handler of the applet's own did, waits on it: nothing ran within 20 s, and a dialog of the
-kind macOS asks consent in appeared on screen. What such an event does once allowed was not measured, nor `do script`
-to Terminal, which was not running. Left open (JF-708), measured on 27.2.1 through the Main Agent's `exec`, each reading
-the hidden file fenced and unfenced alike: a tmux server at a path of its own choosing (`tmux -S`, or a `TMUX_TMPDIR`
-the command names itself; one passed in `exec`'s `env` loses to the fence's own folder), a screen session in a
-`SCREENDIR` with another name, and a throwaway `sshd` on a loopback port taking a key the fence can read, standing in
-for Remote Login's taking the operator's key in `~/.ssh`, which the fence leaves readable (Remote Login is off on the
-Mac measured). Which of these to close, and how, waits on the operator's decision in JF-708. As on Linux, the home
-folder stays writable (JF-325), so a command can also leave something that runs later outside the fence, such as a
-plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a shell's startup file (`~/.zshrc`,
-`~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the operator's call, not a
-rule here.
+`SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. After
+`(deny lsopen)` comes `(deny appleevent-send)` (`MAC_DENY_APPLE_EVENTS`), the operator's ruling (JF-708 comment 17542),
+for a STDIO server too. macOS already refused a sandboxed sender's events: a fenced Open Documents sent to a throwaway
+applet started outside came back `-10004`, a privilege violation, and ran nothing, where unfenced the applet copied the
+hidden file; a read sent to Finder, whose consent the operator had given, came back the same, and so did Open Documents
+under a bare `(allow default)`. But an event that needs the operator's consent, as a handler of the applet's own did,
+waited on it: nothing ran within 20 s, and a consent dialog appeared on screen, whose Allow would go to the responsible
+app, for code outside the fence to use later (inferred). Under the rule every event, to the applet and to Finder, fails
+within a second with `-600`, and the handler's event no longer waited. AppleScript that targets only itself
+(`do shell script`, `path to home folder`, arithmetic, `current date`, `get volume settings`, `the clipboard`) gives the
+same output with and without the rule, and `open -a` of a document to an app already running still delivers it, since
+LaunchServices sends that event, not the command (all measured on 27.2.1, the last with a profile of the fence's shape).
+`SandboxSameUserServiceTest.onMacAnAppStartedOutsideRunsNothingForAFencedCommandsAppleEvent` pins the refusal by its
+`-600`, which macOS alone does not give, with an unfenced control in which the applet copies the hidden file, and
+`onMacAFencedCommandsAppleScriptStillRunsWhatNeedsNoOtherApp` what stays. Not checked: whether an event to a target with
+no prompt pending raises none at all, and `do script` to Terminal, which was not running. Left open (JF-708), the
+operator's ruling (comment 17542), each measured on 27.2.1 through the Main Agent's `exec` reading the hidden file
+fenced and unfenced alike: a tmux server or a screen session at a path of its own choosing (`tmux -S`, a `TMUX_TMPDIR`
+the command names itself, or a screen session in a `SCREENDIR` with another name; a `TMUX_TMPDIR` passed in `exec`'s
+`env` loses to the fence's own folder), as the user guide says, since refusing every Unix socket but a short list would
+also take Docker Desktop's, the ssh-agent's, gpg-agent's and the operator's own tmux sessions; and a throwaway `sshd` on
+a loopback port taking a key the fence can read, standing in for Remote Login's taking the operator's key in `~/.ssh`,
+which the fence leaves readable. Remote Login is off by default, and off on the Mac measured, and hiding `~/.ssh` would
+cost the Main Agent ssh, scp and git over ssh with the operator's identity (both costs inferred).
+As on Linux, the home folder stays writable (JF-325), so a command can also leave something that runs later outside the
+fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a shell's startup file
+(`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the
+operator's call, not a rule here.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
@@ -400,11 +410,13 @@ server as it is, for a program that cannot run in a sandbox: on macOS, Chrome's 
 inside any Seatbelt profile, even a bare `(allow default)`, which is the `browser` tool's verdict below, measured again
 on chrome-devtools-mcp 1.13.0 (2026-11-17), while peekaboo and computer-use keep screen capture and accessibility under
 the fence. On macOS JF-697's rules reach a server too, so the Main Agent cannot add one as its route around them: a
-server cannot have LaunchServices start an app, nor reach a tmux or screen server started outside, and one that must
+server cannot have LaunchServices start an app, send an Apple Event, nor reach a tmux or screen server started
+outside, and one that must
 reach such a server needs `runUnfenced` (the operator's ruling, JF-697 comment 17480). One that must only open an app,
 a file or a URL gets the narrower `mayOpenApps` (JF-718): its profile is the fence's without `(deny lsopen)`
 (`MainFence.launchServices`), so the server's own process is still refused the hidden folders, the tmux and screen
-folders and JClaw's attach socket. That bounds what the Main Agent gets from the server's other tools, not what the
+folders, Apple Events and JClaw's attach socket. That bounds what the Main Agent gets from the server's other
+tools, not what the
 server can do: an app LaunchServices starts runs outside the fence, and the fence leaves the home folder writable, so
 the server can write an app there and open it, and that app reads the hidden folders (the route JF-697 comment 17434
 measured with a fenced `open -g -n`). Through a server whose tools open what they are given, the Main Agent can do the
@@ -667,7 +679,7 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot, whether asked for by name, by a file of its type or by a URL of its scheme | Closed with `(deny lsopen)`: `open` of each fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). A run either key confines carries the same rule (JF-695, below), and so does the Main Agent's fence (JF-697). |
 | A screen session started outside (macOS) | ran the command a client sent it, outside the sandbox: it wrote in the home folder, which the run cannot (measured on 27.2.1 against the custom agent's profile and against `keyConfinedMacosProfile`) | Closed (JF-712): screen keeps its sessions' named pipes in `$TMPDIR/.screen`, a shared temp folder the run may write, and they are FIFOs, which the socket rules do not cover. So `customAgentMacosProfile` refuses screen's folders as the Main Agent's fence does (JF-697), with `HarnessSandbox.MAC_DENY_SCREEN_FOLDERS`, before `(deny lsopen)`: no read, write, link or connection in `/private/tmp/screens` nor in any folder named `.screen`. Its own `TMPDIR` is a folder of its own, so the command names the shared one (`env TMPDIR=… screen -S <name> -X screen …`); the client now gets `Cannot access $TMPDIR/.screen: Operation not permitted` and the session writes nothing, where with no sandbox it wrote in the home folder (`SandboxLocalServiceTest.onMacACustomAgentCannotHaveAScreenSessionStartedOutsideRunACommand`). Nothing is lost: a screen session cannot start inside any Seatbelt profile, so the run has none of its own there; a folder of the run's own named `.screen` is refused too. tmux's folder needs no rule here, since its server listens on a socket, which the socket rules refuse (an inference: tmux is not installed on the Mac measured, JF-708). |
 | launchd job submission, `launchctl submit`, `bootstrap`, `load` (macOS) | refused | Kept as it is, no rule: launchd refuses a sandboxed caller, under `(allow default)` alone too. Outside, all three ran a throwaway job; inside, none did (`Bootstrap failed: 5: Input/output error`), and `launchctl setenv` is `Not privileged`. |
-| Apple Events, `osascript` (macOS) | refused | Kept as it is, no rule: a `quit` sent to a throwaway applet outside came back `-10004` and the applet kept running, under `(allow default)` alone too; outside the sandbox it quit. Open Documents, and a read sent to Finder with the operator's consent given, came back the same from the Main Agent's fence (JF-708); an event that needs consent first waits on the operator's prompt. |
+| Apple Events, `osascript` (macOS) | refused | Kept as it is, no rule: a `quit` sent to a throwaway applet outside came back `-10004` and the applet kept running, under `(allow default)` alone too; outside the sandbox it quit. Open Documents, and a read sent to Finder with the operator's consent given, came back the same from the Main Agent's fence (JF-708), where an event that needs consent waited on the operator's prompt. So the Main Agent's fence refuses every Apple Event, `(deny appleevent-send)`, and each fails at once with `-600` (JF-708, above); a custom agent's run has no such rule. |
 | The session D-Bus at `/run/user/<uid>/bus` (Linux) | a throwaway server at that path answered, and saw the operator's uid as its peer | Absent, with the rest of `/run`: the system bus and the systemd user instance go the same way. Measured with a stand-in, because neither image has a D-Bus daemon; that a real bus admits a peer by that uid is an inference. |
 | An abstract socket (Linux) | answered | Kept: it belongs to the network namespace, which the run shares for its outbound connections, so only `shell.sandbox.network=deny` cuts it. An X server listens on one, and so does a session bus started by `dbus-launch` (an inference, not measured with either). |
 | A service on a loopback TCP port (macOS, Linux) | answered | Kept: the network is allowed, and a local port is part of it. `shell.sandbox.network=deny` closes it. |

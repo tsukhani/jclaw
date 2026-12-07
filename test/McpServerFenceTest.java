@@ -212,6 +212,7 @@ class McpServerFenceTest extends UnitTest {
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242-0123abcd")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
                 (deny lsopen)
+                (deny appleevent-send)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
@@ -221,7 +222,7 @@ class McpServerFenceTest extends UnitTest {
 
     /**
      * JF-718: a server the operator lets open apps gets the same profile but for {@code (deny lsopen)}: the hidden
-     * folders, the tmux and screen folders and JClaw's attach socket stay refused.
+     * folders, the tmux and screen folders, Apple Events and JClaw's attach socket stay refused.
      */
     @Test
     void theMacProfileOfAServerTheOperatorLetsOpenAppsLeavesOutOnlyTheLaunchServicesRule() {
@@ -239,6 +240,7 @@ class McpServerFenceTest extends UnitTest {
                 (allow file-read* (subpath "/srv/jclaw/certs/google.json"))
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242-89abcdef")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
+                (deny appleevent-send)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
