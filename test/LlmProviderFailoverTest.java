@@ -336,7 +336,9 @@ class LlmProviderFailoverTest extends UnitTest {
         var secondaryName = "streamed-timeout-secondary-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+                    primaryServer.getPort());
+            var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(openAiPointingAt(primaryServer, primaryName),
                             new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")));
 
@@ -356,7 +358,9 @@ class LlmProviderFailoverTest extends UnitTest {
         var name = "streamed-timeout-alone-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+                    primaryServer.getPort());
+            var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(openAiPointingAt(primaryServer, name), null));
 
             assertEquals("Answered on the fourth attempt.", answer);
@@ -374,7 +378,9 @@ class LlmProviderFailoverTest extends UnitTest {
         var name = "streamed-timeout-exhausted-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+                    primaryServer.getPort());
+            var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(openAiPointingAt(primaryServer, name), null));
 
             assertEquals("Transport: All retries exhausted for " + name, answer);
@@ -394,7 +400,9 @@ class LlmProviderFailoverTest extends UnitTest {
         try {
             // A conversation-level provider override can make the agent's fallback the effective primary.
             var self = new LlmProvider.Fallback(openAiPointingAt(primaryServer, name), "other-model");
-            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+                    primaryServer.getPort());
+            var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(openAiPointingAt(primaryServer, name), self));
 
             assertEquals("Answered on the fourth attempt.", answer);
@@ -451,18 +459,6 @@ class LlmProviderFailoverTest extends UnitTest {
             if (chain.request().url().port() != port) return chain.proceed(chain.request());
             attempts.incrementAndGet();
             throw new SocketTimeoutException("timeout");
-        }).build();
-    }
-
-    /**
-     * The streaming tier with each read from {@code port} timing out after {@link #READ_TIMEOUT}, counting each attempt
-     * on it; reads from other ports keep the tier's timeout.
-     */
-    private static OkHttpClient readsTimingOutFrom(int port, AtomicInteger attempts) {
-        return HttpFactories.llmStreamingGuarded().newBuilder().addInterceptor(chain -> {
-            if (chain.request().url().port() != port) return chain.proceed(chain.request());
-            attempts.incrementAndGet();
-            return chain.withReadTimeout((int) READ_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).proceed(chain.request());
         }).build();
     }
 

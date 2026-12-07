@@ -11,7 +11,6 @@ import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
-import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,14 +42,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * JF-728: the synthesis retry after an empty continuation asks the primary alone, then the agent's fallback. A primary
  * attempt that times out ends that call at once when the fallback covers the primary, as every other streamed call
- * does, and is retried as a 5xx is when nothing else can take the call; in both engines ({@link Engine}). A transport
- * whose reads from the primary's stub server time out after {@link #READ_TIMEOUT} stands in for a provider silent past
- * the streaming tier's 180 s.
+ * does, and is retried as a 5xx is when nothing else can take the call, the fallback's own call included; in both
+ * engines ({@link Engine}). A transport whose reads from either stub server time out after {@link #READ_TIMEOUT} stands
+ * in for a provider silent past the streaming tier's 180 s.
  */
 class SynthesisRetryTimeoutTest extends UnitTest {
 
     private static final String MODEL = "jf728-model";
     private static final String FALLBACK_MODEL = "jf728-fallback";
+    private static final String OTHER_MODEL = "jf728-other-model";
+    private static final String ROUND = "round " + MODEL;
+    private static final String SYNTHESIS = "synthesis " + MODEL;
+    private static final String FALLBACK_SYNTHESIS = "synthesis " + FALLBACK_MODEL;
     private static final String NOOP = "jf728_noop";
     private static final String ASK = "Run the tool, then answer.";
     private static final String NUDGE_START = "Synthesize the final response for me now";
@@ -109,12 +112,12 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port());
+        var answer = engine.run(convo, primary.port(), fallback.port());
 
         assertEquals("From the fallback.", answer);
-        assertEquals(List.of("round", "round", "synthesis"), primary.calls(),
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS), primary.calls(),
                 "the primary's timed-out synthesis attempt is not retried");
-        assertEquals(List.of("synthesis"), fallback.calls(), "the fallback is asked once");
+        assertEquals(List.of(FALLBACK_SYNTHESIS), fallback.calls(), "the fallback is asked once");
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
                 rows(convo.id));
     }
@@ -126,10 +129,10 @@ class SynthesisRetryTimeoutTest extends UnitTest {
                 json(reply("Synthesized on the fourth attempt.")));
         var convo = seedConversation(null, null);
 
-        var answer = engine.run(convo, primary.port());
+        var answer = engine.run(convo, primary.port(), fallback.port());
 
         assertEquals("Synthesized on the fourth attempt.", answer);
-        assertEquals(List.of("round", "round", "synthesis", "synthesis", "synthesis", "synthesis"), primary.calls(),
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls(),
                 "with nowhere else to go, a timeout is retried as a 5xx is");
         assertEquals(List.of(), fallback.calls());
     }
@@ -140,12 +143,13 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         primary.script(json(toolCall()), json(reply("")), stalled(), stalled(), stalled(),
                 json(reply("Synthesized on the fourth attempt.")));
         // A fallback on the primary's own provider is the provider that just timed out.
-        var convo = seedConversation(provider, "jf728-other-model");
+        var convo = seedConversation(provider, OTHER_MODEL);
 
-        var answer = engine.run(convo, primary.port());
+        var answer = engine.run(convo, primary.port(), fallback.port());
 
         assertEquals("Synthesized on the fourth attempt.", answer);
-        assertEquals(List.of("round", "round", "synthesis", "synthesis", "synthesis", "synthesis"), primary.calls());
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls(),
+                "each retry goes to the primary's model, none to the fallback's on the same server");
         assertEquals(List.of(), fallback.calls());
     }
 
@@ -157,10 +161,10 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port());
+        var answer = engine.run(convo, primary.port(), fallback.port());
 
         assertEquals("Synthesized on the second attempt.", answer);
-        assertEquals(List.of("round", "round", "synthesis", "synthesis"), primary.calls());
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS), primary.calls());
         assertEquals(List.of(), fallback.calls());
     }
 
@@ -172,11 +176,26 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port());
+        var answer = engine.run(convo, primary.port(), fallback.port());
 
         assertEquals("From the fallback.", answer);
-        assertEquals(List.of("round", "round", "synthesis", "synthesis", "synthesis", "synthesis"), primary.calls());
-        assertEquals(List.of("synthesis"), fallback.calls());
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls());
+        assertEquals(List.of(FALLBACK_SYNTHESIS), fallback.calls());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void aCoveringFallbacksTimedOutSynthesisRetryIsRetriedAndItsSecondAttemptAnswers(Engine engine) {
+        primary.script(json(toolCall()), json(reply("")), stalled());
+        fallback.script(stalled(), json(reply("From the fallback on its second attempt.")));
+        var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
+
+        var answer = engine.run(convo, primary.port(), fallback.port());
+
+        assertEquals("From the fallback on its second attempt.", answer);
+        assertEquals(List.of(ROUND, ROUND, SYNTHESIS), primary.calls());
+        assertEquals(List.of(FALLBACK_SYNTHESIS, FALLBACK_SYNTHESIS), fallback.calls(),
+                "the fallback has nowhere else to go, so its timeout is retried");
     }
 
     /** The turn each engine runs with no reader attached: a sync turn, and a streamed one (JF-203). */
@@ -200,11 +219,12 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         abstract String turn(Conversation convo);
 
         /**
-         * The turn's reply, its calls on a transport whose reads from {@code port} time out after
+         * The turn's reply, its calls on a transport whose reads from {@code ports} time out after
          * {@link SynthesisRetryTimeoutTest#READ_TIMEOUT}.
          */
-        String run(Conversation convo, int port) {
-            return HttpFactories.callWith(readsTimingOutFrom(port), () -> turn(convo));
+        String run(Conversation convo, int... ports) {
+            return HttpFactories.callWith(ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, () -> { }, ports),
+                    () -> turn(convo));
         }
     }
 
@@ -244,23 +264,18 @@ class SynthesisRetryTimeoutTest extends UnitTest {
             return server.getAddress().getPort();
         }
 
-        /** Each request, as a turn's round or a synthesis retry, which alone carries the nudge as its last message. */
+        /**
+         * Each request as a turn's round or a synthesis retry, which alone carries the nudge as its last message, and the
+         * model it asked.
+         */
         List<String> calls() {
-            return bodies.stream().map(body -> lastUserText(body).startsWith(NUDGE_START) ? "synthesis" : "round")
-                    .toList();
+            return bodies.stream().map(body -> (lastUserText(body).startsWith(NUDGE_START) ? "synthesis " : "round ")
+                    + JsonParser.parseString(body).getAsJsonObject().get("model").getAsString()).toList();
         }
 
         String baseUrl() {
             return "http://127.0.0.1:" + port();
         }
-    }
-
-    /** The streaming tier, each read from {@code port} timing out after {@link #READ_TIMEOUT}. */
-    private static OkHttpClient readsTimingOutFrom(int port) {
-        return HttpFactories.llmStreamingGuarded().newBuilder().addInterceptor(chain -> {
-            if (chain.request().url().port() != port) return chain.proceed(chain.request());
-            return chain.withReadTimeout((int) READ_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).proceed(chain.request());
-        }).build();
     }
 
     private void register(String name, String model, ScriptedServer server) {
