@@ -57,8 +57,8 @@ launches a stand-in for the probes of the Main Agent's user namespace, so a test
 namespaces turned off gets (JF-345), and, given one stand-in for the probe with `--perms` and one for the probe without
 it, the fence a bwrap older than 0.5.0 gets (JF-684), and given a third for the probe loading its signal filter, the
 refusal where bwrap cannot load one (JF-686); `HarnessSandbox.callWithDisplayEnvironmentForTest` stands in for
-JClaw's own environment where the fence looks for the X cookie (`XAUTHORITY`, `HOME`), so a test has it hide a cookie of
-its own rather than the operator's (JF-701).
+JClaw's own environment and the user's home where the fence looks for the X cookie (`XAUTHORITY`, `HOME`, the
+password database's home), so a test has it hide a cookie of its own rather than the operator's (JF-701).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and

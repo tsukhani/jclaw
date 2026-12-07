@@ -394,8 +394,11 @@ public final class HarnessSandbox {
      */
     private static final ScopedValue<MainFenceProbes> MAIN_FENCE_PROBES_FOR_TEST = ScopedValue.newInstance();
 
-    /** Bound only by {@link #callWithDisplayEnvironmentForTest}, in place of JClaw's own environment. */
-    private static final ScopedValue<Map<String, String>> DISPLAY_ENVIRONMENT_FOR_TEST = ScopedValue.newInstance();
+    /** Where {@link #displayCookies} looks: JClaw's environment, and the user's home from the password database. */
+    private record DisplayEnvironment(Map<String, String> variables, String userHome) {}
+
+    /** Bound only by {@link #callWithDisplayEnvironmentForTest}, in place of JClaw's own. */
+    private static final ScopedValue<DisplayEnvironment> DISPLAY_ENVIRONMENT_FOR_TEST = ScopedValue.newInstance();
 
     /** Which PID namespace a confined run gets here, once a launch has shown it; a failure is probed again. */
     private static volatile @Nullable LinuxPids confinedRunPids;
@@ -784,9 +787,9 @@ public final class HarnessSandbox {
                     fence.launchServices());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
-            var cookies = displayCookies(
-                    DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get() : System.getenv(),
-                    System.getProperty("user.home", ""), services);
+            var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
+                    : new DisplayEnvironment(System.getenv(), System.getProperty("user.home", ""));
+            var cookies = displayCookies(display.variables(), display.userHome(), services);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services, cookies), bwrap, filter), inside.environment());
@@ -1272,7 +1275,6 @@ public final class HarnessSandbox {
      * of its own in place of {@code /tmp}. tmux's folder is made first when missing, private as tmux makes it: bwrap
      * would make it readable to all in the host's {@code /tmp}, where tmux then refuses it, and a server the operator
      * started while a command ran would listen where the fence's mount is not. One already there is left as it is.
-     *
      * The X server's folder is never made: an X server wants it root's.
      *
      * @throws SandboxUnavailableException when {@code uid} is unknown (negative): the folders are found by it, and
@@ -1590,14 +1592,16 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Test seam (JF-701): run {@code body} with {@code environment} taken as JClaw's own where the fence looks for the
-     * X cookie, its {@code XAUTHORITY} and {@code HOME} ({@link #displayCookies}), so a test has the fence hide a
-     * cookie file of its own: it cannot change JClaw's environment, and the home folder's {@code .Xauthority} is the
-     * operator's display's. Bound on this thread only, which the fence wraps on. {@code CapabilityRulesTest} fails the
-     * build if anything in {@code app/} calls it.
+     * Test seam (JF-701): run {@code body} with {@code environment} taken as JClaw's own and {@code userHome} as the
+     * user's home where the fence looks for the X cookie ({@link #displayCookies}), so a test has the fence hide cookie
+     * files of its own: it cannot change JClaw's environment or the password database, and the home folder's
+     * {@code .Xauthority} is the operator's display's. Bound on this thread only, which the fence wraps on.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
-    public static <T> T callWithDisplayEnvironmentForTest(Map<String, String> environment, Supplier<T> body) {
-        return ScopedValue.where(DISPLAY_ENVIRONMENT_FOR_TEST, Map.copyOf(environment)).call(body::get);
+    public static <T> T callWithDisplayEnvironmentForTest(Map<String, String> environment, String userHome,
+                                                          Supplier<T> body) {
+        return ScopedValue.where(DISPLAY_ENVIRONMENT_FOR_TEST, new DisplayEnvironment(Map.copyOf(environment), userHome))
+                .call(body::get);
     }
 
     /**

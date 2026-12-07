@@ -320,7 +320,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 .formatted(secret, copy);
         try {
             var fenced = cookie == null ? run(command, env)
-                    : HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()),
+                    : HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()), "",
                             () -> run(command, env));
 
             assertEquals(1, exit(fenced), fenced.toString());
@@ -839,32 +839,43 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
     /**
      * JF-701: the fence wraps every command with {@code /dev/null} over the cookie JClaw's own environment names, its
-     * {@code XAUTHORITY} and the {@code HOME} its commands inherit, and over nothing where that environment names none.
+     * {@code XAUTHORITY} and the {@code HOME} its commands inherit, and over the one in the user's home, which the
+     * fence still covers where that environment names none, as for JClaw started by a service.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void onLinuxTheFenceHidesTheCookieJclawsEnvironmentNames() throws IOException {
+    void onLinuxTheFenceHidesTheCookiesJclawsEnvironmentAndTheUsersHomeName() throws IOException {
         assumeWorkingSandbox();
         var root = Files.createTempDirectory("jf701-env").toRealPath();
         try {
             var home = Files.createDirectory(root.resolve("home"));
             var inHome = Files.writeString(home.resolve(".Xauthority"), "cookie").toString();
+            var userHome = Files.createDirectory(root.resolve("user"));
+            var inUserHome = Files.writeString(userHome.resolve(".Xauthority"), "cookie").toString();
             var named = Files.writeString(root.resolve("named"), "cookie").toString();
 
-            assertEquals(List.of(inHome), devNullBindsUnder(root, Map.of("HOME", home.toString())));
+            assertEquals(List.of(inHome), devNullBindsUnder(root, Map.of("HOME", home.toString()), ""));
             assertEquals(List.of(named, inHome),
-                    devNullBindsUnder(root, Map.of("XAUTHORITY", named, "HOME", home.toString())));
-            assertEquals(List.of(named), devNullBindsUnder(root, Map.of("XAUTHORITY", named)));
-            assertEquals(List.of(), devNullBindsUnder(root, Map.of()));
+                    devNullBindsUnder(root, Map.of("XAUTHORITY", named, "HOME", home.toString()), ""));
+            assertEquals(List.of(named), devNullBindsUnder(root, Map.of("XAUTHORITY", named), ""));
+            assertEquals(List.of(inUserHome), devNullBindsUnder(root, Map.of(), userHome.toString()),
+                    "the user's home alone");
+            assertEquals(List.of(inHome, inUserHome),
+                    devNullBindsUnder(root, Map.of("HOME", home.toString()), userHome.toString()));
+            assertEquals(List.of(), devNullBindsUnder(root, Map.of(), ""));
         } finally {
             deleteTree(root);
         }
     }
 
-    /** What the fence's argv for {@code true} binds {@code /dev/null} over beneath {@code root}, given that environment. */
-    private static List<String> devNullBindsUnder(Path root, Map<String, String> jclawEnvironment) {
-        var argv = HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, () -> HarnessSandbox.wrapMainFence(
-                List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of()).argv());
+    /**
+     * What the fence's argv for {@code true} binds {@code /dev/null} over beneath {@code root}, given that environment
+     * and user's home.
+     */
+    private static List<String> devNullBindsUnder(Path root, Map<String, String> jclawEnvironment, String userHome) {
+        var argv = HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, userHome,
+                () -> HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of())
+                        .argv());
         var out = new ArrayList<String>();
         for (int i = 0; i + 2 < argv.size(); i++) {
             if (argv.get(i).equals("--ro-bind") && argv.get(i + 1).equals("/dev/null")
