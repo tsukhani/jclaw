@@ -145,6 +145,30 @@ class QuotedReplyTest extends UnitTest {
     }
 
     @Test
+    void aWebReplyToAReminderOrADeliveryCarriesOutsideTextAndOneToTheChatsOwnTurnsDoesNot() {
+        // JF-717: an agent wrote the reminder, and a delivery can carry whatever its sender read.
+        assertEquals(new QuotedReply.Turn("[Replying to a reminder]\n> r\n\nok", true),
+                QuotedReply.webTurn("ok", "reminder", "r"));
+        assertEquals(new QuotedReply.Turn("[Replying to a message delivered to this chat]\n> d\n\nok", true),
+                QuotedReply.webTurn("ok", "delivered", "d"));
+        assertEquals(new QuotedReply.Turn("[Replying to an earlier reply from you]\n> a\n\nok", false),
+                QuotedReply.webTurn("ok", "assistant", "a"));
+        assertEquals(new QuotedReply.Turn("[Replying to an earlier message of mine]\n> u\n\nok", false),
+                QuotedReply.webTurn("ok", "user", "u"));
+    }
+
+    @Test
+    void aWebCommandSentAsAReplyToAReminderRunsWithoutTheQuoteSoCarriesNoOutsideText() {
+        assertEquals(new QuotedReply.Turn("/help", false), QuotedReply.webTurn("/help", "reminder", "r"));
+    }
+
+    @Test
+    void aWebReplyOfAnUnknownKindHasNoTurn() {
+        assertNull(QuotedReply.webTurn("ok", "system", "x"));
+        assertNull(QuotedReply.webTurn("ok", null, "x"));
+    }
+
+    @Test
     void aWebReplyIsCappedLikeEveryOther() {
         assertTrue(QuotedReply.webBlock("reminder", "a".repeat(20_000)).endsWith("[truncated: the original is 20000 characters]"));
     }

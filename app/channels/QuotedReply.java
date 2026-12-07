@@ -5,6 +5,7 @@ import slash.Commands;
 
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -30,6 +31,12 @@ public final class QuotedReply {
             "user", "an earlier message of mine",
             "delivered", "a message delivered to this chat",
             "reminder", "a reminder");
+
+    /**
+     * The web kinds whose text did not come from this chat's own turns: a delivery, which can carry whatever its
+     * sender read, and a reminder, whose text an agent wrote (JF-717).
+     */
+    private static final Set<String> WEB_OUTSIDE_KINDS = Set.of("delivered", "reminder");
 
     /** The first line {@link #block} writes, to its last {@code ]}: a source can hold one, as a display name can. */
     private static final Pattern BLOCK_HEADER = Pattern.compile("\\[(?:Replying to|Quoting part of) [^\n]*\\]\n");
@@ -76,7 +83,17 @@ public final class QuotedReply {
     }
 
     /**
-     * A channel's user turn, and whether it carries words its sender did not write, such as a task's result quoted or
+     * The web chat turn {@code message} becomes as a reply quoting {@code quoted}, a message of {@code kind}, or null
+     * for a kind the chat never sends.
+     */
+    public static @Nullable Turn webTurn(String message, @Nullable String kind, String quoted) {
+        if (kind == null) return null;
+        var block = webBlock(kind, quoted);
+        return block == null ? null : fold(message, block, WEB_OUTSIDE_KINDS.contains(kind));
+    }
+
+    /**
+     * A user turn, and whether it carries words its sender did not write, such as a task's result quoted or
      * forwarded into it, which can carry whatever its sender read (JF-717).
      */
     public record Turn(String text, boolean carriesOutsideText) {}

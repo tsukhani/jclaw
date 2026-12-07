@@ -13,6 +13,8 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationService;
+import tools.ConversationSendTool;
+import tools.SubagentSpawnTool;
 import utils.AppClock;
 
 import java.time.Clock;
@@ -72,6 +74,34 @@ class ConversationServiceTest extends TransactionalUnitTest {
         JPA.em().flush();
 
         assertTrue(storedReadOutsideContent(conversation.id));
+    }
+
+    @Test
+    void theBackfillMarksEachConversationHoldingADeliveryOrAnAnnounceAndNoOther() {
+        var agent = newAgent("outside-backfill");
+        var delivered = holding(agent, ConversationSendTool.MESSAGE_KIND);
+        var announced = holding(agent, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE);
+        var otherKind = holding(agent, "task_run_report");
+        var plain = holding(agent, null);
+        var empty = ConversationService.create(agent, "web", "u-empty");
+        JPA.em().flush();
+
+        assertEquals(2, ConversationService.markThoseHoldingDeliveredText());
+
+        assertEquals(List.of(true, true, false, false, false),
+                java.util.stream.Stream.of(delivered, announced, otherKind, plain, empty)
+                        .map(c -> storedReadOutsideContent(c.id)).toList());
+        assertEquals(0, ConversationService.markThoseHoldingDeliveredText(), "a marked conversation no longer matches");
+    }
+
+    /** A web conversation of {@code agent}'s holding a user row of {@code kind}, and an assistant reply. */
+    private static Conversation holding(Agent agent, @org.jspecify.annotations.Nullable String kind) {
+        var conversation = ConversationService.create(agent, "web", "u-" + UUID.randomUUID());
+        var row = ConversationService.appendUserMessage(conversation, "a task's result");
+        row.messageKind = kind;
+        row.save();
+        ConversationService.appendAssistantMessage(conversation, "noted", null);
+        return conversation;
     }
 
     private static boolean storedReadOutsideContent(Long conversationId) {

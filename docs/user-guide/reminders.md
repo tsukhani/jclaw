@@ -54,11 +54,12 @@ If you ask for a reminder in a web chat, the agent leaves the `delivery` field u
 
 ## Toast actions
 
-Each toast has three buttons:
+Each toast has these buttons:
 
 | Action | Effect |
 | --- | --- |
 | **Mark as seen** | Acknowledges this one notification. The toast disappears; the task is untouched. Recurring reminders fire again on schedule. |
+| **Reply in chat** | Marks the notification as seen and opens the chat with the reminder's agent, with the reminder quoted above what you type. An agent may have written the reminder, so after you send that reply, a change the agent makes to its own workspace files from that chat waits for your approval (see [Workspace file contents](/guide#agents-workspace-file-contents)). |
 | 🗑 (trash) | **Deletes the underlying task** and the notification. Stops all future fires for a recurring reminder; for a one-shot it is just cleanup. |
 | ✕ (close) | Same as **Mark as seen**. Acknowledges and dismisses the toast without touching the task. |
 

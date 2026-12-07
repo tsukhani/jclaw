@@ -107,10 +107,12 @@ public class ApiChatController extends Controller {
      *
      * @param stopTurn the turn a {@code /stop} names, the one the page shows, so a {@code /stop} that lands after it
      *                 ended stops nothing (JF-226); null when the body names none
+     * @param carriesOutsideText whether {@code message} quotes text from outside the chat's own turns, which marks the
+     *                 conversation the turn runs in (JF-717)
      */
     private record ChatContext(Agent agent, String message, @Nullable Long conversationId, String username,
                                 List<AttachmentService.Input> attachments, Commands.@Nullable Picks overrides,
-                                @Nullable Long stopTurn) {}
+                                @Nullable Long stopTurn, boolean carriesOutsideText) {}
 
     /**
      * Parse and validate the common fields from a chat request body.
@@ -146,7 +148,7 @@ public class ApiChatController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        var messageText = QuotedReply.fold(body.get("message").getAsString(), parseQuote(body));
+        var turn = parseTurn(body);
         Long conversationId = (body.has(KEY_CONVERSATION_ID) && !body.get(KEY_CONVERSATION_ID).isJsonNull())
                 ? body.get(KEY_CONVERSATION_ID).getAsLong() : null;
         if (conversationId != null) refuseAnotherAgentsConversation(agent, conversationId);
@@ -154,8 +156,8 @@ public class ApiChatController extends Controller {
         var attachments = parseAttachments(body);
         var overrides = conversationId == null ? parseOverrides(body) : null;
 
-        return new ChatContext(agent, messageText, conversationId, session.get("username"), attachments, overrides,
-                JsonArgs.optLong(body, "stopTurn"));
+        return new ChatContext(agent, turn.text(), conversationId, session.get("username"), attachments, overrides,
+                JsonArgs.optLong(body, "stopTurn"), turn.carriesOutsideText());
     }
 
     /**
@@ -172,21 +174,22 @@ public class ApiChatController extends Controller {
         }
     }
 
-    /** JCLAW-1299: the quoted block for a reply, or null when the body quotes nothing. */
-    private static @Nullable String parseQuote(JsonObject body) {
-        if (!body.has(KEY_QUOTE) || body.get(KEY_QUOTE).isJsonNull()) return null;
-        String block = null;
+    /** JCLAW-1299: the user turn the body's message becomes, with the block for any reply it quotes ahead of it. */
+    private static QuotedReply.Turn parseTurn(JsonObject body) {
+        var message = body.get("message").getAsString();
+        if (!body.has(KEY_QUOTE) || body.get(KEY_QUOTE).isJsonNull()) return new QuotedReply.Turn(message, false);
+        QuotedReply.Turn turn = null;
         if (body.get(KEY_QUOTE).isJsonObject()) {
             var quote = body.getAsJsonObject(KEY_QUOTE);
             var text = optionalString(quote, "text");
-            if (text != null) block = QuotedReply.webBlock(optionalString(quote, "kind"), text);
+            if (text != null) turn = QuotedReply.webTurn(message, optionalString(quote, "kind"), text);
         }
-        if (block == null) {
+        if (turn == null) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
                     "'quote' needs a non-blank 'text' and a 'kind' of assistant, user, delivered or reminder");
             throw ApiResponses.unreachable();
         }
-        return block;
+        return turn;
     }
 
     private static @Nullable String optionalString(JsonObject body, String key) {
@@ -311,6 +314,7 @@ public class ApiChatController extends Controller {
         } else {
             conversation = Tx.run(() -> ConversationService.findOrCreate(ctx.agent(), "web", ctx.username()));
         }
+        if (ctx.carriesOutsideText()) ConversationService.markReadOutsideContent(conversation.id);
 
         // An API caller waits on the reply, never on a person answering an MCP server's form (JF-197).
         var turnCancel = new AtomicBoolean(false);
@@ -522,13 +526,18 @@ public class ApiChatController extends Controller {
 
     /**
      * The conversation a chat request runs in: the one it names, else none yet (the runner creates one), else, for a
-     * fresh chat with model or thinking picks, one created now carrying them, so a bad pick is an ordinary 400.
+     * fresh chat with model or thinking picks, one created now carrying them, so a bad pick is an ordinary 400. A turn
+     * quoting outside text marks it (JF-717) before the turn starts, so a fresh chat's is created now too.
      */
     private static @Nullable Long conversationFor(ChatContext ctx) {
         var overrides = ctx.overrides();
-        return overrides != null && ctx.conversationId() == null
+        var id = overrides != null && ctx.conversationId() == null
                 ? createWithOverrides(ctx.agent(), ctx.username(), overrides).id
                 : ctx.conversationId();
+        if (!ctx.carriesOutsideText()) return id;
+        var marked = id != null ? id : Tx.run(() -> ConversationService.create(ctx.agent(), "web", ctx.username())).id;
+        ConversationService.markReadOutsideContent(marked);
+        return marked;
     }
 
     /**

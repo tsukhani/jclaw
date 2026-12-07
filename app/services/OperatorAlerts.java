@@ -280,20 +280,15 @@ public final class OperatorAlerts {
     }
 
     /**
-     * Deliver {@code text} to {@code spec} through {@code via}'s bindings. A failure is logged and
+     * Deliver {@code alert} to {@code spec} through {@code via}'s bindings. A failure is logged and
      * returned, never thrown: an alert must not break the breaker, the task or the turn behind it.
-     *
-     * @param carriesOutsideOrAgentText whether {@code text} names a value an agent can set or quotes an error from
-     *                    outside JClaw, which marks a web conversation it lands in as having read outside content
-     *                    (JF-717)
      */
-    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, String text,
-                                                            boolean carriesOutsideOrAgentText) {
+    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, Sent alert) {
         DeliveryDispatcher.DispatchResult result;
         try {
-            result = Tx.run(() -> carriesOutsideOrAgentText
-                    ? DeliveryDispatcher.dispatchSpec(via, spec, text)
-                    : DeliveryDispatcher.dispatchOwnText(via, spec, text));
+            result = Tx.run(() -> alert.carriesOutsideOrAgentText()
+                    ? DeliveryDispatcher.dispatchSpec(via, spec, alert.text())
+                    : DeliveryDispatcher.dispatchOwnText(via, spec, alert.text()));
         } catch (RuntimeException e) {
             result = DeliveryDispatcher.DispatchResult.failedDelivery(String.valueOf(e.getMessage()));
         }
@@ -303,7 +298,13 @@ public final class OperatorAlerts {
         return result;
     }
 
-    /** An alert on its way to the destination, and whether a web conversation it lands in is marked (JF-717). */
+    /**
+     * An alert on its way to the destination.
+     *
+     * @param carriesOutsideOrAgentText whether {@code text} names a value an agent can set or quotes an error from
+     *                    outside JClaw, which marks a web conversation it lands in as having read outside content
+     *                    (JF-717)
+     */
     public record Sent(String text, boolean carriesOutsideOrAgentText) {}
 
     /** Test-only: the alerts any thread sends while {@code body} runs; with no destination set, none is sent. */
@@ -314,14 +315,16 @@ public final class OperatorAlerts {
     private static void send(String text, boolean carriesOutsideOrAgentText) {
         var spec = destination();
         if (spec == null) return;
-        for (var listener : SENT_LISTENERS) listener.accept(new Sent(text, carriesOutsideOrAgentText));
+        // The listeners get the very value the send delivers, so a test of what they saw covers the delivery too.
+        var alert = new Sent(text, carriesOutsideOrAgentText);
+        for (var listener : SENT_LISTENERS) listener.accept(alert);
         Thread.ofVirtual().name("operator-alert").inheritInheritableThreadLocals(false).start(() -> {
             var main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
             if (main == null) {
                 EventLogger.warn(CATEGORY, "Operator alert not delivered: there is no main agent to send it through.");
                 return;
             }
-            deliver(main, spec, text, carriesOutsideOrAgentText);
+            deliver(main, spec, alert);
         });
     }
 

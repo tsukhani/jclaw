@@ -14,6 +14,8 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.transcription.PendingTranscripts;
 import services.transcription.TranscriptionRouter;
+import tools.ConversationSendTool;
+import tools.SubagentSpawnTool;
 import utils.JpqlFilter;
 
 import java.time.Instant;
@@ -215,6 +217,21 @@ public class ConversationService {
         Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
                         + " WHERE c.id = :id AND c.readOutsideContent = false")
                 .setParameter("id", conversationId).executeUpdate());
+    }
+
+    /**
+     * JF-717: marks each conversation holding a delivery or a subagent's announce written before such a row marked the
+     * conversation it landed in. The model reads those rows on every turn, so a persona edit their text asked for would
+     * otherwise apply unasked. Idempotent: a marked conversation no longer matches.
+     *
+     * @return how many conversations it marked
+     */
+    public static int markThoseHoldingDeliveredText() {
+        return JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
+                        + " WHERE c.readOutsideContent = false AND c.id IN"
+                        + " (SELECT m.conversation.id FROM Message m WHERE m.messageKind IN :kinds)")
+                .setParameter("kinds", List.of(ConversationSendTool.MESSAGE_KIND, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE))
+                .executeUpdate();
     }
 
     /** Whether the conversation has read outside text: a mark counts here at once, before its transaction commits. */

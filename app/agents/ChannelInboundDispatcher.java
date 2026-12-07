@@ -240,7 +240,8 @@ final class ChannelInboundDispatcher {
         var conversation = Tx.run(() -> isStart
                 ? ConversationService.create(agent, channelType, peerId)
                 : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
-        // JF-717: those words can carry whatever their writer read, a task's scraped page among it.
+        // JF-717: the turn holds words quoted or forwarded from someone other than its sender, a task's result among
+        // them, which can carry whatever their writer read.
         if (carriesOutsideText) ConversationService.markReadOutsideContent(conversation.id);
         // The sink needs the conversation id so it can persist / clear the
         // stream checkpoint (JCLAW-95). Callers supply a factory — they own
