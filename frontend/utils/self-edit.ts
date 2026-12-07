@@ -233,15 +233,20 @@ export function groupSelfEditRecords<T extends Pick<Message, 'role' | 'messageKi
   rows: readonly T[], live: T | null = null): GroupedSelfEditRecords<T> {
   const attached = new Map<T, T[]>()
   if (!rows.some(r => r.messageKind === SELF_EDIT_KIND)) return { rows: [...rows], attached }
-  const holder = new Map<string, T>()
-  for (const r of rows) for (const call of r.toolCalls ?? []) holder.set(call.id, r)
+  // Within the record's own turn: a call's id is the provider's, and nothing keeps it unique across turns.
+  const holderOf = (at: number, callId: string): T | undefined => {
+    const holds = (r: T) => (r.toolCalls ?? []).some(call => call.id === callId)
+    for (let i = at + 1; i < rows.length && rows[i]!.role !== 'user'; i++) if (holds(rows[i]!)) return rows[i]
+    for (let i = at - 1; i >= 0 && rows[i]!.role !== 'user'; i--) if (holds(rows[i]!)) return rows[i]
+    return undefined
+  }
   const out: T[] = []
-  for (const r of rows) {
+  rows.forEach((r, at) => {
     const callId = r.messageKind === SELF_EDIT_KIND ? recordMeta(r).toolCallId : undefined
-    const row = callId ? holder.get(callId) : undefined
+    const row = callId ? holderOf(at, callId) : undefined
     if (row) attached.set(row, [...(attached.get(row) ?? []), r])
     else out.push(r)
-  }
+  })
   const at = live ? out.indexOf(live) : -1
   if (at < 0) return { rows: out, attached }
   let start = at

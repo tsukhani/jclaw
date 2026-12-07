@@ -195,6 +195,24 @@ describe('groupSelfEditRecords — a record sits under the call that raised it',
       .toEqual([[5, [2, 4]]])
   })
 
+  it('takes a record into its own turn\'s row when a later turn\'s call has the same id', () => {
+    const first = { id: 1, role: 'user', content: 'Rename it', messageKind: null, metadata: null }
+    const record = { ...editRecord(2, { state: 'declined', toolCallId: 'call_0' }) }
+    const reply = {
+      id: 3, role: 'assistant', content: 'Declined', messageKind: null, metadata: null,
+      toolCalls: [{ id: 'call_0', name: 'subagent_spawn', arguments: '{}' }],
+    }
+    const second = { id: 4, role: 'user', content: 'List the files', messageKind: null, metadata: null }
+    const later = {
+      id: 5, role: 'assistant', content: 'Here they are', messageKind: null, metadata: null,
+      toolCalls: [{ id: 'call_0', name: 'filesystem', arguments: '{}' }],
+    }
+    const grouped = groupSelfEditRecords([first, record, reply, second, later] as never[])
+    expect(grouped.rows.map(r => (r as { id: number }).id)).toEqual([1, 3, 4, 5])
+    expect([...grouped.attached.entries()].map(([row, records]) => [(row as { id: number }).id, records.map(r => (r as { id: number }).id)]))
+      .toEqual([[3, [2]]])
+  })
+
   it('draws a record of the turn still streaming after its bubble, since the round\'s calls reach no row until each ends', () => {
     const earlier = { ...editRecord(2, { state: 'declined', toolCallId: 'call-0' }) }
     const user = { id: 3, role: 'user', content: 'Fix it', messageKind: null, metadata: null }
