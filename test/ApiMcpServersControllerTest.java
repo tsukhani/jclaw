@@ -1846,8 +1846,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     private static final String COMMAND_LINE_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
-            + " read files in JClaw's own folders or open apps while its command is a shell given a command line with -c:"
-            + " JClaw keeps what such a server starts from changing, and cannot tell what that line starts. Make the"
+            + " read files in JClaw's own folders or open apps while its command is a shell given a command line, as with"
+            + " -c: JClaw keeps what such a server starts from changing, and cannot tell what that line starts. Make the"
             + " server's command the program the line runs, with its arguments.";
 
     /**

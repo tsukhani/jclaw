@@ -347,8 +347,10 @@ class LoosenedServerProgramsTest extends UnitTest {
     /**
      * JF-799: the operator ruled that a server whose command is a shell given a command line is not loosened, since the
      * lock reads the shell as the program and not the line. Such a shell is told apart, -c alone or in a cluster, after
-     * options that take a value, as fish's --command, under env and through a link of another name, from a shell running
-     * a script, whose own arguments may say -c, and from a program that is no shell.
+     * options that take a value, as fish's --command and -C and their shortened forms, pwsh's -Command in any case and
+     * nu's --commands, under env and through a link of another name, from a shell running a script, whose own arguments
+     * may say -c, and from a program that is no shell. The fish rows are as fish 4.2.1 ran them, the bash, zsh and dash
+     * ones as macOS 27.2's shells did.
      */
     @Test
     void aShellGivenACommandLineIsToldApartFromAShellRunningAScript() throws IOException {
@@ -365,7 +367,27 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("env", "PATH=/usr/bin", "-u", "HOME", "--", "bash", "-c", "x"), true);
         cases.put(List.of("env", "-S", "LANG=C sh -c x"), true);
         cases.put(List.of("run", "-c", "x"), true);
+        cases.put(List.of("bash", "-ox", "pipefail", "-c", "x"), true);
+        cases.put(List.of("dash", "-xo", "vi", "+o", "nolog", "-c", "x"), true);
+        cases.put(List.of("zsh", "--emulate", "sh", "-c", "x"), true);
+        cases.put(List.of("mksh", "-T", "/dev/ttyp1", "-c", "x"), true);
+        cases.put(List.of("tcsh", "-fc", "x"), true);
+        cases.put(List.of("fish", "-C", "node /srv/x.js", "/srv/x.fish"), true);
+        cases.put(List.of("fish", "--ini=node /srv/x.js", "/srv/x.fish"), true);
+        cases.put(List.of("fish", "--comm", "x"), true);
+        cases.put(List.of("fish", "-d", "all", "-o", "/tmp/log", "-c", "x"), true);
+        cases.put(List.of("fish", "--features", "qmark-noglob", "--debug-stack-frames", "3", "-c", "x"), true);
+        cases.put(List.of("pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "x"), true);
+        cases.put(List.of("pwsh", "-ec", "eAA="), true);
+        cases.put(List.of("pwsh", "-wd", "/srv", "-CWA", "x"), true);
+        cases.put(List.of("nu", "--commands", "x"), true);
+        cases.put(List.of("nu", "-n", "-e", "x"), true);
+        cases.put(List.of("elvish", "-c", "x"), true);
         cases.put(List.of("sh", "/srv/x.sh", "-c", "settings"), false);
+        cases.put(List.of("fish", "/srv/x.fish", "-c", "settings"), false);
+        cases.put(List.of("pwsh", "-NoProfile", "/srv/x.ps1", "-c", "settings"), false);
+        cases.put(List.of("pwsh", "-File", "/srv/x.ps1", "-Command", "settings"), false);
+        cases.put(List.of("bash", "-e", "/srv/x.sh"), false);
         cases.put(List.of("bash", "--", "-c"), false);
         cases.put(List.of("sh"), false);
         cases.put(List.of("node", "-c", "x.js"), false);
@@ -376,6 +398,65 @@ class LoosenedServerProgramsTest extends UnitTest {
                     new Start(words.getFirst(), words.subList(1, words.size()), env, false), host()));
         }
         assertEquals(cases, told);
+    }
+
+    /**
+     * A shell under another name is found where its start would find it: on JClaw's own PATH too for a server that runs
+     * unfenced, which Java's process start searches, and on the PATH env sets, or names with -P, for the program it runs.
+     */
+    @Test
+    void aShellUnderAnotherNameIsFoundWhereTheStartWouldFindIt() throws IOException {
+        var bash = executable(root.resolve("shells/bash"), ELF);
+        Files.createDirectories(root.resolve("jclaw-bin"));
+        Files.createSymbolicLink(root.resolve("jclaw-bin/run-unfenced"), bash);
+        Files.createDirectories(root.resolve("other"));
+        Files.createSymbolicLink(root.resolve("other/run-other"), bash);
+        executable(root.resolve("bin/env"), ELF);
+        var env = Map.of("PATH", root.resolve("bin").toString());
+        var withJclawPath = new Host(home, root.resolve("jclaw-bin").toString(), root);
+
+        assertTrue(LoosenedServerPrograms.startsACommandLine(new Start("run-unfenced", List.of("-c", "x"), env, true),
+                withJclawPath));
+        assertFalse(LoosenedServerPrograms.startsACommandLine(new Start("run-unfenced", List.of("-c", "x"), env, false),
+                withJclawPath));
+        assertTrue(LoosenedServerPrograms.startsACommandLine(new Start("env", List.of("PATH=" + root.resolve("other"),
+                "run-other", "-c", "x"), env, false), host()));
+        assertTrue(LoosenedServerPrograms.startsACommandLine(new Start("env", List.of("-P", root.resolve("other").toString(),
+                "run-other", "-c", "x"), env, false), host()));
+        assertFalse(LoosenedServerPrograms.startsACommandLine(new Start("env", List.of("run-other", "-c", "x"), env, false),
+                host()));
+    }
+
+    /**
+     * npm's -C is its --prefix, and uv's UV_WORKING_DIRECTORY and UV_PROJECT its --directory and --project (npm 12.2.1,
+     * uv 0.9.9): a missing folder each names is locked whole, and in one that is there each project file, as for the
+     * options; and the package npx runs is the word after -C's folder, not the folder.
+     */
+    @Test
+    void npmsShortPrefixAndUvsEnvironmentNameFoldersAsTheirOptionsDo() throws IOException {
+        executable(root.resolve("bin/uv"), ELF);
+        executable(root.resolve("bin/uvx"), ELF);
+        executable(root.resolve("bin/npx"), ELF);
+        executable(root.resolve("bin/node"), ELF);
+        var path = root.resolve("bin").toString();
+        var prefix = root.resolve("later-prefix");
+        var directory = root.resolve("later/directory");
+        var project = root.resolve("later-project");
+        var npmThere = Files.createDirectories(root.resolve("npm-there"));
+        var uvThere = Files.createDirectories(root.resolve("uv-there"));
+
+        var npx = lock("npx", List.of("-C", prefix.toString(), "-y", "pkg"), Map.of("PATH", path));
+        var npxThere = lock("npx", List.of("-C", npmThere.toString(), "pkg"), Map.of("PATH", path));
+        var uv = lock("uv", List.of("run", "server.py"), Map.of("PATH", path, "UV_WORKING_DIRECTORY", directory.toString()));
+        var uvx = lock("uvx", List.of("tool"), Map.of("PATH", path, "UV_PROJECT", project.toString()));
+        var uvxThere = lock("uvx", List.of("tool"), Map.of("PATH", path, "UV_PROJECT", uvThere.toString()));
+
+        assertEquals(List.of(new LockedPath(prefix, Shape.MISSING_FOLDER)), lockedAt(npx, prefix));
+        assertEquals(List.of(absent(root.resolve("bin/pkg"))), lockedAt(npx, root.resolve("bin/pkg")));
+        assertEquals(npmProjectAbsent(npmThere), lockedIn(npxThere, npmThere));
+        assertEquals(List.of(new LockedPath(directory, Shape.MISSING_FOLDER)), lockedAt(uv, directory));
+        assertEquals(List.of(new LockedPath(project, Shape.MISSING_FOLDER)), lockedAt(uvx, project));
+        assertEquals(uvxProjectAbsent(uvThere), lockedIn(uvxThere, uvThere));
     }
 
     /** uv's own options in the server's arguments move its files and pick its Python, and the lock follows them. */

@@ -37,6 +37,7 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * What a loosened stdio MCP server's start runs (JF-731). While a server runs without the fence, may read files in
@@ -53,12 +54,12 @@ import java.util.stream.Collectors;
  * folder ahead of where it was found, so no program of a command's own comes first; a program in a {@code bin} folder
  * locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES}, {@link #SHARED_IN_HOME},
  * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; a folder
- * uv's {@code --directory} or {@code --project} or npm's {@code --prefix} names that is not there yet, whole; for npm's
- * and uv's runners their caches, settings and project files, npm's global packages and the Python uv runs a tool with;
- * and every link a lookup of one of these passes through, a folder's included. On Linux no mount holds a link in place
- * or keeps a file that is not there yet from being made, so there the server's own start is refused instead
- * ({@link #startRefusal}, JF-797). A server whose command is a shell given a command line is not loosened at all
- * ({@link #commandLineRefusal}), since the lock would read the shell and not what the line runs.
+ * uv's {@code --directory} or {@code --project} or npm's {@code --prefix} names, as option or setting, that is not there
+ * yet, whole; for npm's and uv's runners their caches, settings and project files, npm's global packages and the Python
+ * uv runs a tool with; and every link a lookup of one of these passes through, a folder's included. On Linux no mount
+ * holds a link in place or keeps a file that is not there yet from being made, so there the server's own start is
+ * refused instead ({@link #startRefusal}, JF-797). A server whose command is a shell given a command line is not
+ * loosened at all ({@link #commandLineRefusal}), since the lock would read the shell and not what the line runs.
  * Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from elsewhere, such as a module
  * beside a script, a {@code .pth} file in the user's site-packages or a module {@code python -m} names; a program a
  * runner other than npm's and uv's starts; and a file an argument names that is not there yet, since no rule tells which
@@ -129,19 +130,51 @@ public final class LoosenedServerPrograms {
     /** env's option that splits its value into words that stand where it does, options and program alike. */
     private static final Set<String> ENV_SPLIT_STRING = Set.of("-S", "--split-string");
 
-    /** Shells, by the names they are installed under, whose {@code -c} takes a command line in place of a script. */
-    private static final Set<String> SHELLS = Set.of("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "yash", "fish",
-            "csh", "tcsh");
+    /**
+     * How a shell's own arguments give it a command line in place of a script: a letter of {@code commandLetters} in an
+     * option cluster, or a long option {@code commandLong} names or starts; and the letters and long options that take a
+     * word as their value, which is then no script. Each value letter is read as taking the next word, as bash and dash
+     * do, where zsh, ksh and fish take the rest of the cluster first: read so, a script is at worst taken for a value,
+     * and the server refused, never a command line let through. A shell not run here is read to the end of its
+     * arguments ({@code optionsEndAtScript} false), since where its script ends its options is not known.
+     */
+    private record ShellSyntax(String commandLetters, String valueLetters, List<String> commandLong,
+            List<String> valueLong, boolean optionsEndAtScript) {}
 
-    /** Those shells' options that take the next word as their value, which is then no script. */
-    private static final Set<String> SHELL_OPTIONS_WITH_VALUE = Set.of("-o", "+o", "-O", "+O", "--rcfile",
-            "--init-file");
+    private static final ShellSyntax POSIX_SHELL =
+            new ShellSyntax("c", "oO", List.of(), List.of("rcfile", "init-file", "emulate"), true);
+
+    /**
+     * Shells, by the names they are installed under, and how each is given a command line. fish's are as fish 4.2.1
+     * took them, long options shortened as far as they stay unique; mksh's {@code -T} names a terminal (mksh(1)). nu,
+     * elvish, xonsh, osh and ysh were not run here, so any of their command options anywhere among the arguments counts.
+     */
+    private static final Map<String, ShellSyntax> SHELLS = shells();
+
+    /**
+     * pwsh's options that give it a command line, by any start of the name, any case and one or two dashes, and its
+     * own short forms, as its documentation (about_Pwsh, 7.7) lists them: pwsh was not run here.
+     */
+    private static final List<String> PWSH_COMMAND = List.of("command", "commandwithargs", "encodedcommand", "cwa", "ec");
+
+    /** pwsh's options that take the next word as their value, by a start of the name at least two letters long. */
+    private static final List<String> PWSH_VALUE = List.of("configurationfile", "configurationname", "custompipename",
+            "executionpolicy", "inputformat", "outputformat", "settingsfile", "windowstyle", "workingdirectory");
+
+    /** pwsh's one-letter and other short forms of those. */
+    private static final Set<String> PWSH_VALUE_SHORT = Set.of("o", "w", "ep", "if", "of", "wd");
+
+    /** The names pwsh is installed under. */
+    private static final Set<String> PWSH = Set.of("pwsh", "pwsh-preview", "powershell");
+
+    private static final Set<String> SHELL_NAMES =
+            Stream.concat(SHELLS.keySet().stream(), PWSH.stream()).collect(Collectors.toUnmodifiableSet());
 
     /** Where execvp looks with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
     private static final String EXECVP_DEFAULT_PATH = "/usr/bin:/bin";
 
     /** npm's options that take the next word as their value, which is then no package. */
-    private static final Set<String> NPM_OPTIONS_WITH_VALUE = Set.of("--cache", "--prefix", "--userconfig",
+    private static final Set<String> NPM_OPTIONS_WITH_VALUE = Set.of("--cache", "--prefix", "-C", "--userconfig",
             "--globalconfig", "-p", "--package", "-c", "--call", "--registry", "-w", "--workspace", "--loglevel");
 
     /**
@@ -477,29 +510,64 @@ public final class LoosenedServerPrograms {
         var server = configured(row);
         if (server == null || !startsACommandLine(server.start(), Host.current())) return null;
         return ("MCP server '%s' cannot run without the fence, read files in JClaw's own folders or open apps while its"
-                + " command is a shell given a command line with -c: JClaw keeps what such a server starts from changing,"
-                + " and cannot tell what that line starts. Make the server's command the program the line runs, with its"
-                + " arguments.").formatted(row.name);
+                + " command is a shell given a command line, as with -c: JClaw keeps what such a server starts from"
+                + " changing, and cannot tell what that line starts. Make the server's command the program the line runs,"
+                + " with its arguments.").formatted(row.name);
     }
 
     /**
-     * Whether {@code start} runs a shell given a command line, with {@code -c} or fish's {@code --command}, directly or
-     * through {@code env}, the shell named as installed or by a link to it. Public so a test can pin it on any host.
+     * Whether {@code start} runs a shell given a command line ({@link #SHELLS}, {@link #PWSH}), directly or through
+     * {@code env}, the shell named as installed or by a link to it found where the start would find it. Public so a
+     * test can pin it on any host.
      */
     public static boolean startsACommandLine(Start start, Host host) {
         var collector = new Collector(host);
-        var paths = List.of(start.env().getOrDefault("PATH", DEFAULT_PATH));
+        var paths = searchPaths(start, host);
         var words = new ArrayList<String>();
         words.add(start.command());
         words.addAll(start.args());
-        var run = collector.named(start.command(), Set.of("env"), paths) ? envRuns(words) : words;
-        return !run.isEmpty() && collector.named(run.getFirst(), SHELLS, paths)
-                && givenACommandLine(run.subList(1, run.size()));
+        List<String> run = words;
+        var programPaths = new ArrayList<>(paths);
+        if (collector.nameAmong(start.command(), Set.of("env"), paths) != null) {
+            var envRun = envRuns(words);
+            run = envRun.words();
+            programPaths.addAll(envRun.paths());
+        }
+        if (run.isEmpty()) return false;
+        String shell = null;
+        // Each PATH env may search alone, so a shell any of them finds under another name counts.
+        for (var path : programPaths) {
+            shell = collector.nameAmong(run.getFirst(), SHELL_NAMES, List.of(path));
+            if (shell != null) break;
+        }
+        if (shell == null) return false;
+        var args = run.subList(1, run.size());
+        var syntax = SHELLS.get(shell);
+        return syntax == null ? pwshGivenACommandLine(args) : givenACommandLine(syntax, args);
     }
 
-    /** The words env runs as a program and its arguments, past env's own options and assignments; none if it runs none. */
-    private static List<String> envRuns(List<String> words) {
+    /**
+     * Where a start's command is looked up: the server's {@code PATH}, and for one run unfenced JClaw's own, which the
+     * JDK searches for the command.
+     */
+    private static List<String> searchPaths(Start start, Host host) {
+        var paths = new LinkedHashSet<String>();
+        paths.add(start.env().getOrDefault("PATH", DEFAULT_PATH));
+        if (start.runUnfenced()) paths.add(host.jclawPath());
+        return List.copyOf(paths);
+    }
+
+    /** What env runs, its program and that program's arguments, and the PATHs besides the server's it may search. */
+    private record EnvRun(List<String> words, List<String> paths) {}
+
+    /**
+     * What env runs past its own options and assignments, none if it runs none; and where else it may look for the
+     * program, as {@link #shebang} reads env: a {@code PATH=} it sets, {@code -P}'s folders, and execvp's default once
+     * {@code -i} or {@code -u PATH} leaves none.
+     */
+    private static EnvRun envRuns(List<String> words) {
         var rest = new ArrayList<>(words.subList(1, words.size()));
+        var paths = new ArrayList<String>();
         for (int i = 0; i < rest.size(); i++) {
             var word = rest.get(i);
             String split = null;
@@ -515,33 +583,84 @@ public final class LoosenedServerPrograms {
                 if (!parts[0].isEmpty()) rest.addAll(i, Arrays.asList(parts));
                 i--;
             } else if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
+                var value = i + 1 < rest.size() ? rest.get(i + 1) : "";
+                if ("-P".equals(word)) paths.add(value);
+                if ("PATH".equals(value) && ("-u".equals(word) || "--unset".equals(word))) paths.add(EXECVP_DEFAULT_PATH);
                 i++;
+            } else if (ENV_CLEARS_ENVIRONMENT.contains(word) || "--unset=PATH".equals(word)) {
+                paths.add(EXECVP_DEFAULT_PATH);
+            } else if (word.startsWith("PATH=")) {
+                paths.add(word.substring("PATH=".length()));
             } else if (!word.startsWith("-") && !word.contains("=")) {
-                return rest.subList(i, rest.size());
+                return new EnvRun(rest.subList(i, rest.size()), paths);
             }
         }
-        return List.of();
+        return new EnvRun(List.of(), paths);
+    }
+
+    private static Map<String, ShellSyntax> shells() {
+        var shells = new LinkedHashMap<String, ShellSyntax>();
+        for (var name : List.of("sh", "bash", "rbash", "dash", "ash", "zsh", "ksh", "ksh93", "rksh", "pdksh", "oksh",
+                "loksh", "yash", "posh")) {
+            shells.put(name, POSIX_SHELL);
+        }
+        shells.put("mksh", new ShellSyntax("c", "oOT", List.of(), List.of(), true));
+        var csh = new ShellSyntax("c", "", List.of(), List.of(), true);
+        shells.put("csh", csh);
+        shells.put("tcsh", csh);
+        shells.put("fish", new ShellSyntax("cC", "pdfDo", List.of("command", "init-command"),
+                List.of("debug", "debug-output", "debug-stack-frames", "features", "profile", "profile-startup"), true));
+        shells.put("nu", new ShellSyntax("ce", "", List.of("commands", "execute"), List.of(), false));
+        var unread = new ShellSyntax("c", "", List.of("command"), List.of(), false);
+        for (var name : List.of("elvish", "xonsh", "osh", "ysh")) shells.put(name, unread);
+        return Map.copyOf(shells);
     }
 
     /**
-     * Whether a shell's {@code args} give it a command line: {@code -c} on its own or in a cluster such as {@code -lc},
-     * or {@code --command}, ahead of the first word that is no option, its script, whose own arguments follow.
+     * Whether a shell's {@code args} give it a command line, as its {@code syntax} reads them: ahead of a {@code --} or
+     * {@code -}, and ahead of its script where that ends its options.
      */
-    private static boolean givenACommandLine(List<String> args) {
+    private static boolean givenACommandLine(ShellSyntax syntax, List<String> args) {
         for (int i = 0; i < args.size(); i++) {
             var arg = args.get(i);
             if ("--".equals(arg) || "-".equals(arg)) return false;
-            if ("--command".equals(arg) || arg.startsWith("--command=")) return true;
-            if (SHELL_OPTIONS_WITH_VALUE.contains(arg)) {
-                i++;
-            } else if (arg.matches("[-+][A-Za-z]+")) {
-                if (arg.startsWith("-") && arg.indexOf('c') > 0) return true;
-                if (arg.endsWith("o") || arg.endsWith("O")) i++;
-            } else if (!arg.startsWith("--")) {
+            if (arg.startsWith("--")) {
+                var equals = arg.indexOf('=');
+                var name = arg.substring(2, equals < 0 ? arg.length() : equals);
+                if (startsAny(syntax.commandLong(), name)) return true;
+                if (equals < 0 && startsAny(syntax.valueLong(), name)) i++;
+            } else if (arg.length() > 1 && (arg.startsWith("-") || arg.startsWith("+"))) {
+                // Every letter, a value's included: fish takes -cecho as the command line echo.
+                for (var letter : arg.substring(1).toCharArray()) {
+                    if (arg.startsWith("-") && syntax.commandLetters().indexOf(letter) >= 0) return true;
+                    if (syntax.valueLetters().indexOf(letter) >= 0) i++;
+                }
+            } else if (syntax.optionsEndAtScript()) {
                 return false;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether pwsh's {@code args} give it a command line ahead of its script, which {@code -File} or its first word
+     * with no dash names, and after which every word is the script's.
+     */
+    private static boolean pwshGivenACommandLine(List<String> args) {
+        for (int i = 0; i < args.size(); i++) {
+            var arg = args.get(i);
+            if (!arg.startsWith("-")) return false;
+            var name = arg.substring(arg.startsWith("--") ? 2 : 1).toLowerCase(Locale.ROOT);
+            if (startsAny(PWSH_COMMAND, name)) return true;
+            if (name.isEmpty() || "file".startsWith(name)) return false;
+            if (name.length() >= 2 && startsAny(PWSH_VALUE, name) || PWSH_VALUE_SHORT.contains(name)) i++;
+        }
+        return false;
+    }
+
+    /** Whether {@code name} is one of {@code names} or the start of one. */
+    private static boolean startsAny(List<String> names, String name) {
+        return !name.isEmpty() && names.stream().anyMatch(n -> n.startsWith(name));
     }
 
     /** Whether an agent tool refuses to replace {@code folder} whole: it is, lies in or holds a locked path. */
@@ -617,10 +736,7 @@ public final class LoosenedServerPrograms {
         }
 
         void add(Start start) {
-            var pathSet = new LinkedHashSet<String>();
-            pathSet.add(start.env().getOrDefault("PATH", DEFAULT_PATH));
-            if (start.runUnfenced()) pathSet.add(host.jclawPath());
-            var paths = List.copyOf(pathSet);
+            var paths = searchPaths(start, host);
             var command = program(start.command(), paths, 0);
             var runner = baseName(start.command());
             var folders = new ArrayList<Path>();
@@ -628,7 +744,8 @@ public final class LoosenedServerPrograms {
             // uv runs in the folder --directory names; and since an option after the command it runs is that
             // command's, which this reading cannot tell apart, both folders count.
             if (UV_RUNNERS.contains(runner)) {
-                folders.addAll(namedFolders(options(start.args(), "--directory"), host.workingFolder()));
+                folders.addAll(namedFolders(optionOrSetting(start, "--directory", "UV_WORKING_DIRECTORY"),
+                        host.workingFolder()));
             }
             for (var arg : start.args()) fileArgument(arg, folders);
             if (NPM_RUNNERS.contains(runner)) npmFiles(start, runner, paths, command, folders);
@@ -760,7 +877,7 @@ public final class LoosenedServerPrograms {
             if (globalConfig != null) configs.addAll(pathsOf(List.of(globalConfig), base));
             for (var config : configs) linkAndTarget(config, Shape.MISSING_FILE);
 
-            var cliPrefixes = namedFolders(options(args, "--prefix"), base);
+            var cliPrefixes = namedFolders(options(args, "--prefix", "-C"), base);
             var prefixes = new LinkedHashSet<>(cliPrefixes);
             for (var name : List.of("npm_config_prefix", "NPM_CONFIG_PREFIX", "PREFIX")) {
                 var value = setting(env, name);
@@ -845,7 +962,7 @@ public final class LoosenedServerPrograms {
             }
 
             var projects = new ArrayList<>(folders);
-            projects.addAll(namedFolders(options(args, "--project"), base));
+            projects.addAll(namedFolders(optionOrSetting(start, "--project", "UV_PROJECT"), base));
             for (var folder : projects) projectFiles(folder, "uvx".equals(runner) ? UVX_PROJECT_FILES : UV_PROJECT_FILES);
         }
 
@@ -871,11 +988,13 @@ public final class LoosenedServerPrograms {
             }
         }
 
-        /** Whether {@code word} names one of {@code names}, as given or as the file it leads to on {@code paths}. */
-        boolean named(String word, Set<String> names, List<String> paths) {
-            if (names.contains(baseName(word))) return true;
+        /** The one of {@code names} {@code word} names, as given or as the file it leads to on {@code paths}; or null. */
+        @Nullable String nameAmong(String word, Set<String> names, List<String> paths) {
+            var given = baseName(word);
+            if (names.contains(given)) return given;
             var real = program(word, paths, 0);
-            return real != null && real.getFileName() != null && names.contains(real.getFileName().toString());
+            var name = real == null || real.getFileName() == null ? null : real.getFileName().toString();
+            return name != null && names.contains(name) ? name : null;
         }
 
         private @Nullable Path find(String name, List<String> paths) {
@@ -996,6 +1115,16 @@ public final class LoosenedServerPrograms {
                 return null;
             }
         }
+    }
+
+    /**
+     * The values uv's {@code option} takes in the start's arguments, or else its {@code setting} in the environment,
+     * which the option overrides (measured with uv 0.9.9).
+     */
+    private static List<String> optionOrSetting(Start start, String option, String setting) {
+        var values = options(start.args(), option);
+        var value = setting(start.env(), setting);
+        return values.isEmpty() && value != null ? List.of(value) : values;
     }
 
     /**

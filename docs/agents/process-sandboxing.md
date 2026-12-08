@@ -908,21 +908,32 @@ Agent cannot edit a loosened server's script or upgrade the node, uv tool or Pyt
 into that node's global folder, and its first `npx` or `uvx` of each package downloads again. Left open by that
 ruling: code such a program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's
 site-packages or a module `python -m` names. The operator ruled on the rest on 2026-12-08 (JF-799). A server whose
-command is a shell given a command line (`sh -c`, `bash -lc`, fish's `--command`, under `env` or through a link to the
-shell) is not loosened, since the lock reads the shell and not what the line runs: the operator's save that would
-loosen one, or make a loosened server's command one, is a 400 telling them to point the server at the program directly
+command is a shell given a command line (`sh -c`, `bash -lc`, fish's `-C` or `--command`, pwsh's `-Command`, nu's
+`--commands`, under `env` or through a link to the shell found where the start would find it) is not loosened, since
+the lock reads the shell and not what the line runs: the operator's save that would loosen one, or make a loosened
+server's command one, is a 400 telling them to point the server at the program directly
 (`LoosenedServerPrograms.commandLineRefusal`); a server loosened so before that keeps starting, and the refusal meets it
-at the next save that loosens it or changes how it starts. A process the Main Agent's commands left running started
+at the next save that loosens it or changes how it starts. `LoosenedServerPrograms.SHELLS` says how each shell takes a
+command line: bash's, dash's and zsh's options as macOS 27.2's shells took them, fish's as fish 4.2.1 did, pwsh's from
+its documentation, and for nu, elvish, xonsh, osh and ysh, which were not run, any of their command options anywhere
+among the arguments. A letter whose option takes a value is read as taking the next word, as bash does, where zsh, ksh
+and fish take the rest of the cluster: at worst a script is taken for a value and its server refused. Not refused, and
+put back to the operator: a shell given a command line by a program other than `env`, such as `npx -c`, `npm exec
+--call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox sh`, where the lock reads that
+program and the shell, not the line. A process the Main Agent's commands left running started
 behind a fence that did not lock what a later save does, so it could still change it: a save that loosens a server, or
 changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming each such process while one runs
 (`McpServerFence.runningProcessesRefusal`), for the operator to stop it under Settings > Shell Execution first. They are
 the processes `BackgroundProcesses` lists for the Main Agent's workspace, each holding an exec output file on descriptor
 4; a tmux server its command started is one, since tmux 3.6 kept the descriptor while the session's own program did not
 (measured in the dev image), and that program is the server's child, which Stop ends with it. A process that closed the
-descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. A folder uv's
-`--directory` or `--project` or npm's `--prefix` names that is not there yet is locked whole as a missing folder
-(`namedFolders`), and on Linux bwrap leaves it on the host, empty, which the operator accepted; one that is there keeps
-the lock on each project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
+descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. Not counted, and
+put back to the operator: a stdio server the operator has not loosened, started behind the fence before the save, and
+a foreground command still running, each of which holds the lock it started with. A folder uv's `--directory` or
+`--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
+measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`), and
+on Linux bwrap leaves it on the host, empty, which the operator accepted; one that is there keeps the lock on each
+project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
 `bunx`, `pipx run`), whose cache and settings are added once such a server is used; and a file a free-form argument
 names that is not there yet, since no rule tells which arguments name files. The operator also ruled that the versioned
 Python names uv searches in each `PATH` folder ahead be locked. uv 0.9.9 took `python3.7`, `python3.9`, `python3.13`,
