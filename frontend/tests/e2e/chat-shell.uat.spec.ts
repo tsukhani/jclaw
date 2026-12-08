@@ -12,9 +12,11 @@ import { test, expect } from './helpers'
  *
  * Every /api request is answered in the page, so the spec reads nothing from the instance it runs against and writes
  * nothing to it. The panels fill the slots from those answers as from the server's: requests waiting in the Queue and
- * subagents at work in the background dock the rail, and a transcript past 20 prompts or three screens (M1 D41) docks
- * the outline. A change after the load reaches the page as the server's event on /api/events, which the panels answer
- * by reading again, and the load window's cases time a panel's answer.
+ * subagents at work in the background dock the rail, and a transcript of 20 prompts or more, or three screens tall
+ * (M1 D41), docks the outline. A change after the load reaches the page when its /api/events stream connects: the
+ * Queue, Background and the outline read again on every connect, and that read carries the change. The event sent on
+ * the connection moves nothing a check sees, so no case here covers a panel's handler for an event. The load window's
+ * cases time a panel's answer.
  *
  * Reduced motion makes the slide-in instant, so a box is read where it ends; the one check that needs the slide turns
  * motion back on. Every check runs in light and in dark, the schemes M1's shots were taken in.
@@ -175,11 +177,11 @@ type Setup = {
 }
 
 type Server = {
-  /** What the server holds: a change reaches the page once an event makes a panel read again. */
+  /** What the server holds: a change reaches the page once `publish` connects its event stream and the panels read again. */
   state: { waiting: number, running: number, clears: number, transcripts: Record<number, Row[]> }
   /** Answers the held reads of `panel`, and each later one at once. */
   answer: (panel: Panel) => void
-  /** Publishes an event about `conversationId` on /api/events, as NotificationBus writes it. */
+  /** Connects the page's /api/events stream with one event about `conversationId`, as NotificationBus writes it. */
   publish: (type: string, conversationId: number, data?: Record<string, unknown>) => Promise<void>
 }
 
@@ -188,8 +190,9 @@ async function serveChat(page: Page, setup: Setup): Promise<Server> {
   const state = { waiting: setup.waiting ?? 0, running: setup.running ?? 0, clears: 0, transcripts: { ...TRANSCRIPTS } }
   const release = new Map<Panel, () => void>()
   const gates = new Map((setup.held ?? []).map(panel => [panel, new Promise<void>(resolve => release.set(panel, resolve))]))
-  // Playwright answers a request whole, so a request for the event stream waits here until a test publishes: the page
-  // connects then, reads its panels again as after any reconnect, and takes the event.
+  // Playwright answers a request whole, so a request for the event stream waits here until a test publishes. The
+  // event arrives on the very response that opens the stream, and the panels' read on that open already shows the
+  // change, so the event's own handler is never what a check sees.
   const streams: Route[] = []
 
   function conversationAnswer(url: URL): unknown {
@@ -423,6 +426,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity')
     // By now every panel has read, and the load window the first report opened has closed.
     await page.waitForTimeout(SETTLE_MS + 200)
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity')
 
     const shell = await box(shellRoot(page))
     expect((await box(host(page))).width).toBe(shell.width)
@@ -558,7 +562,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(docked(page, 'rail')).toBeVisible()
     await page.locator('#chat-rail-title').focus()
 
-    // Another tab cancels both requests, and the server says the queue changed.
+    // Another tab cancels both requests; the Queue's read as the event stream connects finds none.
     server.state.waiting = 0
     server.state.clears = 2
     await server.publish('conversation.busy', SHORT_ID, { busy: false })
@@ -595,7 +599,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await page.waitForTimeout(SETTLE_MS + 200)
     await expect(toggle(page, 'outline')).toHaveCount(0)
 
-    // Turns another tab ran meanwhile saved 22 more prompts: the page fetches the new rows, and the outline reads 24.
+    // Turns another tab ran meanwhile saved 22 more prompts, which the outline's read as the event stream connects finds.
     server.state.transcripts[SHORT_ID] = exchanges(24)
     await server.publish('conversation.updated', SHORT_ID)
 
