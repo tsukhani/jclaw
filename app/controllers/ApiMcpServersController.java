@@ -529,13 +529,15 @@ public class ApiMcpServersController extends Controller {
 
     /**
      * JF-799: a save that loosens a stdio server's fence ({@link McpServerFence#loosens}) is refused while its command is
-     * a shell given a command line, which the program lock cannot read, and while a process the Main Agent's commands
-     * left running could still change what the save locks.
+     * a shell given a command line, which the program lock cannot read, or a uv run that leaves its Python to uv, and
+     * while a process the Main Agent's commands left running could still change what the save locks.
      */
     private static void refuseLooseningUnlocked(McpServer row, McpServerFence.@Nullable Looseness before) {
         if (!McpServerFence.loosens(before, row)) return;
         var commandLine = LoosenedServerPrograms.commandLineRefusal(row);
         if (commandLine != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, commandLine);
+        var uvPython = LoosenedServerPrograms.uvPythonRefusal(row);
+        if (uvPython != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, uvPython);
         var running = McpServerFence.runningProcessesRefusal(row.name);
         if (running != null) ApiResponses.error(409, ApiResponses.CONFLICT, running);
     }

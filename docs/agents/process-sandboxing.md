@@ -924,21 +924,25 @@ every `\_` a space, which reads more words than macOS 27.2's env ran, never fewe
 (`${NAME}`) counts as a command line, since its value comes from JClaw's own environment beneath the server's and from
 env's assignments, `-u` and `-i`, which macOS 27.2's env and uutils 0.10.0's (the dev image's) apply in a different
 order; so does an option word after an assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read
-as `-S`. Not refused,
-and put back to the operator: a shell given a command line by a program other than `env`, such as `npx -c`, `npm exec
---call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox sh`, where the lock reads that
-program and the shell, not the line. A process the Main Agent's commands left running started
+as `-S`. The operator accepted as
+open (2026-12-08), under their rule of gating only what is cheap to reach and escalates, the cases that each need their
+own server settings or a narrow moment: a shell given a command line, or uv started, by a program other than `env`,
+such as `npx -c`, `npm exec --call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox
+sh`, where the lock reads that program and the shell, not the line. A process the Main Agent's commands left running started
 behind a fence that did not lock what a later save does, so it could still change it: a save that loosens a server, or
 changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming each such process while one runs
 (`McpServerFence.runningProcessesRefusal`), for the operator to stop it under Settings > Shell Execution first. They are
 the processes `BackgroundProcesses` lists for the Main Agent's workspace, each holding an exec output file on descriptor
 4; a tmux server its command started is one, since tmux 3.6 kept the descriptor while the session's own program did not
 (measured in the dev image), and that program is the server's child, which Stop ends with it. A process that closed the
-descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. On macOS the
+descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used, which the operator
+accepted as open. On macOS the
 holders come from lsof, and where lsof does not start or outlasts its 10 s the save is refused as well, since the
 listing may have missed one (`BackgroundProcesses.listWhole`); Linux reads `/proc`, which always answers. Not counted, and
-put back to the operator: a stdio server the operator has not loosened, started behind the fence before the save, and
-a foreground command still running, each of which holds the lock it started with. A folder uv's `--directory` or
+accepted as open: a stdio server the operator has not loosened, started behind the fence before the save, and a
+foreground command still running, each of which holds the lock it started with, and a process started between the
+count and the save. A server loosened with a shell command line, or as a uv run that leaves its Python to uv, before
+these refusals keeps starting until a save loosens it or changes how it starts, also accepted. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
 measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
 `-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`
@@ -948,17 +952,30 @@ then gives the option the next word unless npm's own definitions call it a switc
 which the operator accepted; one that is there keeps the lock on each
 project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
 `bunx`, `pipx run`), whose cache and settings are added once such a server is used; and a file a free-form argument
-names that is not there yet, since no rule tells which arguments name files. The operator also ruled that the versioned
-Python names uv searches in each `PATH` folder ahead be locked. uv 0.9.9 took `python3.7`, `python3.9`, `python3.13`,
-`python3.99`, `python3.10t` and `python3.99t` from a folder ahead, after `python3` and `python` in each folder, but not
-`python3.6`, `python3.100` or `python3t`, nor `python3.14.6` unless asked for that version (measured with a link put
-ahead on `PATH`): up to 186 names a folder, each of which on Linux would be left on the host as an empty file. That
-cost went back to the operator, and the names stay open until they rule on it. Outside this lock by settings of their
+names that is not there yet, since no rule tells which arguments name files. uv picks its Python from each `PATH`
+folder, where uv 0.9.9 took versioned names such as `python3.13` from a folder ahead of its `python3` (measured with a
+link put ahead on `PATH`), and from its own data. So the operator ruled that a uv run
+(`uvx`, `uv tool run` or `uv run`, found as the command-line refusal finds a shell, `env` included, and told apart
+by the file the command leads to, since uv 0.9.9's `uv` run through a link named `uvx` acted as `uv`, else by the name
+it is called by, on which a shim such as mise's dispatches) is loosened only
+where an absolute path names its Python: the save is a 400 telling the operator to name it with `--python`
+(`LoosenedServerPrograms.uvPythonRefusal`), and that path is locked as the server's program is, for a folder its
+`bin/python3` and `bin/python`, which uv 0.9.9 ran from it. A version, a name, a relative path, an empty value and no
+request are refused; the `python3` and `python` locks in the folders ahead stay. uv's options are read as the clap
+of uv 0.9.9 (this Mac's) and 0.13.7 (the dev image's) read them, from each mode's `--help` in both, which gave every
+option one shape, and the hidden options both took (`UV_VALUE_OPTIONS`, `UV_SWITCHES`): `--python X`, `--python=X`,
+`-p X`, `-pX`, `-p=X` and `-p` ending a cluster such as `-qpX` named it, and a shortened `--pyth` and a second request
+were refused, in both. With uv 0.9.9, a request after the program uv runs was that program's, `--python` outweighed
+`UV_PYTHON`, either outweighed `VIRTUAL_ENV` and uv's managed-Python preference, and a `UV_PYTHON` in a `--env-file`
+did not change uv's pick. `UV_PYTHON` counts only where no `env` stands in
+front, whose assignments, `-u` and `-i` may change it. An option ahead of the request that those tables do not know
+refuses the save as well, naming it, since past it uv's own words cannot be told from its program's; the modes are read
+as one, since clap refused another mode's option. Outside this lock by settings of their
 own: ACP coding-harness runs, unconfined unless `subagent.acp.sandbox` is set; and the Main Agent's commands under
 `shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's script may sit (JF-791).
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
-`ApiMcpServersControllerTest` pins JF-799's two refusals of a save, each of which failed before it, a tmux server's on a
+`ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
 host with tmux.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
 `McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run

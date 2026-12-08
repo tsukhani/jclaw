@@ -1854,6 +1854,51 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             + " -c: JClaw keeps what such a server starts from changing, and cannot tell what that line starts. Make the"
             + " server's command the program the line runs, with its arguments.";
 
+    private static final String UV_PYTHON_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
+            + " read files in JClaw's own folders or open apps while uv picks the Python it runs: JClaw keeps what such a"
+            + " server starts from changing, and cannot tell which Python uv will find. Name the Python interpreter by its"
+            + " full path with --python, before the program uv runs.";
+
+    private static final String UV_OPTION_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
+            + " read files in JClaw's own folders or open apps while uv takes an option JClaw does not know, %s: JClaw"
+            + " keeps what such a server starts from changing, and cannot tell which Python uv will run. Name the Python"
+            + " interpreter by its full path with --python, ahead of that option.";
+
+    /**
+     * JF-799: the operator ruled that a uv run is loosened only where an absolute path names its Python, with --python or
+     * in UV_PYTHON, and that the refusal says to name it so. A version, no request and a relative path are refused, on a
+     * new server and on one a save would loosen, and the save changes nothing; so is an option of uv's JClaw does not
+     * know, ahead of the request. An absolute --python and an absolute UV_PYTHON save.
+     */
+    @Test
+    void aSaveThatWouldLoosenAUvRunWithoutAnAbsolutePythonIsRefused() {
+        login();
+        for (var args : List.of("[\"mcp-server-fetch\"]", "[\"--python\",\"3.13\",\"mcp-server-fetch\"]",
+                "[\"-p\",\"bin/python3\",\"mcp-server-fetch\"]")) {
+            assertRefused(UV_PYTHON_REFUSAL.formatted("uvx-pick"), POST("/api/mcp-servers", "application/json",
+                    "{\"name\":\"uvx-pick\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\",\"args\":" + args
+                            + ",\"mayOpenApps\":true}"));
+        }
+        assertNull(Tx.run(() -> McpServer.findByName("uvx-pick")), "a refused save adds nothing");
+
+        var fenced = created("{\"name\":\"uv-run\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uv\","
+                + "\"args\":[\"run\",\"server.py\"]}").get("id").getAsLong();
+        assertRefused(UV_PYTHON_REFUSAL.formatted("uv-run"), PUT("/api/mcp-servers/" + fenced, "application/json",
+                "{\"runUnfenced\":true}"));
+        assertFalse(Tx.run(() -> McpServer.<McpServer>findById(fenced).runUnfenced), "a refused save changes nothing");
+
+        assertRefused(UV_OPTION_REFUSAL.formatted("uvx-option", "--jf799-flag"), POST("/api/mcp-servers",
+                "application/json", "{\"name\":\"uvx-option\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":"
+                        + "\"uvx\",\"args\":[\"--jf799-flag\",\"-p\",\"/usr/bin/python3\",\"tool\"],\"mayOpenApps\":true}"));
+
+        created("{\"name\":\"uvx-path\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\","
+                + "\"args\":[\"--python\",\"/usr/bin/python3\",\"mcp-server-fetch\"],\"mayOpenApps\":true}");
+        created("{\"name\":\"uvx-env\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\","
+                + "\"args\":[\"mcp-server-fetch\"],\"env\":{\"UV_PYTHON\":\"/usr/bin/python3\"},\"mayOpenApps\":true}");
+        assertEquals(List.of(true, true), Tx.run(() -> List.of(McpServer.findByName("uvx-path").mayOpenApps,
+                McpServer.findByName("uvx-env").mayOpenApps)));
+    }
+
     /**
      * JF-799: the operator ruled that a server whose command is a shell given a command line is not loosened. A save
      * that would loosen one, or make a loosened server's command such a shell, is refused and changes nothing; such a
@@ -2075,14 +2120,16 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var row = new McpServer();
         row.name = "host-files";
         row.transport = McpServer.Transport.STDIO;
-        row.configJson = "{\"command\":\"uvx\",\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"]}";
+        row.configJson = "{\"command\":\"uvx\",\"args\":[\"--python\",\"/usr/bin/python3\",\"--directory\",\""
+                + project + "\",\"a-mcp\"]}";
         row.mayOpenApps = true;
         var record = mcp.LoosenedServerPrograms.recordFor(row);
         return record == null ? List.of() : List.copyOf(JsonParser.parseString(record).getAsJsonObject().keySet());
     }
 
     private static String uvServer(java.nio.file.Path project) {
-        return "\"transport\":\"STDIO\",\"command\":\"uvx\",\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"]";
+        return "\"transport\":\"STDIO\",\"command\":\"uvx\",\"args\":[\"--python\",\"/usr/bin/python3\","
+                + "\"--directory\",\"" + project + "\",\"a-mcp\"]";
     }
 
     private static List<String> paths(JsonObject body) {
@@ -2118,7 +2165,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
             var project = java.nio.file.Files.createDirectories(tree.resolve("project"));
             var id = created("{\"name\":\"uv-server\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\","
-                    + "\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"],\"runUnfenced\":true,"
+                    + "\"args\":[\"--python\",\"/usr/bin/python3\",\"--directory\",\"" + project + "\",\"a-mcp\"],"
+                    + "\"runUnfenced\":true,"
                     + "\"acceptProjectFiles\":" + GSON.toJson(hostFiles(project)) + "}").get("id").getAsLong();
             var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
             clearCookies();

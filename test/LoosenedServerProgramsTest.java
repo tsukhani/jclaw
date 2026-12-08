@@ -584,6 +584,124 @@ class LoosenedServerProgramsTest extends UnitTest {
                 lockedHere(lock));
     }
 
+    private static final String REFUSED = "refused";
+
+    /**
+     * JF-799: the operator ruled that a uv run, uvx, uv tool run or uv run, is loosened only where an absolute path names
+     * its Python: --python or -p in each spelling uv 0.9.9 and 0.13.7 took (its own word, after =, attached, and ending
+     * a cluster), or UV_PYTHON where uv's options name none, since they override it. A version, a name, a relative path,
+     * an empty value and no request leave the pick to uv. A word after the program uv runs is that program's. An option
+     * this does not know, ahead of the request, leaves where uv's options end unknown; one after it changes nothing,
+     * since uv refused a second request. Through env only --python counts, since env's own assignments may change
+     * UV_PYTHON. uv's program is the file the command leads to, since uv 0.9.9's uv run through a link named uvx acted as
+     * uv, or else the name it is called by, on which a shim such as mise's dispatches.
+     */
+    @Test
+    void aUvRunsPythonCountsOnlyWhereAnAbsolutePathNamesIt() throws IOException {
+        var uvx = executable(root.resolve("uv/bin/uvx"), ELF);
+        Files.createDirectories(root.resolve("bin"));
+        Files.createSymbolicLink(root.resolve("bin/runner"), uvx);
+        var py = "/opt/jf799/bin/python3";
+        var path = root.resolve("bin") + ":" + root.resolve("uv/bin");
+        var plain = Map.of("PATH", path);
+        var named = Map.of("PATH", path, "UV_PYTHON", py);
+        var version = Map.of("PATH", path, "UV_PYTHON", "3.13");
+        Files.createDirectories(root.resolve("alias"));
+        Files.createSymbolicLink(root.resolve("alias/uvx"), executable(root.resolve("uv/bin/uv"), ELF));
+        var swapped = Map.of("PATH", root.resolve("alias").toString());
+        Files.createDirectories(root.resolve("shims"));
+        Files.createSymbolicLink(root.resolve("shims/uv"), executable(root.resolve("mise/bin/mise"), ELF));
+        var shimmed = Map.of("PATH", root.resolve("shims").toString());
+        var cases = new LinkedHashMap<Start, String>();
+        cases.put(uvStart(plain, "uvx", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python", "3.13", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python", "python3.13", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python", "cpython@3.13", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python", "bin/python3", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python=", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "tool", "--python", py), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python", py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "--python=" + py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-p", py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-p" + py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-p=" + py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-qp", py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-qvp" + py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "-qp=" + py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "--from", "git+https://example.com/x", "--with", "mcp", "-n", "-p", py, "tool"),
+                py);
+        cases.put(uvStart(plain, "uvx", "-wp", py, "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--python-platform", "linux", "-p", py, "tool"), py);
+        cases.put(uvStart(plain, "uvx", "--python-preference", "only-managed", "tool"), REFUSED);
+        cases.put(uvStart(plain, "uvx", "--torch-backend", "cpu", "--lfs", "-p", py, "tool"), py);
+        cases.put(uvStart(plain, "uv", "run", "--upgrade-group", "dev", "--system-certs", "server.py", "-p", py), REFUSED);
+        cases.put(uvStart(plain, "uvx", "-p", py, "--python", "3.13", "tool"), py);
+        cases.put(uvStart(plain, "uvx", "--jf799-flag", "-p", py, "tool"), "unknown --jf799-flag");
+        cases.put(uvStart(plain, "uvx", "-Zp" + py, "tool"), "unknown -Z");
+        cases.put(uvStart(plain, "uvx", "--jf799-option=x", "-p", py, "tool"), "unknown --jf799-option");
+        cases.put(uvStart(plain, "uvx", "-p", py, "--jf799-flag", "tool"), py);
+        cases.put(uvStart(plain, "uvx", "--", "--python", py), REFUSED);
+        cases.put(uvStart(plain, "uv", "run", "--python", py, "server.py"), py);
+        cases.put(uvStart(plain, "uv", "--directory", "/srv/x", "run", "-p", py, "server.py"), py);
+        cases.put(uvStart(plain, "uv", "--directory", "/srv/x", "run", "server.py"), REFUSED);
+        cases.put(uvStart(plain, "uv", "run", "server.py", "-p", py), REFUSED);
+        cases.put(uvStart(plain, "uv", "tool", "run", "-p", py, "tool"), py);
+        cases.put(uvStart(plain, "uv", "-q", "tool", "-v", "uvx", "--python=" + py, "tool"), py);
+        cases.put(uvStart(plain, "uv", "tool", "install", "tool"), "no uv run");
+        cases.put(uvStart(plain, "uv", "pip", "install", "x"), "no uv run");
+        cases.put(uvStart(plain, "uv", "--jf799-flag", "run", "-p", py, "server.py"), "unknown --jf799-flag");
+        cases.put(uvStart(plain, "env", "uvx", "-p", py, "tool"), py);
+        cases.put(uvStart(plain, "env", "-u", "HOME", "runner", "--python", py, "tool"), py);
+        cases.put(uvStart(plain, "runner", "tool"), REFUSED);
+        cases.put(uvStart(plain, "node", "server.js"), "no uv run");
+        cases.put(uvStart(plain, "npx", "-y", "pkg"), "no uv run");
+        cases.put(uvStart(named, "uvx", "tool"), py);
+        cases.put(uvStart(named, "uvx", "-p", "3.13", "tool"), REFUSED);
+        cases.put(uvStart(named, "env", "uvx", "tool"), REFUSED);
+        cases.put(uvStart(version, "uvx", "tool"), REFUSED);
+        cases.put(uvStart(version, "uvx", "-p", py, "tool"), py);
+        cases.put(uvStart(swapped, "uvx", "run", "--python", py, "server.py"), py);
+        cases.put(uvStart(shimmed, "uv", "run", "-p", py, "server.py"), py);
+        cases.put(uvStart(shimmed, "uv", "run", "server.py"), REFUSED);
+        var told = new LinkedHashMap<Start, String>();
+        for (var start : cases.keySet()) told.put(start, reading(LoosenedServerPrograms.uvPython(start, host())));
+        assertEquals(cases, told);
+    }
+
+    private static Start uvStart(Map<String, String> env, String... words) {
+        return new Start(words[0], List.of(words).subList(1, words.length), env, false);
+    }
+
+    private static String reading(LoosenedServerPrograms.@Nullable UvPython python) {
+        if (python == null) return "no uv run";
+        if (python.unknownOption() != null) return "unknown " + python.unknownOption();
+        return python.path() == null ? REFUSED : python.path();
+    }
+
+    /**
+     * JF-799: the Python a uv run names by its absolute path is locked as the server's program is, installation and all,
+     * in a spelling of -p the lock's own reading of uv's files missed, and through env; and for a folder, which uv runs
+     * from its bin/python3 or bin/python, each of those with the installation it leads to.
+     */
+    @Test
+    void thePythonAUvRunNamesIsLockedAsTheServersProgramIs() throws IOException {
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var python = executable(root.resolve("py/bin/python3"), ELF);
+        var base = executable(root.resolve("base/bin/python3.10"), ELF);
+        Files.createDirectories(root.resolve("venv/bin"));
+        Files.createSymbolicLink(root.resolve("venv/bin/python3"), base);
+        var path = Map.of("PATH", root.resolve("uv/bin").toString());
+
+        var cluster = lock("uvx", List.of("-qp" + python, "tool"), path);
+        var throughEnv = lock("env", List.of("uvx", "--python=" + python, "tool"), path);
+        var folder = lock("uvx", List.of("--python", root.resolve("venv").toString(), "tool"), path);
+
+        assertEquals(List.of(List.of(present(root.resolve("py"))), List.of(present(root.resolve("py"))),
+                        List.of(present(root.resolve("venv"))), List.of(present(root.resolve("base")))),
+                List.of(lockedAt(cluster, root.resolve("py")), lockedAt(throughEnv, root.resolve("py")),
+                        lockedAt(folder, root.resolve("venv")), lockedAt(folder, root.resolve("base"))));
+    }
+
     /**
      * A script the command names directly, the interpreter its {@code #!} line names, and each argument naming a file,
      * a {@code --name=value} one included: never a folder, which holds what the server works on, nor a word that names

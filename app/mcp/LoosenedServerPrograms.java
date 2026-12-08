@@ -56,15 +56,22 @@ import java.util.stream.Stream;
  * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; a folder
  * uv's {@code --directory} or {@code --project} or npm's {@code --prefix} names, as option or setting, that is not there
  * yet, whole; for npm's and uv's runners their caches, settings and project files, npm's global packages and the Python
- * uv runs a tool with; and every link a lookup of one of these passes through, a folder's included. On Linux no mount
- * holds a link in place or keeps a file that is not there yet from being made, so there the server's own start is
- * refused instead ({@link #startRefusal}, JF-797). A server whose command is a shell given a command line is not
- * loosened at all ({@link #commandLineRefusal}), since the lock would read the shell and not what the line runs.
- * Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from elsewhere, such as a module
- * beside a script, a {@code .pth} file in the user's site-packages or a module {@code python -m} names; a program a
- * runner other than npm's and uv's starts; and a file an argument names that is not there yet, since no rule tells which
- * free-form arguments name files. Nor yet a Python uv takes by a versioned name, such as {@code python3.13}, from a
- * {@code PATH} folder ahead of the one it was found in (JF-799).
+ * uv runs a tool with, and the Python a uv run names by its absolute path; and every link a lookup of one of these
+ * passes through, a folder's included. On Linux no mount holds a link in place or keeps a file that is not there yet
+ * from being made, so there the server's own start is refused instead ({@link #startRefusal}, JF-797). Not loosened at
+ * all (JF-799): a server whose command is a shell given a command line ({@link #commandLineRefusal}), since the lock
+ * would read the shell and not what the line runs, and a uv run whose Python no absolute path names
+ * ({@link #uvPythonRefusal}). Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from
+ * elsewhere, such as a module beside a script, a {@code .pth} file in the user's site-packages or a module
+ * {@code python -m} names; a program a runner other than npm's and uv's starts; and a file an argument names that is not
+ * there yet, since no rule tells which free-form arguments name files. Accepted under the operator's rule of gating only
+ * what is cheap to reach and escalates, each needing the operator's own server settings or a narrow moment (JF-799): a
+ * shell or uv behind a wrapper other than env, such as {@code nice}, {@code busybox}, {@code npx -c} or
+ * {@code uv run sh -c}; a foreground command and a server the operator has not loosened, which
+ * {@link McpServerFence#runningProcessesRefusal} does not count, and a process started between that count and the save;
+ * a process the count misses, since it finds each by the output file it holds on descriptor 4; and a server loosened
+ * with a shell command line, or a uv run that leaves its Python to uv, before JF-799, until a save loosens it again or
+ * changes how it starts.
  */
 public final class LoosenedServerPrograms {
 
@@ -99,6 +106,34 @@ public final class LoosenedServerPrograms {
 
     private static final Set<String> NPM_RUNNERS = Set.of("npx", "npm");
     private static final Set<String> UV_RUNNERS = Set.of("uvx", "uv");
+
+    /**
+     * The options of uvx, uv tool run and uv run, uv's own among them, from each one's {@code --help} in uv 0.9.9 and
+     * 0.13.7, which gave every option one shape, and the hidden ones both took: those that take a value, from the next
+     * word, after {@code =} or, for a letter, from the rest of its cluster; and those that take none. The modes are read
+     * as one, since clap refused an option of another mode, so a start this reads wrongly does not run.
+     */
+    private static final Set<String> UV_VALUE_OPTIONS = Set.of(
+            "--allow-insecure-host", "--build-constraints", "--cache-dir", "--color", "--config-file",
+            "--config-setting", "--config-settings-package", "--constraints", "--default-index", "--directory",
+            "--env-file", "--exclude-newer", "--exclude-newer-package", "--extra", "--extra-index-url", "--find-links",
+            "--fork-strategy", "--from", "--group", "--index", "--index-strategy", "--index-url", "--keyring-provider",
+            "--link-mode", "--no-binary-package", "--no-build-isolation-package", "--no-build-package",
+            "--no-editable-package", "--no-extra", "--no-group", "--no-sources-package", "--only-group", "--overrides",
+            "--package", "--prerelease", "--prerelease-package", "--preview-features", "--project", "--python",
+            "--python-fetch", "--python-platform", "--python-preference", "--refresh-package", "--reinstall-package",
+            "--resolution", "--torch-backend", "--upgrade-group", "--upgrade-package", "--with", "--with-editable",
+            "--with-requirements");
+    private static final Set<String> UV_SWITCHES = Set.of(
+            "--active", "--all-extras", "--all-groups", "--all-packages", "--compile-bytecode", "--exact", "--frozen",
+            "--gui-script", "--help", "--isolated", "--lfs", "--locked", "--managed-python", "--module", "--native-tls",
+            "--no-binary", "--no-build", "--no-build-isolation", "--no-cache", "--no-config", "--no-default-groups",
+            "--no-dev", "--no-editable", "--no-env-file", "--no-index", "--no-managed-python", "--no-preview",
+            "--no-progress", "--no-project", "--no-python-downloads", "--no-require-build-hashes", "--no-sources",
+            "--no-sync", "--offline", "--only-dev", "--preview", "--quiet", "--refresh", "--reinstall",
+            "--require-build-hashes", "--script", "--system-certs", "--upgrade", "--verbose", "--version");
+    private static final String UV_VALUE_LETTERS = "bCcfiPpw";
+    private static final String UV_SWITCH_LETTERS = "hmnqsUVv";
 
     /**
      * Folders that hold many programs' {@code bin} folders, where a program found directly in theirs locks only its own
@@ -540,23 +575,148 @@ public final class LoosenedServerPrograms {
      */
     public static boolean startsACommandLine(Start start, Host host) {
         var collector = new Collector(host);
+        var run = unwrapped(start, host, collector);
+        if (run == null) return true;
+        if (run.words().isEmpty()) return false;
+        var shell = nameOnAny(collector, run.words().getFirst(), SHELL_NAMES, run.paths());
+        if (shell == null) return false;
+        var args = run.words().subList(1, run.words().size());
+        var syntax = SHELLS.get(shell);
+        return syntax == null ? pwshGivenACommandLine(args) : givenACommandLine(syntax, args);
+    }
+
+    /** What a start runs past each env in front of it, the PATHs that find it, and whether an env stood there. */
+    private record Unwrapped(List<String> words, List<String> paths, boolean throughEnv) {}
+
+    /** {@code start}'s words past each env in front of them, as {@link #envRuns} reads env; null where it cannot. */
+    private static @Nullable Unwrapped unwrapped(Start start, Host host, Collector collector) {
         var words = new ArrayList<String>();
         words.add(start.command());
         words.addAll(start.args());
         List<String> run = words;
         var paths = new ArrayList<>(searchPaths(start, host));
+        var throughEnv = false;
         while (!run.isEmpty() && nameOnAny(collector, run.getFirst(), Set.of("env"), paths) != null) {
             var envRun = envRuns(run);
-            if (envRun == null) return true;
+            if (envRun == null) return null;
             run = envRun.words();
             paths.addAll(envRun.paths());
+            throughEnv = true;
         }
-        if (run.isEmpty()) return false;
-        var shell = nameOnAny(collector, run.getFirst(), SHELL_NAMES, paths);
-        if (shell == null) return false;
-        var args = run.subList(1, run.size());
-        var syntax = SHELLS.get(shell);
-        return syntax == null ? pwshGivenACommandLine(args) : givenACommandLine(syntax, args);
+        return new Unwrapped(run, paths, throughEnv);
+    }
+
+    private static final String UV_PYTHON_REFUSAL = "MCP server '%s' cannot run without the fence, read files in JClaw's"
+            + " own folders or open apps while uv picks the Python it runs: JClaw keeps what such a server starts from"
+            + " changing, and cannot tell which Python uv will find. Name the Python interpreter by its full path with"
+            + " --python, before the program uv runs.";
+
+    private static final String UV_OPTION_REFUSAL = "MCP server '%s' cannot run without the fence, read files in JClaw's"
+            + " own folders or open apps while uv takes an option JClaw does not know, %s: JClaw keeps what such a server"
+            + " starts from changing, and cannot tell which Python uv will run. Name the Python interpreter by its full"
+            + " path with --python, ahead of that option.";
+
+    /**
+     * Why {@code row}'s fence may not be loosened as it would start, or null where it may: it is a uv run
+     * ({@link #uvPython}) and no absolute path names its Python, which uv would otherwise find on {@code PATH}, among
+     * the versioned names in each folder, or in its own data, where the Main Agent's commands could put one of their
+     * own; so the operator ruled that such a server is not loosened (JF-799).
+     */
+    public static @Nullable String uvPythonRefusal(McpServer row) {
+        var server = configured(row);
+        var python = server == null ? null : uvPython(server.start(), Host.current());
+        if (python == null || python.path() != null) return null;
+        var unknown = python.unknownOption();
+        return unknown == null ? UV_PYTHON_REFUSAL.formatted(row.name) : UV_OPTION_REFUSAL.formatted(row.name, unknown);
+    }
+
+    /**
+     * A uv run's Python: the absolute path that names it, or null where uv picks it; and, where no path was read, the
+     * option of uv's ahead of where it would be named that this does not know, past which uv's own options cannot be
+     * told from its program's.
+     */
+    public record UvPython(@Nullable String path, @Nullable String unknownOption) {}
+
+    /**
+     * The Python {@code start} runs with where it is a uv run, uvx, {@code uv tool run} or {@code uv run}, found as
+     * {@link #startsACommandLine} finds a shell, env included; null where it is none, or where env's words cannot be read,
+     * which that refuses. Public so a test can pin it on any host.
+     */
+    public static @Nullable UvPython uvPython(Start start, Host host) {
+        var run = uvRun(start, host);
+        return run == null ? null : run.python();
+    }
+
+    private record UvRun(UvPython python, List<String> paths) {}
+
+    /**
+     * {@link #uvPython} with the PATHs that find the program. uv's options are read as the clap of uv 0.9.9 and 0.13.7
+     * read them, up to the program uv runs, which takes every word after it: the first {@code --python} or {@code -p}
+     * counts, since both refused a second, and outweighs {@code UV_PYTHON}, as uv 0.9.9 ranked them. {@code UV_PYTHON}
+     * counts only where no env stands in front, whose assignments, {@code -u} and {@code -i} may change it.
+     */
+    private static @Nullable UvRun uvRun(Start start, Host host) {
+        var collector = new Collector(host);
+        var run = unwrapped(start, host, collector);
+        if (run == null || run.words().isEmpty()) return null;
+        var words = run.words();
+        var runner = uvRunner(collector, words.getFirst(), run.paths());
+        if (runner == null) return null;
+        var tool = false;
+        var subcommand = "uvx".equals(runner);
+        for (int i = 1; i < words.size(); i++) {
+            var word = words.get(i);
+            if (!word.startsWith("-") || "-".equals(word) || "--".equals(word)) {
+                if (subcommand) break;
+                if (!tool && "tool".equals(word)) {
+                    tool = true;
+                } else if ("run".equals(word) || (tool && "uvx".equals(word))) {
+                    subcommand = true;
+                } else {
+                    return null;
+                }
+                continue;
+            }
+            String option;
+            String value;
+            if (word.startsWith("--")) {
+                var equals = word.indexOf('=');
+                option = equals < 0 ? word : word.substring(0, equals);
+                if (UV_SWITCHES.contains(option)) continue;
+                if (!UV_VALUE_OPTIONS.contains(option)) return new UvRun(new UvPython(null, option), run.paths());
+                value = equals < 0 ? null : word.substring(equals + 1);
+            } else {
+                var k = 1;
+                while (k < word.length() && UV_SWITCH_LETTERS.indexOf(word.charAt(k)) >= 0) k++;
+                if (k == word.length()) continue;
+                option = "-" + word.charAt(k);
+                if (UV_VALUE_LETTERS.indexOf(word.charAt(k)) < 0) return new UvRun(new UvPython(null, option), run.paths());
+                // clap took -p=X as X.
+                var rest = word.substring(k + 1);
+                value = rest.isEmpty() ? null : rest.substring(rest.startsWith("=") ? 1 : 0);
+            }
+            if (value == null) value = i + 1 < words.size() ? words.get(++i) : "";
+            if ("--python".equals(option) || "-p".equals(option)) {
+                return new UvRun(new UvPython(value.startsWith("/") ? value : null, null), run.paths());
+            }
+        }
+        if (!subcommand) return null;
+        var python = run.throughEnv() ? null : setting(start.env(), "UV_PYTHON");
+        return new UvRun(new UvPython(python != null && python.startsWith("/") ? python : null, null), run.paths());
+    }
+
+    /**
+     * Which of uv's programs {@code word} starts: the one it leads to on any of {@code paths}, since uv 0.9.9's uv run
+     * through a link named uvx acted as uv; else the name it is called by, which a shim such as mise's dispatches on.
+     */
+    private static @Nullable String uvRunner(Collector collector, String word, List<String> paths) {
+        for (var path : paths) {
+            var real = collector.program(word, List.of(path), 0);
+            var name = real == null || real.getFileName() == null ? null : real.getFileName().toString();
+            if (name != null && UV_RUNNERS.contains(name)) return name;
+        }
+        var given = baseName(word);
+        return UV_RUNNERS.contains(given) ? given : null;
     }
 
     /** The one of {@code names} {@code word} names on any of {@code paths}, each searched alone, as env may; or null. */
@@ -836,6 +996,19 @@ public final class LoosenedServerPrograms {
             for (var arg : start.args()) fileArgument(arg, folders);
             if (NPM_RUNNERS.contains(runner)) npmFiles(start, runner, paths, command, folders);
             if (UV_RUNNERS.contains(runner)) uvFiles(start, runner, paths, folders);
+            var uv = uvRun(start, host);
+            if (uv != null && uv.python().path() instanceof String python) interpreter(python, uv.paths());
+        }
+
+        /**
+         * The Python a uv run names by its absolute path ({@link #uvPython}), locked as the command is; for a folder,
+         * what uv 0.9.9 ran from it, its {@code bin/python3} or {@code bin/python}.
+         */
+        private void interpreter(String python, List<String> paths) {
+            program(python, paths, 0);
+            var folder = pathOf(python, host.workingFolder());
+            if (folder == null || !Files.isDirectory(folder)) return;
+            for (var name : List.of("bin/python3", "bin/python")) program(folder.resolve(name).toString(), paths, 0);
         }
 
         /**
