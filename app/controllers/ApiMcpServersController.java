@@ -183,6 +183,7 @@ public class ApiMcpServersController extends Controller {
         } catch (IllegalArgumentException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ApiResponses.messageOf(e));
         }
+        refuseLooseningUnlocked(row, null);
         recordProjectFiles(row, body);
         row.save();
 
@@ -209,6 +210,7 @@ public class ApiMcpServersController extends Controller {
             throw ApiResponses.unreachable();
         }
 
+        var before = McpServerFence.Looseness.of(row);
         // Renaming is allowed; if it happens we tear down the prior connection
         // (under the OLD name) before re-syncing under the new one. Otherwise
         // McpConnectionManager would carry a stale entry forever.
@@ -254,6 +256,7 @@ public class ApiMcpServersController extends Controller {
         } catch (IllegalArgumentException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ApiResponses.messageOf(e));
         }
+        refuseLooseningUnlocked(row, before);
         recordProjectFiles(row, body);
         row.save();
 
@@ -522,6 +525,19 @@ public class ApiMcpServersController extends Controller {
         if (unfenced != null) row.runUnfenced = unfenced;
         if (readable != null) row.fenceReadable = readable.isEmpty() ? null : String.join("\n", readable);
         if (opensApps != null) row.mayOpenApps = opensApps;
+    }
+
+    /**
+     * JF-799: a save that loosens a stdio server's fence ({@link McpServerFence#loosens}) is refused while its command is
+     * a shell given a command line, which the program lock cannot read, and while a process the Main Agent's commands
+     * left running could still change what the save locks.
+     */
+    private static void refuseLooseningUnlocked(McpServer row, McpServerFence.@Nullable Looseness before) {
+        if (!McpServerFence.loosens(before, row)) return;
+        var commandLine = LoosenedServerPrograms.commandLineRefusal(row);
+        if (commandLine != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, commandLine);
+        var running = McpServerFence.runningProcessesRefusal(row.name);
+        if (running != null) ApiResponses.error(409, ApiResponses.CONFLICT, running);
     }
 
     /**

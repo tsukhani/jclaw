@@ -52,15 +52,18 @@ import java.util.stream.Collectors;
  * server run unfenced, JClaw's own too, which the JDK searches for the command), and the same name in every {@code PATH}
  * folder ahead of where it was found, so no program of a command's own comes first; a program in a {@code bin} folder
  * locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES}, {@link #SHARED_IN_HOME},
- * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; for npm's
+ * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; a folder
+ * uv's {@code --directory} or {@code --project} or npm's {@code --prefix} names that is not there yet, whole; for npm's
  * and uv's runners their caches, settings and project files, npm's global packages and the Python uv runs a tool with;
  * and every link a lookup of one of these passes through, a folder's included. On Linux no mount holds a link in place
  * or keeps a file that is not there yet from being made, so there the server's own start is refused instead
- * ({@link #startRefusal}, JF-797).
- * Not locked: code such a program loads from elsewhere, such as a module beside a script, a {@code .pth} file in the
- * user's site-packages or a module {@code python -m} names, and a program a runner other than npm's and uv's starts,
- * which the operator accepted as open; nor a program a shell command line names, where the operator ruled that such a
- * server is not to be loosened, which JF-799 builds.
+ * ({@link #startRefusal}, JF-797). A server whose command is a shell given a command line is not loosened at all
+ * ({@link #commandLineRefusal}), since the lock would read the shell and not what the line runs.
+ * Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from elsewhere, such as a module
+ * beside a script, a {@code .pth} file in the user's site-packages or a module {@code python -m} names; a program a
+ * runner other than npm's and uv's starts; and a file an argument names that is not there yet, since no rule tells which
+ * free-form arguments name files. Nor yet a Python uv takes by a versioned name, such as {@code python3.13}, from a
+ * {@code PATH} folder ahead of the one it was found in (JF-799).
  */
 public final class LoosenedServerPrograms {
 
@@ -122,6 +125,17 @@ public final class LoosenedServerPrograms {
 
     /** env's options that start its program with no environment, so no {@code PATH}. */
     private static final Set<String> ENV_CLEARS_ENVIRONMENT = Set.of("-i", "-", "--ignore-environment");
+
+    /** env's option that splits its value into words that stand where it does, options and program alike. */
+    private static final Set<String> ENV_SPLIT_STRING = Set.of("-S", "--split-string");
+
+    /** Shells, by the names they are installed under, whose {@code -c} takes a command line in place of a script. */
+    private static final Set<String> SHELLS = Set.of("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "yash", "fish",
+            "csh", "tcsh");
+
+    /** Those shells' options that take the next word as their value, which is then no script. */
+    private static final Set<String> SHELL_OPTIONS_WITH_VALUE = Set.of("-o", "+o", "-O", "+O", "--rcfile",
+            "--init-file");
 
     /** Where execvp looks with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
     private static final String EXECVP_DEFAULT_PATH = "/usr/bin:/bin";
@@ -454,6 +468,82 @@ public final class LoosenedServerPrograms {
         return current().covers(SandboxHiddenRoots.canonical(target), MAC);
     }
 
+    /**
+     * Why {@code row}'s fence may not be loosened as it would start, or null where it may: its command is a shell given a
+     * command line, and the lock reads the shell as the program, not what the line runs, so the operator ruled that such
+     * a server is not loosened and is pointed at the program directly (JF-799).
+     */
+    public static @Nullable String commandLineRefusal(McpServer row) {
+        var server = configured(row);
+        if (server == null || !startsACommandLine(server.start(), Host.current())) return null;
+        return ("MCP server '%s' cannot run without the fence, read files in JClaw's own folders or open apps while its"
+                + " command is a shell given a command line with -c: JClaw keeps what such a server starts from changing,"
+                + " and cannot tell what that line starts. Make the server's command the program the line runs, with its"
+                + " arguments.").formatted(row.name);
+    }
+
+    /**
+     * Whether {@code start} runs a shell given a command line, with {@code -c} or fish's {@code --command}, directly or
+     * through {@code env}, the shell named as installed or by a link to it. Public so a test can pin it on any host.
+     */
+    public static boolean startsACommandLine(Start start, Host host) {
+        var collector = new Collector(host);
+        var paths = List.of(start.env().getOrDefault("PATH", DEFAULT_PATH));
+        var words = new ArrayList<String>();
+        words.add(start.command());
+        words.addAll(start.args());
+        var run = collector.named(start.command(), Set.of("env"), paths) ? envRuns(words) : words;
+        return !run.isEmpty() && collector.named(run.getFirst(), SHELLS, paths)
+                && givenACommandLine(run.subList(1, run.size()));
+    }
+
+    /** The words env runs as a program and its arguments, past env's own options and assignments; none if it runs none. */
+    private static List<String> envRuns(List<String> words) {
+        var rest = new ArrayList<>(words.subList(1, words.size()));
+        for (int i = 0; i < rest.size(); i++) {
+            var word = rest.get(i);
+            String split = null;
+            if (ENV_SPLIT_STRING.contains(word)) {
+                split = i + 1 < rest.size() ? rest.get(i + 1) : "";
+                rest.subList(i, Math.min(i + 2, rest.size())).clear();
+            } else if (word.startsWith("--split-string=") || word.startsWith("-S") && word.length() > 2) {
+                split = word.substring(word.startsWith("-S") ? 2 : "--split-string=".length());
+                rest.remove(i);
+            }
+            if (split != null) {
+                var parts = SPACES_OR_TABS.split(trimSpacesAndTabs(split));
+                if (!parts[0].isEmpty()) rest.addAll(i, Arrays.asList(parts));
+                i--;
+            } else if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
+                i++;
+            } else if (!word.startsWith("-") && !word.contains("=")) {
+                return rest.subList(i, rest.size());
+            }
+        }
+        return List.of();
+    }
+
+    /**
+     * Whether a shell's {@code args} give it a command line: {@code -c} on its own or in a cluster such as {@code -lc},
+     * or {@code --command}, ahead of the first word that is no option, its script, whose own arguments follow.
+     */
+    private static boolean givenACommandLine(List<String> args) {
+        for (int i = 0; i < args.size(); i++) {
+            var arg = args.get(i);
+            if ("--".equals(arg) || "-".equals(arg)) return false;
+            if ("--command".equals(arg) || arg.startsWith("--command=")) return true;
+            if (SHELL_OPTIONS_WITH_VALUE.contains(arg)) {
+                i++;
+            } else if (arg.matches("[-+][A-Za-z]+")) {
+                if (arg.startsWith("-") && arg.indexOf('c') > 0) return true;
+                if (arg.endsWith("o") || arg.endsWith("O")) i++;
+            } else if (!arg.startsWith("--")) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     /** Whether an agent tool refuses to replace {@code folder} whole: it is, lies in or holds a locked path. */
     public static boolean refusesReplacing(Path folder) {
         return current().reaches(SandboxHiddenRoots.canonical(folder), MAC);
@@ -537,7 +627,9 @@ public final class LoosenedServerPrograms {
             folders.add(host.workingFolder());
             // uv runs in the folder --directory names; and since an option after the command it runs is that
             // command's, which this reading cannot tell apart, both folders count.
-            if (UV_RUNNERS.contains(runner)) folders.addAll(pathsOf(options(start.args(), "--directory"), host.workingFolder()));
+            if (UV_RUNNERS.contains(runner)) {
+                folders.addAll(namedFolders(options(start.args(), "--directory"), host.workingFolder()));
+            }
             for (var arg : start.args()) fileArgument(arg, folders);
             if (NPM_RUNNERS.contains(runner)) npmFiles(start, runner, paths, command, folders);
             if (UV_RUNNERS.contains(runner)) uvFiles(start, runner, paths, folders);
@@ -668,7 +760,7 @@ public final class LoosenedServerPrograms {
             if (globalConfig != null) configs.addAll(pathsOf(List.of(globalConfig), base));
             for (var config : configs) linkAndTarget(config, Shape.MISSING_FILE);
 
-            var cliPrefixes = pathsOf(options(args, "--prefix"), base);
+            var cliPrefixes = namedFolders(options(args, "--prefix"), base);
             var prefixes = new LinkedHashSet<>(cliPrefixes);
             for (var name : List.of("npm_config_prefix", "NPM_CONFIG_PREFIX", "PREFIX")) {
                 var value = setting(env, name);
@@ -753,8 +845,22 @@ public final class LoosenedServerPrograms {
             }
 
             var projects = new ArrayList<>(folders);
-            projects.addAll(pathsOf(options(args, "--project"), base));
+            projects.addAll(namedFolders(options(args, "--project"), base));
             for (var folder : projects) projectFiles(folder, "uvx".equals(runner) ? UVX_PROJECT_FILES : UV_PROJECT_FILES);
+        }
+
+        /**
+         * The folders {@code values} name against {@code base}, each locked whole while it is not there, as the operator
+         * ruled for uv's {@code --directory} and {@code --project} and npm's {@code --prefix} (JF-799): a command could
+         * otherwise make it and fill it with a project of its own, where in a folder that is there each project file is
+         * locked.
+         */
+        private List<Path> namedFolders(List<String> values, Path base) {
+            var folders = pathsOf(values, base);
+            for (var folder : folders) {
+                if (!Files.exists(folder)) linkAndTarget(folder, Shape.MISSING_FOLDER);
+            }
+            return folders;
         }
 
         /** {@code names} in {@code folder} and every folder above it, so far as each folder is there. */
@@ -763,6 +869,13 @@ public final class LoosenedServerPrograms {
                 if (!Files.isDirectory(at)) continue;
                 for (var name : names) linkAndTarget(at.resolve(name.getKey()), name.getValue());
             }
+        }
+
+        /** Whether {@code word} names one of {@code names}, as given or as the file it leads to on {@code paths}. */
+        boolean named(String word, Set<String> names, List<String> paths) {
+            if (names.contains(baseName(word))) return true;
+            var real = program(word, paths, 0);
+            return real != null && real.getFileName() != null && names.contains(real.getFileName().toString());
         }
 
         private @Nullable Path find(String name, List<String> paths) {

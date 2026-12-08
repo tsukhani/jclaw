@@ -1,3 +1,4 @@
+import agents.ToolContext;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -19,15 +20,24 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.BackgroundProcesses;
+import services.ConfigService;
+import services.McpServerService;
 import services.Tx;
+import tools.ShellExecTool;
 import utils.CircuitBreakers;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Functional HTTP tests for {@code ApiMcpServersController} (JCLAW-33).
@@ -1833,6 +1843,156 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         }
         assertFalse(Tx.run(() -> McpServer.<McpServer>findById(id).enabled));
         assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":true,\"acceptProjectFiles\":[]}"));
+    }
+
+    private static final String COMMAND_LINE_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
+            + " read files in JClaw's own folders or open apps while its command is a shell given a command line with -c:"
+            + " JClaw keeps what such a server starts from changing, and cannot tell what that line starts. Make the"
+            + " server's command the program the line runs, with its arguments.";
+
+    /**
+     * JF-799: the operator ruled that a server whose command is a shell given a command line is not loosened. A save
+     * that would loosen one, or make a loosened server's command such a shell, is refused and changes nothing; such a
+     * server that is not loosened, and a loosened shell that runs a script, save as before.
+     */
+    @Test
+    void aSaveThatWouldLoosenAShellGivenACommandLineIsRefused() {
+        login();
+        assertRefused(COMMAND_LINE_REFUSAL.formatted("sh-line"), POST("/api/mcp-servers", "application/json",
+                "{\"name\":\"sh-line\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"sh\","
+                        + "\"args\":[\"-c\",\"node /srv/x.js\"],\"mayOpenApps\":true}"));
+        assertNull(Tx.run(() -> McpServer.findByName("sh-line")), "a refused save adds nothing");
+
+        var line = created("{\"name\":\"bash-line\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/bash\","
+                + "\"args\":[\"-lc\",\"node /srv/x.js\"]}").get("id").getAsLong();
+        assertRefused(COMMAND_LINE_REFUSAL.formatted("bash-line"), PUT("/api/mcp-servers/" + line, "application/json",
+                "{\"runUnfenced\":true}"));
+        assertFalse(Tx.run(() -> McpServer.<McpServer>findById(line).runUnfenced), "a refused save changes nothing");
+
+        var script = created("{\"name\":\"sh-script\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"sh\","
+                + "\"args\":[\"/srv/x.sh\"],\"mayOpenApps\":true}").get("id").getAsLong();
+        assertRefused(COMMAND_LINE_REFUSAL.formatted("sh-script"), PUT("/api/mcp-servers/" + script, "application/json",
+                "{\"command\":\"/usr/bin/env\",\"args\":[\"bash\",\"-c\",\"node /srv/x.js\"]}"));
+        assertEquals(List.of("/srv/x.sh"), Tx.run(() -> {
+            McpServer row = McpServer.findById(script);
+            return McpServerService.explodeConfigJson(row.transport, row.configJson).args();
+        }), "a refused save changes nothing");
+    }
+
+    /**
+     * JF-799: the operator ruled that a save loosening a server is refused while a process the Main Agent's commands
+     * left running is there, naming each, since it started behind a fence that did not lock what the save does: turning
+     * on a loosening, and changing how a loosened server starts. A save that loosens nothing goes through meanwhile, and
+     * once the process is stopped so does the refused one.
+     */
+    @Test
+    void aSaveThatLoosensAServerIsRefusedWhileTheMainAgentsCommandLeftAProcessRunning() throws Exception {
+        login();
+        mainAgentId();
+        Tx.run(() -> ConfigService.set("shell.allowlist", "sleep,echo"));
+        var plain = created("{\"name\":\"plain\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}")
+                .get("id").getAsLong();
+        var loose = created("{\"name\":\"loose\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                + "\"mayOpenApps\":true}").get("id").getAsLong();
+        var file = hiddenFile();
+        var sleeper = startedByTheMainAgent("sleep 4797 & echo started", "4797");
+        try {
+            var refusal = runningRefusal("pid " + sleeper.pid() + " (" + sleeper.info().commandLine().orElseThrow() + ")");
+
+            assertRefused(refusal.formatted("added"), POST("/api/mcp-servers", "application/json",
+                    "{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                            + "\"runUnfenced\":true}"));
+            assertRefused(refusal.formatted("plain"), PUT("/api/mcp-servers/" + plain, "application/json",
+                    "{\"mayOpenApps\":true}"));
+            for (var loosening : List.of("{\"args\":[\"--changed\"]}", "{\"runUnfenced\":true}",
+                    "{\"fenceReadable\":[\"" + file + "\"]}")) {
+                assertRefused(refusal.formatted("loose"), PUT("/api/mcp-servers/" + loose, "application/json", loosening));
+            }
+            assertEquals("false false [] []", Tx.run(() -> {
+                McpServer row = McpServer.findById(plain);
+                McpServer loosened = McpServer.findById(loose);
+                return row.mayOpenApps + " " + loosened.runUnfenced + " " + loosened.fenceReadableFiles() + " "
+                        + McpServerService.explodeConfigJson(loosened.transport, loosened.configJson).args();
+            }), "a refused save changes nothing");
+
+            assertIsOk(PUT("/api/mcp-servers/" + loose, "application/json",
+                    "{\"command\":\"/bin/true\",\"mayOpenApps\":true,\"requiresApproval\":true}"));
+            assertIsOk(PUT("/api/mcp-servers/" + plain, "application/json", "{\"args\":[\"--changed\"]}"));
+        } finally {
+            stopTheMainAgents(sleeper);
+            services.SkillPromotionService.deleteRecursive(file.getParent());
+        }
+        assertIsOk(PUT("/api/mcp-servers/" + plain, "application/json", "{\"mayOpenApps\":true}"));
+    }
+
+    /**
+     * JF-799: a tmux server the Main Agent's command started keeps running after the command, behind the fence it started
+     * with, and is named in the refusal of a save that loosens a server; the session's own program is the server's.
+     */
+    @Test
+    void aTmuxServerTheMainAgentsCommandStartedRefusesASaveThatLoosensAServer() throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/tmux")) || Files.isExecutable(Path.of("/opt/homebrew/bin/tmux")),
+                "no tmux here");
+        login();
+        mainAgentId();
+        Tx.run(() -> ConfigService.set("shell.allowlist", "tmux"));
+        var pane = startedByTheMainAgent("tmux -L jf799 new-session -d 'sleep 4798'", "4798");
+        var server = pane.parent().orElseThrow();
+        if (!"tmux".equals(Path.of(server.info().command().orElse("?")).getFileName().toString())) {
+            stopTheMainAgents(pane);
+            throw new AssertionError("the session's program runs under the tmux server, not " + server.info());
+        }
+        try {
+            var info = server.info();
+            assertRefused(runningRefusal("pid " + server.pid() + " (" + info.commandLine().or(info::command).orElseThrow()
+                    + ")")
+                    .formatted("added"), POST("/api/mcp-servers", "application/json",
+                    "{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                            + "\"mayOpenApps\":true}"));
+        } finally {
+            stopTheMainAgents(server);
+        }
+        created("{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                + "\"mayOpenApps\":true}");
+    }
+
+    private static String runningRefusal(String processes) {
+        return "409 conflict MCP server '%s' is not saved: the Main Agent's commands left " + processes + " running,"
+                + " which started behind a fence that does not keep what this save would let the server start from"
+                + " changing, so it could still change it. Stop it under Running in the background in Settings > Shell"
+                + " Execution, then save again.";
+    }
+
+    /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as the Main Agent's, started it. */
+    private static ProcessHandle startedByTheMainAgent(String command, String seconds) throws InterruptedException {
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        Tx.run(() -> ToolContext.withScope(null, null, () -> new ShellExecTool().execute(args.toString(),
+                models.Agent.findByName(models.Agent.MAIN_AGENT_NAME))));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            var found = ProcessHandle.allProcesses()
+                    .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
+                            && h.info().arguments().map(a -> List.of(a).equals(List.of(seconds))).orElse(false))
+                    .findFirst();
+            if (found.isPresent()) return found.get();
+            Thread.sleep(50);
+        }
+        throw new AssertionError(command + " never started sleep " + seconds);
+    }
+
+    /** Stops {@code process} and what it started, as the operator's Stop does, then waits for it to be gone. */
+    private static void stopTheMainAgents(ProcessHandle process) throws InterruptedException {
+        BackgroundProcesses.terminate(process);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (process.isAlive() && System.nanoTime() < deadline) Thread.sleep(50);
+    }
+
+    /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
+    private static void assertRefused(String expected, Http.Response response) {
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(expected, response.status + " " + (body.has("code")
+                ? body.get("code").getAsString() + " " + body.get("message").getAsString() : body.toString()));
     }
 
     /** JF-797: on macOS, where Seatbelt holds every project file, no save records one or asks to confirm one. */

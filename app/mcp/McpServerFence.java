@@ -3,6 +3,8 @@ package mcp;
 import models.Agent;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
+import services.BackgroundProcesses;
+import services.McpServerService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
@@ -15,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Every stdio MCP server starts behind the Main Agent's fence (JF-396): JClaw's own folders hidden, its program files
@@ -29,6 +32,9 @@ public final class McpServerFence {
     /** The file every stored credential is encrypted under: no server reads it, whoever lists it. */
     private static final String KEY_FILE = ".env";
     private static final String CERTS = "certs";
+
+    /** How much of each process's command line a refusal names, as exec's own listing does. */
+    private static final int PROCESS_LABEL_CHARS = 80;
 
     private McpServerFence() {}
 
@@ -144,6 +150,49 @@ public final class McpServerFence {
         }
         return ("MCP server '%s' %s, so only the operator may change its transport, command, arguments or environment:"
                 + " any of them could run code that %s.").formatted(server.name, loosened, reaches);
+    }
+
+    /** A stdio server's three loosenings and its start as a save found them, for {@link #loosens}. */
+    public record Looseness(boolean runUnfenced, boolean mayOpenApps, Set<String> readable,
+                            McpServerService.TransportConfig start) {
+        public static Looseness of(McpServer server) {
+            return new Looseness(server.runUnfenced, server.mayOpenApps, Set.copyOf(server.fenceReadableFiles()),
+                    McpServerService.explodeConfigJson(server.transport, server.configJson));
+        }
+    }
+
+    /**
+     * Whether a save that takes a server from {@code before}, null for a new one, to {@code after} loosens its fence: it
+     * turns on running without the fence or opening apps, adds a file the server may read, or changes how a loosened
+     * server starts. An unchanged echo loosens nothing.
+     */
+    public static boolean loosens(@Nullable Looseness before, McpServer after) {
+        if (!loosened(after)) return false;
+        if (before == null) return true;
+        var now = Looseness.of(after);
+        return now.runUnfenced() && !before.runUnfenced() || now.mayOpenApps() && !before.mayOpenApps()
+                || !before.readable().containsAll(now.readable()) || !now.start().equals(before.start());
+    }
+
+    /**
+     * Why the operator's save that {@link #loosens} server {@code name} is refused, or null: the Main Agent's commands
+     * left a process running, such as a background command or a tmux server, which started behind a fence that did not
+     * lock what the save does, so it could still change it. The operator ruled (JF-799) that the save waits until they
+     * stop each, so each is named.
+     */
+    public static @Nullable String runningProcessesRefusal(String name) {
+        var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
+        if (main == null) return null;
+        var running = BackgroundProcesses.list(List.of(main));
+        if (running.isEmpty()) return null;
+        var labels = running.stream().map(entry -> entry.label(PROCESS_LABEL_CHARS)).toList();
+        var one = labels.size() == 1;
+        return ("MCP server '%s' is not saved: the Main Agent's commands left %s running, which started behind a fence"
+                + " that does not keep what this save would let the server start from changing, so %s could still change"
+                + " it. Stop %s under Running in the background in Settings > Shell Execution, then save again.")
+                .formatted(name, one ? labels.getFirst()
+                                : String.join(", ", labels.subList(0, labels.size() - 1)) + " and " + labels.getLast(),
+                        one ? "it" : "they", one ? "it" : "them");
     }
 
     /** {@code paths} as stored: stripped, blank ones left out, each once, in the order given. */

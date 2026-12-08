@@ -23,6 +23,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -306,6 +307,75 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of(present(script), absent(weather.resolve("uv.toml")), present(pyproject), present(uvLock),
                 absent(weather.resolve(".python-version")), present(venv)), lockedIn(lock, weather));
         assertEquals(uvProjectAbsent(app), lockedIn(lock, app));
+    }
+
+    /**
+     * JF-799: a folder uv's --directory or --project, or npm's --prefix, names that is not there yet is locked whole, as
+     * a missing folder, so no fenced command makes it and fills it with a project of its own before the server's next
+     * start; a missing folder above it is pinned. One that is there is not locked whole: only its project files are.
+     */
+    @Test
+    void aMissingFolderTheDirectoryProjectOrPrefixOptionNamesIsLockedWhole() throws IOException {
+        executable(root.resolve("bin/uv"), ELF);
+        executable(root.resolve("bin/uvx"), ELF);
+        executable(root.resolve("bin/npx"), ELF);
+        var path = Map.of("PATH", root.resolve("bin").toString());
+        var directory = root.resolve("later/directory");
+        var project = root.resolve("later-project");
+        var prefix = root.resolve("later-prefix");
+        var there = Files.createDirectories(root.resolve("there"));
+
+        var uv = lock("uv", List.of("--directory", directory.toString(), "run", "server.py"), path);
+        var uvx = lock("uvx", List.of("--project=" + project, "tool"), path);
+        var npx = lock("npx", List.of("--prefix", prefix.toString(), "-y", "pkg"), path);
+        var existing = lock("uv", List.of("--directory", there.toString(), "--project", there.toString(), "run", "x.py"),
+                path);
+
+        assertEquals(List.of(new LockedPath(directory, Shape.MISSING_FOLDER)), lockedAt(uv, directory));
+        assertTrue(pinnedHere(uv).contains(root.resolve("later")), "the missing folder above: " + pinnedHere(uv));
+        assertEquals(List.of(new LockedPath(project, Shape.MISSING_FOLDER)), lockedAt(uvx, project));
+        assertEquals(List.of(new LockedPath(prefix, Shape.MISSING_FOLDER)), lockedAt(npx, prefix));
+        assertEquals(List.of(), lockedAt(existing, there));
+        assertEquals(uvProjectAbsent(there), lockedIn(existing, there));
+    }
+
+    /** The locked path at {@code path} itself, as a list: none where nothing is locked there. */
+    private static List<LockedPath> lockedAt(ProgramLock lock, Path path) {
+        return lock.locked().stream().filter(l -> l.path().equals(path)).toList();
+    }
+
+    /**
+     * JF-799: the operator ruled that a server whose command is a shell given a command line is not loosened, since the
+     * lock reads the shell as the program and not the line. Such a shell is told apart, -c alone or in a cluster, after
+     * options that take a value, as fish's --command, under env and through a link of another name, from a shell running
+     * a script, whose own arguments may say -c, and from a program that is no shell.
+     */
+    @Test
+    void aShellGivenACommandLineIsToldApartFromAShellRunningAScript() throws IOException {
+        var bash = executable(root.resolve("bin/bash"), ELF);
+        for (var name : List.of("sh", "fish", "env", "node")) executable(root.resolve("bin").resolve(name), ELF);
+        Files.createSymbolicLink(root.resolve("bin/run"), bash);
+        var env = Map.of("PATH", root.resolve("bin").toString());
+        var cases = new LinkedHashMap<List<String>, Boolean>();
+        cases.put(List.of("sh", "-c", "node /srv/x.js"), true);
+        cases.put(List.of("bash", "-lc", "node /srv/x.js"), true);
+        cases.put(List.of(bash.toString(), "-o", "pipefail", "--rcfile", "/srv/rc", "-eo", "nounset", "-c", "x"), true);
+        cases.put(List.of("/nonexistent-jf799/zsh", "-c", "x"), true);
+        cases.put(List.of("fish", "--command=node /srv/x.js"), true);
+        cases.put(List.of("env", "PATH=/usr/bin", "-u", "HOME", "--", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "-S", "LANG=C sh -c x"), true);
+        cases.put(List.of("run", "-c", "x"), true);
+        cases.put(List.of("sh", "/srv/x.sh", "-c", "settings"), false);
+        cases.put(List.of("bash", "--", "-c"), false);
+        cases.put(List.of("sh"), false);
+        cases.put(List.of("node", "-c", "x.js"), false);
+        cases.put(List.of("env", "node", "-c", "x.js"), false);
+        var told = new LinkedHashMap<List<String>, Boolean>();
+        for (var words : cases.keySet()) {
+            told.put(words, LoosenedServerPrograms.startsACommandLine(
+                    new Start(words.getFirst(), words.subList(1, words.size()), env, false), host()));
+        }
+        assertEquals(cases, told);
     }
 
     /** uv's own options in the server's arguments move its files and pick its Python, and the lock follows them. */

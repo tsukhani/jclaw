@@ -311,6 +311,29 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * JF-799: a folder a loosened server's --directory names that is not there yet is locked whole, so the Main Agent's
+     * command can neither make it nor put a project of its own in it for the server's next start. On Linux bwrap leaves
+     * the folder it mounts over on the host, empty, which the operator accepted; on macOS nothing makes it.
+     */
+    @Test
+    void theMainAgentsCommandCannotMakeTheMissingFolderALoosenedServersDirectoryOptionNames() throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "echo,mkdir");
+        executable(root.resolve("uv/bin/uvx"));
+        var later = root.resolve("later");
+        seed(Loosening.MAY_OPEN_APPS, "uvx", List.of("--directory", later.toString(), "a-mcp"), Map.of("PATH",
+                root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString()));
+
+        var planted = run("mkdir -p " + later + " && echo '[tool.uv]' > " + later.resolve("pyproject.toml"));
+
+        assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
+        assertFalse(Files.exists(later.resolve("pyproject.toml"), LinkOption.NOFOLLOW_LINKS), "the command made a project"
+                + " where the server starts");
+        assertEquals(onLinux(), Files.isDirectory(later, LinkOption.NOFOLLOW_LINKS), "on Linux the empty mount point stays");
+    }
+
+    /**
      * A recorded project file and folder deleted outside the fence, as the operator's {@code rm} or {@code uv sync}
      * would, get no mount while they are gone, so on Linux the Main Agent's command can make them again: the start is
      * then refused, naming them as made after the save, until the operator saves the server again. A file only written

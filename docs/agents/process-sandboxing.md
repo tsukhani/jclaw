@@ -830,13 +830,14 @@ under `--bind-try` a fenced command renamed the folder bwrap made for the locked
 at its name (both measured in the dev image). A locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty
 read-only tmpfs, since bwrap resolves every bind's source before it makes anything; bwrap leaves each missing one on the
 host, empty, where the process could have made it: an empty `.npmrc` in JClaw's working folder's parents, which sets
-nothing, and a missing `PATH` folder ahead of a server's program, with an empty file of the program's name in it, plus
-the empty cache and settings folders of a runner never run. A pinned folder is a mount point, so a rename between it
+nothing, a missing `PATH` folder ahead of a server's program, with an empty file of the program's name in it, and a
+missing folder uv's `--directory` or `--project` or npm's `--prefix` names, plus the empty cache and settings folders of
+a runner never run. A pinned folder is a mount point, so a rename between it
 and any other folder fails with `EXDEV`, as across file systems (rename(2); not measured here): `mv` falls back to copy
 and delete, while a tool that only renames fails. On macOS a missing `PATH` folder ahead is pinned, so the process
 cannot make it: `mkdir` and a rename into place both check `file-write-create` on the folder (measured), so no rule
-allows one and refuses the other. These costs went to the operator in JF-799, not yet ruled; the lock stays in place,
-failing closed, until they are. Two kinds get no mount on Linux: a link, which a mount never pins, such as the one
+allows one and refuses the other. The operator kept the lock as built with these costs (JF-799, 2026-12-08): it fails
+closed. Two kinds get no mount on Linux: a link, which a mount never pins, such as the one
 `uv tool install` leaves in `~/.local/bin`; and a missing `package.json`, `node_modules`, `uv.toml`, `pyproject.toml`,
 `uv.lock`, `.python-version` or `.venv`, or npm's global program for the package, whose empty stand-in would itself
 change what npm or uv does (an empty `package.json` is no JSON, and uv reads an empty `uv.toml` instead of the
@@ -906,15 +907,35 @@ than follow it, as a workspace reset replaces a link at a template's name. The c
 Agent cannot edit a loosened server's script or upgrade the node, uv tool or Python it runs, or install npm packages
 into that node's global folder, and its first `npx` or `uvx` of each package downloads again. Left open by that
 ruling: code such a program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's
-site-packages or a module `python -m` names. Put to the operator in JF-799 and not yet ruled, so not accepted:
-a program a shell command line names (`sh -c`, `bash -lc`); a versioned Python name such as `python3.13` put ahead on
-the server's `PATH`; runners other than npm's and uv's (`pnpm dlx`, `bunx`, `pipx run`); and a process started before
-the server was loosened, such as a tmux server or a background command, which keeps the fence it started with and so
-can still change the server's start. Outside this lock by settings of their own: ACP coding-harness runs, unconfined
-unless `subagent.acp.sandbox` is set; and the Main Agent's commands under `shell.sandbox` and a custom agent's, whose
-write root is their workspace, where a server's script may sit (JF-791).
+site-packages or a module `python -m` names. The operator ruled on the rest on 2026-12-08 (JF-799). A server whose
+command is a shell given a command line (`sh -c`, `bash -lc`, fish's `--command`, under `env` or through a link to the
+shell) is not loosened, since the lock reads the shell and not what the line runs: the operator's save that would
+loosen one, or make a loosened server's command one, is a 400 telling them to point the server at the program directly
+(`LoosenedServerPrograms.commandLineRefusal`); a server loosened so before that keeps starting, and the refusal meets it
+at the next save that loosens it or changes how it starts. A process the Main Agent's commands left running started
+behind a fence that did not lock what a later save does, so it could still change it: a save that loosens a server, or
+changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming each such process while one runs
+(`McpServerFence.runningProcessesRefusal`), for the operator to stop it under Settings > Shell Execution first. They are
+the processes `BackgroundProcesses` lists for the Main Agent's workspace, each holding an exec output file on descriptor
+4; a tmux server its command started is one, since tmux 3.6 kept the descriptor while the session's own program did not
+(measured in the dev image), and that program is the server's child, which Stop ends with it. A process that closed the
+descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. A folder uv's
+`--directory` or `--project` or npm's `--prefix` names that is not there yet is locked whole as a missing folder
+(`namedFolders`), and on Linux bwrap leaves it on the host, empty, which the operator accepted; one that is there keeps
+the lock on each project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
+`bunx`, `pipx run`), whose cache and settings are added once such a server is used; and a file a free-form argument
+names that is not there yet, since no rule tells which arguments name files. The operator also ruled that the versioned
+Python names uv searches in each `PATH` folder ahead be locked. uv 0.9.9 took `python3.7`, `python3.9`, `python3.13`,
+`python3.99`, `python3.10t` and `python3.99t` from a folder ahead, after `python3` and `python` in each folder, but not
+`python3.6`, `python3.100` or `python3t`, nor `python3.14.6` unless asked for that version (measured with a link put
+ahead on `PATH`): up to 186 names a folder, each of which on Linux would be left on the host as an empty file. That
+cost went back to the operator, and the names stay open until they rule on it. Outside this lock by settings of their
+own: ACP coding-harness runs, unconfined unless `subagent.acp.sandbox` is set; and the Main Agent's commands under
+`shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's script may sit (JF-791).
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
+`ApiMcpServersControllerTest` pins JF-799's two refusals of a save, each of which failed before it, a tmux server's on a
+host with tmux.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
 `McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run
 on the host; `SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server
