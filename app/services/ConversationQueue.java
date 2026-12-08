@@ -1277,7 +1277,7 @@ public class ConversationQueue {
      * and {@link #evictIdle} takes it from there. Each dropped message ends as the drain ends one on finding the
      * conversation gone: a sender waiting on it is told its turn ended, with nothing stopped, so the voice overlay
      * listens again (JF-702), and the notice a wake was to read is released, so its result is still sent on (JF-206).
-     * The files staged for it are deleted.
+     * The files staged for it are deleted, on a thread of their own.
      */
     public static void forgetDeleted(Collection<Long> conversationIds) {
         var dropped = new HashMap<Long, List<Waiting>>();
@@ -1291,6 +1291,13 @@ public class ConversationQueue {
             }
         }
         dropped.forEach((id, unrun) -> endUnrun(id, unrun, false));
+        var withFiles = dropped.values().stream().flatMap(List::stream).map(w -> w.message)
+                .filter(m -> !m.attachments().isEmpty()).toList();
+        if (withFiles.isEmpty()) return;
+        // Called from the deleting transaction's completion (Tx.afterCommit): finding the workspace reads the agent's
+        // row, which would otherwise run inside that completion.
+        Thread.ofVirtual().inheritInheritableThreadLocals(false).name("staged-discard")
+                .start(() -> withFiles.forEach(ConversationQueue::discardStaged));
     }
 
     /** Drops the conversation's in-memory state as a restart does, its owner and pending messages included; tests only. */
@@ -1607,15 +1614,19 @@ public class ConversationQueue {
         waiter.onQueued.run();
     }
 
-    /** Outside the state lock: {@link #endUnrun} for messages a stop, a clear or an overflow took out of the line. */
+    /**
+     * Outside the state lock: {@link #endUnrun} for messages a stop, a clear or an overflow took out of the line, and
+     * the files staged for them deleted.
+     */
     private static void dropWaiters(Long conversationId, Collection<Waiting> dropped) {
         endUnrun(conversationId, dropped, true);
+        dropped.forEach(waiting -> discardStaged(waiting.message));
     }
 
     /**
      * Outside the state lock: each {@link Waiter} on a message that will never run learns its turn ended, its cancel
-     * flag set first when {@code canceled}, the notice a wake was to read is {@link BackgroundCompletion#release
-     * released}, and the files staged for it are deleted.
+     * flag set first when {@code canceled}, and the notice a wake was to read is
+     * {@link BackgroundCompletion#release released}.
      */
     private static void endUnrun(Long conversationId, Collection<Waiting> unrun, boolean canceled) {
         for (var waiting : unrun) {
@@ -1627,12 +1638,11 @@ public class ConversationQueue {
             }
             var notice = message.notice();
             if (notice != null) BackgroundCompletion.release(conversationId, notice);
-            discardStaged(message);
         }
     }
 
     /** Outside the state lock: only a message's own turn moves its staged files, so one that never runs deletes them. */
-    private static void discardStaged(QueuedMessage message) {
+    public static void discardStaged(QueuedMessage message) {
         if (message.attachments().isEmpty()) return;
         try {
             AttachmentService.discardStaged(message.agent().name, message.attachments());

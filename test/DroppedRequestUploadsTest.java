@@ -1,4 +1,5 @@
 import agents.DangerousActionGate;
+import agents.QueueDrainOrchestrator;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -18,6 +20,7 @@ import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationQueue.Restored;
+import services.EventLogger;
 import services.Tx;
 import slash.Commands;
 
@@ -34,7 +37,12 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -215,6 +223,24 @@ class DroppedRequestUploadsTest extends FunctionalTest {
     }
 
     @Test
+    void aRestartAtAChannelLinesLimitKeepsEveryRestoredMessageWithItsUploads() {
+        var convo = seed("telegram", "peer-792");
+        var restored = new ArrayList<Restored>();
+        var files = new ArrayList<Staged>();
+        for (int i = 1; i <= 21; i++) {
+            var file = stageAsChannel(convo);
+            files.add(file);
+            restored.add(new Restored(message(convo, "R" + i, file), false, Instant.parse("2026-12-07T09:38:26Z")));
+        }
+
+        var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored);
+
+        assertEquals("R1", started.message().text(), "the first runs");
+        assertEquals(leaves(files), staged(convo), "twenty may wait: nothing is dropped");
+        assertEquals(IntStream.rangeClosed(2, 21).mapToObj(i -> "R" + i).toList(), waitingTexts(convo));
+    }
+
+    @Test
     void aRestartOverAChannelLinesLimitDropsTheOldestRestoredMessageWithItsUploads() {
         var convo = seed("telegram", "peer-792");
         var restored = new ArrayList<Restored>();
@@ -280,7 +306,7 @@ class DroppedRequestUploadsTest extends FunctionalTest {
 
         assertIsOk(DELETE("/api/conversations/" + convo.id));
 
-        assertEquals(leaves(running), staged(convo));
+        assertEquals(leaves(running), stagedOnceItHolds(convo, leaves(running)));
     }
 
     // ── A request that runs ──
@@ -316,6 +342,72 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         assertBody("{\"changed\":2}", DELETE(queuePath(convo)));
 
         assertEquals(leaves(running), staged(convo));
+    }
+
+    @Test
+    void aRequestHandedOnWhoseConversationIsGoneBeforeItRunsDeletesItsUploads() throws InterruptedException {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running),
+                new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", convo.agent, false,
+                List.of(b.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { }, ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        Tx.run(() -> JPA.em().createQuery("DELETE FROM Conversation c WHERE c.id = :id")
+                .setParameter("id", convo.id).executeUpdate());
+
+        QueueDrainOrchestrator.runOwned(convo.id, generation, handed);
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    // ── A file that cannot be deleted ──
+
+    @Test
+    void aStagedFileThatCannotBeDeletedIsReportedAndTheClearStillTakesEveryOtherFileAndEndsEveryWaiter() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var stuck = stuck(convo);
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        // The folder lists in hash order: with nine beside it, a delete loop that stops at the stuck one leaves some of
+        // them nine times in ten.
+        var bFiles = new ArrayList<Staged>();
+        for (int i = 0; i < 9; i++) bFiles.add(stageAsChannel(convo));
+        bFiles.add(4, stuck);
+        waits(convo, "B", bFiles.toArray(Staged[]::new));
+        var cCancel = new AtomicBoolean();
+        var cEnded = new AtomicInteger();
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("C", "web", "admin", convo.agent, false,
+                List.of(c.input()), new ConversationQueue.Waiter(cCancel, _ -> { }, cEnded::incrementAndGet))));
+
+        var warnings = warningsFor(convo, () -> assertBody("{\"changed\":2}", DELETE(queuePath(convo))));
+
+        assertEquals(leaves(running, stuck), staged(convo));
+        assertEquals(List.of(couldNotDelete(convo, stuck)), warnings);
+        assertTrue(cCancel.get(), "C's sender learns it was dropped");
+        assertEquals(1, cEnded.get());
+    }
+
+    @Test
+    void aRefusedChatSendWhoseFileCannotBeDeletedStillAnswersQueueFull() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        busy(convo, "A", running);
+        for (int i = 1; i <= 20; i++) waits(convo, "Msg " + i);
+        var stuck = stuck(convo);
+        var loose = upload(convo, "loose.txt");
+        var response = new AtomicReference<Http.Response>();
+
+        var warnings = warningsFor(convo,
+                () -> response.set(POST("/api/chat/turn", "application/json", send(convo, "one more", stuck, loose))));
+
+        assertError(409, "queue_full", QUEUE_FULL, response.get());
+        assertEquals(leaves(running, stuck), staged(convo));
+        assertEquals(List.of(couldNotDelete(convo, stuck)), warnings);
     }
 
     // ── helpers ──
@@ -380,6 +472,38 @@ class DroppedRequestUploadsTest extends FunctionalTest {
                 MessageAttachment.KIND_FILE), new JsonObject());
     }
 
+    /** A staged entry no delete can take: a directory holding a file, under the name a staged file would have. */
+    private static Staged stuck(Conversation convo) {
+        var id = UUID.randomUUID().toString();
+        try {
+            var dir = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging").resolve(id + ".txt");
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("inside.txt"), "keeps the directory from being deleted");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var input = new AttachmentService.Input(id, "stuck.txt", "text/plain", 1, MessageAttachment.KIND_FILE);
+        var sent = new JsonObject();
+        sent.addProperty("attachmentId", input.attachmentId());
+        sent.addProperty("originalFilename", input.originalFilename());
+        sent.addProperty("mimeType", input.mimeType());
+        sent.addProperty("sizeBytes", input.sizeBytes());
+        sent.addProperty("kind", input.kind());
+        return new Staged(input, sent);
+    }
+
+    /** The warnings logged for the conversation's agent while {@code body} runs, on whichever thread logs them. */
+    private static List<EventLogger.Captured> warningsFor(Conversation convo, Runnable body) {
+        return EventLogger.captureMatchingForTest(
+                e -> "WARN".equals(e.level()) && convo.agent.name.equals(e.agentId()), _ -> body.run());
+    }
+
+    private static EventLogger.Captured couldNotDelete(Conversation convo, Staged stuck) {
+        return new EventLogger.Captured("WARN", "queue", convo.agent.name, convo.channelType,
+                "Could not delete the staged files of a message that will not run: " + stuck.leaf()
+                        + " (DirectoryNotEmptyException)", null);
+    }
+
     private static QueuedMessage message(Conversation convo, String text, Staged... files) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false,
                 Stream.of(files).map(Staged::input).toList());
@@ -421,6 +545,25 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * {@link #staged} once it equals {@code expected}, or as it stands after ten seconds, for files deleted off the
+     * caller's thread.
+     */
+    private static List<String> stagedOnceItHolds(Conversation convo, List<String> expected) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        var now = staged(convo);
+        while (!now.equals(expected) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            now = staged(convo);
+        }
+        return now;
     }
 
     private static List<String> leaves(Staged... files) {

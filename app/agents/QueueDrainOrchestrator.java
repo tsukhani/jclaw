@@ -179,6 +179,8 @@ public final class QueueDrainOrchestrator {
                 ConversationQueue.releaseOwnership(conversationId, generation);
             }
         } finally {
+            // A turn that never started moved none of its messages' staged files, and nothing else will.
+            if (!runStarted) drained.forEach(ConversationQueue::discardStaged);
             // A turn that yielded, failed or found its conversation gone sends no reply, and the waiter still waits.
             if (waiter != null) waiter.ended();
             // A no-op once the turn took it; a wake whose turn never started would otherwise leave it hidden until a

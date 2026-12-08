@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -424,6 +425,8 @@ public final class AttachmentService {
     /**
      * Delete the staged files of a request that will never run, which nothing else would clear (JF-792). An id names one
      * request's files only: every stager mints a fresh UUID per file, and the chat page uploads afresh for each send.
+     *
+     * @throws IOException once every file has been tried, naming each one that could not be deleted
      */
     public static void discardStaged(String agentName, List<Input> inputs) throws IOException {
         // A blank id would match every dotfile in the folder, and a null one every file named "null.*".
@@ -435,7 +438,16 @@ public final class AttachmentService {
         try (var stream = Files.list(stagingDir)) {
             staged = stream.filter(p -> ids.stream().anyMatch(id -> isStagedAs(p, id))).toList();
         }
-        for (var file : staged) Files.deleteIfExists(file);
+        var failed = new ArrayList<String>();
+        for (var file : staged) {
+            // Each file on its own, so one that cannot be deleted does not keep the others.
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                failed.add(file.getFileName() + " (" + e.getClass().getSimpleName() + ")");
+            }
+        }
+        if (!failed.isEmpty()) throw new IOException(String.join(", ", failed));
     }
 
     public static boolean anyImage(List<Input> inputs) {

@@ -10,8 +10,10 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -299,6 +301,22 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         AttachmentService.discardStaged(agent.name, List.of(file(UUID.randomUUID().toString())));
 
         assertFalse(Files.exists(stagingDir));
+    }
+
+    @Test
+    void discardStagedTriesEveryFileAndNamesTheOneItCouldNotDelete() throws Exception {
+        var stuck = UUID.randomUUID().toString();
+        var stuckDir = Files.createDirectory(stagingDir.resolve(stuck + ".txt"));
+        Files.write(stuckDir.resolve("inside.txt"), new byte[]{1});
+        var inputs = new ArrayList<AttachmentService.Input>();
+        for (int i = 0; i < 9; i++) inputs.add(file(stageFile("a.txt", new byte[]{2})));
+        inputs.add(4, file(stuck));
+        var other = stageFile("b.txt", new byte[]{3});
+
+        var thrown = assertThrows(IOException.class, () -> AttachmentService.discardStaged(agent.name, inputs));
+
+        assertEquals(stuck + ".txt (DirectoryNotEmptyException)", thrown.getMessage());
+        assertEquals(List.of(stuck + ".txt", other + ".txt").stream().sorted().toList(), staged());
     }
 
     // ── helpers ────────────────────────────────────────────────────
