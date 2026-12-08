@@ -26,8 +26,11 @@ import java.util.List;
 
 @Entity
 @Table(name = "message", indexes = {
+        // H2 needs this one for the foreign key, and builds another if it is dropped (JF-901).
         @Index(name = "idx_message_conversation", columnList = "conversation_id"),
         @Index(name = "idx_message_conversation_created", columnList = "conversation_id,created_at"),
+        // The sidebar's per-role counts and each turn's newest-user-message lookup read only that role's rows.
+        @Index(name = "idx_message_conversation_role_created", columnList = "conversation_id,role,created_at"),
         @Index(name = "idx_message_subagent_run", columnList = "subagent_run_id"),
         // Covering index for TokenizerCalibrationJob's recurring scan:
         //   WHERE role = 'assistant' AND usageJson IS NOT NULL
