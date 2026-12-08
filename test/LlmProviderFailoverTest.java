@@ -527,16 +527,16 @@ class LlmProviderFailoverTest extends UnitTest {
     }
 
     @Test
-    void aFallbackHasVisionOnlyWhenItsProviderListsItsModelWithVision() {
+    void aFallbacksModelIsTheEntryItsProviderListsForItAndNoneWhenItIsNotListed() {
         var seeing = new ModelInfo("seeing", "Seeing", 100000, 4096, false, true, false, false, true, -1, -1, -1, -1,
                 null, false);
         var blind = new ModelInfo("blind", "Blind", 100000, 4096, false);
         var provider = new OpenAiProvider(new ProviderConfig("jf838-vision", "http://127.0.0.1:9", "sk-test",
                 List.of(seeing, blind)));
 
-        assertTrue(new LlmProvider.Fallback(provider, "seeing").supportsVision());
-        assertFalse(new LlmProvider.Fallback(provider, "blind").supportsVision());
-        assertFalse(new LlmProvider.Fallback(provider, "unlisted").supportsVision(), "an unlisted model is not assumed");
+        assertEquals(seeing, new LlmProvider.Fallback(provider, "seeing").model());
+        assertEquals(blind, new LlmProvider.Fallback(provider, "blind").model());
+        assertNull(new LlmProvider.Fallback(provider, "unlisted").model(), "an unlisted model is not assumed");
     }
 
     /** The streamed call each engine makes: a sync turn's, and a streamed turn's with no reader attached (JF-203). */

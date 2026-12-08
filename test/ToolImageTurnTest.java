@@ -3,6 +3,7 @@ import agents.ToolRegistry;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.TurnRouting;
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -38,6 +39,9 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import services.transcription.FfmpegProbe;
+import services.transcription.PendingTranscripts;
+import services.video.FrameSampler;
+import services.video.MultiImageVideoAdapter;
 import utils.CircuitBreakers;
 
 import javax.imageio.ImageIO;
@@ -56,6 +60,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,6 +75,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * JF-828: an image an MCP tool returns reaches the model in the turn that took it, after that round's tool message, as
  * pixels for a model with vision and as its caption otherwise, in the streamed and the sync loop alike; and the next
  * turn asks the router for vision. JF-836: an audio part reaches the model, the tool row and the log as one line.
+ * JF-838, JF-852: a fallback gets the turn's images, audio and whole clips only as its model takes them.
  */
 class ToolImageTurnTest extends UnitTest {
 
@@ -97,6 +103,11 @@ class ToolImageTurnTest extends UnitTest {
     private static final String PRIMARY_DOWN = "The model is unavailable";
     private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
             + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String AUDIO = ",\"supportsAudio\":true";
+    private static final String VIDEO = ",\"supportsVideo\":true";
+    private static final String RECORDING_QUESTION = "What is said in this recording?";
+    private static final byte[] RECORDING = {1, 2, 3, 4, 5};
+    private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -923,6 +934,177 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(messages(bodies.get(1)), messages(bodies.get(2)));
     }
 
+    // --- a fallback, which gets audio and a whole clip only when its model takes them (JF-852) ---
+
+    @Test
+    void aStreamedRoundFailingOverToAFallbackWithoutAudioSendsItTheUploadsTranscriptInPlaceOfItsAudio() {
+        var hearing = registered("-hearing", VISION + AUDIO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Noon at the harbor."))));
+        var convo = seedConversation(hearing, provider);
+        var recording = seedRecording(convo, TRANSCRIPT);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Noon at the harbor."), outcome);
+        assertTheFallbackGotTheTranscript(recording);
+    }
+
+    @Test
+    void aSyncRoundFailingOverToAFallbackWithoutAudioSendsItTheUploadsTranscriptInPlaceOfItsAudio() {
+        var hearing = registered("-hearing", VISION + AUDIO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Noon at the harbor."))));
+        var convo = seedConversation(hearing, provider);
+        var recording = seedRecording(convo, TRANSCRIPT);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("Noon at the harbor.", result.response());
+        assertTheFallbackGotTheTranscript(recording);
+    }
+
+    @Test
+    void aTranscriptStillBeingWrittenWhenThePrimaryFailsIsAwaitedForTheFallback() {
+        var hearing = registered("-hearing", VISION + AUDIO);
+        var convo = seedConversation(hearing, provider);
+        var recording = seedRecording(convo, null);
+        var transcribing = new CompletableFuture<String>();
+        PendingTranscripts.register(recording.id(), transcribing);
+        script.addAll(List.of(exchange -> {
+            // Written well after the primary fails, so a fallback's request built without waiting lacks it.
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                Tx.run(() -> {
+                    MessageAttachment att = MessageAttachment.findById(recording.id());
+                    att.transcript = TRANSCRIPT;
+                    att.save();
+                });
+                transcribing.complete(TRANSCRIPT);
+            });
+            status(400, PRIMARY_DOWN).respond(exchange);
+        }, json(reply("Noon at the harbor."))));
+        try {
+            var outcome = streamed(convo);
+
+            assertEquals(replied(convo, "Noon at the harbor."), outcome);
+            assertTheFallbackGotTheTranscript(recording);
+            assertTrue(PendingTranscripts.lookup(recording.id()).isEmpty(), "the fallback read the transcript");
+        } finally {
+            PendingTranscripts.consume(recording.id());
+        }
+    }
+
+    @Test
+    void aFallbackWithAudioGetsThePrimarysAudio() {
+        var hearing = registered("-hearing", VISION + AUDIO);
+        var alsoHearing = registered("-also-hearing", AUDIO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Noon at the harbor."))));
+        var convo = seedConversation(hearing, alsoHearing);
+        var recording = seedRecording(convo, TRANSCRIPT);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Noon at the harbor."), outcome);
+        assertEquals(2, bodies.size());
+        var primary = messages(bodies.get(0));
+        assertEquals(recordingAsAudio(recording), primary.get(questionIndex(primary, RECORDING_QUESTION)));
+        assertEquals(primary, messages(bodies.get(1)));
+    }
+
+    @Test
+    void aStreamedRoundFailingOverToAFallbackWithVisionButNoVideoSendsItTheUploadsClipAsFrames() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var watching = registered("-watching", VISION + VIDEO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
+        var convo = seedConversation(watching, provider);
+        var picture = seedPicture(convo);
+        var clip = addClip(convo, CLIP_SUMMARY);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertEquals(2, bodies.size());
+        var primary = messages(bodies.get(0));
+        var sent = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
+        var upload = pictureAsPixels(picture).getAsJsonArray("content");
+        assertEquals(List.of(upload.get(0), upload.get(1)), List.of(sent.get(0), sent.get(1)));
+        assertEquals(List.of("text", "image_url", "video_url"), partTypes(sent), "the primary got the whole clip");
+        var expected = primary.deepCopy();
+        var frames = new JsonArray();
+        frames.add(upload.get(0));
+        frames.add(upload.get(1));
+        framesOf(clip).forEach(frames::add);
+        expected.get(pictureIndex(expected)).getAsJsonObject().add("content", frames);
+        assertEquals(expected, messages(bodies.get(1)));
+        assertEquals(List.of("text", "image_url", "text", "image_url", "image_url"), partTypes(frames));
+        assertFalse(bodies.get(1).contains("video_url"), bodies.get(1));
+    }
+
+    @Test
+    void aFallbackWithVideoGetsThePrimarysWholeClip() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var watching = registered("-watching", VISION + VIDEO);
+        var alsoWatching = registered("-also-watching", VISION + VIDEO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
+        var convo = seedConversation(watching, alsoWatching);
+        seedPicture(convo);
+        addClip(convo, CLIP_SUMMARY);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertEquals(2, bodies.size());
+        var primary = messages(bodies.get(0));
+        assertEquals(List.of("text", "image_url", "video_url"),
+                partTypes(primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content")));
+        assertEquals(primary, messages(bodies.get(1)));
+    }
+
+    /**
+     * The primary, which takes audio, got the recording as audio, and the fallback, which does not, got the same
+     * messages with the recording's transcript in its place.
+     */
+    private void assertTheFallbackGotTheTranscript(Recording recording) {
+        assertEquals(2, bodies.size(), "the primary, then the fallback: " + bodies);
+        var primary = messages(bodies.get(0));
+        var index = questionIndex(primary, RECORDING_QUESTION);
+        assertEquals(recordingAsAudio(recording), primary.get(index));
+        var expected = primary.deepCopy();
+        expected.set(index, userParts(RECORDING_QUESTION + "\n\n[Voice note transcription: " + TRANSCRIPT
+                + " (the audio file \"note.mp3\" is in your workspace at \"" + recording.path() + "\" — manage it with "
+                + "the documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]", null));
+        assertEquals(expected, messages(bodies.get(1)));
+        assertFalse(bodies.get(1).contains("input_audio"), bodies.get(1));
+    }
+
+    private static JsonObject recordingAsAudio(Recording recording) {
+        var audio = new JsonObject();
+        audio.addProperty("type", "input_audio");
+        var inner = new JsonObject();
+        inner.addProperty("data", Base64.getEncoder().encodeToString(RECORDING));
+        inner.addProperty("format", "mp3");
+        audio.add("input_audio", inner);
+        return userParts(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording.path()
+                + "\" — use that path with the documents, filesystem or diarize_audio tools]", audio);
+    }
+
+    /** The parts a model with vision but no video is sent for the clip {@code clipId}: its sampled frames. */
+    private static JsonArray framesOf(Long clipId) {
+        var clip = Tx.run(() -> (MessageAttachment) MessageAttachment.findById(clipId));
+        var sampled = FrameSampler.sample(clip);
+        return new Gson().toJsonTree(MultiImageVideoAdapter.contentParts(sampled.frames(), sampled.durationSeconds()))
+                .getAsJsonArray();
+    }
+
+    private static List<String> partTypes(JsonArray parts) {
+        var types = new ArrayList<String>();
+        for (var part : parts) types.add(part.getAsJsonObject().get("type").getAsString());
+        return types;
+    }
+
     /**
      * {@code fallback}, the request a fallback without vision got after the primary failed {@code primary}: the same
      * messages, the uploaded picture's caption and the tool image's carrier in place of their pixels.
@@ -947,14 +1129,18 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     private static int pictureIndex(JsonArray messages) {
+        return questionIndex(messages, PICTURE_QUESTION);
+    }
+
+    private static int questionIndex(JsonArray messages, String question) {
         for (var i = 0; i < messages.size(); i++) {
             var content = messages.get(i).getAsJsonObject().get("content");
             if (content.isJsonArray() && content.getAsJsonArray().get(0).getAsJsonObject().get("text").getAsString()
-                    .startsWith(PICTURE_QUESTION)) {
+                    .startsWith(question)) {
                 return i;
             }
         }
-        throw new AssertionError("the request carried no picture question: " + messages);
+        throw new AssertionError("the request carried no question \"" + question + "\": " + messages);
     }
 
     private static int lastToolIndex(JsonArray messages) {
@@ -986,13 +1172,13 @@ class ToolImageTurnTest extends UnitTest {
                 + "filesystem tools)]", null);
     }
 
-    private static JsonObject userParts(String text, JsonObject image) {
+    private static JsonObject userParts(String text, JsonObject media) {
         var textPart = new JsonObject();
         textPart.addProperty("type", "text");
         textPart.addProperty("text", text);
         var parts = new JsonArray();
         parts.add(textPart);
-        if (image != null) parts.add(image);
+        if (media != null) parts.add(media);
         var message = new JsonObject();
         message.addProperty("role", "user");
         message.add("content", parts);
@@ -1125,6 +1311,13 @@ class ToolImageTurnTest extends UnitTest {
         assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
     }
 
+    /** A provider of this test's model named for {@code suffix}, its model listed with these capabilities. */
+    private String registered(String suffix, String capabilities) {
+        var name = provider + suffix;
+        register(name, capabilities);
+        return name;
+    }
+
     /** A conversation of a new agent granted this class's MCP server, as the operator grants one on the agent page. */
     private Conversation seedConversation(String agentProvider) {
         return seedConversation(agentProvider, null);
@@ -1216,6 +1409,48 @@ class ToolImageTurnTest extends UnitTest {
             answer.content = "Noted.";
             answer.save();
             return relative;
+        });
+    }
+
+    private record Recording(Long id, String path) {}
+
+    /**
+     * An earlier exchange whose question carries a short MP3, as an upload leaves it, with this transcript or none; the
+     * recording's attachment id and its path in the workspace.
+     */
+    private static Recording seedRecording(Conversation convo, @Nullable String transcript) {
+        return Tx.run(() -> {
+            Conversation managed = Conversation.findById(convo.id);
+            var question = new Message();
+            question.conversation = managed;
+            question.role = MessageRole.USER.value;
+            question.content = RECORDING_QUESTION;
+            question.save();
+            var uuid = UUID.randomUUID().toString();
+            var relative = "attachments/" + convo.id + "/" + uuid + ".mp3";
+            try {
+                var file = AgentService.acquireWorkspacePath(managed.agent.name, relative);
+                Files.createDirectories(file.getParent());
+                Files.write(file, RECORDING);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            var att = new MessageAttachment();
+            att.message = question;
+            att.uuid = uuid;
+            att.kind = MessageAttachment.KIND_AUDIO;
+            att.mimeType = "audio/mpeg";
+            att.originalFilename = "note.mp3";
+            att.storagePath = managed.agent.name + "/" + relative;
+            att.sizeBytes = (long) RECORDING.length;
+            att.transcript = transcript;
+            att.save();
+            var answer = new Message();
+            answer.conversation = managed;
+            answer.role = MessageRole.ASSISTANT.value;
+            answer.content = "Noted.";
+            answer.save();
+            return new Recording(att.id, relative);
         });
     }
 

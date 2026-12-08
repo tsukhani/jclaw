@@ -3,6 +3,7 @@ package agents;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import models.Agent;
 import models.Message;
 import models.MessageAttachment;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -84,58 +86,102 @@ public final class VisionAudioAssembler {
     private static final Cache<String, Integer> STORED_TEXT = Caffeine.newBuilder().weakKeys().build();
 
     /**
-     * Each user message built with images or video as pixels, by instance: a fallback without vision is sent its
-     * captions in its place ({@link #withCaptions}).
+     * Each user message built with images, audio or video as such, by instance: a model that does not take one of them,
+     * such as a fallback, is sent it rebuilt without ({@link #forModel}).
      */
-    private static final Cache<ChatMessage, Pictured> PICTURED = Caffeine.newBuilder().weakKeys().build();
+    private static final Cache<ChatMessage, WithMedia> WITH_MEDIA = Caffeine.newBuilder().weakKeys().build();
 
-    /** Stands in for a pictured message's images once its row is gone, as no caption can be read for them. */
+    /** Stands in for a message's images once its row is gone, as no caption can be read for them. */
     private static final String IMAGE_UNAVAILABLE =
             "[Image: auto-description unavailable — you cannot read the image contents directly]";
-    /** Stands in for a pictured message's frames or clip once its row is gone. */
+    /** Stands in for a message's frames or clip once its row is gone. */
     private static final String VIDEO_UNAVAILABLE =
             "[Video: description unavailable — you cannot watch the video directly]";
+    /** Stands in for a message's audio once its row is gone, as no transcript can be read for it. */
+    private static final String AUDIO_UNAVAILABLE =
+            "[Voice note: transcription unavailable — you cannot hear the audio directly]";
     private static final String VIDEO_UNINTERPRETED = "[A video was attached but could not be interpreted. To handle "
             + "videos, pick a video- or image-capable model, set a dedicated video model in Settings → Video "
             + "Interpretation, or enable Image Captioning.]";
 
-    /**
-     * The row a pictured message was built from, its image attachments and whether they went as pixels, its videos
-     * when it carries any, whether its audio rode natively, and the stored-text length {@link ToolResultPruner}
-     * shortened it past, 0 when it went whole.
-     */
-    private record Pictured(Long msgId, List<Long> imageAttachmentIds, boolean imagesAsPixels, @Nullable Videos videos,
-                            boolean supportsAudio, int previewChars) {
-        Pictured shortenedPast(int chars) {
-            return new Pictured(msgId, imageAttachmentIds, imagesAsPixels, videos, supportsAudio, chars);
+    /** The media a model takes as such, as its provider lists it; a model it does not list takes none. */
+    private record Takes(boolean vision, boolean audio, boolean video) {
+        static final Takes NONE = new Takes(false, false, false);
+
+        static Takes of(@Nullable ModelInfo model) {
+            return model == null ? NONE : new Takes(model.supportsVision(), model.supportsAudio(), model.supportsVideo());
+        }
+
+        boolean part(@Nullable Object part) {
+            if (!(part instanceof Map<?, ?> map)) return true;
+            return switch (String.valueOf(map.get("type"))) {
+                case "image_url" -> vision;
+                case "video_url" -> video;
+                case "input_audio" -> audio;
+                default -> true;
+            };
+        }
+
+        boolean allOf(@Nullable Object content) {
+            return !(content instanceof List<?> parts) || parts.stream().allMatch(this::part);
         }
     }
 
     /**
-     * A pictured message's videos, the parts its model was sent for each by attachment id, and those a model without
-     * vision is sent in their place, made at the turn's first failover and kept for the rest: a dedicated video model's
-     * interpretation is a whole-clip call each time it is asked.
+     * The row a message with media was built from, its image attachments and whether they went as pixels, its audio
+     * attachments and whether they went as audio, its videos when it carries any, and the stored-text length
+     * {@link ToolResultPruner} shortened it past, 0 when it went whole.
+     */
+    private record WithMedia(Long msgId, List<Long> imageAttachmentIds, boolean imagesAsPixels,
+                             List<Long> audioAttachmentIds, boolean audioAsAudio, @Nullable Videos videos,
+                             int previewChars) {
+        WithMedia shortenedPast(int chars) {
+            return new WithMedia(msgId, imageAttachmentIds, imagesAsPixels, audioAttachmentIds, audioAsAudio, videos,
+                    chars);
+        }
+    }
+
+    /**
+     * A message's videos, the parts its model was sent for each by attachment id, and those a model that does not take
+     * them is sent in their place, each made at the turn's first failover that needs it and kept for the rest: a
+     * dedicated video model's interpretation is a whole-clip call each time it is asked.
      */
     private static final class Videos {
         private final Map<Long, List<Map<String, Object>>> sent;
-        @SuppressWarnings("java:S3077") // an immutable list set whole once
-        private volatile @Nullable List<Map<String, Object>> asText;
+        private final Map<Long, List<Map<String, Object>>> asText = new ConcurrentHashMap<>();
+        private final Map<Long, List<Map<String, Object>>> asFrames = new ConcurrentHashMap<>();
 
         Videos(Map<Long, List<Map<String, Object>>> sent) {
             this.sent = sent;
         }
 
-        /** Outside a Tx: a video sent as text is sent the same, and only one sent as pixels is asked for text. */
-        List<Map<String, Object>> asText() {
-            var text = asText;
-            if (text != null) return text;
+        /**
+         * Outside a Tx: each video as {@code model} takes it. One sent as parts it takes is sent the same, a whole clip
+         * goes to one with vision as {@link VideoUnderstandingDispatcher#dispatchAsFrames} gives it, and any other as
+         * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it.
+         */
+        List<Map<String, Object>> partsFor(Takes model) {
             var parts = new ArrayList<Map<String, Object>>();
-            sent.forEach((attId, sentParts) -> parts.addAll(sentParts.stream().anyMatch(VisionAudioAssembler::isPixels)
-                    ? videoParts(attId, VideoUnderstandingDispatcher::dispatchAsText)
-                    : sentParts));
-            text = List.copyOf(parts);
-            asText = text;
-            return text;
+            sent.forEach((attId, sentParts) -> {
+                if (sentParts.stream().allMatch(model::part)) {
+                    parts.addAll(sentParts);
+                } else if (model.vision()) {
+                    parts.addAll(made(asFrames, attId, VideoUnderstandingDispatcher::dispatchAsFrames));
+                } else {
+                    parts.addAll(made(asText, attId, VideoUnderstandingDispatcher::dispatchAsText));
+                }
+            });
+            return List.copyOf(parts);
+        }
+
+        private static List<Map<String, Object>> made(Map<Long, List<Map<String, Object>>> made, Long attId,
+                                                      Function<MessageAttachment, List<Map<String, Object>>> dispatch) {
+            var parts = made.get(attId);
+            if (parts == null) {
+                parts = videoParts(attId, dispatch);
+                made.put(attId, parts);
+            }
+            return parts;
         }
     }
 
@@ -295,9 +341,9 @@ public final class VisionAudioAssembler {
         }
         addMediaParts(parts, atts, supportsAudio, supportsVision);
         var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
-        var imageIds = imageIdsOf(atts);
-        if (supportsVision && msg.id != null && !imageIds.isEmpty()) {
-            PICTURED.put(message, new Pictured(msg.id, imageIds, true, null, supportsAudio, 0));
+        if (msg.id != null && carriesMedia(message)) {
+            WITH_MEDIA.put(message, new WithMedia(msg.id, imageIdsOf(atts), supportsVision, audioIdsOf(atts),
+                    supportsAudio, null, 0));
         }
         return message;
     }
@@ -314,65 +360,89 @@ public final class VisionAudioAssembler {
         return atts.stream().filter(MessageAttachment::isImage).map(a -> a.id).toList();
     }
 
+    private static List<Long> audioIdsOf(List<MessageAttachment> atts) {
+        return atts.stream().filter(MessageAttachment::isAudio).map(a -> a.id).toList();
+    }
+
     /**
-     * {@code request} with each user message this class built with images or video as pixels rebuilt as a model
-     * without vision is sent it: the images' captions, and each video sent as pixels as
-     * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it, computing a missing caption or summary first, and
-     * shortened as {@link ToolResultPruner} shortened the one sent. A message whose row is gone keeps its text, each
-     * run of its images' or its video's pixels replaced by a note saying which. {@code request} itself when it holds
-     * none.
+     * {@code request} as {@code model} is sent it: each user message this class built with images, audio or video that
+     * {@code model} does not take, rebuilt as for {@code model}. Images go as their captions, audio as its transcript,
+     * and a video as {@link VideoUnderstandingDispatcher#dispatchAsFrames} gives it to a model with vision, or as
+     * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it to one without; a missing caption, transcript or
+     * summary is made or awaited first, and the message is shortened as {@link ToolResultPruner} shortened the one sent.
+     * A message whose row is gone keeps its text and the parts {@code model} takes, each run of the others replaced by a
+     * note saying what was lost. {@code request} itself when {@code model} takes all it holds.
+     *
+     * @param model as its provider lists it; null for a model it does not list, which is sent no media
+     * @throws IllegalStateException when the thread is interrupted while it awaits a transcript
      */
-    public static List<ChatMessage> withCaptions(List<ChatMessage> request) {
-        var found = new LinkedHashMap<Integer, Pictured>();
+    public static List<ChatMessage> forModel(List<ChatMessage> request, @Nullable ModelInfo model) {
+        var takes = Takes.of(model);
+        var found = new LinkedHashMap<Integer, WithMedia>();
         for (int i = 0; i < request.size(); i++) {
-            var pictured = PICTURED.getIfPresent(request.get(i));
-            if (pictured != null) found.put(i, pictured);
+            var withMedia = WITH_MEDIA.getIfPresent(request.get(i));
+            if (withMedia != null && !takes.allOf(request.get(i).content())) found.put(i, withMedia);
         }
         if (found.isEmpty()) return request;
-        // Phase 1 (no Tx): the caption and video models.
-        ensureCaptions(found.entrySet().stream()
-                .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
-                .toList());
+        // Phase 1 (no Tx): the transcripts in flight, and the caption and video models.
+        if (!takes.audio() && !awaitPendingTranscripts(found.entrySet().stream()
+                .filter(e -> e.getValue().audioAsAudio())
+                .map(e -> new AudioBearer(e.getKey(), e.getValue().msgId(), e.getValue().audioAttachmentIds()))
+                .toList())) {
+            // A Tx on an interrupted thread can close the H2 file channel.
+            throw new IllegalStateException("interrupted while awaiting a transcript");
+        }
+        if (!takes.vision()) {
+            ensureCaptions(found.entrySet().stream()
+                    .filter(e -> e.getValue().imagesAsPixels())
+                    .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
+                    .toList());
+        }
         var videoParts = new HashMap<Integer, List<Map<String, Object>>>();
-        found.forEach((index, pictured) -> {
-            var videos = pictured.videos();
-            if (videos != null) videoParts.put(index, videos.asText());
+        found.forEach((index, withMedia) -> {
+            var videos = withMedia.videos();
+            if (videos != null) videoParts.put(index, videos.partsFor(takes));
         });
         return Tx.run(() -> {
             var rewritten = new ArrayList<>(request);
-            found.forEach((index, pictured) -> rewritten.set(index,
-                    withoutPixels(request.get(index), pictured, videoParts.get(index))));
+            found.forEach((index, withMedia) -> rewritten.set(index,
+                    rebuiltFor(takes, request.get(index), withMedia, videoParts.get(index))));
             return rewritten;
         });
     }
 
-    /** {@link #withCaptions}'s version of {@code sent}, which {@code pictured} describes; inside a Tx. */
-    private static ChatMessage withoutPixels(ChatMessage sent, Pictured pictured,
-                                             @Nullable List<Map<String, Object>> videoParts) {
-        var msg = (Message) Message.findById(pictured.msgId());
-        if (msg == null) return withPixelsUnavailable(sent, pictured);
-        var rebuilt = spliceVideoParts(userMessageFor(msg, pictured.supportsAudio(), false), videoParts);
-        return pictured.previewChars() > 0 ? ToolResultPruner.previewed(rebuilt, pictured.previewChars()) : rebuilt;
+    /** {@link #forModel}'s version of {@code sent}, which {@code withMedia} describes; inside a Tx. */
+    private static ChatMessage rebuiltFor(Takes model, ChatMessage sent, WithMedia withMedia,
+                                          @Nullable List<Map<String, Object>> videoParts) {
+        var msg = (Message) Message.findById(withMedia.msgId());
+        if (msg == null) return withMediaUnavailable(model, sent, withMedia);
+        var rebuilt = spliceVideoParts(userMessageFor(msg, withMedia.audioAsAudio() && model.audio(),
+                withMedia.imagesAsPixels() && model.vision()), videoParts);
+        return withMedia.previewChars() > 0 ? ToolResultPruner.previewed(rebuilt, withMedia.previewChars()) : rebuilt;
     }
 
     /**
-     * {@code sent} with each run of its pixel parts replaced by one note saying whether an image or a video was lost:
-     * the upload's images lead its pixel parts, and its videos' frames or clips follow.
+     * {@code sent} with each run of the parts {@code model} does not take replaced by one note saying whether an image,
+     * a video or audio was lost: the upload's images lead its image parts, and its videos' frames follow.
      */
     @SuppressWarnings("unchecked")
-    private static ChatMessage withPixelsUnavailable(ChatMessage sent, Pictured pictured) {
-        var imageParts = pictured.imagesAsPixels() ? pictured.imageAttachmentIds().size() : 0;
+    private static ChatMessage withMediaUnavailable(Takes model, ChatMessage sent, WithMedia withMedia) {
+        var uploadImages = withMedia.imagesAsPixels() ? withMedia.imageAttachmentIds().size() : 0;
         var parts = new ArrayList<Map<String, Object>>();
-        var pixels = 0;
+        var images = 0;
         String lastNote = null;
         if (sent.content() instanceof List<?> list) {
             for (var p : list) {
-                if (!isPixels(p)) {
+                if (model.part(p)) {
                     parts.add((Map<String, Object>) p);
                     lastNote = null;
                     continue;
                 }
-                var note = pixels++ < imageParts ? IMAGE_UNAVAILABLE : VIDEO_UNAVAILABLE;
+                var note = switch (String.valueOf(((Map<?, ?>) p).get("type"))) {
+                    case "image_url" -> images++ < uploadImages ? IMAGE_UNAVAILABLE : VIDEO_UNAVAILABLE;
+                    case "input_audio" -> AUDIO_UNAVAILABLE;
+                    default -> VIDEO_UNAVAILABLE;
+                };
                 if (!note.equals(lastNote)) parts.add(Map.of("type", "text", "text", note));
                 lastNote = note;
             }
@@ -380,18 +450,18 @@ public final class VisionAudioAssembler {
         return new ChatMessage(MessageRole.USER.value, parts, null, null, null);
     }
 
-    private static boolean isPixels(@Nullable Object part) {
-        return part instanceof Map<?, ?> map
-                && ("image_url".equals(map.get("type")) || "video_url".equals(map.get("type")));
+    /** Whether {@code message} carries a part some model does not take: an image, a clip or audio. */
+    private static boolean carriesMedia(ChatMessage message) {
+        return !Takes.NONE.allOf(message.content());
     }
 
     /**
-     * {@code copy}, {@code original} with its stored text shortened past {@code thresholdChars}, keeps its pixels, so
-     * {@link #withCaptions} replaces it too, shortened alike.
+     * {@code copy}, {@code original} with its stored text shortened past {@code thresholdChars}, keeps its media, so
+     * {@link #forModel} rebuilds it too, shortened alike.
      */
-    static void carryPictured(ChatMessage original, ChatMessage copy, int thresholdChars) {
-        var pictured = PICTURED.getIfPresent(original);
-        if (pictured != null) PICTURED.put(copy, pictured.shortenedPast(thresholdChars));
+    static void carryMedia(ChatMessage original, ChatMessage copy, int thresholdChars) {
+        var withMedia = WITH_MEDIA.getIfPresent(original);
+        if (withMedia != null) WITH_MEDIA.put(copy, withMedia.shortenedPast(thresholdChars));
     }
 
     /**
@@ -681,18 +751,15 @@ public final class VisionAudioAssembler {
                 var base = userMessageFor(msg, supportsAudio, supportsVision);
                 var byVideo = partsByMessage.get(b.msgId());
                 var spliced = spliceVideoParts(base, byVideo == null ? null : flatten(byVideo));
-                if (byVideo != null && spliced != base && carriesPixels(spliced)) {
-                    PICTURED.put(spliced, new Pictured(msg.id, imageIdsOf(attachmentsOf(msg)), supportsVision,
-                            new Videos(byVideo), supportsAudio, 0));
+                if (byVideo != null && spliced != base && carriesMedia(spliced)) {
+                    var atts = attachmentsOf(msg);
+                    WITH_MEDIA.put(spliced, new WithMedia(msg.id, imageIdsOf(atts), supportsVision, audioIdsOf(atts),
+                            supportsAudio, new Videos(byVideo), 0));
                 }
                 rewritten.set(b.chatMessageIndex(), spliced);
             }
             return rewritten;
         });
-    }
-
-    private static boolean carriesPixels(ChatMessage message) {
-        return message.content() instanceof List<?> parts && parts.stream().anyMatch(VisionAudioAssembler::isPixels);
     }
 
     /**

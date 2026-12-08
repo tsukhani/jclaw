@@ -79,16 +79,7 @@ public final class VideoUnderstandingDispatcher {
                     : multiImageOrTextSummary(video, agent);
         }
 
-        var interpreted = dedicatedInterpretationOrNull(video);
-        if (interpreted != null) return interpreted;
-
-        // Rule 5 — the chat model has vision → sampled frames as images. Rule 3 — no vision but an
-        // Image Captioning provider is configured → caption each frame into a text summary. Rule 4 —
-        // captioning also off → textSummary throws and the caller splices a "could not be interpreted"
-        // note (so the model tells the user rather than the turn crashing).
-        return supportsVision
-                ? multiImageOrTextSummary(video, agent)
-                : textSummary(video, agent);
+        return withoutVideo(video, supportsVision, agent);
     }
 
     /**
@@ -100,8 +91,32 @@ public final class VideoUnderstandingDispatcher {
      */
     public static List<Map<String, Object>> dispatchAsText(MessageAttachment video) {
         if (!video.isVideo()) throw new VideoAdapterException("not a video attachment");
+        return withoutVideo(video, false, null);
+    }
+
+    /**
+     * The parts {@link #dispatch} gives a chat model with vision but no video: the dedicated model's interpretation, else
+     * sampled frames, else {@link #dispatchAsText}'s summary when no frame can be sampled. A fallback with vision but no
+     * video is sent these in place of the clip its primary got (JF-852).
+     */
+    public static List<Map<String, Object>> dispatchAsFrames(MessageAttachment video) {
+        if (!video.isVideo()) throw new VideoAdapterException("not a video attachment");
+        return withoutVideo(video, true, null);
+    }
+
+    /** {@code agent} null asks no chat model for a summary's overview line. */
+    private static List<Map<String, Object>> withoutVideo(MessageAttachment video, boolean supportsVision,
+                                                          @Nullable Agent agent) {
         var interpreted = dedicatedInterpretationOrNull(video);
-        return interpreted != null ? interpreted : textSummary(video, null);
+        if (interpreted != null) return interpreted;
+
+        // Rule 5 — the chat model has vision → sampled frames as images. Rule 3 — no vision but an
+        // Image Captioning provider is configured → caption each frame into a text summary. Rule 4 —
+        // captioning also off → textSummary throws and the caller splices a "could not be interpreted"
+        // note (so the model tells the user rather than the turn crashing).
+        return supportsVision
+                ? multiImageOrTextSummary(video, agent)
+                : textSummary(video, agent);
     }
 
     /**
@@ -155,7 +170,7 @@ public final class VideoUnderstandingDispatcher {
         return List.of(VideoUrlAdapter.contentPart(video));
     }
 
-    private static List<Map<String, Object>> multiImageOrTextSummary(MessageAttachment video, Agent agent) {
+    private static List<Map<String, Object>> multiImageOrTextSummary(MessageAttachment video, @Nullable Agent agent) {
         try {
             var sampled = FrameSampler.sample(video);
             EventLogger.info(EVENT_CATEGORY, "multi-image: %d frames, attachment=%s"

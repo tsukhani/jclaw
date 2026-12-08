@@ -1059,9 +1059,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             }
         }
 
-        /** Whether the model takes images, as its provider lists it; false for a model the provider does not list. */
-        public boolean supportsVision() {
-            return provider.config().models().stream().anyMatch(m -> modelId.equals(m.id()) && m.supportsVision());
+        /** The model as its provider lists it, whose capabilities say what media it takes; null when it is not listed. */
+        public @Nullable ModelInfo model() {
+            return provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
         }
 
         /**

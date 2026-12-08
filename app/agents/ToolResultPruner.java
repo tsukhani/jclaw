@@ -277,7 +277,7 @@ public final class ToolResultPruner {
             if (preview == null) continue;
             if (out == null) out = new ArrayList<>(messages);
             var copy = shortened(m, preview);
-            VisionAudioAssembler.carryPictured(m, copy, thresholdChars);
+            VisionAudioAssembler.carryMedia(m, copy, thresholdChars);
             out.set(i, copy);
             shortened++;
             elided += preview.elided();

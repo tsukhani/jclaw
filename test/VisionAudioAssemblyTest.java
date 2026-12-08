@@ -1,6 +1,7 @@
 import agents.ToolResultPruner;
 import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -11,11 +12,14 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
+import services.transcription.PendingTranscripts;
 
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Exercises {@code agents.VisionAudioAssembler.userMessageFor} — the content-part assembler
@@ -261,7 +265,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var pixels = VisionAudioAssembler.userMessageFor(fresh, false, true);
         var request = List.of(ChatMessage.system("sys"), pixels, ChatMessage.assistant("seen"));
 
-        var sent = VisionAudioAssembler.withCaptions(request);
+        var sent = VisionAudioAssembler.forModel(request, TEXT_ONLY);
 
         assertEquals(List.of(request.get(0), VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(2)),
                 sent);
@@ -282,7 +286,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
         assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
 
-        var sent = VisionAudioAssembler.withCaptions(shortened);
+        var sent = VisionAudioAssembler.forModel(shortened, TEXT_ONLY);
 
         var captionBlock = "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image "
                 + "contents directly, so treat this description as your own observation of the image and answer from "
@@ -304,18 +308,18 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var lookalike = List.of(new ChatMessage(pixels.role(), pixels.content(), null, null, null));
         List<ChatMessage> empty = List.of();
 
-        assertSame(captionsAlready, VisionAudioAssembler.withCaptions(captionsAlready));
-        assertSame(lookalike, VisionAudioAssembler.withCaptions(lookalike),
+        assertSame(captionsAlready, VisionAudioAssembler.forModel(captionsAlready, TEXT_ONLY));
+        assertSame(lookalike, VisionAudioAssembler.forModel(lookalike, TEXT_ONLY),
                 "a pictured message is the one this class built, not its parts");
-        assertSame(empty, VisionAudioAssembler.withCaptions(empty));
+        assertSame(empty, VisionAudioAssembler.forModel(empty, TEXT_ONLY));
     }
 
     @Test
-    void aMessageWithNoImageBuiltForAModelWithVisionIsLeftAsItIs() throws Exception {
+    void aMessageBuiltWithItsAudioIsLeftAsItIsForAModelWithAudio() throws Exception {
         persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {1, 2, 3});
         var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
 
-        assertSame(request, VisionAudioAssembler.withCaptions(request));
+        assertSame(request, VisionAudioAssembler.forModel(request, model(false, true, false)));
     }
 
     @Test
@@ -332,12 +336,143 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                         + workspacePath(shot) + "\" — use that path with the printer, documents or filesystem tools]"),
                 Map.of("type", "text", "text",
                         "[Image: auto-description unavailable — you cannot read the image contents directly]"))),
-                VisionAudioAssembler.withCaptions(request));
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
+    }
+
+    // --- a fallback without audio (JF-852) ---
+
+    @Test
+    void aMessageBuiltWithItsAudioIsSentToAModelWithoutAudioAsItsTranscript() throws Exception {
+        var clip = transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO,
+                new byte[] {1, 2, 3}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(ChatMessage.system("sys"), VisionAudioAssembler.userMessageFor(fresh, true, true),
+                ChatMessage.assistant("heard"));
+
+        var sent = VisionAudioAssembler.forModel(request, model(true, false, true));
+
+        assertEquals(List.of(request.get(0), userParts(Map.of("type", "text", "text", "what's in these?"
+                + transcriptBlock(clip))), request.get(2)), sent);
+        assertNotNull(firstPartOfType((List<?>) request.get(1).content(), "input_audio"),
+                "the request built with audio keeps it");
+    }
+
+    @Test
+    void aMessageWithAnImageAndAudioIsSentToAModelWithVisionButNoAudioWithThePixelsAndTheTranscript() throws Exception {
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {4, 5}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(VisionAudioAssembler.userMessageFor(fresh, true, true));
+
+        assertEquals(List.of(VisionAudioAssembler.userMessageFor(fresh, false, true)),
+                VisionAudioAssembler.forModel(request, model(true, false, false)));
+    }
+
+    @Test
+    void aMessageWithAnImageAndAudioIsSentToAModelWithAudioButNoVisionWithTheCaptionAndTheAudio() throws Exception {
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {4, 5}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(VisionAudioAssembler.userMessageFor(fresh, true, true));
+
+        assertEquals(List.of(VisionAudioAssembler.userMessageFor(fresh, true, false)),
+                VisionAudioAssembler.forModel(request, model(false, true, false)));
+    }
+
+    @Test
+    void aMessageWithAnImageAndAudioIsSentToAModelWithNeitherAsTheCaptionAndTheTranscript() throws Exception {
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
+        var clip = transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO,
+                new byte[] {4, 5}));
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+
+        assertEquals(List.of(userParts(Map.of("type", "text", "text", "what's in these?" + transcriptBlock(clip)
+                        + captionBlock(shot)))),
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
+    }
+
+    @Test
+    void aMessageBuiltWithItsTranscriptIsLeftAsItIsForAModelWithoutAudio() throws Exception {
+        transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {1, 2, 3}));
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true));
+
+        assertSame(request, VisionAudioAssembler.forModel(request, TEXT_ONLY));
+    }
+
+    @Test
+    void aMessageWhoseRowIsGoneLosesTheAudioAModelWithoutAudioCannotTakeToANoteAndKeepsThePixels() throws Exception {
+        var shot = persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3});
+        var clip = persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {4, 5});
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+        MessageAttachment.delete("message.id = ?1", message.id);
+        Message.delete("id = ?1", message.id);
+        JPA.em().clear();
+
+        assertEquals(List.of(userParts(
+                Map.of("type", "text", "text", "what's in these?\n[The image above is in your workspace at \""
+                        + workspacePath(shot) + "\" — use that path with the printer, documents or filesystem tools]"
+                        + "\n[The audio above is in your workspace at \"" + workspacePath(clip) + "\" — use that path "
+                        + "with the documents, filesystem or diarize_audio tools]"),
+                Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AQID")),
+                Map.of("type", "text", "text",
+                        "[Voice note: transcription unavailable — you cannot hear the audio directly]"))),
+                VisionAudioAssembler.forModel(request, model(true, false, false)));
+    }
+
+    @Test
+    void aThreadInterruptedWhileItAwaitsATranscriptBuildsNoRequest() throws Exception {
+        var clip = persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {1, 2, 3});
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+        PendingTranscripts.register(clip.id, new CompletableFuture<>());
+        try {
+            var thrown = new AtomicReference<Throwable>();
+            // A thread of its own, holding no transaction: an interrupt must never reach one that touches H2.
+            Thread.ofVirtual().start(() -> {
+                Thread.currentThread().interrupt();
+                try {
+                    VisionAudioAssembler.forModel(request, TEXT_ONLY);
+                } catch (RuntimeException e) {
+                    thrown.set(e);
+                }
+            }).join();
+
+            assertInstanceOf(IllegalStateException.class, thrown.get());
+            assertEquals("interrupted while awaiting a transcript", thrown.get().getMessage());
+        } finally {
+            PendingTranscripts.consume(clip.id);
+        }
     }
 
     // --- helpers ---
 
     private static final String CAPTION = "A red bicycle leaning on a brick wall";
+    private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
+    private static final ModelInfo TEXT_ONLY = model(false, false, false);
+
+    /** A listed model that takes these media. */
+    private static ModelInfo model(boolean vision, boolean audio, boolean video) {
+        return new ModelInfo("m", "M", 100000, 4096, false, vision, audio, video, true, -1, -1, -1, -1, null, false);
+    }
+
+    private static MessageAttachment transcribed(MessageAttachment att) {
+        att.transcript = TRANSCRIPT;
+        att.save();
+        return att;
+    }
+
+    private String transcriptBlock(MessageAttachment clip) {
+        return "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio file \"clip.mp3\" is in your workspace at \""
+                + workspacePath(clip) + "\" — manage it with the documents/filesystem tools, or use diarize_audio to "
+                + "identify speakers or enroll this voice)]";
+    }
+
+    private String captionBlock(MessageAttachment shot) {
+        return "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image contents directly, "
+                + "so treat this description as your own observation of the image and answer from it; do not tell the "
+                + "user you cannot see images. The file is in your workspace at \"" + workspacePath(shot) + "\", which "
+                + "you can move/copy/send with the documents or filesystem tools)]";
+    }
 
     private static MessageAttachment captioned(MessageAttachment att) {
         att.caption = CAPTION;
@@ -346,7 +481,8 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     }
 
     private String workspacePath(MessageAttachment att) {
-        return "attachments/" + conversation.id + "/" + att.uuid + ".png";
+        return "attachments/" + conversation.id + "/" + att.uuid
+                + att.originalFilename.substring(att.originalFilename.lastIndexOf('.'));
     }
 
     @SafeVarargs

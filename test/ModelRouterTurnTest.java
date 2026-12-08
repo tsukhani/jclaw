@@ -215,12 +215,37 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertEquals("from per-token", harness.completed.get());
             assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
                     + "\" — use that path with the printer, documents or filesystem tools]", "image_url"),
-                    pictureParts(subscriptionBodies.getFirst()), "the model with vision got the pixels");
+                    questionParts(subscriptionBodies.getFirst(), PICTURE_QUESTION), "the model with vision got the pixels");
             assertEquals(List.of(PICTURE_QUESTION + "\n\n[Image description: " + PICTURE_CAPTION + " (auto-generated — "
                     + "you cannot read the image contents directly, so treat this description as your own observation of "
                     + "the image and answer from it; do not tell the user you cannot see images. The file is in your "
                     + "workspace at \"" + picture + "\", which you can move/copy/send with the documents or filesystem "
-                    + "tools)]"), pictureParts(perTokenBodies.getFirst()));
+                    + "tools)]"), questionParts(perTokenBodies.getFirst(), PICTURE_QUESTION));
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aFallbackWithoutAudioThatTakesOverTheTurnGetsAnUploadsTranscriptInPlaceOfItsAudio() throws Exception {
+        startServer(402, 200);
+        configure(",\"supportsVision\":true,\"supportsAudio\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-recording");
+        var recording = seedRecording(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording
+                    + "\" — use that path with the documents, filesystem or diarize_audio tools]", "input_audio"),
+                    questionParts(subscriptionBodies.getFirst(), RECORDING_QUESTION), "the model with audio got the audio");
+            assertEquals(List.of(RECORDING_QUESTION + "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio "
+                    + "file \"note.mp3\" is in your workspace at \"" + recording + "\" — manage it with the "
+                    + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]"),
+                    questionParts(perTokenBodies.getFirst(), RECORDING_QUESTION));
         } finally {
             deleteDir(AgentService.workspacePath(agent.name));
         }
@@ -421,8 +446,41 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         return relative;
     }
 
-    /** The picture question's parts in {@code body}: each text part's text, and {@code image_url} for each image. */
-    private static List<String> pictureParts(String body) {
+    private static final String RECORDING_QUESTION = "What is said in this recording?";
+    private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
+
+    /** An earlier exchange whose question carries a transcribed MP3; returns the recording's path in the workspace. */
+    private static String seedRecording(Agent agent, Conversation convo) throws IOException {
+        var question = new Message();
+        question.conversation = convo;
+        question.role = MessageRole.USER.value;
+        question.content = RECORDING_QUESTION;
+        question.save();
+        var uuid = UUID.randomUUID().toString();
+        var relative = "attachments/" + convo.id + "/" + uuid + ".mp3";
+        var file = AgentService.acquireWorkspacePath(agent.name, relative);
+        Files.createDirectories(file.getParent());
+        Files.write(file, new byte[] {1, 2, 3, 4, 5});
+        var att = new MessageAttachment();
+        att.message = question;
+        att.uuid = uuid;
+        att.kind = MessageAttachment.KIND_AUDIO;
+        att.mimeType = "audio/mpeg";
+        att.originalFilename = "note.mp3";
+        att.storagePath = agent.name + "/" + relative;
+        att.sizeBytes = 5L;
+        att.transcript = TRANSCRIPT;
+        att.save();
+        var answer = new Message();
+        answer.conversation = convo;
+        answer.role = MessageRole.ASSISTANT.value;
+        answer.content = "Noted.";
+        answer.save();
+        return relative;
+    }
+
+    /** {@code question}'s parts in {@code body}: each text part's text, and the type of each other part. */
+    private static List<String> questionParts(String body, String question) {
         for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
             var content = message.getAsJsonObject().get("content");
             if (!content.isJsonArray()) continue;
@@ -432,9 +490,9 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
                 parts.add("text".equals(object.get("type").getAsString()) ? object.get("text").getAsString()
                         : object.get("type").getAsString());
             }
-            if (parts.getFirst().startsWith(PICTURE_QUESTION)) return parts;
+            if (parts.getFirst().startsWith(question)) return parts;
         }
-        throw new AssertionError("the request carried no picture question: " + body);
+        throw new AssertionError("the request carried no question \"" + question + "\": " + body);
     }
 
     private static void deleteDir(Path dir) throws IOException {

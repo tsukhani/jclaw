@@ -1,6 +1,7 @@
 import agents.MessageHydrator;
 import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -251,7 +252,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         assertTrue(pixelParts(request, "image_url") >= 2, "the fixture sends the frames as images");
 
         assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
-                VisionAudioAssembler.withCaptions(request));
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
     @Test
@@ -263,7 +264,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
 
         assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
-                VisionAudioAssembler.withCaptions(request));
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
     @Test
@@ -273,7 +274,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
 
         assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + UNINTERPRETED)),
-                VisionAudioAssembler.withCaptions(request), "no caption model is set, so no summary can be made");
+                VisionAudioAssembler.forModel(request, TEXT_ONLY), "no caption model is set, so no summary can be made");
     }
 
     @Test
@@ -283,7 +284,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var request = assembled(summarized(videoAttachmentWithFile(agent, "web", 4)), agent, false);
         assertEquals(0, pixelParts(request, "image_url") + pixelParts(request, "video_url"));
 
-        assertSame(request, VisionAudioAssembler.withCaptions(request));
+        assertSame(request, VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
     @Test
@@ -308,8 +309,8 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
             var expected = withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED));
 
-            assertEquals(expected, VisionAudioAssembler.withCaptions(request));
-            assertEquals(expected, VisionAudioAssembler.withCaptions(request));
+            assertEquals(expected, VisionAudioAssembler.forModel(request, TEXT_ONLY));
+            assertEquals(expected, VisionAudioAssembler.forModel(request, TEXT_ONLY));
             assertEquals(1, server.getRequestCount(), "the second failover reuses the first one's interpretation");
         });
     }
@@ -326,7 +327,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             assertEquals(1, server.getRequestCount());
 
             assertEquals(withQuestion(request, ChatMessage.user(QUESTION + captionBlock(image) + "\n\n" + INTERPRETED)),
-                    VisionAudioAssembler.withCaptions(request));
+                    VisionAudioAssembler.forModel(request, TEXT_ONLY));
             assertEquals(1, server.getRequestCount(), "the text the primary got is the text the fallback gets");
         });
     }
@@ -349,7 +350,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
                                 + "[00:00:01, 00:00:03]. Treat them as a temporal sequence and describe what happens "
                                 + "across the video, not each image in isolation."),
                         Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
-                VisionAudioAssembler.withCaptions(request));
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
     @Test
@@ -366,7 +367,100 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
                         Map.of("type", "text", "text", QUESTION + pathNote(image)),
                         Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
                         Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
-                VisionAudioAssembler.withCaptions(request));
+                VisionAudioAssembler.forModel(request, TEXT_ONLY));
+    }
+
+    // --- a model with vision but no video, such as a fallback (JF-852) ---
+
+    @Test
+    void aWholeClipSentToAModelWithVideoReachesAModelWithVisionButNoVideoAsTheFramesAModelWithVisionGets()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var att = videoAttachmentWithFile(agent, "web", 4);
+        var request = assembled(att, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+        var frames = new ArrayList<Map<String, ?>>();
+        frames.add(Map.of("type", "text", "text", QUESTION));
+        frames.addAll(VideoUnderstandingDispatcher.dispatch(att, agent("vis")));
+
+        var sent = VisionAudioAssembler.forModel(request, VISION_ONLY);
+
+        assertEquals(withQuestion(request, new ChatMessage(MessageRole.USER.value, frames, null, null, null)), sent);
+        assertEquals(List.of(0, 2), List.of(pixelParts(sent, "video_url"), pixelParts(sent, "image_url")));
+    }
+
+    @Test
+    void aWholeClipWhoseFramesCannotBeSampledReachesAModelWithVisionButNoVideoAsItsSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+        var request = assembled(att, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+        Files.delete(AgentService.workspaceRoot().resolve(att.storagePath));
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+                VisionAudioAssembler.forModel(request, VISION_ONLY));
+    }
+
+    @Test
+    void aWholeClipReachesAModelWithVisionButNoVideoAsTheDedicatedModelsInterpretationOnceWhenOneIsSet()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("gemini-pro");
+            var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+            assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+            var expected = withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED));
+
+            assertEquals(expected, VisionAudioAssembler.forModel(request, VISION_ONLY));
+            assertEquals(expected, VisionAudioAssembler.forModel(request, VISION_ONLY));
+            assertEquals(1, server.getRequestCount(), "the second failover reuses the first one's interpretation");
+        });
+    }
+
+    @Test
+    void framesSentToAModelWithVisionAreLeftAsTheyAreForAModelWithVisionButNoVideo() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("vis");
+        var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+        assertEquals(2, pixelParts(request, "image_url"), "the fixture sends the frames");
+
+        assertSame(request, VisionAudioAssembler.forModel(request, VISION_ONLY));
+    }
+
+    @Test
+    void aWholeClipIsLeftAsItIsForAModelWithVideo() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+
+        assertSame(request, VisionAudioAssembler.forModel(request, model(true, false, true)));
+    }
+
+    @Test
+    void aWholeClipWhoseRowIsGoneLeavesAModelWithVisionButNoVideoAVideoNoteAfterThePicture() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var video = videoAttachmentWithFile(agent, "web", 4);
+        var image = imageBeside(video);
+        var request = assembled(video, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip after the picture");
+        deleteRows(video.message);
+
+        assertEquals(withQuestion(request, userParts(
+                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AQID")),
+                        Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
+                VisionAudioAssembler.forModel(request, VISION_ONLY));
+    }
+
+    @Test
+    void aVideoAsFramesRejectsAnAttachmentThatIsNoVideo() {
+        var agent = agent("vis");
+        var att = imageAttachment(agent);
+        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsFrames(att));
     }
 
     @Test
@@ -429,6 +523,13 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     private static final String VIDEO_UNAVAILABLE =
             "[Video: description unavailable — you cannot watch the video directly]";
     private static final String CAPTION = "A red bicycle leaning on a brick wall";
+    private static final ModelInfo TEXT_ONLY = model(false, false, false);
+    private static final ModelInfo VISION_ONLY = model(true, false, false);
+
+    /** A listed model that takes these media. */
+    private static ModelInfo model(boolean vision, boolean audio, boolean video) {
+        return new ModelInfo("m", "M", 100000, 4096, false, vision, audio, video, true, -1, -1, -1, -1, null, false);
+    }
 
     private interface WithServer {
         void run(mockwebserver3.MockWebServer server) throws Exception;
