@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { zonedClock, compactTime, dayClock, dayLabel, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
+import { zonedClock, dayClock, dayLabel, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
 import { attachmentsLabel, firstWords, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
 import type { OutlinePrompt } from '~/types/api'
 
@@ -46,11 +46,9 @@ describe('outline times (M1 D39)', () => {
     expect(dayRange('2025-11-03T01:00:00Z', '2025-11-04T05:00:00Z', KL, NOW)).toBe('3–4 Nov 2025')
   })
 
-  it('gives the compact time its day before today, and drops the time for an earlier year', () => {
-    expect(compactTime('2026-12-05T07:42:00Z', KL, NOW)).toBe('3:42 pm')
-    expect(compactTime('2026-12-04T07:42:00Z', KL, NOW)).toBe('4 Dec, 3:42 pm')
-    expect(compactTime('2025-12-04T07:42:00Z', KL, NOW)).toBe('4 Dec 2025')
+  it('gives a time its day, and drops the time for an earlier year', () => {
     expect(dayClock('2026-12-05T01:44:00Z', KL, NOW)).toBe('5 Dec, 9:44 am')
+    expect(dayClock('2025-12-04T07:42:00Z', KL, NOW)).toBe('4 Dec 2025')
   })
 
   it('shows a prompt the clock alone on its group\'s first day and its own day on a later one (F13)', () => {

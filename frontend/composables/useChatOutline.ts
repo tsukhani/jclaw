@@ -6,7 +6,7 @@ import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ConversationOutline, Message, OutlinePrompt } from '~/types/api'
 import { groupOf, outlineGroups } from '~/utils/outline-groups'
 import { firstWords, LATEST_LABEL, sentAt } from '~/utils/outline-prompt'
-import { compactTime } from '~/utils/outline-time'
+import { compactTime } from '~/utils/compact-time'
 
 /** M1 D41: the outline shows once a conversation holds this many of the operator's prompts... */
 export const OUTLINE_PROMPTS = 20
@@ -451,7 +451,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     }
     if (!await revealRow(prompt.id, current)) return
     currentId.value = prompt.id
-    say(`Showing: ${firstWords(prompt)}, ${compactTime(sentAt(prompt), outline.value?.timezone ?? 'UTC', new Date())}`)
+    say(`Showing: ${firstWords(prompt)}, ${compactTime(sentAt(prompt), Date.now(), outline.value?.timezone ?? 'UTC')}`)
   }
 
   /**
