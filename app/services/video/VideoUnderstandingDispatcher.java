@@ -2,6 +2,7 @@ package services.video;
 
 import models.Agent;
 import models.MessageAttachment;
+import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
 import services.video.FrameSampler.FrameSamplingException;
@@ -78,20 +79,8 @@ public final class VideoUnderstandingDispatcher {
                     : multiImageOrTextSummary(video, agent);
         }
 
-        // Rule 2 — the chat model can't do video → use the dedicated video model from Settings →
-        // Video Interpretation (video.provider/video.model) if one is configured. It interprets the
-        // clip in a separate call and we splice the prose back as a text part, so even a text-only
-        // chat model gains video understanding. On any failure (oversize, config, HTTP) fall through
-        // to what the chat model itself can do.
-        var dedicated = VideoInterpretationRouter.configuredService();
-        if (dedicated.isPresent()) {
-            try {
-                return dedicatedInterpretation(video, dedicated.get());
-            } catch (RuntimeException e) {
-                EventLogger.warn(EVENT_CATEGORY, "dedicated video model failed (%s); falling back to the chat model for attachment %s"
-                        .formatted(e.getMessage(), video.uuid));
-            }
-        }
+        var interpreted = dedicatedInterpretationOrNull(video);
+        if (interpreted != null) return interpreted;
 
         // Rule 5 — the chat model has vision → sampled frames as images. Rule 3 — no vision but an
         // Image Captioning provider is configured → caption each frame into a text summary. Rule 4 —
@@ -100,6 +89,37 @@ public final class VideoUnderstandingDispatcher {
         return supportsVision
                 ? multiImageOrTextSummary(video, agent)
                 : textSummary(video, agent);
+    }
+
+    /**
+     * The parts {@link #dispatch} gives a chat model with neither video nor vision, whatever {@code agent}'s own model
+     * takes: the dedicated model's interpretation, else the captioned text summary, whose overview line {@code agent}'s
+     * model still writes. A fallback without vision is sent these in place of the frames or clip its primary got
+     * (JF-838).
+     */
+    public static List<Map<String, Object>> dispatchAsText(MessageAttachment video, Agent agent) {
+        if (!video.isVideo()) throw new VideoAdapterException("not a video attachment");
+        var interpreted = dedicatedInterpretationOrNull(video);
+        return interpreted != null ? interpreted : textSummary(video, agent);
+    }
+
+    /**
+     * Rule 2 — the chat model can't do video → use the dedicated video model from Settings →
+     * Video Interpretation (video.provider/video.model) if one is configured. It interprets the
+     * clip in a separate call and we splice the prose back as a text part, so even a text-only
+     * chat model gains video understanding. Null when none is configured or it failed (oversize,
+     * config, HTTP), so the caller falls through to what the chat model itself can do.
+     */
+    private static @Nullable List<Map<String, Object>> dedicatedInterpretationOrNull(MessageAttachment video) {
+        var dedicated = VideoInterpretationRouter.configuredService();
+        if (dedicated.isEmpty()) return null;
+        try {
+            return dedicatedInterpretation(video, dedicated.get());
+        } catch (RuntimeException e) {
+            EventLogger.warn(EVENT_CATEGORY, "dedicated video model failed (%s); falling back to the chat model for attachment %s"
+                    .formatted(e.getMessage(), video.uuid));
+            return null;
+        }
     }
 
     /** Interpret the whole video with the dedicated model and wrap its prose as a single text part. */

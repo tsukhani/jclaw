@@ -58,8 +58,8 @@ import java.util.regex.Pattern;
  * each, are sent; the rest are named by the files the tool results name. Pixels ride only within the turn that took
  * them: later turns see the file's line.
  *
- * <p>One instance serves a whole turn, on the turn's thread, except that a failover may caption its images on the
- * stream's thread while the turn's waits ({@link #withCaptions}).
+ * <p>One instance serves a whole turn, on the turn's thread, except that a failover may caption its images on another
+ * thread while the turn's thread waits ({@link #withCaptions}).
  */
 public final class ToolImages {
 

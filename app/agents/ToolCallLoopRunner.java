@@ -628,8 +628,9 @@ public final class ToolCallLoopRunner {
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Synthesis retry also empty — retrying on fallback %s / %s"
                             .formatted(fallback.provider().config().name(), fallback.modelId()));
-            var second = syncRetry(agent, fallback.provider(), fallback.modelId(), fallback.request(retryMessages), tools,
-                    maxTokens, conversation.channelType, false);
+            var request = fallback.request(retryMessages);
+            var second = request == null ? null : syncRetry(agent, fallback.provider(), fallback.modelId(), request,
+                    tools, maxTokens, conversation.channelType, false);
             if (second != null) return second;
         }
         EventLogger.warn("llm", agent.name, conversation.channelType,
@@ -1132,11 +1133,12 @@ public final class ToolCallLoopRunner {
         EventLogger.warn("llm", ctx.agent().name, ctx.channelType(),
                 "Failing over from %s to %s / %s: the request is longer than the context window"
                         .formatted(failure.provider(), fallback.provider().config().name(), fallback.modelId()));
+        var request = fallback.request(messages);
+        if (request == null) return acc;
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(),
                 messages, ctx.tools());
-        var attempt = StreamedCall.start(fallback.provider(), null, fallback.modelId(), fallback.request(messages),
-                ctx.tools(), ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, ctx.thinkingMode(),
-                ctx.channelType());
+        var attempt = StreamedCall.start(fallback.provider(), null, fallback.modelId(), request, ctx.tools(),
+                ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, ctx.thinkingMode(), ctx.channelType());
         if (!CancellationManager.awaitAccumulatorOrCancel(attempt, ctx.isCancelled(), ctx.agent(),
                 ctx.channelType(), ctx.cb())) return null;
         return attempt;
@@ -1329,17 +1331,32 @@ public final class ToolCallLoopRunner {
             EventLogger.warn("llm", ctx.agent().name, null, "Retrying the synthesis on fallback %s / %s"
                     .formatted(fallback.provider().config().name(), fallback.modelId()));
             ctx.cb().onStatus().accept("Synthesizing response (fallback model)...");
-            var second = StreamedCall.start(fallback.provider(), null, fallback.modelId(),
-                    fallback.request(retryMessages), tools, ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, null,
-                    ctx.channelType());
-            cancelled = awaitOrCancel(ctx, second, priorContent, round);
-            if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);
-            UsageMetricsBuilder.addRoundAndReport(ctx.turnUsage(), second, ctx.cb());
-            if (hasContent(second)) return SynthesisRecovery.answered(second.content(), second.finishReason());
-            logUnanswered(ctx, fallback.provider(), second);
+            var request = fallback.request(retryMessages);
+            if (request != null) {
+                var answered = retrySynthesisOnFallback(ctx, fallback, request, tools, maxTokens, priorContent, round);
+                if (answered != null) return answered;
+            }
         }
         EventLogger.warn("llm", ctx.agent().name, null, "No synthesis retry answered — emitting diagnostic fallback");
         return SynthesisRecovery.EMPTY;
+    }
+
+    /** {@link #retrySynthesis}'s ask of {@code fallback}; null when it did not answer. */
+    @SuppressWarnings("java:S107") // the retry's request plus where its outcome goes
+    private static @Nullable SynthesisRecovery retrySynthesisOnFallback(StreamingTurnContext ctx,
+                                                                        LlmProvider.Fallback fallback,
+                                                                        List<ChatMessage> request,
+                                                                        @Nullable List<ToolDef> tools,
+                                                                        @Nullable Integer maxTokens,
+                                                                        String priorContent, int round) {
+        var second = StreamedCall.start(fallback.provider(), null, fallback.modelId(), request, tools,
+                ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, null, ctx.channelType());
+        var cancelled = awaitOrCancel(ctx, second, priorContent, round);
+        if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);
+        UsageMetricsBuilder.addRoundAndReport(ctx.turnUsage(), second, ctx.cb());
+        if (hasContent(second)) return SynthesisRecovery.answered(second.content(), second.finishReason());
+        logUnanswered(ctx, fallback.provider(), second);
+        return null;
     }
 
     /** Why {@code retry}, a synthesis retry on {@code provider}, did not answer: its failure, or what it returned. */

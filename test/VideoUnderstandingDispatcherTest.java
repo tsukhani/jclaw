@@ -1,5 +1,6 @@
 import agents.MessageHydrator;
 import agents.VisionAudioAssembler;
+import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -19,6 +20,7 @@ import services.video.VideoUnderstandingDispatcher.Strategy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -227,6 +229,142 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             ConfigService.set("video.model", "");
             ConfigService.clearCache();
         }
+    }
+
+    // --- a model without vision, such as a fallback (JF-838) ---
+
+    private static final String QUESTION = "what happens in this video?";
+    private static final String SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
+            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    private static final String UNINTERPRETED = "[A video was attached but could not be interpreted. To handle videos, "
+            + "pick a video- or image-capable model, set a dedicated video model in Settings → Video Interpretation, "
+            + "or enable Image Captioning.]";
+
+    @Test
+    void framesSentToAModelWithVisionReachAModelWithoutVisionAsTheVideosSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("vis");
+        var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+        var request = assembled(att, agent, true);
+        assertTrue(pixelParts(request, "image_url") >= 2, "the fixture sends the frames as images");
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+                VisionAudioAssembler.withCaptions(request));
+    }
+
+    @Test
+    void aWholeClipSentToAModelWithVideoReachesAModelWithoutVisionAsItsSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+        var request = assembled(att, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+                VisionAudioAssembler.withCaptions(request));
+    }
+
+    @Test
+    void framesReachAModelWithoutVisionAsANoteWhenNoSummaryCanBeMade() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("vis");
+        var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + UNINTERPRETED)),
+                VisionAudioAssembler.withCaptions(request), "no caption model is set, so no summary can be made");
+    }
+
+    @Test
+    void aVideoSentToAModelWithoutVisionAsTextIsLeftAsItIs() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("txt");
+        var request = assembled(summarized(videoAttachmentWithFile(agent, "web", 4)), agent, false);
+        assertEquals(0, pixelParts(request, "image_url") + pixelParts(request, "video_url"));
+
+        assertSame(request, VisionAudioAssembler.withCaptions(request));
+    }
+
+    @Test
+    void aVideoAsTextIsTheDedicatedModelsInterpretationWhenOneIsSetEvenForAModelWithVision() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        try (var server = new mockwebserver3.MockWebServer()) {
+            server.start();
+            ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+            ConfigService.set("provider.openrouter.apiKey", "sk-test");
+            ConfigService.set("video.provider", "openrouter");
+            ConfigService.set("video.model", "google/gemini-2.5-flash");
+            ConfigService.clearCache();
+            server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+                    .addHeader("Content-Type", "application/json")
+                    .body(new okio.Buffer().writeUtf8(
+                            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"A waterfall cascades into a green pool.\"}}]}"))
+                    .build());
+            var agent = agent("vis");
+            var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+
+            assertEquals(List.of(Map.of("type", "text", "text", "[Video description (auto-generated): you cannot "
+                            + "watch video directly, so a vision model analyzed the video the user attached and produced the "
+                            + "description below. Treat it as your own observation of the video and answer the user from it "
+                            + "— do not tell the user you cannot see or process videos.]\n\n"
+                            + "A waterfall cascades into a green pool.")),
+                    VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+            assertEquals(1, server.getRequestCount());
+        } finally {
+            ConfigService.set("video.provider", "");
+            ConfigService.set("video.model", "");
+            ConfigService.clearCache();
+        }
+    }
+
+    @Test
+    void aVideoAsTextIsTheStoredSummaryWhenNoDedicatedModelIsSet() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("vis");
+        var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+
+        assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
+                VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+    }
+
+    @Test
+    void aVideoAsTextRejectsAnAttachmentThatIsNoVideo() {
+        var agent = agent("vis");
+        var att = imageAttachment(agent);
+        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+    }
+
+    /** The request built for {@code att}'s conversation, its video spliced in as {@code agent}'s model takes it. */
+    private static List<ChatMessage> assembled(MessageAttachment att, Agent agent, boolean supportsVision) {
+        var hydration = MessageHydrator.buildMessages("sys", att.message.conversation);
+        assertEquals(1, hydration.videoBearers().size(), "test precondition: the video's turn is a bearer");
+        return VisionAudioAssembler.applyVideoForCapability(hydration.messages(), hydration.videoBearers(), agent,
+                false, supportsVision);
+    }
+
+    /** {@code request} with its one user message replaced by {@code question}. */
+    private static List<ChatMessage> withQuestion(List<ChatMessage> request, ChatMessage question) {
+        var expected = new ArrayList<>(request);
+        for (int i = 0; i < expected.size(); i++) {
+            if (MessageRole.USER.value.equals(expected.get(i).role())) expected.set(i, question);
+        }
+        return expected;
+    }
+
+    private static int pixelParts(List<ChatMessage> request, String type) {
+        var count = 0;
+        for (var message : request) {
+            if (!(message.content() instanceof List<?> parts)) continue;
+            for (var part : parts) {
+                if (part instanceof Map<?, ?> map && type.equals(map.get("type"))) count++;
+            }
+        }
+        return count;
+    }
+
+    private static MessageAttachment summarized(MessageAttachment att) {
+        att.videoSummary = SUMMARY;
+        att.save();
+        return att;
     }
 
     // --- helpers ---

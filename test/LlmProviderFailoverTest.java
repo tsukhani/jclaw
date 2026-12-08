@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import play.test.UnitTest;
+import services.EventLogger;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
@@ -28,7 +29,9 @@ import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-300: pin {@link LlmProvider#chatWithFailover} — the primary→
@@ -452,6 +455,64 @@ class LlmProviderFailoverTest extends UnitTest {
             assertEquals("Reshaped.", engine.ask(openAiPointingAt(primaryServer, primaryName), fallback));
             assertEquals(List.of(), contents(primaryServer));
             assertEquals(List.of("reshaped from 0"), contents(secondaryServer));
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @Test
+    void aSyncCallWhoseFallbackCannotBeSentItsRequestThrowsThePrimarysFailureAndAsksNoFallback() throws Exception {
+        var refused = jsonResponse(400, "{\"error\":\"refused\"}");
+        primaryServer = started(refused, refused);
+        secondaryServer = started(jsonResponse(200, completionBody("from-secondary", "ok")));
+        var primaryName = "jf838-unbuilt-sync-primary-" + System.nanoTime();
+        var secondaryName = "jf838-unbuilt-sync-secondary-" + System.nanoTime();
+        try {
+            var primary = openAiPointingAt(primaryServer, primaryName);
+            var alone = assertThrows(LlmProvider.LlmException.class, () -> LlmProvider.chatWithFailover(primary, null,
+                    "test-model", List.of(ChatMessage.user("hi")), List.of(), null, null, "web"));
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")
+                    .sending(_ -> {
+                        throw new IllegalStateException("no captions");
+                    });
+            var failedOver = new AtomicBoolean();
+            var thrown = new AtomicReference<LlmProvider.LlmException>();
+
+            var events = EventLogger.captureForTest(() -> thrown.set(assertThrows(LlmProvider.LlmException.class,
+                    () -> LlmProvider.chatWithFailover(primary, fallback, "test-model", List.of(ChatMessage.user("hi")),
+                            List.of(), null, null, "web", () -> failedOver.set(true)))));
+
+            assertEquals(alone.getClass(), thrown.get().getClass());
+            assertEquals(alone.getMessage(), thrown.get().getMessage());
+            assertFalse(failedOver.get(), "the caller is not told the fallback took the call");
+            assertEquals(0, secondaryServer.getRequestCount());
+            assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null, "The request for " + secondaryName
+                    + " / fallback-model could not be built, so it is not asked: no captions", null)),
+                    events.stream().filter(e -> e.message().startsWith("The request for ")).toList());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStreamedCallWhoseFallbackCannotBeSentItsRequestEndsInThePrimarysFailure(Engine engine) throws Exception {
+        var refused = jsonResponse(400, "{\"error\":\"refused\"}");
+        primaryServer = started(refused, refused);
+        secondaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "Reshaped."))));
+        var primaryName = "jf838-unbuilt-streamed-primary-" + System.nanoTime();
+        var secondaryName = "jf838-unbuilt-streamed-secondary-" + System.nanoTime();
+        try {
+            var primary = openAiPointingAt(primaryServer, primaryName);
+            var alone = engine.ask(primary, null);
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")
+                    .sending(_ -> {
+                        throw new IllegalStateException("no captions");
+                    });
+
+            assertEquals(alone, engine.ask(primary, fallback));
+            assertNotEquals("Reshaped.", alone, "test precondition: the primary fails on its own");
+            assertEquals(0, secondaryServer.getRequestCount());
         } finally {
             forgetBreakers(primaryName, secondaryName);
         }

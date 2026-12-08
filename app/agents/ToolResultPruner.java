@@ -276,8 +276,8 @@ public final class ToolResultPruner {
             var preview = previewOf(m.content(), thresholdChars);
             if (preview == null) continue;
             if (out == null) out = new ArrayList<>(messages);
-            var copy = new ChatMessage(m.role(), preview.content(), m.toolCalls(), m.toolCallId(), m.toolName());
-            VisionAudioAssembler.carryPictured(m, copy);
+            var copy = shortened(m, preview);
+            VisionAudioAssembler.carryPictured(m, copy, thresholdChars);
             out.set(i, copy);
             shortened++;
             elided += preview.elided();
@@ -289,6 +289,16 @@ public final class ToolResultPruner {
                             .formatted(shortened, elided));
         }
         return out;
+    }
+
+    /** {@code m} as {@link #previewEarlierUserMessages} sends an earlier user message at {@code thresholdChars}. */
+    static ChatMessage previewed(ChatMessage m, int thresholdChars) {
+        var preview = previewOf(m.content(), thresholdChars);
+        return preview == null ? m : shortened(m, preview);
+    }
+
+    private static ChatMessage shortened(ChatMessage m, Preview preview) {
+        return new ChatMessage(m.role(), preview.content(), m.toolCalls(), m.toolCallId(), m.toolName());
     }
 
     private record Preview(Object content, long elided) {}

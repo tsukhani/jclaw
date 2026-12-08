@@ -37,6 +37,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import services.transcription.FfmpegProbe;
 import utils.CircuitBreakers;
 
 import javax.imageio.ImageIO;
@@ -58,9 +59,12 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-828: an image an MCP tool returns reaches the model in the turn that took it, after that round's tool message, as
@@ -91,6 +95,8 @@ class ToolImageTurnTest extends UnitTest {
     private static final String CAPTION = "A blue square in the corner of a red field.";
     private static final String PICTURE_CAPTION = "A red bicycle leaning on a brick wall";
     private static final String PRIMARY_DOWN = "The model is unavailable";
+    private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
+            + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -811,6 +817,34 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     @Test
+    void aFallbackWithoutVisionGetsAnUploadsImageAndVideoAsTextWhereThePrimaryGotTheirPixels() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+        addClip(convo);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertEquals(2, bodies.size());
+        var primary = messages(bodies.get(0));
+        var parts = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
+        var upload = pictureAsPixels(picture).getAsJsonArray("content");
+        assertEquals(upload.get(0), parts.get(0));
+        assertEquals(upload.get(1), parts.get(1), "the upload's pixels come before the clip's frames");
+        assertEquals(3, imageParts(bodies.get(0)), "the primary got the picture and the clip's two frames");
+        var expected = primary.deepCopy();
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
+                .get("text").getAsString() + "\n\n" + CLIP_SUMMARY);
+        expected.set(pictureIndex(expected), question);
+        assertEquals(expected, messages(bodies.get(1)));
+        assertFalse(bodies.get(1).contains("image_url") || bodies.get(1).contains("video_url"), bodies.get(1));
+    }
+
+    @Test
     void aFallbackWithVisionGetsThePrimarysPixels() {
         var seeing = provider + "-seeing";
         register(seeing, VISION);
@@ -1089,6 +1123,36 @@ class ToolImageTurnTest extends UnitTest {
             answer.content = "Noted.";
             answer.save();
             return relative;
+        });
+    }
+
+    /** A 4 s clip with a stored summary, attached to the picture's question beside the picture. */
+    private static void addClip(Conversation convo) throws Exception {
+        var agentName = Tx.run(() -> ((Conversation) Conversation.findById(convo.id)).agent.name);
+        var uuid = UUID.randomUUID().toString();
+        var relative = "attachments/" + convo.id + "/" + uuid + ".mp4";
+        var file = AgentService.acquireWorkspacePath(agentName, relative);
+        Files.createDirectories(file.getParent());
+        var ffmpeg = new ProcessBuilder("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                "-i", "testsrc=duration=4:size=128x128:rate=5", "-pix_fmt", "yuv420p", file.toString())
+                .redirectErrorStream(true).start();
+        try (var out = ffmpeg.getInputStream()) {
+            out.readAllBytes();
+        }
+        assertTrue(ffmpeg.waitFor(60, TimeUnit.SECONDS) && ffmpeg.exitValue() == 0, "test precondition: the clip");
+        var size = Files.size(file);
+        Tx.run(() -> {
+            Message question = Message.find("conversation.id = ?1 and content = ?2", convo.id, PICTURE_QUESTION).first();
+            var att = new MessageAttachment();
+            att.message = question;
+            att.uuid = uuid;
+            att.kind = MessageAttachment.KIND_VIDEO;
+            att.mimeType = "video/mp4";
+            att.originalFilename = "clip.mp4";
+            att.storagePath = agentName + "/" + relative;
+            att.sizeBytes = size;
+            att.videoSummary = CLIP_SUMMARY;
+            att.save();
         });
     }
 

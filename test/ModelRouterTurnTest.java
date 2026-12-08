@@ -1,6 +1,9 @@
 import agents.AgentRunner;
 import agents.TurnRouting;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -26,8 +29,12 @@ import slash.Commands;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -53,7 +60,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
             """;
 
-    private com.sun.net.httpserver.HttpServer llmServer;
+    private HttpServer llmServer;
     private String subscription;
     private String perToken;
     private final AtomicInteger subscriptionCalls = new AtomicInteger();
@@ -319,7 +326,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
     /** The subscription provider answers at {@code /sub}, the per-token one at {@code /pt}. */
     private void startServer(int subscriptionStatus, int perTokenStatus) throws Exception {
-        llmServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/sub/chat/completions", exchange -> answer(exchange, subscriptionStatus,
                 "from the subscription", subscriptionCalls, subscriptionBodies));
         llmServer.createContext("/pt/chat/completions",
@@ -327,10 +334,10 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         llmServer.start();
     }
 
-    private static void answer(com.sun.net.httpserver.HttpExchange exchange, int status, String content,
-                               AtomicInteger calls, List<String> bodies) throws java.io.IOException {
+    private static void answer(HttpExchange exchange, int status, String content, AtomicInteger calls,
+                               List<String> bodies) throws IOException {
         calls.incrementAndGet();
-        bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         byte[] bytes;
         if (status == 200) {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -419,7 +426,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
             var content = message.getAsJsonObject().get("content");
             if (!content.isJsonArray()) continue;
-            var parts = new java.util.ArrayList<String>();
+            var parts = new ArrayList<String>();
             for (var part : content.getAsJsonArray()) {
                 var object = part.getAsJsonObject();
                 parts.add("text".equals(object.get("type").getAsString()) ? object.get("text").getAsString()
@@ -430,7 +437,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         throw new AssertionError("the request carried no picture question: " + body);
     }
 
-    private static void deleteDir(java.nio.file.Path dir) throws IOException {
+    private static void deleteDir(Path dir) throws IOException {
         if (!Files.exists(dir)) return;
         try (var paths = Files.walk(dir)) {
             for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
@@ -442,7 +449,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
     }
 
-    private static com.google.gson.JsonObject lastAssistantUsage(Conversation convo) {
+    private static JsonObject lastAssistantUsage(Conversation convo) {
         JPA.em().clear();
         Message assistant = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY createdAt DESC",
                 convo.id, MessageRole.ASSISTANT.value).first();

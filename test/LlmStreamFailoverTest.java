@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmProvider.LlmException;
@@ -274,8 +275,32 @@ class LlmStreamFailoverTest extends UnitTest {
         assertEquals("HTTP 500: upstream is unwell", error.getMessage());
         assertEquals(0, server(secondary).getRequestCount());
         assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
-                "The request for jf838-unbuilt-secondary / x-fallback could not be built, so the call fails: no captions",
+                "The request for jf838-unbuilt-secondary / x-fallback could not be built, so it is not asked: no captions",
                 null)), events);
+    }
+
+    @Test
+    void anOpenPrimaryWhoseFallbackCannotBeSentItsRequestEndsInTheOpenBreakersFailure() throws Exception {
+        var primary = streamingProvider("jf838-unbuilt-open-primary", "from-primary");
+        var secondary = streamingProvider("jf838-unbuilt-open-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf838-unbuilt-open-primary").trip();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(_ -> {
+            throw new IllegalStateException("no captions");
+        });
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("The request for jf838-unbuilt-open-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ManuallyIsolated.class, accumulator.get().error());
+        assertEquals("Circuit breaker for jf838-unbuilt-open-primary was opened by the operator: not calling it until "
+                + "it is restored", error.getMessage());
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
+                "The request for jf838-unbuilt-open-secondary / x-fallback could not be built, so it is not asked: "
+                        + "no captions", null)), events);
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────
@@ -364,7 +389,7 @@ class LlmStreamFailoverTest extends UnitTest {
     private static JsonArray sentMessages(ChatMessage... messages) {
         var out = new JsonArray();
         for (var message : messages) {
-            var json = new com.google.gson.JsonObject();
+            var json = new JsonObject();
             json.addProperty("role", message.role());
             json.addProperty("content", (String) message.content());
             out.add(json);

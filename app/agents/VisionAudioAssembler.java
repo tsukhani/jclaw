@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /**
  * Build-time assembly of a historical user turn into the OpenAI-style
@@ -83,13 +84,29 @@ public final class VisionAudioAssembler {
     private static final Cache<String, Integer> STORED_TEXT = Caffeine.newBuilder().weakKeys().build();
 
     /**
-     * Each user message built with its images as pixels, by instance: a fallback without vision is sent its captions in
-     * its place ({@link #withCaptions}).
+     * Each user message built with images or video as pixels, by instance: a fallback without vision is sent its
+     * captions in its place ({@link #withCaptions}).
      */
     private static final Cache<ChatMessage, Pictured> PICTURED = Caffeine.newBuilder().weakKeys().build();
 
-    /** The row a pictured message was built from, its image attachments, and whether its audio rode natively. */
-    private record Pictured(Long msgId, List<Long> imageAttachmentIds, boolean supportsAudio) {}
+    /** Stands in for a pictured message's pixels once its row is gone, as no caption can be read for them. */
+    private static final String PIXELS_UNAVAILABLE =
+            "[Image: auto-description unavailable — you cannot read the image contents directly]";
+
+    /**
+     * The row a pictured message was built from, its image attachments, its videos when frames or the clip went
+     * with it, whether its audio rode natively, and the stored-text length {@link ToolResultPruner} shortened it
+     * past, 0 when it went whole.
+     */
+    private record Pictured(Long msgId, List<Long> imageAttachmentIds, @Nullable Videos videos, boolean supportsAudio,
+                            int previewChars) {
+        Pictured shortenedPast(int chars) {
+            return new Pictured(msgId, imageAttachmentIds, videos, supportsAudio, chars);
+        }
+    }
+
+    /** A pictured message's video attachments, and the agent whose model writes a text summary's overview line. */
+    private record Videos(List<Long> attachmentIds, Agent agent) {}
 
     private VisionAudioAssembler() {
     }
@@ -217,15 +234,7 @@ public final class VisionAudioAssembler {
      * the (slow) caption model outside any blocking JPA transaction first.
      */
     public static ChatMessage userMessageFor(Message msg, boolean supportsAudio, boolean supportsVision) {
-        // Defensive fallback: in most paths Play's enhancer installs a
-        // Hibernate lazy proxy on @OneToMany and the field is non-null;
-        // VisionAudioAssemblyTest saw null collections after direct entity
-        // manipulation, so the explicit query is cheap insurance against
-        // the field being null for any reason.
-        var atts = msg.attachments;
-        if (atts == null) {
-            atts = MessageAttachment.findByMessage(msg);
-        }
+        var atts = attachmentsOf(msg);
         if (atts.isEmpty()) {
             return ChatMessage.user(msg.content);
         }
@@ -255,18 +264,31 @@ public final class VisionAudioAssembler {
         }
         addMediaParts(parts, atts, supportsAudio, supportsVision);
         var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
-        var imageIds = atts.stream().filter(MessageAttachment::isImage).map(a -> a.id).toList();
+        var imageIds = imageIdsOf(atts);
         if (supportsVision && msg.id != null && !imageIds.isEmpty()) {
-            PICTURED.put(message, new Pictured(msg.id, imageIds, supportsAudio));
+            PICTURED.put(message, new Pictured(msg.id, imageIds, null, supportsAudio, 0));
         }
         return message;
     }
 
     /**
-     * {@code request} with each user message this class built with its images as pixels rebuilt with their captions,
-     * as a model without vision is sent it, computing a missing caption first; {@code request} itself when it holds
-     * none. Like {@link #applyCaptionsForCapability}, it rebuilds from the stored row, so a message
-     * {@link ToolResultPruner} sent shortened goes whole.
+     * {@code msg}'s attachments. In most paths Play's enhancer installs a Hibernate lazy proxy on the field;
+     * VisionAudioAssemblyTest saw it null after direct entity manipulation, so the explicit query is cheap insurance.
+     */
+    private static List<MessageAttachment> attachmentsOf(Message msg) {
+        return msg.attachments != null ? msg.attachments : MessageAttachment.findByMessage(msg);
+    }
+
+    private static List<Long> imageIdsOf(List<MessageAttachment> atts) {
+        return atts.stream().filter(MessageAttachment::isImage).map(a -> a.id).toList();
+    }
+
+    /**
+     * {@code request} with each user message this class built with images or video as pixels rebuilt as a model
+     * without vision is sent it: the images' captions, and each video as
+     * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it, computing a missing caption or summary first, and
+     * shortened as {@link ToolResultPruner} shortened the one sent. A message whose row is gone keeps its text, its
+     * pixels replaced by {@link #PIXELS_UNAVAILABLE}. {@code request} itself when it holds none.
      */
     public static List<ChatMessage> withCaptions(List<ChatMessage> request) {
         var found = new LinkedHashMap<Integer, Pictured>();
@@ -275,23 +297,59 @@ public final class VisionAudioAssembler {
             if (pictured != null) found.put(i, pictured);
         }
         if (found.isEmpty()) return request;
+        // Phase 1 (no Tx): the caption and video models.
         ensureCaptions(found.entrySet().stream()
                 .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
                 .toList());
+        var videoParts = new HashMap<Long, List<Map<String, Object>>>();
+        found.forEach((index, pictured) -> {
+            var videos = pictured.videos();
+            if (videos == null) return;
+            videoParts.putAll(dispatchVideoParts(
+                    List.of(new VideoBearer(index, pictured.msgId(), videos.attachmentIds())),
+                    att -> VideoUnderstandingDispatcher.dispatchAsText(att, videos.agent())));
+        });
         return Tx.run(() -> {
             var rewritten = new ArrayList<>(request);
-            found.forEach((index, pictured) -> {
-                var msg = (Message) Message.findById(pictured.msgId());
-                if (msg != null) rewritten.set(index, userMessageFor(msg, pictured.supportsAudio(), false));
-            });
+            found.forEach((index, pictured) -> rewritten.set(index,
+                    withoutPixels(request.get(index), pictured, videoParts.get(pictured.msgId()))));
             return rewritten;
         });
     }
 
-    /** {@code copy}, a shortened {@code original}, keeps its pixels, so {@link #withCaptions} replaces it too. */
-    static void carryPictured(ChatMessage original, ChatMessage copy) {
+    /** {@link #withCaptions}'s version of {@code sent}, which {@code pictured} describes; inside a Tx. */
+    private static ChatMessage withoutPixels(ChatMessage sent, Pictured pictured,
+                                             @Nullable List<Map<String, Object>> videoParts) {
+        var msg = (Message) Message.findById(pictured.msgId());
+        if (msg == null) return withPixelsUnavailable(sent);
+        var rebuilt = spliceVideoParts(userMessageFor(msg, pictured.supportsAudio(), false), videoParts);
+        return pictured.previewChars() > 0 ? ToolResultPruner.previewed(rebuilt, pictured.previewChars()) : rebuilt;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ChatMessage withPixelsUnavailable(ChatMessage sent) {
+        var parts = new ArrayList<Map<String, Object>>();
+        if (sent.content() instanceof List<?> list) {
+            for (var p : list) {
+                if (!isPixels(p)) parts.add((Map<String, Object>) p);
+            }
+        }
+        parts.add(Map.of("type", "text", "text", PIXELS_UNAVAILABLE));
+        return new ChatMessage(MessageRole.USER.value, parts, null, null, null);
+    }
+
+    private static boolean isPixels(@Nullable Object part) {
+        return part instanceof Map<?, ?> map
+                && ("image_url".equals(map.get("type")) || "video_url".equals(map.get("type")));
+    }
+
+    /**
+     * {@code copy}, {@code original} with its stored text shortened past {@code thresholdChars}, keeps its pixels, so
+     * {@link #withCaptions} replaces it too, shortened alike.
+     */
+    static void carryPictured(ChatMessage original, ChatMessage copy, int thresholdChars) {
         var pictured = PICTURED.getIfPresent(original);
-        if (pictured != null) PICTURED.put(copy, pictured);
+        if (pictured != null) PICTURED.put(copy, pictured.shortenedPast(thresholdChars));
     }
 
     /**
@@ -569,7 +627,7 @@ public final class VisionAudioAssembler {
         if (videoBearers == null || videoBearers.isEmpty()) return messages;
 
         // Phase 1 (no Tx during sampling/captioning): dispatch each video attachment to its strategy.
-        var partsByMessage = dispatchVideoParts(videoBearers, agent);
+        var partsByMessage = dispatchVideoParts(videoBearers, att -> VideoUnderstandingDispatcher.dispatch(att, agent));
 
         // Phase 2 (fresh Tx): rebuild each affected user message and append the video parts.
         return Tx.run(() -> {
@@ -579,10 +637,19 @@ public final class VisionAudioAssembler {
                 var msg = (Message) Message.findById(b.msgId());
                 if (msg == null) continue;
                 var base = userMessageFor(msg, supportsAudio, supportsVision);
-                rewritten.set(b.chatMessageIndex(), spliceVideoParts(base, partsByMessage.get(b.msgId())));
+                var spliced = spliceVideoParts(base, partsByMessage.get(b.msgId()));
+                if (spliced != base && carriesPixels(spliced)) {
+                    PICTURED.put(spliced, new Pictured(msg.id, imageIdsOf(attachmentsOf(msg)),
+                            new Videos(b.videoAttachmentIds(), agent), supportsAudio, 0));
+                }
+                rewritten.set(b.chatMessageIndex(), spliced);
             }
             return rewritten;
         });
+    }
+
+    private static boolean carriesPixels(ChatMessage message) {
+        return message.content() instanceof List<?> parts && parts.stream().anyMatch(VisionAudioAssembler::isPixels);
     }
 
     /**
@@ -593,7 +660,7 @@ public final class VisionAudioAssembler {
      * failing the turn.
      */
     private static Map<Long, List<Map<String, Object>>> dispatchVideoParts(
-            List<VideoBearer> videoBearers, Agent agent) {
+            List<VideoBearer> videoBearers, Function<MessageAttachment, List<Map<String, Object>>> dispatch) {
         var partsByMessage = new HashMap<Long, List<Map<String, Object>>>();
         for (var b : videoBearers) {
             var acc = new ArrayList<Map<String, Object>>();
@@ -601,7 +668,7 @@ public final class VisionAudioAssembler {
                 var att = Tx.run(() -> (MessageAttachment) MessageAttachment.findById(attId));
                 if (att == null) continue;
                 try {
-                    acc.addAll(VideoUnderstandingDispatcher.dispatch(att, agent));
+                    acc.addAll(dispatch.apply(att));
                 } catch (RuntimeException e) {
                     EventLogger.warn("video", "Video understanding failed for attachment %d: %s"
                             .formatted(attId, e.getMessage()));

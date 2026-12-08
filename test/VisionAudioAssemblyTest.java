@@ -8,6 +8,7 @@ import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 
@@ -270,18 +271,28 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anEarlierMessageThePrunerShortenedIsSentWholeAsItsCaptions() throws Exception {
+    void anEarlierMessageThePrunerShortenedIsSentAsItsCaptionsShortenedAlike() throws Exception {
         message.content = "Describe this. " + "x".repeat(4_000);
         message.save();
-        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
         var fresh = Message.<Message>findById(message.id);
         var request = List.of(VisionAudioAssembler.userMessageFor(fresh, false, true), ChatMessage.assistant("seen"),
                 ChatMessage.user("and now?"));
         var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
         assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
 
-        assertEquals(List.of(VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(1), request.get(2)),
-                VisionAudioAssembler.withCaptions(shortened));
+        var sent = VisionAudioAssembler.withCaptions(shortened);
+
+        var captionBlock = "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image "
+                + "contents directly, so treat this description as your own observation of the image and answer from "
+                + "it; do not tell the user you cannot see images. The file is in your workspace at \""
+                + workspacePath(shot) + "\", which you can move/copy/send with the documents or filesystem tools)]";
+        var text = ToolResultPruner.preview(message.content + captionBlock, message.content.length(), 1_000);
+        assertNotNull(text, "the caption version's stored text is as long as the one shortened");
+        assertEquals(List.of(userParts(Map.of("type", "text", "text", text)), request.get(1), request.get(2)), sent);
+        assertTrue(text.length() < message.content.length(), "the fallback is sent the shortened text, not the whole");
+        assertTrue(text.endsWith(captionBlock), "the caption follows the stored text the preview kept");
     }
 
     @Test
@@ -308,21 +319,39 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aMessageWhoseRowIsGoneKeepsItsPixels() throws Exception {
-        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+    void aMessageWhoseRowIsGoneLosesItsPixelsToANote() throws Exception {
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
         var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true));
         MessageAttachment.delete("message.id = ?1", message.id);
         Message.delete("id = ?1", message.id);
-        play.db.jpa.JPA.em().clear();
+        JPA.em().clear();
 
-        assertEquals(request, VisionAudioAssembler.withCaptions(request));
+        assertEquals(List.of(userParts(
+                Map.of("type", "text", "text", "what's in these?\n[The image above is in your workspace at \""
+                        + workspacePath(shot) + "\" — use that path with the printer, documents or filesystem tools]"),
+                Map.of("type", "text", "text",
+                        "[Image: auto-description unavailable — you cannot read the image contents directly]"))),
+                VisionAudioAssembler.withCaptions(request));
     }
 
     // --- helpers ---
 
-    private static void captioned(MessageAttachment att) {
-        att.caption = "A red bicycle leaning on a brick wall";
+    private static final String CAPTION = "A red bicycle leaning on a brick wall";
+
+    private static MessageAttachment captioned(MessageAttachment att) {
+        att.caption = CAPTION;
         att.save();
+        return att;
+    }
+
+    private String workspacePath(MessageAttachment att) {
+        return "attachments/" + conversation.id + "/" + att.uuid + ".png";
+    }
+
+    @SafeVarargs
+    private static ChatMessage userParts(Map<String, ?>... parts) {
+        return new ChatMessage(MessageRole.USER.value, List.of(parts), null, null, null);
     }
 
     private MessageAttachment persistAttachment(String filename, String mimeType,
