@@ -915,13 +915,16 @@ the name its format settles on),
 approved persona edit and the operator's own workspace save go, a scrape job's combined file, generated images, audio
 and video, a generated video's bytes at its placeholder, whose name a command has minutes to put a link at and which
 the guard resolves through it, and app staging, which also refuses a destination holding one (`refusesReplacing`).
-Each of them, a patch's rollback, and the tools writing a file of their own naming (browser and Chrome screenshots,
-Chrome recordings, terminal QR images),
+Each of them, a patch's rollback, and the tools writing a file of their own naming (Chrome recordings, terminal QR
+images),
 opens the file without following a link in its last name (`utils.NoFollowWrite`), so a link a command left there is
 not written through, and refuses a file another name shares (`nlink > 1`), as `WorkspacePathGuard.acquireContained`
 does, so a hard link a command made to a server's program is not written through either: by path just before the open,
 since Java cannot read the link count of an open file, the same window the guard accepts. A link swapped in among the
-folders above between the check and the write is not covered. Uploads,
+folders above between the check and the write is not covered. A tool image (an MCP picture, a browser or Chrome
+screenshot) is: `ToolImages.write` opens the workspace and its `tool-images` folder each relative to the one above,
+never through a link, and makes the file there as new (`SecureDirectoryStream`, JF-847), so a link a command swaps in at
+the folder's name is refused rather than written through. Uploads,
 voice and WhatsApp media and image attachments take random names, and their copies and moves replace a link rather
 than follow it, as a workspace reset replaces a link at a template's name. The costs the operator accepted: the Main
 Agent cannot edit a loosened server's script or upgrade the node, uv tool or Python it runs, or install npm packages

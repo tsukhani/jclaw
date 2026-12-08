@@ -11,7 +11,7 @@ import services.EventLogger;
 import services.caption.CaptionRouter;
 import services.printing.PrintFormatNegotiator;
 import utils.AppClock;
-import utils.NoFollowWrite;
+import utils.WorkspacePathGuard;
 
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
@@ -22,8 +22,12 @@ import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -209,20 +213,45 @@ public final class ToolImages {
     }
 
     /**
-     * Writes {@code bytes} at {@code file}, a path in {@code agentName}'s workspace, making its folder first.
+     * Writes {@code bytes} as {@code file}, a new file directly in {@link #FOLDER} of {@code agentName}'s workspace,
+     * making the folder first. The workspace and the folder are each opened relative to the one above and never through
+     * a link, and the file is made through the folder's handle: a command in the workspace that swaps a link in at the
+     * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced.
      *
-     * @throws IOException when it cannot be written, or {@code file} leads out of the workspace, as through a link an
-     *                     agent put at the folder's name
+     * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
+     *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; or when
+     *                     the file system cannot open a folder relative to another
      */
     public static void write(String agentName, String file, byte[] bytes) throws IOException {
-        Path path;
+        var name = file.startsWith(FOLDER + "/") ? file.substring(FOLDER.length() + 1) : "";
+        if (!WorkspacePathGuard.isOneSegment(name)) {
+            throw new IOException("\"%s\" is not a file directly in %s".formatted(file, FOLDER));
+        }
+        Path workspace;
         try {
-            path = AgentService.acquireWorkspacePath(agentName, file);
+            workspace = AgentService.workspacePath(agentName);
         } catch (SecurityException e) {
             throw new IOException(e.getMessage(), e);
         }
-        Files.createDirectories(Objects.requireNonNull(path.getParent()));
-        NoFollowWrite.write(path, bytes);
+        var root = workspace.getParent();
+        var workspaceName = workspace.getFileName();
+        if (root == null || workspaceName == null) {
+            throw new IOException("the workspace " + workspace + " has no folder above it");
+        }
+        // A SecureDirectoryStream cannot make a folder; opening it below refuses a link put here after this.
+        Files.createDirectories(workspace.resolve(FOLDER));
+        try (var above = Files.newDirectoryStream(root)) {
+            if (!(above instanceof SecureDirectoryStream<Path> secureRoot)) {
+                throw new IOException("this file system cannot open a folder without following a link at its name");
+            }
+            try (var opened = secureRoot.newDirectoryStream(workspaceName, LinkOption.NOFOLLOW_LINKS);
+                 var folder = opened.newDirectoryStream(Path.of(FOLDER), LinkOption.NOFOLLOW_LINKS);
+                 var channel = folder.newByteChannel(Path.of(name), Set.of(StandardOpenOption.CREATE_NEW,
+                         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
+                var buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) channel.write(buffer);
+            }
+        }
     }
 
     /**
