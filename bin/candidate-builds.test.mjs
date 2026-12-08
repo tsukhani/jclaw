@@ -177,7 +177,7 @@ test("a candidate takes its name from its branch, a vouched push build skips Pac
   strictEqual(check.includes("withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')])"), true);
 });
 
-test("a candidate rehearses its upgrade and builds its image side by side, and a red branch lets the other finish", () => {
+test("a candidate rehearses its upgrade, small and large, and builds its image side by side, and a red branch lets the others finish", () => {
   const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
   const at = jenkinsfile.indexOf("stage('Candidate Artifacts')");
   strictEqual(at > jenkinsfile.indexOf("stage('Package')"), true, "both branches read what Package wrote");
@@ -185,7 +185,14 @@ test("a candidate rehearses its upgrade and builds its image side by side, and a
   const parallel = artifacts.indexOf("parallel {");
   strictEqual(artifacts.indexOf("stage('Upgrade Rehearsal')") > parallel, true);
   strictEqual(artifacts.indexOf("stage('Candidate Image')") > parallel, true);
+  strictEqual(artifacts.indexOf("stage('Large Upgrade Rehearsal')") > parallel, true);
   strictEqual(jenkinsfile.split("stage('Upgrade Rehearsal')").length, 2, "the rehearsal runs only as a branch");
+  strictEqual(jenkinsfile.split("stage('Large Upgrade Rehearsal')").length, 2, "the large rehearsal runs only as a branch");
+  strictEqual(artifacts.split("sh 'bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip'").length, 2,
+    "the large branch upgrades v1.0.37's history, JF-892's failure");
+  // .gitignore drops every *.sql, so a checkout would lack the seed the large branch runs.
+  strictEqual(spawnSync("git", ["ls-files", "--error-unmatch", "bin/upgrade-rehearsal-seed.sql"], { cwd: ROOT }).status, 0,
+    "git tracks the large branch's seed");
   strictEqual(jenkinsfile.split("stage('Candidate Image')").length, 2, "the image builds only as a branch");
   strictEqual(artifacts.split("expression { params.CANDIDATE }").length, 2, "one condition, on the stage that holds both");
   strictEqual(artifacts.indexOf("expression { params.CANDIDATE }") < parallel, true);

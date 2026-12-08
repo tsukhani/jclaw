@@ -591,8 +591,8 @@ pipeline {
         }
 
         stage('Candidate Artifacts') {
-            // Side by side, since neither reads what the other writes: the rehearsal takes only dist/jclaw-bundle.zip and
-            // works under mktemp on ports from 19400, and the image builds from a context .dockerignore keeps dist/ out of.
+            // Side by side, since none reads what another writes: the rehearsals take only dist/jclaw-bundle.zip and work
+            // under mktemp on ports from 19400 and 19450, and the image builds from a context .dockerignore keeps dist/ out of.
             // No failFast, as on Test: each branch is a verdict of its own (JF-579).
             when {
                 expression { params.CANDIDATE }
@@ -605,6 +605,17 @@ pipeline {
                     steps {
                         withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
                             sh 'bin/upgrade-rehearsal.sh dist/jclaw-bundle.zip'
+                        }
+                    }
+                }
+
+                stage('Large Upgrade Rehearsal') {
+                    // A small database hides startup work whose cost grows with history: JF-892's backfill passed the
+                    // rehearsal above and rolled back a v1.0.37 install with a large one. This leg upgrades v1.0.37
+                    // holding 400,000 messages, under jclaw.sh's 120 s start limit (JF-898).
+                    steps {
+                        withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
+                            sh 'bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip'
                         }
                     }
                 }

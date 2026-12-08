@@ -190,6 +190,8 @@ data/
 # scheduled_tasks DDL) that ship with the app. The global *.sql ignore
 # above is for transient H2 dumps and similar generated files.
 !conf/db/*.sql
+# The large upgrade rehearsal's seed (JF-898), which the candidate build runs.
+!bin/upgrade-rehearsal-seed.sql
 *.sqlite
 *.sqlite3
 

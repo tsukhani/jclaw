@@ -40,7 +40,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `llms-full.mjs` | Writes the gitignored `docs/user-guide/llms-full.txt`, the guide's `llms.txt` followed by every page it lists: `node bin/llms-full.mjs`. Tested in `frontend/test/llms-txt.test.ts` |
 | `jacocoagent.jar`, `jacococli.jar` | JaCoCo, invoked by the coverage workflow |
 | `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage |
-| `upgrade-rehearsal.sh` | A candidate's upgrade rehearsal: the last release, seeded, upgraded to the candidate's bundle — see below |
+| `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` v1.0.37 holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
 | `verify-debug-stripped.sh` | Fails the Package stage when a shipped zip's classes keep a LocalVariableTable |
 
 ## diagnostics.mjs
@@ -450,6 +450,71 @@ script exits. `JCLAW_REHEARSAL_REPO` names another repository to take the releas
 It took 36 s on the Jenkins host on 2026-11-16, upgrading v1.0.19 to candidate #1424's bundle: 25 s to download, boot
 and seed, and 11 s to upgrade. A bundle with a planted `@Column(nullable = false)` and no default failed it, naming
 `Error executing DDL "alter table if exists agent add column … not null" … NULL not allowed`.
+
+### The large leg
+
+```bash
+bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip   # as the Large Upgrade Rehearsal stage runs it
+```
+
+Three conversations hide startup work whose cost grows with an install's history. JF-892's backfill took
+milliseconds on them, so v1.1.1 to v1.1.3 passed the rehearsal above, yet it took 17 min 59 s on 400,000 messages
+and rolled back a real install, because `jclaw.sh` gives a start 120 s to answer. The large leg upgrades that
+history (JF-898):
+
+1. **v1.0.37, always.** Not the last release, since the seed's SQL fits v1.0.37's schema and every later release must
+   upgrade from it, and on it every one-time startup step since then runs. `JCLAW_REHEARSAL_LARGE_BASE` names
+   another release. It boots once, which creates the schema and the main agent, and stops.
+2. **A long-used install's data.** `upgrade-rehearsal-seed.sql` runs through H2's `RunScript`, with the Java Play
+   would pick. It writes JF-892's history: 4,000 conversations of the main agent, one in five Telegram, and 400,000
+   messages of the sizes real turns store. Beside it, it writes what such an install gathers, in the proportions an
+   install measured on 2026-12-08 kept beside its messages:
+   - 800,000 events, 340,000 latency samples, and 2.6 million compression metrics with their hourly rollup (about
+     58,000 groups), which counts each metric once, as a live install's does;
+   - 8,500 memories, 300 finished tasks with ten runs of eight messages each, 700 compactions and 700 subagent runs.
+
+   Every time falls in the last 5 days, inside each retention window. Every run writes the data afresh, so no
+   database is stored or cached.
+3. **The release's own upgrade**, as in the small leg, on ports from 19450, so the two legs can run side by side.
+4. **The checks.** First those of the small leg. Then the candidate's API must serve seeded conversation 1000001's 100
+   rows exactly as the seed wrote them. Once the candidate stops, its database must hold every seeded conversation,
+   message, memory, task, task run and its messages, compaction and subagent run, and the same characters of message
+   text. The events and metrics are only reported, since the release's own retention and rollup jobs may thin them.
+
+The proportions are one heavy operator's: 755,000 of that install's 761,000 compression metrics were its main agent's,
+8 for each of its messages, where a customer-service agent on it wrote 0.5. The seeded tables a release has not
+changed since v1.0.37 add disk and seed time, but no schema work.
+
+The SQL writes past the search index, so the first boot also rebuilds every search scope from the database, as a
+real install does only after a hard kill left its index short, or once its index was deleted or its codec changed.
+The leg therefore tests the worst first boot after an upgrade, not the usual one.
+
+The seed must leave nothing a live install never holds. An early seed's rollup was 10,000 events short of its
+metrics, so the first boot rebuilt the rollup in 2.6 million groups beside the search rebuild's 400,000 messages,
+and ran out of its 2 GB heap (2026-12-08; the heap dump's histogram showed both). The leg now refuses a seed whose
+rollup does not count each metric once. The search rebuild's own share is JF-899.
+
+It fails at the upgrade step on two counts:
+- **A start that does not answer in 120 s**, naming the rollback.
+- **A failed AOT training boot**, quoting its last lines. `jclaw.sh` starts on without the cache when that boot
+  dies, and the real start then redoes its one-time work inside the same 120 s: a run that ran out of heap there
+  still passed, at 121 s.
+
+The last line prints each boot's time, with its schema and startup-job shares from Play's `Started in` line.
+The leg needs about 10.4 GB of scratch at its peak (measured): the 3.5 GB database, H2's table copy within it, and
+the upgrade's backup of it.
+
+Measured on this Mac on 2026-12-08, upgrading v1.0.37 to `main` with this leg:
+- **The seed** took 58 s and left 3.5 GB on disk.
+- **The upgrade** took 74 s.
+  - The first boot after it, the AOT training boot, took 47.2 s of the 120 s it is allowed: 30.2 s of schema work and
+    15.6 s of startup jobs. The search rebuild of 433,500 rows took 14.4 s of those jobs, and its heap peaked at
+    952 MB of 2 GB.
+  - The real start then took 2.6 s.
+- **The whole leg** took 132 s.
+
+v1.1.3 fails the leg at the upgrade step: its start runs JF-892's backfill, which took 17 min 59 s on 400,000 messages,
+so it does not answer within 120 s, and `jclaw.sh` rolls back to 1.0.37.
 
 | Code | Meaning |
 | --- | --- |
