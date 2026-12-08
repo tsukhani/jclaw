@@ -29,12 +29,13 @@ public class ApiWireGuardController extends Controller {
     private static final String FIELD_URL = "publicBaseUrl";
 
     /**
+     * @param installed false when JClaw looked and found no WireGuard on this computer
      * @param state     {@code off}, {@code unchecked}, {@code answering} or {@code not_answering}
      * @param reason    why the address does not answer, or null
      * @param checkedAt when the address was last checked, or null
      * @param since     when the address began answering or stopped, or null
      */
-    public record StatusResponse(boolean enabled, @Nullable String publicBaseUrl, String state,
+    public record StatusResponse(boolean enabled, @Nullable String publicBaseUrl, boolean installed, String state,
                                  @Nullable String reason, @Nullable String checkedAt, @Nullable String since) {}
 
     /** GET /api/wireguard — the switch, the base URL and the last check of it. */
@@ -93,10 +94,11 @@ public class ApiWireGuardController extends Controller {
     private static StatusResponse view() {
         boolean enabled = WireGuardAccess.isEnabled();
         var url = WireGuardAccess.publicBaseUrl();
-        if (!enabled) return new StatusResponse(false, url, "off", null, null, null);
+        boolean installed = WireGuardAccess.installed();
+        if (!enabled) return new StatusResponse(false, url, installed, "off", null, null, null);
         var check = WireGuardAccess.lastCheck();
-        if (check == null) return new StatusResponse(true, url, "unchecked", null, null, null);
-        return new StatusResponse(true, url,
+        if (check == null) return new StatusResponse(true, url, installed, "unchecked", null, null, null);
+        return new StatusResponse(true, url, installed,
                 check.state() == WireGuardAccess.State.ANSWERING ? "answering" : "not_answering",
                 check.reason(), check.checkedAt().toString(), check.since().toString());
     }

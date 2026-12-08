@@ -88,7 +88,7 @@ External messages flow into the same [Conversations](/conversations) page as web
 
 Below the three cards sit two **Public access** cards. Each one gives this instance a public HTTPS address, so the webhook transports below (a Telegram webhook, the Slack Events API, the WhatsApp Cloud API) get a URL that Telegram, Slack and Meta can reach. Only one of the two can be on at a time. Turning one on turns the other off, and a configuration change that would leave both on is refused. The binding forms fill in the address of whichever card is on.
 
-**Public access — Tailscale Funnel** exposes this instance to the public internet through Tailscale Funnel, with no other setup. Funnel publishes the whole port, so the one switch covers every channel. The card shows the public URL while the switch is on, reports a Tailscale disconnect, and resumes on its own once Tailscale reconnects.
+**Public access — Tailscale Funnel** exposes this instance to the public internet through Tailscale Funnel, with no other setup. Funnel publishes the whole port, so the one switch covers every channel. The card shows the public URL while the switch is on, reports a Tailscale disconnect, and resumes on its own once Tailscale reconnects. When Tailscale is not installed on this computer, the card reads **not installed**, says so with a link to the download page, and shows no **Enable Funnel** button. Install Tailscale, sign in, then reload the page. If the switch was already on, **Disable Funnel** stays so you can turn it off.
 
 **Public access — WireGuard** uses a server you already have instead: a machine with a public name and an HTTPS certificate, joined to this machine by a WireGuard tunnel. A reverse proxy on that server sends webhook requests over the tunnel to JClaw. JClaw does not start or stop the tunnel, so keep it running in WireGuard. To set it up:
 
@@ -97,6 +97,8 @@ Below the three cards sit two **Public access** cards. Each one gives this insta
 3. Click **Enable WireGuard**.
 
 JClaw then checks the address: it sends a one-time code to `/api/webhooks/reachability` at that address and waits for it to come back through the tunnel. The card shows the address and **answering** when the code comes back, or **not answering** and the reason when it does not. JClaw checks again every minute while the switch is on, so the card shows when the address stops answering and when it answers again. Use **Save and check** after you change the address.
+
+When JClaw finds no WireGuard on this computer, the card warns you and links the download page, but keeps its switch: the tunnel can also end on your router, or on another computer that forwards to this one. The warning goes away once the address answers. In the Docker image JClaw cannot see the host's WireGuard, so the card never shows the warning there.
 
 With nginx, the rule on the server looks like this. Replace `10.0.0.2` with this machine's address on the tunnel, and `9000` with JClaw's port:
 

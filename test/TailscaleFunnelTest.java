@@ -58,6 +58,10 @@ class TailscaleFunnelTest extends UnitTest {
         return new TailscaleFunnel.ExecResult(1, "", stderr, false);
     }
 
+    private static TailscaleFunnel.ExecResult notStarted(String stderr) {
+        return new TailscaleFunnel.ExecResult(TailscaleFunnel.ExecResult.NOT_STARTED, "", stderr, false);
+    }
+
     private static final String RUNNING_STATUS = """
             {"BackendState":"Running","Self":{"DNSName":"jclaw-host.tailnet-abc.ts.net.",\
             "TailscaleIPs":["100.64.0.1"]}}""";
@@ -102,12 +106,100 @@ class TailscaleFunnelTest extends UnitTest {
     // ----- status() with injected runner -----
 
     @Test
-    void statusUnavailableWhenExecFails() {
-        var fake = new FakeRunner(cmd -> failed("command not found"));
-        var st = TailscaleFunnel.status(fake);
-        assertFalse(st.available());
-        assertNull(st.publicUrl());
-        assertNotNull(st.error());
+    void aComputerWithoutTailscaleSaysSoInPlainWords() {
+        var fake = new FakeRunner(cmd -> failed(""));
+
+        var st = TailscaleFunnel.status(fake, tmp.resolve("Tailscale.app/Contents/MacOS/Tailscale"));
+
+        assertEquals(new TailscaleFunnel.Status(false, null, "Tailscale is not installed on this computer.", false), st);
+        assertEquals(List.of(List.of("which", "tailscale")), fake.calls, "nothing to run without a program");
+    }
+
+    @Test
+    void aProgramFoundButNoLongerStartableReadsAsNotInstalled() {
+        var fake = new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/local/bin/tailscale\n")
+                : notStarted("Cannot run program \"/usr/local/bin/tailscale\": error=2, No such file or directory"));
+
+        var st = TailscaleFunnel.status(fake, tmp.resolve("missing"));
+
+        assertEquals(new TailscaleFunnel.Status(false, null, "Tailscale is not installed on this computer.", false), st);
+    }
+
+    @Test
+    void theMacAppCountsAsInstalledWhenTailscaleIsNotOnPath() throws Exception {
+        var app = Files.createFile(tmp.resolve("Tailscale"));
+        assertTrue(app.toFile().setExecutable(true));
+        var fake = new FakeRunner(cmd -> cmd.contains("which") ? failed("") : ok(RUNNING_STATUS));
+
+        var st = TailscaleFunnel.status(fake, app);
+
+        assertEquals(new TailscaleFunnel.Status(true, "https://jclaw-host.tailnet-abc.ts.net", null, true), st);
+        assertEquals(List.of(List.of("which", "tailscale"), TailscaleFunnel.statusCmd(app.toString())), fake.calls);
+    }
+
+    @Test
+    void aMacAppFileThatCannotRunIsNotInstalled() throws Exception {
+        var app = Files.createFile(tmp.resolve("Tailscale"));
+        assertTrue(app.toFile().setExecutable(false));
+        var fake = new FakeRunner(cmd -> failed(""));
+
+        assertFalse(TailscaleFunnel.status(fake, app).installed());
+    }
+
+    @Test
+    void installingTailscaleAfterAFailedSearchIsFoundOnTheNextRead() {
+        var installed = new AtomicBoolean(false);
+        var fake = new FakeRunner(cmd -> {
+            if (cmd.contains("which")) return installed.get() ? ok("/usr/local/bin/tailscale") : failed("");
+            return ok(RUNNING_STATUS);
+        });
+        var macApp = tmp.resolve("missing");
+        assertFalse(TailscaleFunnel.status(fake, macApp).installed());
+
+        installed.set(true);
+
+        assertEquals(new TailscaleFunnel.Status(true, "https://jclaw-host.tailnet-abc.ts.net", null, true),
+                TailscaleFunnel.status(fake, macApp));
+    }
+
+    @Test
+    void aFoundProgramIsKeptAndNotSearchedForAgain() {
+        var fake = new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/local/bin/tailscale") : ok(RUNNING_STATUS));
+        var macApp = tmp.resolve("missing");
+
+        TailscaleFunnel.status(fake, macApp);
+        TailscaleFunnel.status(fake, macApp);
+
+        assertEquals(1, fake.calls.stream().filter(c -> c.contains("which")).count());
+    }
+
+    @Test
+    void aProgramUninstalledAfterItWasFoundIsSearchedForAgain() {
+        var gone = new AtomicBoolean(false);
+        var fake = new FakeRunner(cmd -> {
+            if (cmd.contains("which")) return gone.get() ? failed("") : ok("/usr/local/bin/tailscale");
+            return gone.get() ? notStarted("Cannot run program") : ok(RUNNING_STATUS);
+        });
+        var macApp = tmp.resolve("missing");
+        assertTrue(TailscaleFunnel.status(fake, macApp).installed());
+        gone.set(true);
+        assertFalse(TailscaleFunnel.status(fake, macApp).installed());
+
+        TailscaleFunnel.status(fake, macApp);
+
+        assertEquals(List.of(List.of("which", "tailscale"), TailscaleFunnel.statusCmd("/usr/local/bin/tailscale"),
+                TailscaleFunnel.statusCmd("/usr/local/bin/tailscale"), List.of("which", "tailscale")), fake.calls);
+    }
+
+    @Test
+    void aTimedOutStatusIsInstalledButUnavailable() {
+        var fake = new FakeRunner(cmd -> cmd.contains("which") ? ok("/usr/local/bin/tailscale")
+                : new TailscaleFunnel.ExecResult(TailscaleFunnel.ExecResult.NOT_STARTED, "", "", true));
+
+        var st = TailscaleFunnel.status(fake, tmp.resolve("missing"));
+
+        assertEquals(new TailscaleFunnel.Status(false, null, "tailscale CLI not available or tailscaled not running",
+                true), st);
     }
 
     @Test

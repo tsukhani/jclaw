@@ -6,6 +6,7 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
@@ -14,8 +15,10 @@ import services.WireGuardAccess;
 import utils.AppClock;
 import utils.HttpFactories;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -368,5 +371,69 @@ class WireGuardAccessTest extends UnitTest {
 
     private static <T> T at(Instant instant, Supplier<T> body) {
         return AppClock.callWith(Clock.fixed(instant, ZoneOffset.UTC), body::get);
+    }
+
+    // ----- whether WireGuard is on this computer -----
+
+    @TempDir Path tmp;
+
+    private Path program(String name, boolean executable) throws IOException {
+        var dir = Files.createDirectories(tmp.resolve("bin-" + name + "-" + executable));
+        var file = Files.createFile(dir.resolve(name));
+        assertTrue(file.toFile().setExecutable(executable));
+        return dir;
+    }
+
+    @Test
+    void macOsAndLinuxEachHaveTheirOwnLocations() {
+        assertEquals(List.of(Path.of("/Applications/WireGuard.app"), Path.of("/opt/homebrew/bin/wg"),
+                Path.of("/usr/local/bin/wg"), Path.of("/opt/local/bin/wg")), WireGuardAccess.knownLocations("Mac OS X"));
+        assertEquals(List.of(Path.of("/sys/module/wireguard"), Path.of("/usr/bin/wg"), Path.of("/usr/sbin/wg")),
+                WireGuardAccess.knownLocations("Linux"));
+        assertNull(WireGuardAccess.knownLocations("Windows 11"));
+    }
+
+    @Test
+    void anOperatingSystemWithNoLocationsCountsAsInstalled() {
+        assertTrue(WireGuardAccess.installed(false, null, null));
+    }
+
+    @Test
+    void aContainerCountsAsInstalledWhateverItHolds() {
+        assertTrue(WireGuardAccess.installed(true, List.of(tmp.resolve("missing")), ""));
+    }
+
+    @Test
+    void aKnownLocationThatExistsIsInstalled() throws IOException {
+        var app = Files.createDirectory(tmp.resolve("WireGuard.app"));
+
+        assertTrue(WireGuardAccess.installed(false, List.of(tmp.resolve("missing"), app), null));
+    }
+
+    @Test
+    void noKnownLocationAndNoPathIsNotInstalled() {
+        assertFalse(WireGuardAccess.installed(false, List.of(tmp.resolve("missing")), null));
+        assertFalse(WireGuardAccess.installed(false, List.of(tmp.resolve("missing")), ""));
+        assertFalse(WireGuardAccess.installed(false, List.of(), tmp.toString()));
+    }
+
+    @Test
+    void wgOrWgQuickOnPathIsInstalled() throws IOException {
+        assertTrue(WireGuardAccess.installed(false, List.of(), program("wg", true).toString()));
+        assertTrue(WireGuardAccess.installed(false, List.of(), program("wg-quick", true).toString()));
+    }
+
+    @Test
+    void aWgFileThatCannotRunIsNotInstalled() throws IOException {
+        assertFalse(WireGuardAccess.installed(false, List.of(), program("wg", false).toString()));
+    }
+
+    @Test
+    void blankAndMalformedPathEntriesAreSkipped() throws IOException {
+        var path = String.join(File.pathSeparator, "", "bad\0dir", tmp.resolve("empty").toString(),
+                program("wg", true).toString());
+
+        assertTrue(WireGuardAccess.installed(false, List.of(), path));
+        assertFalse(WireGuardAccess.installed(false, List.of(), String.join(File.pathSeparator, "", "bad\0dir")));
     }
 }

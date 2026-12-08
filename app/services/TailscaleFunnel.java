@@ -8,7 +8,6 @@ import utils.JsonArgs;
 import utils.TestJvm;
 
 import java.io.Closeable;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -67,15 +66,30 @@ public final class TailscaleFunnel {
     }
 
     public record ExecResult(int exitCode, String stdout, String stderr, boolean timedOut) {
+        /** The exit code of a program the operating system could not start, which a timeout shares. */
+        public static final int NOT_STARTED = -1;
+
         public boolean ok() { return exitCode == 0 && !timedOut; }
+
+        /** The program never ran: it is missing or not executable. */
+        public boolean notStarted() { return exitCode == NOT_STARTED && !timedOut; }
     }
 
-    /** Snapshot for the admin UI / API. */
-    public record Status(boolean available, @Nullable String publicUrl, @Nullable String error) {}
+    /** Snapshot for the admin UI / API. {@code installed} is false only when no {@code tailscale} program was found
+     *  or the one found could not be started. */
+    public record Status(boolean available, @Nullable String publicUrl, @Nullable String error, boolean installed) {
+        public Status(boolean available, @Nullable String publicUrl, @Nullable String error) {
+            this(available, publicUrl, error, true);
+        }
+    }
+
+    public static final String NOT_INSTALLED = "Tailscale is not installed on this computer.";
 
     private static final Runner PROCESS_RUNNER = TailscaleFunnel::execProcess;
     private static volatile @Nullable Runner runnerForTest;
-    private static volatile @Nullable String cachedBinary;
+    /** The program a runner found, kept only for that runner, so a test runner never answers for production. */
+    private record FoundBinary(Runner runner, String path) {}
+    private static volatile @Nullable FoundBinary foundBinary;
 
     /** Short-TTL cache for the real-process {@link #status()} read path: the probe
      *  shells out to {@code tailscale status --json} (~400ms) and the channel pages
@@ -133,10 +147,12 @@ public final class TailscaleFunnel {
     /** Visible for tests: the "this JVM started a funnel" latch that teardown reads. */
     public static boolean funnelStartedHere() { return funnelStartedHere; }
 
-    /** Visible for tests: reset the started and stopping latches, and the runner {@link #setRunnerForTest} installed. */
+    /** Visible for tests: reset the started and stopping latches, the program found, and the runner
+     *  {@link #setRunnerForTest} installed. */
     public static void resetForTest() {
         funnelStartedHere = false;
         stopping = false;
+        foundBinary = null;
         setRunnerForTest(null);
     }
 
@@ -354,24 +370,41 @@ public final class TailscaleFunnel {
     // ===================== exec-driven (runner injected) =====================
 
     static String detectBinary(Runner runner) {
-        // Cache only the real-process resolution so an injected test runner can
-        // never poison the binary used by production calls.
-        if (runner == PROCESS_RUNNER && cachedBinary != null) return cachedBinary;
-        String resolved = "tailscale";
+        var found = findBinary(runner, Path.of(MAC_APP_BINARY));
+        return found != null ? found : "tailscale";
+    }
+
+    /** The {@code tailscale} program on {@code PATH}, else the macOS app's at {@code macApp}, else null. Only a found
+     *  program is kept, so one installed while JClaw runs is found by the next call. */
+    static @Nullable String findBinary(Runner runner, Path macApp) {
+        var kept = foundBinary;
+        if (kept != null && kept.runner() == runner) return kept.path();
+        String found = null;
         var which = runner.run(List.of("which", "tailscale"), STATUS_TIMEOUT);
         var path = which.stdout() != null ? which.stdout().strip() : "";
         if (which.ok() && !path.isBlank()) {
-            resolved = path;
-        } else if (new File(MAC_APP_BINARY).canExecute()) {
-            resolved = MAC_APP_BINARY;
+            found = path;
+        } else if (Files.isExecutable(macApp)) {
+            found = macApp.toString();
         }
-        if (runner == PROCESS_RUNNER) cachedBinary = resolved;
-        return resolved;
+        if (found != null) foundBinary = new FoundBinary(runner, found);
+        return found;
     }
 
     public static Status status(Runner runner) {
-        var bin = detectBinary(runner);
+        return status(runner, Path.of(MAC_APP_BINARY));
+    }
+
+    /** {@link #status(Runner)} with the macOS app's program looked for at {@code macApp}. */
+    public static Status status(Runner runner, Path macApp) {
+        var bin = findBinary(runner, macApp);
+        if (bin == null) return new Status(false, null, NOT_INSTALLED, false);
         var res = runner.run(statusCmd(bin), STATUS_TIMEOUT);
+        if (res.notStarted()) {
+            // Uninstalled after it was found: forget it, so the next call searches again.
+            foundBinary = null;
+            return new Status(false, null, NOT_INSTALLED, false);
+        }
         if (!res.ok()) {
             return new Status(false, null, firstNonBlank(res.stderr(), res.stdout(),
                     "tailscale CLI not available or tailscaled not running"));
@@ -477,7 +510,7 @@ public final class TailscaleFunnel {
             proc = new ProcessBuilder(command).start();
         } catch (IOException e) {
             // Binary not found / not executable — treated as "not available".
-            return new ExecResult(-1, "", e.getMessage() != null ? e.getMessage() : "exec failed", false);
+            return new ExecResult(ExecResult.NOT_STARTED, "", e.getMessage() != null ? e.getMessage() : "exec failed", false);
         }
         // StringBuffer (not StringBuilder): the drain virtual threads write
         // concurrently with the waiter's toString() read on the timeout path,

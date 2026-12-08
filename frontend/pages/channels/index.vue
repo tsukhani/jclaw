@@ -31,6 +31,14 @@ const tailscaleToggling = ref(false)
 // toggle in the on state.
 const funnelEnableBlocked = computed(() =>
   !tailscale.value?.enabled && !tailscale.value?.available)
+const tailscaleMissing = computed(() => tailscale.value?.installed === false)
+// With no Tailscale there is nothing to switch on; a switch left on keeps its button so it can be turned off.
+const funnelSwitchHidden = computed(() => tailscaleMissing.value && !tailscale.value?.enabled)
+const funnelBadge = computed(() => {
+  if (tailscaleStatus.value === 'pending') return 'checking…'
+  if (tailscale.value?.enabled) return tailscale.value.available ? 'active' : 'enabled (unavailable)'
+  return tailscaleMissing.value ? 'not installed' : 'off'
+})
 async function toggleTailscale() {
   tailscaleToggling.value = true
   const next = !(tailscale.value?.enabled ?? false)
@@ -204,7 +212,8 @@ onActivated(() => {
         <span
           :class="tailscale?.enabled && tailscale?.available ? 'text-green-700 dark:text-green-400' : 'text-fg-muted'"
           class="text-xs font-mono"
-        >{{ tailscaleStatus === 'pending' ? 'checking…' : (tailscale?.enabled ? (tailscale?.available ? 'active' : 'enabled (unavailable)') : 'off') }}</span>
+          data-testid="funnel-badge"
+        >{{ funnelBadge }}</span>
       </div>
       <ApiErrorAlert
         :error="funnelError"
@@ -244,7 +253,20 @@ onActivated(() => {
         </button>
       </div>
       <p
-        v-if="tailscale?.error"
+        v-if="tailscaleMissing"
+        class="text-xs text-amber-700 dark:text-amber-400 mb-3"
+        data-testid="tailscale-not-installed"
+      >
+        Tailscale is not installed on this computer. To use Funnel, install it from
+        <a
+          href="https://tailscale.com/download"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="underline hover:text-emerald-700 dark:hover:text-emerald-400"
+        >tailscale.com/download</a>, sign in, then reload this page.
+      </p>
+      <p
+        v-else-if="tailscale?.error"
         class="text-xs text-amber-700 dark:text-amber-400 mb-3"
       >
         {{ tailscale?.error }}
@@ -254,12 +276,13 @@ onActivated(() => {
         >The funnel will resume automatically when Tailscale reconnects.</span>
       </p>
       <p
-        v-if="!tailscale?.enabled && wireguard?.enabled"
+        v-if="!funnelSwitchHidden && !tailscale?.enabled && wireguard?.enabled"
         class="text-xs text-fg-muted mb-3"
       >
         WireGuard is on. Enabling Funnel turns WireGuard off.
       </p>
       <button
+        v-if="!funnelSwitchHidden"
         :disabled="tailscaleToggling || funnelEnableBlocked"
         class="px-4 py-1.5 text-sm font-medium border disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         :class="tailscale?.enabled
@@ -296,6 +319,20 @@ onActivated(() => {
         <code class="font-mono px-1 bg-muted text-fg-strong">/api/webhooks/</code> over the
         tunnel to this instance, so webhook channels get a reachable URL. JClaw does not
         start the tunnel: keep it running in WireGuard.
+      </p>
+      <p
+        v-if="wireguard?.installed === false && wireguard.state !== 'answering'"
+        class="text-xs text-amber-700 dark:text-amber-400 mb-3"
+        data-testid="wireguard-not-installed"
+      >
+        WireGuard was not found on this computer. That is fine when the tunnel ends on your
+        router or on another computer that forwards to this one. Otherwise, install it from
+        <a
+          href="https://www.wireguard.com/install/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="underline hover:text-emerald-700 dark:hover:text-emerald-400"
+        >wireguard.com/install</a>.
       </p>
       <label
         for="wireguard-public-url"

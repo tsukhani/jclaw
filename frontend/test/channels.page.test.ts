@@ -5,10 +5,10 @@ import { clearNuxtData } from '#app'
 import Channels from '~/pages/channels/index.vue'
 
 // Mutable so individual tests can vary the Tailscale Funnel status + bindings.
-let tailscaleResponse: Record<string, unknown> = { enabled: false, available: false, publicUrl: null, error: null }
+let tailscaleResponse: Record<string, unknown> = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
 let slackBindingsResponse: unknown[] = []
 let whatsappBindingsResponse: unknown[] = []
-const WIREGUARD_OFF = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
+const WIREGUARD_OFF = { enabled: false, publicBaseUrl: null, installed: true, state: 'off', reason: null, checkedAt: null, since: null }
 let wireguardResponse: Record<string, unknown> = WIREGUARD_OFF
 // What the server holds after a POST /api/wireguard, and the bodies posted.
 let wireguardAfterPost: Record<string, unknown> = WIREGUARD_OFF
@@ -45,7 +45,7 @@ beforeEach(() => {
   // useFetch caches by URL across mounts; clear it so each test re-fetches the
   // (possibly different) responses below.
   clearNuxtData()
-  tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
+  tailscaleResponse = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
   slackBindingsResponse = []
   whatsappBindingsResponse = []
   wireguardResponse = WIREGUARD_OFF
@@ -362,5 +362,93 @@ describe('channels page — the WireGuard card', () => {
     finally {
       refused()
     }
+  })
+})
+
+describe('channels page — Tailscale or WireGuard not installed on this computer (JF-857)', () => {
+  const url = 'https://jclaw.example.com'
+  const NOT_INSTALLED = 'Tailscale is not installed on this computer.'
+  const funnel = (c: VueWrapper) => c.find('[data-tour="tailscale-funnel"]')
+  const wg = (c: VueWrapper) => c.find('[data-testid="wireguard-card"]')
+  const mounted = async () => {
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+    return c
+  }
+
+  it('the Funnel card says Tailscale is not installed, links the download, and offers no switch', async () => {
+    tailscaleResponse = { enabled: false, available: false, installed: false, publicUrl: null, error: NOT_INSTALLED }
+    wireguardResponse = { enabled: true, publicBaseUrl: url, installed: true, state: 'answering', reason: null, checkedAt: '2026-12-08T10:00:00Z', since: '2026-12-08T10:00:00Z' }
+    const c = await mounted()
+
+    expect(funnel(c).find('[data-testid="funnel-badge"]').text()).toBe('not installed')
+    expect(funnel(c).find('[data-testid="tailscale-not-installed"]').text()).toBe(
+      'Tailscale is not installed on this computer. To use Funnel, install it from tailscale.com/download, sign in, then reload this page.')
+    const link = funnel(c).find('[data-testid="tailscale-not-installed"] a')
+    expect(link.attributes('href')).toBe('https://tailscale.com/download')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(funnel(c).text().split(NOT_INSTALLED)).toHaveLength(2)
+    expect(funnel(c).findAll('button')).toHaveLength(0)
+    expect(funnel(c).text()).not.toContain('WireGuard is on. Enabling Funnel turns WireGuard off.')
+  })
+
+  it('a Funnel switch left on keeps Disable Funnel when Tailscale is gone', async () => {
+    tailscaleResponse = { enabled: true, available: false, installed: false, publicUrl: null, error: NOT_INSTALLED }
+    const c = await mounted()
+
+    expect(funnel(c).find('[data-testid="funnel-badge"]').text()).toBe('enabled (unavailable)')
+    expect(funnel(c).find('[data-testid="tailscale-not-installed"]').exists()).toBe(true)
+    const disable = funnel(c).findAll('button').find(b => b.text() === 'Disable Funnel')
+    expect(disable?.attributes('disabled')).toBeUndefined()
+    expect(funnel(c).text()).not.toContain('will resume automatically')
+  })
+
+  it('installed but not connected, the Funnel card keeps its message and its disabled switch', async () => {
+    tailscaleResponse = { enabled: false, available: false, installed: true, publicUrl: null, error: 'Tailscale is installed but not connected (state: Stopped)' }
+    const c = await mounted()
+
+    expect(funnel(c).find('[data-testid="funnel-badge"]').text()).toBe('off')
+    expect(funnel(c).find('[data-testid="tailscale-not-installed"]').exists()).toBe(false)
+    expect(funnel(c).text()).toContain('Tailscale is installed but not connected (state: Stopped)')
+    const enable = funnel(c).findAll('button').find(b => b.text() === 'Enable Funnel')
+    expect(enable?.attributes('disabled')).toBeDefined()
+  })
+
+  it('the WireGuard card warns that WireGuard was not found but keeps its address field and switch', async () => {
+    wireguardResponse = { ...WIREGUARD_OFF, installed: false }
+    const c = await mounted()
+
+    expect(wg(c).find('[data-testid="wireguard-not-installed"]').text()).toBe(
+      'WireGuard was not found on this computer. That is fine when the tunnel ends on your router or on another computer that forwards to this one. Otherwise, install it from wireguard.com/install.')
+    expect(wg(c).find('[data-testid="wireguard-not-installed"] a').attributes('href')).toBe('https://www.wireguard.com/install/')
+    expect(wg(c).find('[data-testid="wireguard-badge"]').text()).toBe('off')
+    await wg(c).find('#wireguard-public-url').setValue(url)
+    const enable = wg(c).findAll('button').find(b => b.text() === 'Enable WireGuard')
+    expect(enable?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('the WireGuard warning stays while the address does not answer', async () => {
+    wireguardResponse = { enabled: true, publicBaseUrl: url, installed: false, state: 'not_answering', reason: 'The address did not answer: Connection refused', checkedAt: '2026-12-08T10:00:00Z', since: '2026-12-08T10:00:00Z' }
+    const c = await mounted()
+
+    expect(wg(c).find('[data-testid="wireguard-not-installed"]').exists()).toBe(true)
+  })
+
+  it('the WireGuard warning goes once the address answers, since the tunnel then works wherever it ends', async () => {
+    wireguardResponse = { enabled: true, publicBaseUrl: url, installed: false, state: 'answering', reason: null, checkedAt: '2026-12-08T10:00:00Z', since: '2026-12-08T10:00:00Z' }
+    const c = await mounted()
+
+    expect(wg(c).find('[data-testid="wireguard-badge"]').text()).toBe('answering')
+    expect(wg(c).find('[data-testid="wireguard-not-installed"]').exists()).toBe(false)
+  })
+
+  it('neither card warns when both programs are installed', async () => {
+    tailscaleResponse = { enabled: false, available: true, installed: true, publicUrl: null, error: null }
+    const c = await mounted()
+
+    expect(funnel(c).find('[data-testid="tailscale-not-installed"]').exists()).toBe(false)
+    expect(wg(c).find('[data-testid="wireguard-not-installed"]').exists()).toBe(false)
+    expect(funnel(c).find('[data-testid="funnel-badge"]').text()).toBe('off')
+    expect(funnel(c).findAll('button').find(b => b.text() === 'Enable Funnel')?.attributes('disabled')).toBeUndefined()
   })
 })

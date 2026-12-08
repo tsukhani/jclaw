@@ -80,8 +80,8 @@ class ApiWireGuardControllerTest extends FunctionalTest {
         var response = GET("/api/wireguard");
 
         assertIsOk(response);
-        assertEquals("{\"enabled\":false,\"publicBaseUrl\":null,\"state\":\"off\",\"reason\":null,"
-                + "\"checkedAt\":null,\"since\":null}", getContent(response));
+        assertEquals("{\"enabled\":false,\"publicBaseUrl\":null,\"installed\":" + WireGuardAccess.installed()
+                + ",\"state\":\"off\",\"reason\":null,\"checkedAt\":null,\"since\":null}", getContent(response));
     }
 
     @Test
@@ -157,6 +157,31 @@ class ApiWireGuardControllerTest extends FunctionalTest {
     }
 
     @Test
+    void theFunnelCardReadsInstalledAndConnected() {
+        login();
+
+        var response = GET("/api/tailscale");
+
+        assertIsOk(response);
+        assertEquals("{\"enabled\":false,\"available\":true,\"installed\":true,"
+                + "\"publicUrl\":\"https://jclaw-host.tailnet-abc.ts.net\",\"error\":null}", getContent(response));
+    }
+
+    @Test
+    void theFunnelCardReadsNotInstalledWhenTheFoundProgramCannotStart() {
+        login();
+        TailscaleFunnel.setRunnerForTest((command, _) -> command.equals(List.of("which", "tailscale")) ? ok(BIN)
+                : new TailscaleFunnel.ExecResult(TailscaleFunnel.ExecResult.NOT_STARTED, "",
+                        "Cannot run program \"" + BIN + "\": error=2, No such file or directory", false));
+
+        var response = GET("/api/tailscale");
+
+        assertIsOk(response);
+        assertEquals("{\"enabled\":false,\"available\":false,\"installed\":false,\"publicUrl\":null,"
+                + "\"error\":\"Tailscale is not installed on this computer.\"}", getContent(response));
+    }
+
+    @Test
     void turningFunnelOnSwitchesWireGuardOff() {
         login();
         Tx.run(() -> {
@@ -197,8 +222,8 @@ class ApiWireGuardControllerTest extends FunctionalTest {
 
         var body = postWireGuard("{\"enabled\":false}");
 
-        assertEquals("{\"enabled\":false,\"publicBaseUrl\":\"" + URL + "\",\"state\":\"off\",\"reason\":null,"
-                + "\"checkedAt\":null,\"since\":null}", body.toString());
+        assertEquals("{\"enabled\":false,\"publicBaseUrl\":\"" + URL + "\",\"installed\":" + WireGuardAccess.installed()
+                + ",\"state\":\"off\",\"reason\":null,\"checkedAt\":null,\"since\":null}", body.toString());
         assertFalse(Files.exists(WireGuardAccess.markerFile()));
     }
 

@@ -1,6 +1,8 @@
 export interface TailscaleStatus {
   enabled: boolean
   available: boolean
+  /** False when this computer has no `tailscale` program JClaw can start. */
+  installed: boolean
   publicUrl: string | null
   error: string | null
 }

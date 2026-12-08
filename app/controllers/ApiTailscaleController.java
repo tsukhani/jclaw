@@ -32,10 +32,11 @@ public class ApiTailscaleController extends Controller {
      * @param enabled   whether the operator has switched Funnel on
      * @param available whether Tailscale is usable here right now (installed,
      *                  daemon up, logged in)
+     * @param installed false when this computer has no {@code tailscale} program JClaw can start
      * @param publicUrl the instance's public HTTPS base URL, or null
      * @param error     why it's unavailable, or null
      */
-    public record StatusResponse(boolean enabled, boolean available, @Nullable String publicUrl,
+    public record StatusResponse(boolean enabled, boolean available, boolean installed, @Nullable String publicUrl,
                                  @Nullable String error) {}
 
     /** GET /api/tailscale — funnel toggle state + live availability / public URL. */
@@ -43,7 +44,7 @@ public class ApiTailscaleController extends Controller {
     public static void status() {
         var st = TailscaleFunnel.status();
         renderJSON(gson.toJson(new StatusResponse(
-                TailscaleFunnel.isFunnelEnabled(), st.available(), st.publicUrl(), st.error())));
+                TailscaleFunnel.isFunnelEnabled(), st.available(), st.installed(), st.publicUrl(), st.error())));
     }
 
     /** POST /api/tailscale — body {@code {"enabled":bool,"port":int?}}. Persists
@@ -71,7 +72,8 @@ public class ApiTailscaleController extends Controller {
         EventLogger.info(CATEGORY, "Funnel " + (enabled ? "enabled" : "disabled") + " via API");
 
         var st = TailscaleFunnel.status();
-        renderJSON(gson.toJson(new StatusResponse(enabled, st.available(), st.publicUrl(), st.error())));
+        renderJSON(gson.toJson(new StatusResponse(enabled, st.available(), st.installed(), st.publicUrl(),
+                st.error())));
     }
 
 }

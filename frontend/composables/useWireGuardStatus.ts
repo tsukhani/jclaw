@@ -1,6 +1,8 @@
 export interface WireGuardStatus {
   enabled: boolean
   publicBaseUrl: string | null
+  /** False when JClaw looked and found no WireGuard on this computer; the tunnel may still end elsewhere. */
+  installed: boolean
   state: 'off' | 'unchecked' | 'answering' | 'not_answering'
   reason: string | null
   checkedAt: string | null

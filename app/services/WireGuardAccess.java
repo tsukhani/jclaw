@@ -11,15 +11,19 @@ import utils.SsrfGuard;
 import utils.Strings;
 import utils.TestJvm;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -77,6 +81,51 @@ public final class WireGuardAccess {
 
     public static boolean isOwnKey(String key) {
         return key.equals(CFG_ENABLED) || key.equals(CFG_PUBLIC_BASE_URL);
+    }
+
+    // ===================== whether WireGuard is on this computer =====================
+
+    static final List<Path> MAC_LOCATIONS = List.of(Path.of("/Applications/WireGuard.app"),
+            Path.of("/opt/homebrew/bin/wg"), Path.of("/usr/local/bin/wg"), Path.of("/opt/local/bin/wg"));
+    static final List<Path> LINUX_LOCATIONS = List.of(Path.of("/sys/module/wireguard"),
+            Path.of("/usr/bin/wg"), Path.of("/usr/sbin/wg"));
+    private static final List<String> PROGRAMS = List.of("wg", "wg-quick");
+
+    /** False when JClaw can look and finds no WireGuard here. The card only warns on false: the tunnel may end on a
+     *  router or another computer, so whether the address answers, not this, decides whether it works. */
+    public static boolean installed() {
+        return installed(UpgradeService.isContainer(), knownLocations(System.getProperty("os.name", "")),
+                System.getenv("PATH"));
+    }
+
+    /** Where WireGuard puts itself on {@code osName}, or null for an operating system JClaw has no list for. */
+    public static @Nullable List<Path> knownLocations(String osName) {
+        var os = osName.toLowerCase(Locale.ROOT);
+        if (os.contains("mac")) return MAC_LOCATIONS;
+        if (os.contains("linux")) return LINUX_LOCATIONS;
+        return null;
+    }
+
+    /**
+     * True in a container, whose tunnel runs on the host out of its sight, and where {@code known} is null, since JClaw
+     * never runs the tunnel and must not hide a switch for one it cannot see; otherwise true when a known location
+     * exists or {@code wg} or {@code wg-quick} is an executable on {@code pathEnv}.
+     */
+    public static boolean installed(boolean inContainer, @Nullable List<Path> known, @Nullable String pathEnv) {
+        if (inContainer || known == null) return true;
+        if (known.stream().anyMatch(Files::exists)) return true;
+        if (pathEnv == null) return false;
+        for (var dir : pathEnv.split(File.pathSeparator)) {
+            if (dir.isBlank()) continue;
+            for (var program : PROGRAMS) {
+                try {
+                    if (Files.isExecutable(Path.of(dir, program))) return true;
+                } catch (InvalidPathException _) {
+                    // A PATH entry that is no path names no program.
+                }
+            }
+        }
+        return false;
     }
 
     /**
