@@ -305,34 +305,55 @@ class JclawEditSpawnTest extends UnitTest {
         return Arrays.stream(out.split("\0")).filter(n -> !n.isEmpty()).toList();
     }
 
+    /** The scratch the run gets its own copies of (2026-12-06). */
+    private static final List<String> OWN_COPIES = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
+
     /**
-     * What in {@code root} the run never changes and that exists, relative to it: git's, Claude Code's and the policy
-     * guard (D6a, 2026-12-05), the code JClaw and the pre-commit hook load, then whatever else git ignores but the
-     * hidden folders, the run's scratch and its test results, then the scratch it gets its own copies of (2026-12-06).
+     * What the fence names in the checkout, which the run never changes: git's, Claude Code's and the policy guard
+     * (D6a, 2026-12-05), the code JClaw and the pre-commit hook load, and what JClaw runs from it on demand (JF-833).
      */
-    private static List<String> unchangedIn(Path root) throws Exception {
-        var ownCopies = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
-        var open = new ArrayList<>(ownCopies);
-        open.addAll(List.of("certs", "data", "logs", "workspace-test/" + TestJvm.number(), "test-result", "coverage",
-                ".nyc_output", "frontend/test-report", "frontend/test-results", "frontend/playwright-report",
-                "frontend/coverage"));
-        var names = new ArrayList<>(List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
-                "frontend/node_modules", "public", "sidecar", "pyproject.toml", "uv.toml", "jclaw.sh", ".sandcastle",
-                "conf/mcp-app-input-relay.js", "conf/browser", ".mcp.json", ".agents", ".codex", ".vscode", ".idea",
-                "frontend/.env"));
+    private static final List<String> NAMED = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib",
+            "precompiled", "frontend/node_modules", "public", "sidecar", "pyproject.toml", "uv.toml", "jclaw.sh",
+            ".sandcastle", "conf/mcp-app-input-relay.js", "conf/browser", ".mcp.json", ".agents", ".codex", ".vscode",
+            ".idea", "frontend/.env");
+
+    /** The test-result folders the run writes in place, though git ignores them. */
+    private static final List<String> TEST_RESULTS = List.of("test-result", "coverage", ".nyc_output",
+            "frontend/test-report", "frontend/test-results", "frontend/playwright-report", "frontend/coverage");
+
+    /**
+     * What else git ignores in {@code root} that the run never changes and that exists, relative to it: all of it but
+     * the hidden folders, the run's scratch, its test results and what a named entry holds (2026-12-06).
+     */
+    private static List<String> ignoredUnchangedIn(Path root) throws Exception {
+        var covered = new ArrayList<>(OWN_COPIES);
+        covered.addAll(List.of("certs", "data", "logs", "workspace-test/" + TestJvm.number()));
+        covered.addAll(TEST_RESULTS);
+        covered.addAll(NAMED);
+        var out = new ArrayList<String>();
         for (var ignored : gitIgnoredIn(root)) {
             var n = ignored.endsWith("/") ? ignored.substring(0, ignored.length() - 1) : ignored;
-            var covered = new ArrayList<>(open);
-            covered.addAll(names);
-            if (covered.stream().noneMatch(o -> n.equals(o) || n.startsWith(o + "/"))) names.add(n);
+            if (covered.stream().noneMatch(o -> n.equals(o) || n.startsWith(o + "/"))) {
+                out.add(n);
+                covered.add(n);
+            }
         }
-        names.addAll(ownCopies);
+        return out.stream().filter(n -> Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
+    }
+
+    /** What in {@code root} the run never changes and that exists, relative to it: the named, the ignored, the scratch. */
+    private static List<String> unchangedIn(Path root) throws Exception {
+        var names = new ArrayList<>(NAMED);
+        names.addAll(ignoredUnchangedIn(root));
+        names.addAll(OWN_COPIES);
         return names.stream().filter(n -> Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
     }
 
-    /** {@link #unchangedIn} as the prompt names it, a folder's with a trailing slash. */
-    private static List<String> readOnlyNamesIn(Path root) throws Exception {
-        return unchangedIn(root).stream()
+    /** What the prompt names as read-only in {@code root}: the fence's own names, a folder's with a trailing slash. */
+    private static List<String> namedReadOnlyIn(Path root) {
+        var names = new ArrayList<>(NAMED);
+        names.addAll(OWN_COPIES);
+        return names.stream().filter(n -> Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS))
                 .map(n -> Files.isDirectory(root.resolve(n), LinkOption.NOFOLLOW_LINKS) ? n + "/" : n).toList();
     }
 
@@ -378,7 +399,12 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         var root = checkout();
         var jvm = TestJvm.number();
-        var readOnly = readOnlyNamesIn(root);
+        var readOnly = namedReadOnlyIn(root);
+        var ignoredPaths = ignoredUnchangedIn(root);
+        assertTrue(ignoredPaths.contains("workspace-test"), "the test's agents' workspaces sit in an ignored folder");
+        var ignored = ignoredPaths.size();
+        assertEquals(ignored, request.toMap().get("ignoredReadOnly"), "one line states what git ignores");
+        assertEquals(TEST_RESULTS.stream().map(n -> n + "/").toList(), request.toMap().get("ignoredWritable"));
         var hiddenOutside = new ArrayList<String>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.startsWith(root)) hiddenOutside.add(p.toString());
@@ -387,7 +413,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertNotNull(request.recordId());
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
-                writableIn(root, closedIn(root)), readOnly,
+                writableIn(root, closedIn(root)), readOnly, ignored, TEST_RESULTS.stream().map(n -> n + "/").toList(),
                 List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
                 OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
                 List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"),

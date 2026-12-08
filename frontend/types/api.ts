@@ -351,6 +351,10 @@ export interface JclawEditRequest {
   writable: JclawEditFolder[]
   /** What the run reads but never writes, relative to the checkout: a folder ends in a slash, a file does not. */
   readOnly: string[]
+  /** How many other paths Git ignores in the checkout the run reads but never writes, stated in one line. */
+  ignoredReadOnly: number
+  /** The folders Git ignores that the run writes in place, its test results, relative to the checkout with a trailing slash. */
+  ignoredWritable: string[]
   /** Folders inside the checkout the run may neither read nor write, relative to it. */
   hidden: string[]
   hiddenOutside: string[]

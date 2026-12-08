@@ -34,13 +34,23 @@ const uid = useId()
 const groups = computed(() => folderGroups(props.request.writable))
 const hidden = computed(() => hiddenOrder(props.request.hidden).map(withSlash))
 const readOnly = computed(() => props.request.readOnly)
-// The sentence names the hidden folders and leaves the read-only entries, nine in a source checkout, to their own row.
+// What else Git ignores, some 50 paths in a developer's checkout, is one line naming only what the run may write
+// (the operator's ruling of 2026-12-08).
+const ignoredCount = computed(() => props.request.ignoredReadOnly)
+// The sentence names the hidden folders and leaves the read-only entries, some twenty in a source checkout, to their own row.
 const exceptText = computed(() => joined(hidden.value))
 const exceptTail = computed(() => {
-  if (!readOnly.value.length) return ''
+  if (!readOnly.value.length && !ignoredCount.value) return ''
   return hidden.value.length ? ', and what it can only read' : 'what it can only read'
 })
 const readOnlyText = computed(() => joined(readOnly.value))
+const ignoredWritableText = computed(() => joined(props.request.ignoredWritable))
+const ignoredLead = computed(() => {
+  const n = ignoredCount.value
+  return readOnly.value.length
+    ? `Nor can it change the ${n === 1 ? 'other path' : `${n} other paths`}`
+    : `The run can read but not change the ${n === 1 ? 'path' : `${n} paths`}`
+})
 const outsideText = computed(() => joined(props.request.writableOutside))
 const hiddenText = computed(() => {
   const items = [
@@ -337,13 +347,14 @@ defineExpose({
           </div>
 
           <div
-            v-if="readOnly.length"
+            v-if="readOnly.length || ignoredCount"
             class="sm:grid sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-3"
           >
             <dt class="text-xs font-medium text-fg-muted sm:pt-0.5">
               Read only
             </dt>
             <dd
+              v-if="readOnly.length"
               data-testid="self-edit-approval-read-only"
               class="mt-0.5 sm:mt-0 text-fg-primary"
             >
@@ -353,6 +364,19 @@ defineExpose({
               >
                 <code class="font-mono text-xs text-fg-strong">{{ name }}</code>{{ sep }}
               </template>. The run can read them but not change them.
+            </dd>
+            <dd
+              v-if="ignoredCount"
+              data-testid="self-edit-approval-ignored"
+              :class="['sm:col-start-2 text-fg-primary', readOnly.length ? 'mt-1' : 'mt-0.5 sm:mt-0']"
+            >
+              {{ ignoredLead }} Git ignores here, except the test-result folders, which it can write:
+              <template
+                v-for="{ name, sep } in ignoredWritableText"
+                :key="name"
+              >
+                <code class="font-mono text-xs text-fg-strong">{{ name }}</code>{{ sep }}
+              </template>.
             </dd>
           </div>
 

@@ -683,6 +683,28 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
+    void thePromptNamesAnIgnoredFolderThatHoldsANamedEntryAndCountsAnIgnoredLinkOnce() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        Files.createDirectories(repo.resolve("conf/browser"));
+        Files.writeString(repo.resolve("conf/browser/page.js"), "original\n");
+        var target = Files.createDirectories(repo.resolve("vendor/x"));
+        Files.writeString(target.resolve("a.txt"), "original\n");
+        Files.createSymbolicLink(repo.resolve("vendor-link"), target);
+        Files.writeString(repo.resolve(".git/info/exclude"), "/conf/\n/vendor-link\n", StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND);
+
+        var fence = HarnessSandbox.JclawEditFence.around(repo, List.of(repo.resolve("data"), repo.resolve("logs")));
+
+        var named = new ArrayList<>(HarnessSandbox.JclawEditFence.READ_ONLY.stream().filter(n -> !n.startsWith("conf/"))
+                .map(repo::resolve).toList());
+        named.add(repo.resolve("conf"));
+        named.addAll(fence.ownCopies());
+        assertEquals(named, fence.namedUnchanged(), "conf/, which the operator's exclude ignores, holds conf/browser");
+        assertEquals(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("vendor-link")),
+                fence.ignoredUnchanged(), "the link once, and not the tracked folder it leads to");
+    }
+
+    @Test
     void aLinkIsKeptAtItsOwnPathSoItCannotBeSwappedForAFolderOfTheRuns() throws Exception {
         var repo = repositoryWithIgnoredPaths();
         var jars = Files.createDirectories(repo.resolve("vendor/jars"));

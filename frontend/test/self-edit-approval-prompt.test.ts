@@ -76,6 +76,44 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
       + 'workspace/, and what it can only read: 4 folders and the files directly in it.')
   })
 
+  it('names what the fence names, then puts everything else Git ignores in one line naming what the run may write',
+    async () => {
+      const named = ['.git/', '.githooks/', '.claude/', 'bin/policy-guard.mjs', 'lib/', 'precompiled/',
+        'frontend/node_modules/', 'public/', 'sidecar/', 'jclaw.sh', '.sandcastle/', 'conf/mcp-app-input-relay.js',
+        'conf/browser/', '.codex/', 'frontend/.env', '.gradle/', 'build/', 'tmp/', 'frontend/.nuxt/']
+      const testResults = ['test-result/', 'coverage/', '.nyc_output/', 'frontend/test-report/', 'frontend/test-results/',
+        'frontend/playwright-report/', 'frontend/coverage/']
+      const c = await mountPrompt(editRequest({ readOnly: named, ignoredReadOnly: 87, ignoredWritable: testResults }))
+      expect(text(c, 'read-only')).toBe('.git/, .githooks/, .claude/, bin/policy-guard.mjs, lib/, precompiled/, '
+        + 'frontend/node_modules/, public/, sidecar/, jclaw.sh, .sandcastle/, conf/mcp-app-input-relay.js, conf/browser/, '
+        + '.codex/, frontend/.env, .gradle/, build/, tmp/ and frontend/.nuxt/. The run can read them but not change them.')
+      expect(text(c, 'ignored')).toBe('Nor can it change the 87 other paths Git ignores here, except the test-result '
+        + 'folders, which it can write: test-result/, coverage/, .nyc_output/, frontend/test-report/, '
+        + 'frontend/test-results/, frontend/playwright-report/ and frontend/coverage/.')
+      expect(c.findAll('[data-testid="self-edit-approval-ignored"] code').map(code => code.text())).toEqual(testResults)
+
+      const one = await mountPrompt(editRequest({ readOnly: ['.git/'], ignoredReadOnly: 1, ignoredWritable: ['coverage/'] }))
+      expect(text(one, 'ignored')).toBe('Nor can it change the other path Git ignores here, except the test-result folders, '
+        + 'which it can write: coverage/.')
+
+      const none = await mountPrompt(editRequest({ readOnly: ['.git/'], ignoredReadOnly: 0, ignoredWritable: testResults }))
+      expect(none.find('[data-testid="self-edit-approval-ignored"]').exists()).toBe(false)
+      expect(text(none, 'read-only')).toBe('.git/. The run can read them but not change them.')
+    })
+
+  it('states what Git ignores even where the fence names nothing that exists, and the Can write sentence points to it',
+    async () => {
+      const c = await mountPrompt(editRequest({ readOnly: [], ignoredReadOnly: 12, ignoredWritable: ['coverage/'] }))
+      expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
+      expect(text(c, 'ignored')).toBe('The run can read but not change the 12 paths Git ignores here, except the '
+        + 'test-result folders, which it can write: coverage/.')
+      expect(text(c, 'writable-sentence')).toBe('Everything in /Users/op/Programming/jclaw except data/, certs/, logs/ and '
+        + 'workspace/, and what it can only read: 4 folders and the files directly in it.')
+      const one = await mountPrompt(editRequest({ readOnly: [], ignoredReadOnly: 1, ignoredWritable: ['coverage/'] }))
+      expect(text(one, 'ignored')).toBe('The run can read but not change the path Git ignores here, except the '
+        + 'test-result folders, which it can write: coverage/.')
+    })
+
   it('words the Can write sentence for a checkout with nothing hidden, nothing read-only, or neither', async () => {
     const readOnly = await mountPrompt(editRequest({ hidden: [], readOnly: ['.git/'] }))
     expect(text(readOnly, 'writable-sentence')).toBe(

@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -1096,8 +1097,10 @@ public final class HarnessSandbox {
      *                  installer the Factory page runs from {@code .sandcastle/}, the scripts in {@code conf/} it reads
      *                  at first use, and {@code public/}, which it serves. The run leaves its changes uncommitted.
      * @param hidden    neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
-     *                  ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
-     *                  agent's own edit waits on the operator to change (JF-136, D6a)
+     *                  ({@link SandboxHiddenRoots#secrets()}), {@code logs/} among them, since logs written before
+     *                  the secret mask can hold lines that carry credentials (the operator's ruling of 2026-12-08 on
+     *                  JF-339), and every agent's workspace, whose persona files an agent's own edit waits on the
+     *                  operator to change (JF-136, D6a)
      * @param ownCopies the run's scratch that runs code outside it, which it never changes in the checkout: Gradle's
      *                  configuration cache and build folder, which the next build loads and whose classes jclaw.sh runs,
      *                  the classes Play loads from {@code tmp/} at its next start, and the {@code frontend/.nuxt} the
@@ -1219,6 +1222,47 @@ public final class HarnessSandbox {
             var parent = path.getParent();
             var fileName = path.getFileName();
             return parent == null || fileName == null ? path : SandboxHiddenRoots.canonical(parent).resolve(fileName);
+        }
+
+        /**
+         * The entries of {@link #unchanged()} that {@link #READ_ONLY} or {@link #OWN_COPIES} name, which the approval
+         * prompt lists, as against the rest, what git ignores, which it states in one line (the operator's ruling of
+         * 2026-12-08). An ignored folder holding a named entry is listed in its place, as {@link #keep} put it there.
+         */
+        public List<Path> namedUnchanged() {
+            var named = named();
+            return unchanged().stream().filter(p -> holdsNamed(named, p)).toList();
+        }
+
+        /**
+         * The entries of {@link #unchanged()} that git ignores and the fence does not name, which the prompt counts: an
+         * ignored link once, at its own path, though {@link #keepEntry} keeps where it leads too.
+         */
+        public List<Path> ignoredUnchanged() {
+            var named = named();
+            var targets = new HashSet<Path>();
+            for (var p : readOnly) {
+                if (Files.isSymbolicLink(p)) targets.add(SandboxHiddenRoots.canonical(p));
+            }
+            return unchanged().stream().filter(p -> !holdsNamed(named, p) && !targets.contains(p)).toList();
+        }
+
+        private static boolean holdsNamed(Set<Path> named, Path entry) {
+            return named.stream().anyMatch(n -> n.startsWith(entry));
+        }
+
+        /** {@link #READ_ONLY} and {@link #OWN_COPIES} as {@link #of} keeps them, each also where a link at it leads. */
+        private Set<Path> named() {
+            var out = new HashSet<Path>();
+            for (var name : READ_ONLY) addNamed(out, name);
+            for (var name : OWN_COPIES) addNamed(out, name);
+            return out;
+        }
+
+        private void addNamed(Set<Path> out, String name) {
+            var path = entry(checkout, name);
+            out.add(path);
+            out.add(SandboxHiddenRoots.canonical(path));
         }
 
         /** What in the checkout the run never changes, as the approval prompt lists it: {@link #readOnly}, then {@link #ownCopies}. */

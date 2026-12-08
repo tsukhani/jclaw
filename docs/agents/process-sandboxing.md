@@ -671,13 +671,21 @@ through it, and one on its target the reverse. Three kinds of ignored path are l
 test-result folders (`JclawEditFence.TEST_RESULTS`), which the run writes in place, and `JclawEditFence.ownCopies`: `.gradle/` and `build/`, whose configuration cache the next build loads and whose
 classes `jclaw.sh` runs, `tmp/`, whose `javac/` and `bytecode/` classes Play loads at its next start, and
 `frontend/.nuxt/`, whose ESLint configuration the pre-commit hook imports. The run never changes those in the checkout.
+The approval prompt's _Read only_ row lists `READ_ONLY` and `ownCopies`, those that exist, and states every other path
+git ignores in one line, which counts them and names the test-result folders as the run's to write
+(`JclawEditApprovals.Request.ignoredReadOnly` and `ignoredWritable`; `JclawEditFence.namedUnchanged` and
+`ignoredUnchanged` split them), since in a developer's checkout they run to some 50 (53 on 2026-12-08), and listed with
+the named entries they ran to about 90 (the operator's ruling of 2026-12-08 on JF-339, deciding what the 2026-12-05 and
+2026-12-06 rulings proposed for it). An ignored folder that holds a named entry is listed in its place, and an ignored
+link is counted once.
 On Linux each gets an empty tmpfs of the run's own, with Gradle's user home in its home tmpfs. On macOS, where Seatbelt
 cannot put another folder at a path, the run's Gradle keeps its own state in the run's temp folder
 (`HarnessSandbox.newJclawEditGradleHome`: `GRADLE_USER_HOME`, a `gradle.properties` moving the project cache there with
 the daemon off, an init script moving every build folder there), while `tmp/` and `frontend/.nuxt/` are only
 unwritable, so `nuxi prepare` and a Play test JVM, which takes its number in `tmp/test-jvms`, fail there. `logs/` stays
-hidden, though the 2026-12-06 ruling listed it as scratch, as `SandboxHiddenRoots.secrets()` hides it from every
-confined run. Measured on macOS on 2026-12-06, before `tmp/` was closed: a confined Claude Code run compiled the
+hidden, as `SandboxHiddenRoots.secrets()` hides it from every confined run: logs written before `SecretRedactor`'s mask
+can hold lines that carry credentials (the operator's ruling of 2026-12-08 on JF-339, amending the 2026-12-06 one, which
+listed it as scratch). Measured on macOS on 2026-12-06, before `tmp/` was closed: a confined Claude Code run compiled the
 checkout and ran a test class, while its writes to `lib/`, `precompiled/`, `node_modules/.bin/`, `.gradle/` and `build/`
 were refused; a fresh Gradle home costs about 80 s and 650 MB for the first build (the wrapper's distribution and every
 dependency), 6 s for the next, and stays until macOS's dirhelper clears the temp folder. Vitest cannot run there either:

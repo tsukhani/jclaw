@@ -29,6 +29,8 @@ export function editRequest(overrides: Partial<JclawEditRequest> = {}): JclawEdi
       { name: 'test', usedOutside: null },
     ],
     readOnly: [],
+    ignoredReadOnly: 0,
+    ignoredWritable: [],
     hidden: ['certs', 'data', 'logs', 'workspace'],
     hiddenOutside: ['/Users/op/.jclaw/backups'],
     writableOutside: ['/private/tmp', '/private/var/folders'],

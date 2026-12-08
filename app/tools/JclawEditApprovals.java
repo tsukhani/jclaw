@@ -116,8 +116,13 @@ public final class JclawEditApprovals {
      * @param command       the command that starts it ({@code subagent.acp.command})
      * @param checkout      the folder the run writes: JClaw's application folder
      * @param writable      the folders directly in {@code checkout} it may write, C-locale order, dot-folders last
-     * @param readOnly      what in {@code checkout} it reads but never writes and that exists, as relative paths, a
-     *                      folder's ending in {@code /}
+     * @param readOnly      the entries the fence names in {@code checkout} that exist, which the run reads but never
+     *                      writes, as relative paths, a folder's ending in {@code /}
+     * @param ignoredReadOnly how many other paths git ignores in {@code checkout} that exist, which the run reads but
+     *                      never writes: some 50 in a developer's checkout, so the prompt states them in one line
+     *                      rather than listing them (the operator's ruling of 2026-12-08)
+     * @param ignoredWritable the folders git ignores that the run writes in place, its test results, which that line
+     *                      names
      * @param hidden        the folders inside {@code checkout} it may neither read nor write, as relative paths
      * @param hiddenOutside the folders outside {@code checkout} it may neither read nor write, as absolute paths
      * @param writableOutside what it writes outside {@code checkout}, as absolute paths
@@ -126,8 +131,9 @@ public final class JclawEditApprovals {
     public record Request(String id, long conversationId, @Nullable Long recordId, @Nullable String toolCallId,
                           String turn, int ordinal, String agent, String task, String harness, String harnessName,
                           String command, String checkout, List<Folder> writable, List<String> readOnly,
-                          List<String> hidden, List<String> hiddenOutside, List<String> writableOutside,
-                          List<String> hiddenHome, String raisedAt, String expiresAt) {
+                          int ignoredReadOnly, List<String> ignoredWritable, List<String> hidden,
+                          List<String> hiddenOutside, List<String> writableOutside, List<String> hiddenHome,
+                          String raisedAt, String expiresAt) {
 
         public Map<String, Object> toMap() {
             var out = new LinkedHashMap<String, Object>();
@@ -150,6 +156,8 @@ public final class JclawEditApprovals {
                 return folder;
             }).toList());
             out.put("readOnly", readOnly);
+            out.put("ignoredReadOnly", ignoredReadOnly);
+            out.put("ignoredWritable", ignoredWritable);
             out.put("hidden", hidden);
             out.put("hiddenOutside", hiddenOutside);
             out.put("writableOutside", writableOutside);
@@ -377,6 +385,8 @@ public final class JclawEditApprovals {
         var command = String.join(" ", SubagentAcpRunner.resolveAcpCommand());
         var writable = writableFolders(fence);
         var readOnly = readOnlyNames(fence);
+        var ignoredReadOnly = ignoredReadOnly(fence);
+        var ignoredWritable = HarnessSandbox.JclawEditFence.TEST_RESULTS.stream().map(n -> n + "/").toList();
         var hiddenInside = fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList();
         var hiddenOutside = fence.hiddenOutside().stream().map(Path::toString).toList();
         var writableOutside = HarnessSandbox.jclawEditWritableOutside(harnessAllowances());
@@ -394,8 +404,8 @@ public final class JclawEditApprovals {
 
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
-                command, checkout.toString(), writable, readOnly, hiddenInside, hiddenOutside, writableOutside,
-                HarnessSandbox.homeSecrets(), raisedAt.toString(), expiresAt.toString());
+                command, checkout.toString(), writable, readOnly, ignoredReadOnly, ignoredWritable, hiddenInside,
+                hiddenOutside, writableOutside, HarnessSandbox.homeSecrets(), raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -482,15 +492,20 @@ public final class JclawEditApprovals {
         return adapter == null ? List.of() : adapter.sandboxAllowances();
     }
 
-    /** What in the checkout {@code fence} keeps the run from changing that exists, relative to it, a folder's ending in {@code /}. */
+    /** What in the checkout {@code fence} names and keeps the run from changing that exists, relative to it, a folder's ending in {@code /}. */
     static List<String> readOnlyNames(HarnessSandbox.JclawEditFence fence) {
         var names = new ArrayList<String>();
-        for (var p : fence.unchanged()) {
+        for (var p : fence.namedUnchanged()) {
             if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) continue;
             var name = fence.checkout().relativize(p).toString();
             names.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? name + "/" : name);
         }
         return names;
+    }
+
+    /** How many paths git ignores in the checkout {@code fence} keeps the run from changing besides those it names, as exist. */
+    static int ignoredReadOnly(HarnessSandbox.JclawEditFence fence) {
+        return (int) fence.ignoredUnchanged().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS)).count();
     }
 
     /**
