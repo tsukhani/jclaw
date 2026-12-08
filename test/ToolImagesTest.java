@@ -26,10 +26,15 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -40,6 +45,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -61,6 +71,8 @@ class ToolImagesTest extends UnitTest {
      * of four runs (macOS, 2026-12-08).
      */
     private static final int SWAP_TRIES = 1_000;
+    /** A refusal comes back in milliseconds; an open of a FIFO no one writes never does. */
+    static final Duration FIFO_WAIT = Duration.ofSeconds(10);
 
     private final List<String> agentNames = new ArrayList<>();
 
@@ -468,12 +480,28 @@ class ToolImagesTest extends UnitTest {
         var skills = Files.createDirectories(workspace.resolve("skills"));
         Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), skills);
 
-        assertThrows(IOException.class, () -> ToolImages.write(agent.name,
+        var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name,
                 ToolImages.FOLDER + "/screenshot-" + NOW + ".png", png(2, 2)));
 
+        assertEquals("tool-images is a link, not a folder", refused.getMessage());
         try (var written = Files.list(skills)) {
             assertEquals(List.of(), written.toList());
         }
+    }
+
+    @Test
+    void aFifoAtTheFolderIsRefusedAtOnceByAWriteAndKept() throws Exception {
+        var agent = agent();
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var fifo = fifo(workspace.resolve(ToolImages.FOLDER));
+
+        var refused = assertThrows(FileAlreadyExistsException.class, () -> withoutWaitingOn(fifo, () -> {
+            ToolImages.write(agent.name, ToolImages.FOLDER + "/screenshot-" + NOW + ".png", png(2, 2));
+            return null;
+        }));
+
+        assertEquals(fifo.toString(), refused.getMessage());
+        assertTrue(isFifo(fifo));
     }
 
     @Test
@@ -641,14 +669,55 @@ class ToolImagesTest extends UnitTest {
             Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), elsewhere.resolve(ToolImages.FOLDER));
             Files.createSymbolicLink(linked, elsewhere);
 
-            assertThrows(IOException.class, () -> ToolImages.deleteTaken(workspace, Set.of(5L)));
-            assertThrows(IOException.class, () -> ToolImages.deleteTaken(linked, Set.of(5L)));
+            var linkAtFolder = assertThrows(IOException.class, () -> ToolImages.deleteTaken(workspace, Set.of(5L)));
+            var linkAtWorkspace = assertThrows(IOException.class, () -> ToolImages.deleteTaken(linked, Set.of(5L)));
 
+            assertEquals("tool-images is a link, not a folder", linkAtFolder.getMessage());
+            assertEquals(linked.getFileName() + " is a link, not a folder", linkAtWorkspace.getMessage());
             assertTrue(Files.exists(image));
         } finally {
             Files.deleteIfExists(linked);
             deleteDir(elsewhere);
         }
+    }
+
+    @Test
+    void aFileAtTheFolderIsRefusedByADeleteAndKept() throws IOException {
+        var agent = agent();
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var file = Files.writeString(workspace.resolve(ToolImages.FOLDER), "the agent's own");
+
+        var refused = assertThrows(IOException.class, () -> ToolImages.deleteTaken(workspace, Set.of(5L)));
+
+        assertEquals("tool-images is not a folder", refused.getMessage());
+        assertEquals("the agent's own", Files.readString(file));
+    }
+
+    @Test
+    void aFifoAtTheFolderIsRefusedAtOnceByADeleteAndKept() throws Exception {
+        var agent = agent();
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var fifo = fifo(workspace.resolve(ToolImages.FOLDER));
+
+        var refused = assertThrows(IOException.class,
+                () -> withoutWaitingOn(fifo, () -> ToolImages.deleteTaken(workspace, Set.of(5L))));
+
+        assertEquals("tool-images is not a folder", refused.getMessage());
+        assertTrue(isFifo(fifo));
+    }
+
+    @Test
+    void aFifoAtTheWorkspaceIsRefusedAtOnceByADeleteAndKept() throws Exception {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+        Files.createDirectories(workspace.getParent());
+        var fifo = fifo(workspace);
+
+        var refused = assertThrows(IOException.class,
+                () -> withoutWaitingOn(fifo, () -> ToolImages.deleteTaken(workspace, Set.of(5L))));
+
+        assertEquals(agent.name + " is not a folder", refused.getMessage());
+        assertTrue(isFifo(fifo));
     }
 
     // --- where a request carries them ---
@@ -1118,6 +1187,49 @@ class ToolImagesTest extends UnitTest {
             var all = files.toList();
             assertEquals(1, all.size(), "files in " + dir + ": " + all);
             return all.getFirst();
+        }
+    }
+
+    /** A FIFO made at {@code path}, as a command in the workspace can make one, that no one writes. */
+    static Path fifo(Path path) throws Exception {
+        var mkfifo = new ProcessBuilder("mkfifo", path.toString()).start();
+        assertTrue(mkfifo.waitFor(10, TimeUnit.SECONDS), "mkfifo " + path);
+        assertEquals(0, mkfifo.exitValue(), "mkfifo " + path);
+        return path;
+    }
+
+    static boolean isFifo(Path path) throws IOException {
+        return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther();
+    }
+
+    /**
+     * What {@code call} returns or throws, failing rather than hanging when it is still running after {@link #FIFO_WAIT}:
+     * an open of {@code fifo} waits for a writer in native code, which no interrupt ends, so it runs on a daemon thread,
+     * and a stuck one is let go by opening the FIFO here.
+     */
+    static <T> T withoutWaitingOn(Path fifo, Callable<T> call) throws Exception {
+        var outcome = new CompletableFuture<T>();
+        var caller = Thread.ofPlatform().daemon().name("jf856-fifo-caller").start(() -> {
+            try {
+                outcome.complete(call.call());
+            } catch (Throwable t) {
+                outcome.completeExceptionally(t);
+            }
+        });
+        try {
+            return outcome.get(FIFO_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Exception cause) throw cause;
+            throw e;
+        } catch (TimeoutException e) {
+            throw new AssertionError("still waiting on the FIFO " + fifo + " after " + FIFO_WAIT, e);
+        } finally {
+            if (caller.isAlive()) {
+                // Opened to read and write at once, a FIFO waits for no one, and lets an open waiting on it go on.
+                try (var _ = FileChannel.open(fifo, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                    caller.join(FIFO_WAIT);
+                }
+            }
         }
     }
 

@@ -259,7 +259,7 @@ public final class ToolImages {
         } catch (SecurityException e) {
             throw new IOException(e.getMessage(), e);
         }
-        // A SecureDirectoryStream cannot make a folder; opening it below refuses a link put here after this.
+        // A SecureDirectoryStream cannot make a folder; opening it below refuses a link or a FIFO put here after this.
         Files.createDirectories(workspace.resolve(FOLDER));
         try (var folder = openFolder(workspace);
              var channel = folder.newByteChannel(Path.of(name), Set.of(StandardOpenOption.CREATE_NEW,
@@ -287,7 +287,8 @@ public final class ToolImages {
      * the workspace stay. The folder is opened as {@link #write} opens it, so a link at the workspace's or the folder's
      * name leads the delete nowhere outside it.
      *
-     * @throws IOException when the folder cannot be opened, other than for being absent, or is a link
+     * @throws IOException when the folder cannot be opened, other than for being absent, or is a link or a file of
+     *                     any other kind
      */
     public static int deleteTaken(Path workspace, Set<Long> conversationIds) throws IOException {
         if (conversationIds.isEmpty()) return 0;
@@ -320,10 +321,13 @@ public final class ToolImages {
 
     /**
      * {@link #FOLDER} of {@code workspace}, the workspace and the folder each opened relative to the one above and never
-     * through a link.
+     * through a link, and only once the handle above reads it as a folder: an open of a FIFO waits for a writer in
+     * native code, where no cancel reaches. The JDK exposes no {@code O_DIRECTORY} or {@code O_NONBLOCK} for this open,
+     * so a FIFO swapped in during the few microseconds between that read and the open still holds it.
      *
-     * @throws IOException when the file system cannot open a folder relative to another, or a link or a file is at the
-     *                     workspace's or the folder's name
+     * @throws NoSuchFileException when the workspace or the folder is absent
+     * @throws IOException         when the file system cannot open a folder relative to another, or a link or a file of
+     *                             any other kind is at the workspace's or the folder's name
      */
     @MustBeClosed
     private static SecureDirectoryStream<Path> openFolder(Path workspace) throws IOException {
@@ -336,10 +340,20 @@ public final class ToolImages {
             if (!(above instanceof SecureDirectoryStream<Path> secureRoot)) {
                 throw new IOException("this file system cannot open a folder without following a link at its name");
             }
-            try (var opened = secureRoot.newDirectoryStream(workspaceName, LinkOption.NOFOLLOW_LINKS)) {
-                return opened.newDirectoryStream(Path.of(FOLDER), LinkOption.NOFOLLOW_LINKS);
+            try (var opened = openSubfolder(secureRoot, workspaceName)) {
+                return openSubfolder(opened, Path.of(FOLDER));
             }
         }
+    }
+
+    @MustBeClosed
+    private static SecureDirectoryStream<Path> openSubfolder(SecureDirectoryStream<Path> dir, Path name)
+            throws IOException {
+        var attributes = dir.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                .readAttributes();
+        if (attributes.isSymbolicLink()) throw new IOException(name + " is a link, not a folder");
+        if (!attributes.isDirectory()) throw new IOException(name + " is not a folder");
+        return dir.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
     }
 
     /**

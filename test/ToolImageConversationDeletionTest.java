@@ -205,6 +205,24 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void aFifoAtTheFolderLetsTheDeleteCompleteAtOnceAndIsLogged() throws Exception {
+        var agent = agent();
+        var conversation = conversation(agent, "web");
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var fifo = ToolImagesTest.fifo(workspace.resolve(ToolImages.FOLDER));
+
+        var events = ToolImagesTest.withoutWaitingOn(fifo, () -> EventLogger.captureForTest(
+                () -> Tx.run(() -> ConversationService.deleteByIds(List.of(conversation)))));
+
+        assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", conversation)));
+        assertEquals(List.of("The images of the deleted conversations were not deleted from " + agent.name
+                + "/tool-images: tool-images is not a folder"), events.stream()
+                .filter(e -> "WARN".equals(e.level()) && e.message().startsWith("The images of the deleted"))
+                .map(EventLogger.Captured::message).toList());
+        assertTrue(ToolImagesTest.isFifo(fifo));
+    }
+
     // --- helpers ---
 
     private Agent agent() {
