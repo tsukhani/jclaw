@@ -53,7 +53,10 @@ import java.util.regex.Pattern;
  */
 public final class ToolImages {
 
-    /** Starts the line a tool result gains for each image it returned; {@link TurnRouting} looks for it in stored rows. */
+    /**
+     * Starts the line a tool result gains for each image it returned; {@link TurnRouting} looks for it in stored rows,
+     * and the chat shows an image of {@link #FOLDER} from it ({@code frontend/utils/tool-images.ts}).
+     */
     public static final String FILE_LINE_PREFIX = "[Tool image saved in your workspace: ";
     /**
      * Ends each image's label and caption: the carrier is a user message, so without it the model would take a page's

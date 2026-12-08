@@ -27,6 +27,7 @@ import { thinkingHeaderLabel } from '~/utils/thinking'
 import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 import { markScrollRegion } from '~/utils/scroll-region'
 import { SELF_EDIT_KIND } from '~/utils/self-edit'
+import { mcpImageFiles, withToolImages } from '~/utils/tool-images'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
@@ -124,6 +125,16 @@ const bareStopMarker = computed(() => props.msg.messageKind === 'stop_marker' &&
 function quotedParts(msg: Message): QuotedReplyParts | null {
   if (msg._quote) return { label: QUOTE_KIND_LABELS[msg._quote.kind], quoted: msg._quote.text, reply: msg.content ?? '' }
   return splitQuotedReply(msg.content)
+}
+
+/**
+ * The reply with the images its MCP tools returned (JF-840). A subagent run's are left out: its files are in its own
+ * agent's workspace, which `agentId` does not name.
+ */
+function replyShown(msg: Message): string {
+  const content = msg.content ?? ''
+  if (props.agentId == null || props.runSlice || !msg.toolCalls?.length) return content
+  return withToolImages(content, mcpImageFiles(msg.toolCalls), props.agentId)
 }
 
 /** JCLAW-1273: the background scrape jobs this turn's web_scrape calls started. */
@@ -519,7 +530,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-visual-figures
           v-youtube-embeds="msg._key !== streamingMessageKey"
           class="prose-chat text-fg-primary text-base overflow-x-auto break-words"
-          v-html="msg._key === streamingMessageKey ? streamContentHtml : renderMarkdown(msg.content ?? '', agentId)"
+          v-html="msg._key === streamingMessageKey ? streamContentHtml : renderMarkdown(replyShown(msg), agentId)"
         />
         <!-- eslint-enable vue/no-v-html -->
         <div

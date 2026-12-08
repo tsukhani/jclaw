@@ -510,3 +510,54 @@ describe('ChatMessage usage card', () => {
     }
   })
 })
+
+describe('ChatMessage tool images (JF-840)', () => {
+  const file = 'tool-images/shots-snap-1765190400000-1.png'
+  const url = `/api/agents/7/files/${file}`
+  const snap = (resultText: string) => ({ id: 'c1', name: 'mcp_shots_snap', icon: 'plug', arguments: '{}', resultText })
+  const withImage = msg({ id: 9, role: 'assistant', content: 'A blue square on red.',
+    toolCalls: [snap(`Here it is\n[Tool image saved in your workspace: ${file}]`)] })
+
+  /** The reply's blocks in order: each paragraph's image, link or text. */
+  function blocks(c: { find: (s: string) => { element: Element } }): string[] {
+    return [...c.find('.prose-chat').element.children].map((p) => {
+      const img = p.querySelector('img')
+      if (img) return `img ${img.getAttribute('src')} "${img.getAttribute('alt')}"`
+      const a = p.querySelector('a')
+      if (a) return `a ${a.getAttribute('href')} "${a.textContent}" ${a.classList.contains('workspace-file') ? 'download' : 'plain'}`
+      return `text "${p.textContent}"`
+    })
+  }
+
+  it('shows an image an MCP tool returned above the reply, with its download link under it, as a screenshot shows', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(withImage, { agentId: 7 }) })
+    expect(blocks(c)).toEqual([`img ${url} "Image"`, 'text "A blue square on red."', `a ${url} "download Image" download`])
+  })
+
+  it('shows a screenshot once, from the reply that already carries it, in the folder or at the workspace\'s top', async () => {
+    for (const file of ['tool-images/screenshot-1765190400000.png', 'screenshot-1765190400000.png']) {
+      const shot = `/api/agents/7/files/${file}`
+      const reply = msg({ id: 10, role: 'assistant',
+        content: `![Screenshot](${shot})\n\nThe page.\n\n[download Screenshot](${shot})`,
+        toolCalls: [{ id: 'c2', name: 'browser', icon: 'globe', arguments: '{}',
+          resultText: `![Screenshot](${shot})\n[Screenshot captured.]\n[Tool image saved in your workspace: ${file}]` }] })
+      const c = await mountSuspended(ChatMessage, { props: props(reply, { agentId: 7 }) })
+      expect(blocks(c)).toEqual([`img ${shot} "Screenshot"`, 'text "The page."', `a ${shot} "download Screenshot" download`])
+    }
+  })
+
+  it('leaves a subagent run\'s reply, and one shown with no agent, as the model wrote it', async () => {
+    const inRun = await mountSuspended(ChatMessage, {
+      props: props(withImage, { agentId: 7, runSlice: { runId: 1, position: 'last', collapsed: false } }),
+    })
+    expect(blocks(inRun)).toEqual(['text "A blue square on red."'])
+    const noAgent = await mountSuspended(ChatMessage, { props: props(withImage) })
+    expect(blocks(noAgent)).toEqual(['text "A blue square on red."'])
+  })
+
+  it('shows nothing more for a call that returned no image', async () => {
+    const plain = msg({ id: 11, role: 'assistant', content: 'Nothing to see.', toolCalls: [snap('Here it is')] })
+    const c = await mountSuspended(ChatMessage, { props: props(plain, { agentId: 7 }) })
+    expect(blocks(c)).toEqual(['text "Nothing to see."'])
+  })
+})

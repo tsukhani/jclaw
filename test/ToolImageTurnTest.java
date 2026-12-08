@@ -232,6 +232,31 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(0, imageParts(bodies.get(2)));
     }
 
+    /**
+     * JF-840: the chat shows the image from the file's line in the call's frame and stored row, so the model gets the
+     * round as JF-828 sends it and the reply goes out, and is saved, with nothing added for the image.
+     */
+    @Test
+    void theChatReadsTheImageFromTheToolCallWhileTheModelAndTheReplyStayAsSent() {
+        script.addAll(List.of(json(snapCall()), json(reply("A blue square on red."))));
+        var convo = seedConversation(provider);
+        var frames = new CopyOnWriteArrayList<String>();
+        var completed = new CopyOnWriteArrayList<String>();
+
+        streamed(convo, new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { },
+                frame -> frames.add(frame.resultText()), completed::add, _ -> { }, () -> { }));
+
+        var file = savedFile(convo);
+        var toolText = "Here it is\n" + fileLine(file);
+        assertEquals(List.of(toolText), frames);
+        assertEquals(List.of("A blue square on red."), completed);
+        assertEquals(2, bodies.size());
+        assertEquals(toolText, lastToolText(bodies.get(1)));
+        assertEquals(imageCarrier(file), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: " + toolText, "assistant: A blue square on red."),
+                rows(convo.id));
+    }
+
     // --- an audio part ---
 
     @Test
@@ -639,8 +664,12 @@ class ToolImageTurnTest extends UnitTest {
     // --- helpers ---
 
     private TurnOutcome streamed(Conversation convo) {
+        return streamed(convo, callbacks());
+    }
+
+    private TurnOutcome streamed(Conversation convo, AgentRunner.StreamingCallbacks callbacks) {
         return AgentRunner.runStreamingOnCallerThread(convo.agent, convo, ASK, null,
-                new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks(), true, null);
+                new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks, true, null);
     }
 
     private static AgentRunner.StreamingCallbacks callbacks() {
