@@ -662,47 +662,82 @@ public final class LoosenedServerPrograms {
         var words = run.words();
         var runner = uvRunner(collector, words.getFirst(), run.paths());
         if (runner == null) return null;
-        var tool = false;
-        var subcommand = "uvx".equals(runner);
-        for (int i = 1; i < words.size(); i++) {
-            var word = words.get(i);
+        var settingPython = run.throughEnv() ? null : setting(start.env(), "UV_PYTHON");
+        var python = uvPythonIn(words, "uvx".equals(runner) ? UvStage.RUN : UvStage.UV, settingPython);
+        return python == null ? null : new UvRun(python, run.paths());
+    }
+
+    /** How far uv's words have named the subcommand that runs a program: uv alone, {@code uv tool}, or a run. */
+    private enum UvStage { UV, TOOL, RUN }
+
+    /**
+     * The Python uv's {@code words} name ahead of the program uv runs, as {@link #uvRun} reads them from stage
+     * {@code first} on; where no option names one, {@code settingPython} where it is an absolute path; null where they
+     * name no run.
+     */
+    private static @Nullable UvPython uvPythonIn(List<String> words, UvStage first, @Nullable String settingPython) {
+        var stage = first;
+        var i = 1;
+        while (i < words.size()) {
+            var word = words.get(i++);
             if (!word.startsWith("-") || "-".equals(word) || "--".equals(word)) {
-                if (subcommand) break;
-                if (!tool && "tool".equals(word)) {
-                    tool = true;
-                } else if ("run".equals(word) || (tool && "uvx".equals(word))) {
-                    subcommand = true;
-                } else {
-                    return null;
-                }
+                if (stage == UvStage.RUN) break;
+                var next = uvSubcommand(stage, word);
+                if (next == null) return null;
+                stage = next;
                 continue;
             }
-            String option;
-            String value;
-            if (word.startsWith("--")) {
-                var equals = word.indexOf('=');
-                option = equals < 0 ? word : word.substring(0, equals);
-                if (UV_SWITCHES.contains(option)) continue;
-                if (!UV_VALUE_OPTIONS.contains(option)) return new UvRun(new UvPython(null, option), run.paths());
-                value = equals < 0 ? null : word.substring(equals + 1);
-            } else {
-                var k = 1;
-                while (k < word.length() && UV_SWITCH_LETTERS.indexOf(word.charAt(k)) >= 0) k++;
-                if (k == word.length()) continue;
-                option = "-" + word.charAt(k);
-                if (UV_VALUE_LETTERS.indexOf(word.charAt(k)) < 0) return new UvRun(new UvPython(null, option), run.paths());
-                // clap took -p=X as X.
-                var rest = word.substring(k + 1);
-                value = rest.isEmpty() ? null : rest.substring(rest.startsWith("=") ? 1 : 0);
-            }
-            if (value == null) value = i + 1 < words.size() ? words.get(++i) : "";
-            if ("--python".equals(option) || "-p".equals(option)) {
-                return new UvRun(new UvPython(value.startsWith("/") ? value : null, null), run.paths());
+            var option = uvOption(word);
+            if (option.kind() == UvOption.Kind.SWITCH) continue;
+            if (option.kind() == UvOption.Kind.UNKNOWN) return new UvPython(null, option.name());
+            var value = option.value();
+            if (value == null) value = i < words.size() ? words.get(i++) : "";
+            if ("--python".equals(option.name()) || "-p".equals(option.name())) {
+                return new UvPython(absolute(value), null);
             }
         }
-        if (!subcommand) return null;
-        var python = run.throughEnv() ? null : setting(start.env(), "UV_PYTHON");
-        return new UvRun(new UvPython(python != null && python.startsWith("/") ? python : null, null), run.paths());
+        if (stage != UvStage.RUN) return null;
+        return new UvPython(absolute(settingPython), null);
+    }
+
+    /** The stage after {@code word}, a word of uv's ahead of the run that is no option: null where it names no run. */
+    private static @Nullable UvStage uvSubcommand(UvStage stage, String word) {
+        if (stage == UvStage.UV && "tool".equals(word)) return UvStage.TOOL;
+        if ("run".equals(word) || (stage == UvStage.TOOL && "uvx".equals(word))) return UvStage.RUN;
+        return null;
+    }
+
+    /**
+     * One option word of uv's as clap read it: a cluster of switches, an option this does not know, or one that takes a
+     * value, with the value where the word holds it.
+     */
+    private record UvOption(Kind kind, String name, @Nullable String value) {
+        enum Kind { SWITCH, UNKNOWN, VALUE }
+    }
+
+    /** {@code word}, an option word of uv's: a long {@code --x[=v]} or a cluster of letters. */
+    private static UvOption uvOption(String word) {
+        if (word.startsWith("--")) {
+            var equals = word.indexOf('=');
+            var option = equals < 0 ? word : word.substring(0, equals);
+            if (UV_SWITCHES.contains(option)) return new UvOption(UvOption.Kind.SWITCH, option, null);
+            if (!UV_VALUE_OPTIONS.contains(option)) return new UvOption(UvOption.Kind.UNKNOWN, option, null);
+            return new UvOption(UvOption.Kind.VALUE, option, equals < 0 ? null : word.substring(equals + 1));
+        }
+        var k = 1;
+        while (k < word.length() && UV_SWITCH_LETTERS.indexOf(word.charAt(k)) >= 0) k++;
+        if (k == word.length()) return new UvOption(UvOption.Kind.SWITCH, word, null);
+        var option = "-" + word.charAt(k);
+        if (UV_VALUE_LETTERS.indexOf(word.charAt(k)) < 0) return new UvOption(UvOption.Kind.UNKNOWN, option, null);
+        // clap took -p=X as X.
+        var rest = word.substring(k + 1);
+        if (rest.isEmpty()) return new UvOption(UvOption.Kind.VALUE, option, null);
+        return new UvOption(UvOption.Kind.VALUE, option, rest.substring(rest.startsWith("=") ? 1 : 0));
+    }
+
+    /** {@code path} where it is absolute, else null. */
+    private static @Nullable String absolute(@Nullable String path) {
+        return path != null && path.startsWith("/") ? path : null;
     }
 
     /**
@@ -758,62 +793,100 @@ public final class LoosenedServerPrograms {
         var paths = new ArrayList<String>();
         var options = true;
         var assigned = false;
-        for (int i = 0; i < rest.size(); i++) {
+        var i = 0;
+        while (i < rest.size()) {
             var word = rest.get(i);
             if (assigned && word.startsWith("-")) return null;
-            char letter = 0;
-            String attached = null;
             if (options && "--".equals(word)) {
                 options = false;
-                continue;
-            } else if (options && "-".equals(word)) {
-                letter = 'i';
-            } else if (options && word.startsWith("--")) {
-                var equals = word.indexOf('=');
-                var name = word.substring(2, equals < 0 ? word.length() : equals);
-                for (var option : ENV_LONG_OPTIONS) {
-                    if (!name.isEmpty() && option.getKey().startsWith(name)) {
-                        letter = option.getValue();
-                        break;
-                    }
-                }
-                if (equals >= 0) attached = word.substring(equals + 1);
-                if (letter == 0) continue;
-            } else if (options && word.startsWith("-") && word.length() > 1) {
-                for (int k = 1; k < word.length() && letter == 0; k++) {
-                    var c = word.charAt(k);
-                    if (c == 'i') paths.add(EXECVP_DEFAULT_PATH);
-                    if (ENV_VALUE_LETTERS.indexOf(c) >= 0) {
-                        letter = c;
-                        if (k + 1 < word.length()) attached = word.substring(k + 1);
-                    }
-                }
-                if (letter == 0) continue;
+                i++;
+            } else if (options && word.startsWith("-")) {
+                var taken = envOption(rest, i, paths);
+                if (taken < 0) return null;
+                i += taken;
             } else if (word.contains("=")) {
                 if (word.startsWith("PATH=")) paths.add(word.substring("PATH=".length()));
                 assigned = true;
-                continue;
+                i++;
             } else {
                 return new EnvRun(rest.subList(i, rest.size()), paths);
             }
-            if (letter == 'i') {
-                paths.add(EXECVP_DEFAULT_PATH);
-                continue;
-            }
-            var separate = attached == null;
-            var value = attached != null ? attached : i + 1 < rest.size() ? rest.get(i + 1) : "";
-            if (letter == 'S') {
-                if (value.contains("${")) return null;
-                rest.subList(i, Math.min(i + (separate ? 2 : 1), rest.size())).clear();
-                rest.addAll(i, splitString(value));
-                i--;
-                continue;
-            }
-            if (letter == 'P') paths.add(value);
-            if (letter == 'u' && "PATH".equals(value)) paths.add(EXECVP_DEFAULT_PATH);
-            if (separate) i++;
         }
         return new EnvRun(List.of(), paths);
+    }
+
+    /**
+     * One of env's options: the letter it stands for, 0 where it takes no value and is no {@code -i}, and the value its
+     * own word holds.
+     */
+    private record EnvOption(char letter, @Nullable String attached) {}
+
+    /**
+     * Reads env's option word at {@code i} in {@code rest} and the value it takes, as {@link #envRuns} reads them,
+     * adding to {@code paths} each folder list it has env search: returns how many words it took, none where a
+     * {@code -S} string took their place in {@code rest} to be read next, or -1 where what env runs cannot be read.
+     */
+    private static int envOption(List<String> rest, int i, List<String> paths) {
+        var word = rest.get(i);
+        EnvOption option;
+        if ("-".equals(word)) {
+            option = new EnvOption('i', null);
+        } else if (word.startsWith("--")) {
+            option = envLongOption(word);
+        } else {
+            option = envCluster(word, paths);
+        }
+        var letter = option.letter();
+        if (letter == 0) return 1;
+        if (letter == 'i') {
+            paths.add(EXECVP_DEFAULT_PATH);
+            return 1;
+        }
+        var attached = option.attached();
+        var separate = attached == null;
+        var value = attached;
+        if (value == null) value = i + 1 < rest.size() ? rest.get(i + 1) : "";
+        if (letter == 'S') {
+            if (value.contains("${")) return -1;
+            rest.subList(i, Math.min(i + (separate ? 2 : 1), rest.size())).clear();
+            rest.addAll(i, splitString(value));
+            return 0;
+        }
+        if (letter == 'P') paths.add(value);
+        if (letter == 'u' && "PATH".equals(value)) paths.add(EXECVP_DEFAULT_PATH);
+        return separate ? 2 : 1;
+    }
+
+    /** env's long option {@code word}, its name shortened while unique, as getopt takes it. */
+    private static EnvOption envLongOption(String word) {
+        var equals = word.indexOf('=');
+        var name = word.substring(2, equals < 0 ? word.length() : equals);
+        char letter = 0;
+        for (var option : ENV_LONG_OPTIONS) {
+            if (!name.isEmpty() && option.getKey().startsWith(name)) {
+                letter = option.getValue();
+                break;
+            }
+        }
+        return new EnvOption(letter, equals >= 0 ? word.substring(equals + 1) : null);
+    }
+
+    /**
+     * env's option cluster {@code word}, read to its first value letter, which takes the rest of the cluster; each
+     * {@code -i} ahead of that adds execvp's default to {@code paths}.
+     */
+    private static EnvOption envCluster(String word, List<String> paths) {
+        char letter = 0;
+        String attached = null;
+        for (int k = 1; k < word.length() && letter == 0; k++) {
+            var c = word.charAt(k);
+            if (c == 'i') paths.add(EXECVP_DEFAULT_PATH);
+            if (ENV_VALUE_LETTERS.indexOf(c) >= 0) {
+                letter = c;
+                if (k + 1 < word.length()) attached = word.substring(k + 1);
+            }
+        }
+        return new EnvOption(letter, attached);
     }
 
     /**
@@ -865,27 +938,35 @@ public final class LoosenedServerPrograms {
         var arg = args.get(i);
         var end = args.size();
         if ("--".equals(arg) || "-".equals(arg)) return false;
-        if (arg.startsWith("--")) {
-            var equals = arg.indexOf('=');
-            var name = arg.substring(2, equals < 0 ? arg.length() : equals);
-            if (startsAny(syntax.commandLong(), name)) return true;
-            return found[Math.min(i + (equals < 0 && startsAny(syntax.valueLong(), name) ? 2 : 1), end)];
-        }
+        if (arg.startsWith("--")) return longCommandLineAt(syntax, arg, i, end, found);
         if (arg.length() > 1 && (arg.startsWith("-") || arg.startsWith("+"))) {
-            var nextWords = 0;
-            var firstValueEndsCluster = -1;
-            // Every letter, a value's included: fish takes -cecho as the command line echo.
-            for (int k = 1; k < arg.length(); k++) {
-                var letter = arg.charAt(k);
-                if (arg.startsWith("-") && syntax.commandLetters().indexOf(letter) >= 0) return true;
-                if (syntax.valueLetters().indexOf(letter) >= 0) {
-                    nextWords++;
-                    if (firstValueEndsCluster < 0) firstValueEndsCluster = k == arg.length() - 1 ? 1 : 0;
-                }
-            }
-            return found[Math.min(i + 1 + nextWords, end)] || found[Math.min(i + 1 + Math.max(firstValueEndsCluster, 0), end)];
+            return clusterCommandLineAt(syntax, arg, i, end, found);
         }
         return !syntax.optionsEndAtScript() && found[i + 1];
+    }
+
+    /** {@link #commandLineAt} where {@code arg}, the word at {@code i}, is a long option. */
+    private static boolean longCommandLineAt(ShellSyntax syntax, String arg, int i, int end, boolean[] found) {
+        var equals = arg.indexOf('=');
+        var name = arg.substring(2, equals < 0 ? arg.length() : equals);
+        if (startsAny(syntax.commandLong(), name)) return true;
+        return found[Math.min(i + (equals < 0 && startsAny(syntax.valueLong(), name) ? 2 : 1), end)];
+    }
+
+    /** {@link #commandLineAt} where {@code arg}, the word at {@code i}, is an option cluster. */
+    private static boolean clusterCommandLineAt(ShellSyntax syntax, String arg, int i, int end, boolean[] found) {
+        var nextWords = 0;
+        var firstValueEndsCluster = -1;
+        // Every letter, a value's included: fish takes -cecho as the command line echo.
+        for (int k = 1; k < arg.length(); k++) {
+            var letter = arg.charAt(k);
+            if (arg.startsWith("-") && syntax.commandLetters().indexOf(letter) >= 0) return true;
+            if (syntax.valueLetters().indexOf(letter) >= 0) {
+                nextWords++;
+                if (firstValueEndsCluster < 0) firstValueEndsCluster = k == arg.length() - 1 ? 1 : 0;
+            }
+        }
+        return found[Math.min(i + 1 + nextWords, end)] || found[Math.min(i + 1 + Math.max(firstValueEndsCluster, 0), end)];
     }
 
     /**
@@ -893,13 +974,15 @@ public final class LoosenedServerPrograms {
      * with no dash names, and after which every word is the script's.
      */
     private static boolean pwshGivenACommandLine(List<String> args) {
-        for (int i = 0; i < args.size(); i++) {
+        var i = 0;
+        while (i < args.size()) {
             var arg = args.get(i);
             if (!arg.startsWith("-")) return false;
             var name = arg.substring(arg.startsWith("--") ? 2 : 1).toLowerCase(Locale.ROOT);
             if (startsAny(PWSH_COMMAND, name)) return true;
             if (name.isEmpty() || "file".startsWith(name)) return false;
             if (name.length() >= 2 && startsAny(PWSH_VALUE, name) || PWSH_VALUE_SHORT.contains(name)) i++;
+            i++;
         }
         return false;
     }
@@ -1155,22 +1238,28 @@ public final class LoosenedServerPrograms {
                 if (bin != null && bin.getParent() != null) prefixes.add(bin.getParent());
             }
             var specs = npmPackages(runner, args);
-            for (var prefix : prefixes) {
-                var global = prefix.resolve("lib/node_modules");
-                linkAndTarget(global, Shape.MISSING_FOLDER);
-                linkAndTarget(prefix.resolve("etc/npmrc"), Shape.MISSING_FILE);
-                var bins = new LinkedHashSet<String>();
-                for (var spec : specs) {
-                    var name = packageName(spec);
-                    var bin = programName(name);
-                    if (bin != null) bins.add(bin);
-                    if (!name.isEmpty() && !name.contains("..")) bins.addAll(binNames(global.resolve(name)));
-                }
-                for (var bin : bins) linkAndTarget(prefix.resolve("bin").resolve(bin), Shape.ABSENT);
-            }
+            for (var prefix : prefixes) globalPackages(prefix, specs);
             var projects = new ArrayList<>(folders);
             projects.addAll(cliPrefixes);
             for (var folder : projects) projectFiles(folder, NPM_PROJECT_FILES);
+        }
+
+        /**
+         * {@code prefix}'s global packages and settings, and the program npx runs from its {@code bin} for each of
+         * {@code specs}.
+         */
+        private void globalPackages(Path prefix, List<String> specs) {
+            var global = prefix.resolve("lib/node_modules");
+            linkAndTarget(global, Shape.MISSING_FOLDER);
+            linkAndTarget(prefix.resolve("etc/npmrc"), Shape.MISSING_FILE);
+            var bins = new LinkedHashSet<String>();
+            for (var spec : specs) {
+                var name = packageName(spec);
+                var bin = programName(name);
+                if (bin != null) bins.add(bin);
+                if (!name.isEmpty() && !name.contains("..")) bins.addAll(binNames(global.resolve(name)));
+            }
+            for (var bin : bins) linkAndTarget(prefix.resolve("bin").resolve(bin), Shape.ABSENT);
         }
 
         private void addPrefix(Set<Path> prefixes, Path npmrc) {
@@ -1375,143 +1464,163 @@ public final class LoosenedServerPrograms {
                 return null;
             }
         }
-    }
 
-    /**
-     * The values uv's {@code option} takes in the start's arguments, or else its {@code setting} in the environment,
-     * which the option overrides (measured with uv 0.9.9).
-     */
-    private static List<String> optionOrSetting(Start start, String option, String setting) {
-        var values = options(start.args(), option);
-        var value = setting(start.env(), setting);
-        return values.isEmpty() && value != null ? List.of(value) : values;
-    }
+        /**
+         * The values uv's {@code option} takes in the start's arguments, or else its {@code setting} in the environment,
+         * which the option overrides (measured with uv 0.9.9).
+         */
+        private static List<String> optionOrSetting(Start start, String option, String setting) {
+            var values = options(start.args(), option);
+            var value = setting(start.env(), setting);
+            return values.isEmpty() && value != null ? List.of(value) : values;
+        }
 
-    /**
-     * The values {@code args} gives {@code names}, as {@code name value} or {@code name=value}, up to a {@code --}, past
-     * which every word is the command's.
-     */
-    private static List<String> options(List<String> args, String... names) {
-        var values = new ArrayList<String>();
-        for (int i = 0; i < args.size() && !"--".equals(args.get(i)); i++) {
-            var arg = args.get(i);
-            for (var name : names) {
-                if (arg.equals(name) && i + 1 < args.size()) {
-                    values.add(args.get(i + 1));
-                } else if (arg.startsWith(name + "=")) {
-                    values.add(arg.substring(name.length() + 1));
+        /**
+         * The values {@code args} gives {@code names}, as {@code name value} or {@code name=value}, up to a {@code --}, past
+         * which every word is the command's.
+         */
+        private static List<String> options(List<String> args, String... names) {
+            var values = new ArrayList<String>();
+            for (int i = 0; i < args.size() && !"--".equals(args.get(i)); i++) {
+                var arg = args.get(i);
+                for (var name : names) {
+                    if (arg.equals(name) && i + 1 < args.size()) {
+                        values.add(args.get(i + 1));
+                    } else if (arg.startsWith(name + "=")) {
+                        values.add(arg.substring(name.length() + 1));
+                    }
                 }
             }
+            return values;
         }
-        return values;
-    }
 
-    /**
-     * npx's own words, those ahead of the package it runs: it hands that package every word after it, where
-     * {@code npm exec} reads options after the package as its own (npm 12.2.1). Null where an option ahead of the
-     * package is not one this knows, or one that takes a value is followed by a word starting with -: npm 12.2.1's npx
-     * then gives the option the next word unless npm's own definitions call it a switch, which this does not hold.
-     */
-    private static @Nullable List<String> npxOwnArgs(List<String> args) {
-        for (int i = 0; i < args.size(); i++) {
-            var arg = args.get(i);
-            if (!arg.startsWith("-") || "--".equals(arg)) return args.subList(0, i);
-            if (arg.contains("=") || NPX_SWITCHES.contains(arg)) continue;
-            if (!NPM_OPTIONS_WITH_VALUE.contains(arg) || i + 1 < args.size() && args.get(i + 1).startsWith("-")) {
+        /**
+         * npx's own words, those ahead of the package it runs: it hands that package every word after it, where
+         * {@code npm exec} reads options after the package as its own (npm 12.2.1). Null where an option ahead of the
+         * package is not one this knows, or one that takes a value is followed by a word starting with -: npm 12.2.1's npx
+         * then gives the option the next word unless npm's own definitions call it a switch, which this does not hold.
+         */
+        private static @Nullable List<String> npxOwnArgs(List<String> args) {
+            var i = 0;
+            while (i < args.size()) {
+                var arg = args.get(i);
+                if (!arg.startsWith("-") || "--".equals(arg)) return args.subList(0, i);
+                if (arg.contains("=") || NPX_SWITCHES.contains(arg)) {
+                    i++;
+                } else if (!NPM_OPTIONS_WITH_VALUE.contains(arg) || i + 1 < args.size() && args.get(i + 1).startsWith("-")) {
+                    return null;
+                } else {
+                    i += 2;
+                }
+            }
+            return args;
+        }
+
+        /**
+         * The packages npm runs: the first word that is no option, after {@code npm}'s own subcommand, and each
+         * {@code --package}.
+         */
+        private static List<String> npmPackages(String runner, List<String> args) {
+            var specs = new ArrayList<>(options(args, "-p", "--package"));
+            var skip = "npm".equals(runner) ? 1 : 0;
+            var i = 0;
+            while (i < args.size()) {
+                var arg = args.get(i);
+                if (arg.startsWith("-")) {
+                    if (NPM_OPTIONS_WITH_VALUE.contains(arg)) i++;
+                    i++;
+                } else if (skip-- > 0) {
+                    i++;
+                } else {
+                    specs.add(arg);
+                    break;
+                }
+            }
+            return specs;
+        }
+
+        /** {@code spec}'s package name: {@code @scope/name} or {@code name}, with no version. */
+        private static String packageName(String spec) {
+            var at = spec.indexOf('@', spec.startsWith("@") ? 1 : 0);
+            return at < 0 ? spec : spec.substring(0, at);
+        }
+
+        /** The program npx looks for under a package's name: the name without its scope, where it can be a file's name. */
+        private static @Nullable String programName(String packageName) {
+            var name = packageName.substring(packageName.lastIndexOf('/') + 1);
+            name = name.substring(name.lastIndexOf(':') + 1);
+            return name.isEmpty() || ".".equals(name) || "..".equals(name) ? null : name;
+        }
+
+        /** The programs an installed package names in its {@code package.json}'s {@code bin}. */
+        private static List<String> binNames(Path packageFolder) {
+            var manifest = packageFolder.resolve("package.json");
+            if (!Files.isRegularFile(manifest)) return List.of();
+            try {
+                var json = JsonParser.parseString(Files.readString(manifest)).getAsJsonObject();
+                var bin = json.get("bin");
+                var names = new ArrayList<String>();
+                if (bin != null && bin.isJsonObject()) {
+                    names.addAll(bin.getAsJsonObject().keySet());
+                } else if (bin != null && bin.isJsonPrimitive() && json.has("name") && json.get("name").isJsonPrimitive()) {
+                    names.add(json.get("name").getAsString());
+                }
+                return names.stream().map(Collector::programName).filter(Objects::nonNull).toList();
+            } catch (IOException | RuntimeException _) {
+                return List.of();
+            }
+        }
+
+        /** {@code key}'s value in the npmrc {@code file}, or null. */
+        private static @Nullable String npmrcValue(Path file, String key) {
+            if (!Files.isRegularFile(file)) return null;
+            try {
+                for (var line : Files.readAllLines(file)) {
+                    var text = line.strip();
+                    if (!text.startsWith(key)) continue;
+                    var rest = text.substring(key.length()).strip();
+                    if (rest.startsWith("=") && !rest.substring(1).isBlank()) return rest.substring(1).strip();
+                }
+            } catch (IOException _) {
                 return null;
             }
-            i++;
-        }
-        return args;
-    }
-
-    /** The packages npm runs: the first word that is no option, after {@code npm}'s own subcommand, and each {@code --package}. */
-    private static List<String> npmPackages(String runner, List<String> args) {
-        var specs = new ArrayList<>(options(args, "-p", "--package"));
-        var skip = "npm".equals(runner) ? 1 : 0;
-        for (int i = 0; i < args.size(); i++) {
-            var arg = args.get(i);
-            if (arg.startsWith("-")) {
-                if (NPM_OPTIONS_WITH_VALUE.contains(arg)) i++;
-                continue;
-            }
-            if (skip-- > 0) continue;
-            specs.add(arg);
-            break;
-        }
-        return specs;
-    }
-
-    /** {@code spec}'s package name: {@code @scope/name} or {@code name}, with no version. */
-    private static String packageName(String spec) {
-        var at = spec.indexOf('@', spec.startsWith("@") ? 1 : 0);
-        return at < 0 ? spec : spec.substring(0, at);
-    }
-
-    /** The program npx looks for under a package's name: the name without its scope, where it can be a file's name. */
-    private static @Nullable String programName(String packageName) {
-        var name = packageName.substring(packageName.lastIndexOf('/') + 1);
-        name = name.substring(name.lastIndexOf(':') + 1);
-        return name.isEmpty() || ".".equals(name) || "..".equals(name) ? null : name;
-    }
-
-    /** The programs an installed package names in its {@code package.json}'s {@code bin}. */
-    private static List<String> binNames(Path packageFolder) {
-        var manifest = packageFolder.resolve("package.json");
-        if (!Files.isRegularFile(manifest)) return List.of();
-        try {
-            var json = JsonParser.parseString(Files.readString(manifest)).getAsJsonObject();
-            var bin = json.get("bin");
-            var names = new ArrayList<String>();
-            if (bin != null && bin.isJsonObject()) {
-                names.addAll(bin.getAsJsonObject().keySet());
-            } else if (bin != null && bin.isJsonPrimitive() && json.has("name") && json.get("name").isJsonPrimitive()) {
-                names.add(json.get("name").getAsString());
-            }
-            return names.stream().map(LoosenedServerPrograms::programName).filter(Objects::nonNull).toList();
-        } catch (IOException | RuntimeException _) {
-            return List.of();
-        }
-    }
-
-    /** {@code key}'s value in the npmrc {@code file}, or null. */
-    private static @Nullable String npmrcValue(Path file, String key) {
-        if (!Files.isRegularFile(file)) return null;
-        try {
-            for (var line : Files.readAllLines(file)) {
-                var text = line.strip();
-                if (!text.startsWith(key)) continue;
-                var rest = text.substring(key.length()).strip();
-                if (rest.startsWith("=") && !rest.substring(1).isBlank()) return rest.substring(1).strip();
-            }
-        } catch (IOException _) {
             return null;
         }
-        return null;
-    }
 
-    /**
-     * What {@code path}'s locked form needs on Linux: a link, which no mount pins; something there, bound read-only; or
-     * nothing there, {@code missing}, where the process could make it, and otherwise left, since it can make nothing
-     * there.
-     */
-    private static @Nullable Shape shapeOf(Path path, Shape missing) {
-        if (Files.isSymbolicLink(path)) return Shape.LINK;
-        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return Shape.PRESENT;
-        return creatable(path) ? missing : null;
-    }
+        /**
+         * What {@code path}'s locked form needs on Linux: a link, which no mount pins; something there, bound read-only; or
+         * nothing there, {@code missing}, where the process could make it, and otherwise left, since it can make nothing
+         * there.
+         */
+        private static @Nullable Shape shapeOf(Path path, Shape missing) {
+            if (Files.isSymbolicLink(path)) return Shape.LINK;
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return Shape.PRESENT;
+            return creatable(path) ? missing : null;
+        }
 
-    private static boolean creatable(Path path) {
-        var existing = path.getParent();
-        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.getParent();
-        return existing != null && Files.isDirectory(existing) && Files.isWritable(existing);
-    }
+        private static boolean creatable(Path path) {
+            var existing = path.getParent();
+            while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.getParent();
+            return existing != null && Files.isDirectory(existing) && Files.isWritable(existing);
+        }
 
-    /** {@code path} at its folder's canonical path, a link at its end left as it is: what a rule on the entry names. */
-    private static Path entry(Path path) {
-        var parent = path.getParent();
-        var name = path.getFileName();
-        return parent == null || name == null ? path : SandboxHiddenRoots.canonical(parent).resolve(name);
+        /** {@code path} at its folder's canonical path, a link at its end left as it is: what a rule on the entry names. */
+        private static Path entry(Path path) {
+            var parent = path.getParent();
+            var name = path.getFileName();
+            return parent == null || name == null ? path : SandboxHiddenRoots.canonical(parent).resolve(name);
+        }
+
+        /** The {@code #!} line at the start of {@code file}: null where {@code file} is no script. */
+        private static @Nullable Shebang shebang(Path file) {
+            byte[] head;
+            try (var in = Files.newInputStream(file)) {
+                head = in.readNBytes(SHEBANG_BYTES);
+            } catch (IOException _) {
+                return null;
+            }
+            return LoosenedServerPrograms.shebang(head, MAC);
+        }
     }
 
     /**
@@ -1521,19 +1630,8 @@ public final class LoosenedServerPrograms {
      */
     public record Shebang(String interpreter, @Nullable String program, @Nullable String path, @Nullable String folder) {}
 
-    /** The {@code #!} line at the start of {@code file}: null where {@code file} is no script. */
-    private static @Nullable Shebang shebang(Path file) {
-        byte[] head;
-        try (var in = Files.newInputStream(file)) {
-            head = in.readNBytes(SHEBANG_BYTES);
-        } catch (IOException _) {
-            return null;
-        }
-        return shebang(head, MAC);
-    }
-
     /**
-     * {@link #shebang(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
+     * {@link Collector#shebang(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
      * {@code mac}; public so a test can pin both on any host. Both end the line at a newline and part words at spaces
      * and tabs alone, keeping a carriage return. macOS hands the interpreter each word after its name, and starts no line
      * lacking a newline in its 512 bytes (measured on macOS 27.2.1). Linux hands it the rest of the line as one argument,
@@ -1545,6 +1643,27 @@ public final class LoosenedServerPrograms {
      * and uutils 0.10.0's on Linux).
      */
     public static @Nullable Shebang shebang(byte[] start, boolean mac) {
+        var line = shebangLine(start, mac);
+        if (line == null) return null;
+        var words = SPACES_OR_TABS.split(line);
+        var name = words[0];
+        if (!"env".equals(baseName(name))) return new Shebang(name, null, null, null);
+        var envArgs = Arrays.asList(words).subList(1, words.length);
+        if (!mac && words.length > 1) {
+            var argument = trimSpacesAndTabs(line.substring(name.length()));
+            if (!argument.startsWith("-")) {
+                return new Shebang(name, argument.contains("=") ? null : argument, null, null);
+            }
+            envArgs = Arrays.asList(SPACES_OR_TABS.split(argument));
+        }
+        return envShebang(name, envArgs);
+    }
+
+    /**
+     * The {@code #!} line {@code start} opens with, as {@link #shebang(byte[], boolean)} reads it: past the {@code #!},
+     * cut at a NUL and trimmed of spaces and tabs; null where the kernel starts no line, or the line names nothing.
+     */
+    private static @Nullable String shebangLine(byte[] start, boolean mac) {
         var limit = mac ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;
         var length = Math.min(start.length, limit);
         if (length < 2 || start[0] != '#' || start[1] != '!') return null;
@@ -1558,21 +1677,15 @@ public final class LoosenedServerPrograms {
         }
         var nul = indexOf(start, (byte) 0, end);
         var line = trimSpacesAndTabs(new String(start, 2, (nul < 0 ? end : nul) - 2, StandardCharsets.UTF_8));
-        if (line.isEmpty()) return null;
-        var words = SPACES_OR_TABS.split(line);
-        var name = words[0];
-        if (!"env".equals(baseName(name))) return new Shebang(name, null, null, null);
-        var envArgs = Arrays.asList(words).subList(1, words.length);
-        if (!mac && words.length > 1) {
-            var argument = trimSpacesAndTabs(line.substring(name.length()));
-            if (!argument.startsWith("-")) {
-                return new Shebang(name, argument.contains("=") ? null : argument, null, null);
-            }
-            envArgs = Arrays.asList(SPACES_OR_TABS.split(argument));
-        }
+        return line.isEmpty() ? null : line;
+    }
+
+    /** What a {@code #!} line whose interpreter {@code name} is env starts, env's own words being {@code envArgs}. */
+    private static Shebang envShebang(String name, List<String> envArgs) {
         String path = null;
         String folder = null;
-        for (int i = 0; i < envArgs.size(); i++) {
+        var i = 0;
+        while (i < envArgs.size()) {
             var word = envArgs.get(i);
             if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
                 var value = i + 1 < envArgs.size() ? envArgs.get(i + 1) : "";
@@ -1592,6 +1705,7 @@ public final class LoosenedServerPrograms {
             } else if (!word.startsWith("-") && !word.contains("=")) {
                 return new Shebang(name, word, path, folder);
             }
+            i++;
         }
         return new Shebang(name, null, null, null);
     }
