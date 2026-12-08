@@ -281,7 +281,7 @@ final class AgentPromptPreparer {
                                             boolean supportsVision) {
         var transcribed = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
                 hydration.audioBearers(), supportsAudio);
-        // Each rebuild gets both flags, so a message's image or video rebuilt after its voice note keeps the transcript.
+        // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
                 supportsVision, supportsAudio);
         return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, supportsAudio,

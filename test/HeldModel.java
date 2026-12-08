@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
+import llm.routing.ModelRouter;
 import services.ConfigService;
 import services.Tx;
 import utils.CircuitBreakers;
@@ -11,12 +12,14 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -33,6 +36,18 @@ public final class HeldModel implements AutoCloseable {
     /** A model to pick that thinks, at {@code low} or {@code high}; the other two do not. */
     public static final String THINKING_MODEL = "thinking-model";
     public static final String REPLY = "It is now.";
+    private static final int DEFAULT_WINDOW = 100_000;
+
+    /** What {@link #listing} can list {@link #MODEL} as taking. */
+    public enum Capability {
+        VISION("supportsVision"), AUDIO("supportsAudio"), VIDEO("supportsVideo");
+
+        private final String field;
+
+        Capability(String field) {
+            this.field = field;
+        }
+    }
 
     /** How one call is answered; it may hold on {@link #awaitRelease} wherever the test needs it to. */
     public interface Responder {
@@ -45,6 +60,7 @@ public final class HeldModel implements AutoCloseable {
     public final CountDownLatch called = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
     private final HttpServer server;
+    private final String pricing;
     // Two turns may call at once, and a held call must not hold the other.
     private final ExecutorService handlers = Executors.newCachedThreadPool();
 
@@ -84,6 +100,7 @@ public final class HeldModel implements AutoCloseable {
     }
 
     private HeldModel(Responder responder, String pricing) throws IOException {
+        this.pricing = pricing;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(handlers);
         server.createContext("/chat/completions", exchange -> {
@@ -101,22 +118,60 @@ public final class HeldModel implements AutoCloseable {
         Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
-            ConfigService.set("provider." + provider + ".models", "[{\"id\":\"" + MODEL
-                    + "\",\"name\":\"Turn\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing + "},{\"id\":\""
-                    + OTHER_MODEL + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing
-                    + "},{\"id\":\"" + THINKING_MODEL + "\",\"name\":\"Thinker\",\"contextWindow\":100000,\"maxTokens\":4096,"
-                    + "\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]" + pricing + "}]");
+            ConfigService.set("provider." + provider + ".models", models(DEFAULT_WINDOW, Set.of()));
             return null;
         });
-        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
-            ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) sleep(20);
-        }
-        if (ProviderRegistry.get(provider) == null) {
+        try {
+            if (!refreshUntil(() -> ProviderRegistry.get(provider) != null)) {
+                throw new IllegalStateException("test precondition: the held provider never registered");
+            }
+        } catch (RuntimeException | AssertionError e) {
             close();
-            throw new IllegalStateException("test precondition: the held provider never registered");
+            throw e;
         }
+    }
+
+    /** {@link #listing(int, Capability...)} with {@link #MODEL}'s window as the constructor lists it. */
+    public void listing(Capability... capabilities) {
+        listing(DEFAULT_WINDOW, capabilities);
+    }
+
+    /**
+     * Lists {@link #MODEL} with a window of {@code contextWindow} tokens and these capabilities, the other models as
+     * the constructor lists them, and returns once the provider registry serves that listing.
+     */
+    public void listing(int contextWindow, Capability... capabilities) {
+        var takes = Set.of(capabilities);
+        Tx.run(() -> {
+            ConfigService.set("provider." + provider + ".models", models(contextWindow, takes));
+            return null;
+        });
+        if (!refreshUntil(() -> ModelRouter.findModel(provider, MODEL).filter(m -> m.contextWindow() == contextWindow
+                && m.supportsVision() == takes.contains(Capability.VISION)
+                && m.supportsAudio() == takes.contains(Capability.AUDIO)
+                && m.supportsVideo() == takes.contains(Capability.VIDEO)).isPresent())) {
+            throw new AssertionError("test precondition: the provider lists " + MODEL + " with " + takes);
+        }
+    }
+
+    private String models(int contextWindow, Set<Capability> capabilities) {
+        var fields = new StringBuilder();
+        for (var capability : capabilities) fields.append(",\"").append(capability.field).append("\":true");
+        return "[{\"id\":\"" + MODEL + "\",\"name\":\"Turn\",\"contextWindow\":" + contextWindow
+                + ",\"maxTokens\":4096" + fields + pricing + "},{\"id\":\"" + OTHER_MODEL
+                + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing
+                + "},{\"id\":\"" + THINKING_MODEL + "\",\"name\":\"Thinker\",\"contextWindow\":100000,"
+                + "\"maxTokens\":4096,\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]" + pricing + "}]";
+    }
+
+    /** Whether {@code ready} held within 50 refreshes of the registry, 20 ms apart. */
+    private static boolean refreshUntil(BooleanSupplier ready) {
+        // refresh() returns at once while another thread's refresh runs, and that one may predate the write.
+        for (var i = 0; i < 50 && !ready.getAsBoolean(); i++) {
+            ProviderRegistry.refresh();
+            if (!ready.getAsBoolean()) sleep(20);
+        }
+        return ready.getAsBoolean();
     }
 
     /** {@link #REPLY} as a completion. */
@@ -154,8 +209,9 @@ public final class HeldModel implements AutoCloseable {
     private static void sleep(long millis) {
         try {
             Thread.sleep(millis);
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
+        } catch (InterruptedException e) {
+            // Not re-interrupted: close() still runs a Tx after this failure, and an interrupt can close the H2 file.
+            throw new AssertionError("interrupted while waiting for the provider registry", e);
         }
     }
 }

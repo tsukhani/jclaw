@@ -17,7 +17,7 @@ import java.util.List;
  * downgraded, as the prologue already sent a model without audio or vision support the text, and a call that streamed
  * anything is never sent again. The images the turn's tools returned ({@link ToolImages}) go to captions with the
  * uploaded ones. One instance serves a whole turn, on the turn's thread, or a routed turn until its promotion
- * ({@link #promotedTo}).
+ * ({@link #promotedTo}); a side question's call ({@link SideQuestion}) uses {@link #downgrade} alone.
  */
 public final class StreamedMediaRetry {
 
@@ -111,10 +111,10 @@ public final class StreamedMediaRetry {
 
     /**
      * {@code sent} with the medium {@code refusal} names downgraded; null when the refusal allows no downgrade, so it
-     * stands.
+     * stands. {@code sent} is the list the bearers address.
      */
-    private @Nullable List<ChatMessage> downgrade(Agent agent, Conversation conversation, LlmProvider provider,
-                                                  List<ChatMessage> sent, Exception refusal) {
+    @Nullable List<ChatMessage> downgrade(Agent agent, Conversation conversation, LlmProvider provider,
+                                          List<ChatMessage> sent, Exception refusal) {
         if (!audioDowngraded && audioNative && !audioBearers.isEmpty()
                 && AudioRetryStrategy.isAudioFormatRejection(refusal)) {
             audioDowngraded = true;

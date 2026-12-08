@@ -26,6 +26,7 @@ import utils.ErrorTemplate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
@@ -117,21 +118,18 @@ public final class SideQuestion {
                 history.audioBearers(), history.imageBearers(), history.videoBearers()), agent, conversation,
                 target.provider(), null, 0);
         var model = modelInfo(target.provider(), target.modelId());
-        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model != null && model.supportsAudio(),
-                model != null && model.supportsVision());
-        // The dispatcher gave each video for the agent's own model, which the model answering can differ from.
-        var sent = SessionCompactor.withToolRoundsAsText(VisionAudioAssembler.forModel(fitted, model));
-        var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
-        var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
+        boolean audio = model != null && model.supportsAudio();
+        boolean vision = model != null && model.supportsVision();
+        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, audio, vision);
+        var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision);
 
         var usage = new LlmProvider.TurnUsage();
         var failedOver = new AtomicBoolean();
         long startNs = System.nanoTime();
         ChatResponse response;
         try {
-            response = LlmProvider.callCountingRounds(usage, () -> LlmProvider.chatStreamedWithFailover(
-                    target.provider(), target.fallback(), target.modelId(), sent, null, maxTokens, thinking,
-                    channelType, () -> failedOver.set(true)));
+            response = LlmProvider.callCountingRounds(usage,
+                    () -> send(agent, conversation, target, fitted, refusals, channelType, failedOver));
         } catch (RuntimeException e) {
             EventLogger.record("WARN", LOG_CATEGORY, agent.name, channelType,
                     "Side question on conversation %d failed: %s".formatted(conversationId, e.getMessage()),
@@ -152,6 +150,36 @@ public final class SideQuestion {
         if (exchange != null) return new Answered(exchange);
         if (Tx.run(() -> ConversationService.findById(conversationId)) == null) return new Unanswered(GONE);
         return paidFor(conversationId, RESET);
+    }
+
+    /**
+     * {@code fitted}, the request with its uploads fitted to the target's model, sent to it and, as a turn's call is,
+     * failed over to its fallback, then sent again once for each medium a refusal of its format allows to go as text
+     * ({@link StreamedMediaRetry#downgrade}); {@code failedOver} says whether the fallback gave the answer returned.
+     */
+    private static ChatResponse send(Agent agent, Conversation conversation, Target target, List<ChatMessage> fitted,
+                                     StreamedMediaRetry refusals, String channelType, AtomicBoolean failedOver) {
+        var model = modelInfo(target.provider(), target.modelId());
+        var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
+        var request = fitted;
+        while (true) {
+            // The dispatcher gave each video for the agent's own model, which the model answering can differ from.
+            var refitted = VisionAudioAssembler.forModel(request, model);
+            // Trimmed again: captions, transcripts and video can outgrow what the first trim measured.
+            var sent = SessionCompactor.withToolRoundsAsText(
+                    ContextWindowManager.trimToContextWindow(refitted, agent, conversation, target.provider()));
+            var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
+            // The refused call's failover sets it too, and says nothing of who answers this one.
+            failedOver.set(false);
+            try {
+                return LlmProvider.chatStreamedWithFailover(target.provider(), target.fallback(), target.modelId(),
+                        sent, null, maxTokens, thinking, channelType, () -> failedOver.set(true));
+            } catch (LlmProvider.LlmException e) {
+                var downgraded = refusals.downgrade(agent, conversation, target.provider(), request, e);
+                if (downgraded == null) throw e;
+                request = downgraded;
+            }
+        }
     }
 
     /**
@@ -181,8 +209,8 @@ public final class SideQuestion {
     }
 
     /**
-     * The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback; the
-     * fallback is a turn's, sent each request reshaped for its model.
+     * The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback;
+     * the fallback is a turn's, sent each request reshaped for its model.
      */
     private static @Nullable Target target(Agent agent, Conversation conversation) {
         var configured = ModelOverrideResolver.configured(conversation, agent);

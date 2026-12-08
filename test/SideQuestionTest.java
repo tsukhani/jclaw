@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.CompactionGate;
+import agents.ContextWindowManager;
 import agents.CurrentTimeInjector;
 import agents.DangerousActionGate;
 import agents.SideQuestion;
@@ -11,8 +12,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmTypes.ChatMessage;
-import llm.ProviderRegistry;
-import llm.routing.ModelRouter;
+import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -28,7 +28,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
-import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
@@ -70,31 +69,41 @@ class SideQuestionTest extends UnitTest {
     private static final String NOT_OWNER = "Only the operator can use this command.";
     private static final String NOOP = "noop_check";
     private static final String NOOP_RESULT = "checked";
-    private static final String VISION = ",\"supportsVision\":true";
-    private static final String AUDIO = ",\"supportsAudio\":true";
-    private static final String VIDEO = ",\"supportsVideo\":true";
     private static final String FALLBACK_ANSWER = "Answered by the fallback.";
     private static final String PHOTO_QUESTION = "What is in this photo?";
     private static final String PICTURE_AND_NOTE = "What do this photo and this note say?";
+    private static final String NOTE_QUESTION = "What does this note say?";
     private static final String CLIP_QUESTION = "What happens in this clip?";
     private static final byte[] PHOTO = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     private static final byte[] NOTE = {1, 2, 3, 4, 5};
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
     private static final String PHOTO_CAPTION = "A rack of servers with blue status lights.";
     private static final String NOTE_TRANSCRIPT = "The backup runs at midnight.";
+    /** What ContextWindowManager keeps of a window for the reply, out of one over 8,192 tokens. */
+    private static final int REPLY_RESERVE = 4096;
+    /** How the system prompt ends once the trim leaves out the two oldest messages of a request offering no tools. */
+    private static final String TWO_LEFT_OUT = "\n\n[2 earlier messages of this conversation are left out of this "
+            + "request to fit the model's context window. They are still stored.]";
     private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
             + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
 
     private final List<JsonObject> requests = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new ArrayList<>();
-    /** The completion each call answers; null answers HTTP 400 with {@link #REFUSAL}. */
+    /** The completion each call answers; null answers HTTP 400 with {@link #refusal}. */
     private volatile Function<JsonObject, @Nullable String> answer = _ -> completion(SIDE);
+    private volatile String refusal = REFUSAL;
     private HeldModel model;
 
     /** In the provider's error body, which is for the event log alone. */
     private static final String PROVIDER_DETAIL = "upstream-request-7f3a9c";
     private static final String REFUSAL = "{\"error\":{\"message\":\"model overloaded, request " + PROVIDER_DETAIL
             + "\",\"type\":\"invalid_request\"}}";
+    /** As a provider refuses a picture whose format a model with vision does not take. */
+    private static final String IMAGE_REFUSAL = "{\"error\":{\"message\":\"Invalid image: the image could not be "
+            + "decoded\",\"type\":\"invalid_request_error\"}}";
+    /** As a provider refuses a voice note whose format a model with audio does not take. */
+    private static final String AUDIO_REFUSAL = "{\"error\":{\"message\":\"Unsupported audio format: only wav is "
+            + "accepted\",\"type\":\"invalid_request_error\"}}";
 
     @BeforeEach
     void setUp() throws IOException {
@@ -106,7 +115,7 @@ class SideQuestionTest extends UnitTest {
                 LlmReplyFixture.send(exchange, completion);
                 return;
             }
-            var body = REFUSAL.getBytes(StandardCharsets.UTF_8);
+            var body = refusal.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(400, body.length);
             exchange.getResponseBody().write(body);
@@ -749,7 +758,7 @@ class SideQuestionTest extends UnitTest {
                 "user " + SideQuestion.QUESTION_PREFIX + ASK), wire(request.getAsJsonArray("messages")));
     }
 
-    // --- the conversation's uploads, as the model that answers takes them (JF-860) ---
+    // --- the conversation's uploads, as the model that answers takes them ---
 
     @Test
     void aSideQuestionOnAnImageIsAnsweredByATextOnlyModelFromItsDescription() {
@@ -774,7 +783,7 @@ class SideQuestionTest extends UnitTest {
 
     @Test
     void anUploadBehindHistoryTheTrimLeavesOutIsStillSentAsTheModelTakesIt() {
-        listing(model, "", 30_000);
+        model.listing(30_000);
         var answerTooLongForTheWindow = "The backup copies every table to the archive before the move starts. "
                 .repeat(3_000);
         var convo = seed("web", "Plan the migration.", answerTooLongForTheWindow);
@@ -787,9 +796,7 @@ class SideQuestionTest extends UnitTest {
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
         assertEquals(1, requests.size());
         var sent = requests.getFirst().getAsJsonArray("messages");
-        var prompt = wire(sent).getFirst();
-        assertTrue(prompt.startsWith(nextTurnPrompt), prompt);
-        assertNotEquals(nextTurnPrompt, prompt, "the prompt says the oldest messages were left out");
+        assertEquals(nextTurnPrompt + TWO_LEFT_OUT, wire(sent).getFirst());
         var rest = new ArrayList<JsonObject>();
         for (int i = 1; i < sent.size(); i++) rest.add(sent.get(i).getAsJsonObject());
         assertEquals(List.of(described(upload), message("assistant", "Noted."),
@@ -801,7 +808,7 @@ class SideQuestionTest extends UnitTest {
             throws IOException {
         var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
         try (var fallback = recording(reachedTheFallback)) {
-            listing(model, VISION + AUDIO);
+            model.listing(HeldModel.Capability.VISION, HeldModel.Capability.AUDIO);
             var convo = seed("web");
             var upload = seedPictureAndNote(convo);
             withFallback(convo, fallback.provider, HeldModel.OTHER_MODEL);
@@ -812,10 +819,7 @@ class SideQuestionTest extends UnitTest {
             assertEquals(Commands.SIDE_ANSWER_LABEL + FALLBACK_ANSWER, result.responseText());
             assertEquals(1, requests.size());
             assertEquals(HeldModel.MODEL, requests.getFirst().get("model").getAsString());
-            assertEquals(List.of(userParts(PICTURE_AND_NOTE + "\n[The image above is in your workspace at \""
-                                    + upload.picture() + "\" — use that path with the printer, documents or filesystem "
-                                    + "tools]\n[The audio above is in your workspace at \"" + upload.note() + "\" — use "
-                                    + "that path with the documents, filesystem or diarize_audio tools]",
+            assertEquals(List.of(userParts(PICTURE_AND_NOTE + imageNote(upload.picture()) + audioNote(upload.note()),
                             imagePart(PHOTO), audioPart(NOTE)), message("assistant", "Noted."),
                     message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                     afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
@@ -844,9 +848,12 @@ class SideQuestionTest extends UnitTest {
             var expected = List.of(described(upload), message("assistant", "Noted."),
                     message("user", SideQuestion.QUESTION_PREFIX + ASK));
             assertEquals(1, requests.size());
+            assertEquals(HeldModel.MODEL, requests.getFirst().get("model").getAsString());
             assertEquals(expected, afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
             assertEquals(1, reachedTheFallback.size());
-            assertEquals(expected, afterTheSystemPrompt(reachedTheFallback.getFirst().getAsJsonArray("messages"), convo));
+            assertEquals(HeldModel.OTHER_MODEL, reachedTheFallback.getFirst().get("model").getAsString());
+            assertEquals(expected,
+                    afterTheSystemPrompt(reachedTheFallback.getFirst().getAsJsonArray("messages"), convo));
         }
     }
 
@@ -854,7 +861,7 @@ class SideQuestionTest extends UnitTest {
     void aModelWithVideoWatchesTheClipAndItsFallbackWithoutVisionGetsItsSummary() throws IOException {
         var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
         try (var fallback = recording(reachedTheFallback)) {
-            listing(model, VISION + VIDEO);
+            model.listing(HeldModel.Capability.VISION, HeldModel.Capability.VIDEO);
             var convo = seed("web");
             seedClip(convo);
             withFallback(convo, fallback.provider, HeldModel.OTHER_MODEL);
@@ -876,7 +883,7 @@ class SideQuestionTest extends UnitTest {
 
     @Test
     void aClipTheAgentsOwnModelWouldWatchReachesAModelPickedWithoutVideoAsItsSummary() {
-        listing(model, VISION + VIDEO);
+        model.listing(HeldModel.Capability.VISION, HeldModel.Capability.VIDEO);
         var convo = seed("web");
         seedClip(convo);
         Tx.run(() -> {
@@ -893,6 +900,184 @@ class SideQuestionTest extends UnitTest {
         assertEquals(1, requests.size());
         assertEquals(HeldModel.OTHER_MODEL, requests.getFirst().get("model").getAsString());
         assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void aPictureAModelWithVisionRefusesIsSentAgainAsItsDescription() {
+        model.listing(HeldModel.Capability.VISION);
+        var convo = seed("web");
+        var photo = seedPhoto(convo, PHOTO_CAPTION);
+        refusal = IMAGE_REFUSAL;
+        answer = request -> carries(request, "image_url") ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(HeldModel.MODEL, HeldModel.MODEL), models(requests));
+        var question = message("user", SideQuestion.QUESTION_PREFIX + ASK);
+        assertEquals(List.of(userParts(PHOTO_QUESTION + imageNote(photo), imagePart(PHOTO)),
+                message("assistant", "Noted."), question),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+        assertEquals(List.of(userParts(PHOTO_QUESTION + captionBlock(photo)), message("assistant", "Noted."),
+                question), afterTheSystemPrompt(requests.get(1).getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void aVoiceNoteAModelWithAudioRefusesIsSentAgainAsItsTranscriptBesideThePicture() {
+        model.listing(HeldModel.Capability.VISION, HeldModel.Capability.AUDIO);
+        var convo = seed("web");
+        var upload = seedPictureAndNote(convo);
+        refusal = AUDIO_REFUSAL;
+        answer = request -> carries(request, "input_audio") ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(HeldModel.MODEL, HeldModel.MODEL), models(requests));
+        var question = message("user", SideQuestion.QUESTION_PREFIX + ASK);
+        assertEquals(List.of(userParts(PICTURE_AND_NOTE + imageNote(upload.picture()) + audioNote(upload.note()),
+                                imagePart(PHOTO), audioPart(NOTE)), message("assistant", "Noted."), question),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+        assertEquals(List.of(userParts(PICTURE_AND_NOTE + transcriptBlock(upload.note()) + imageNote(upload.picture()),
+                                imagePart(PHOTO)), message("assistant", "Noted."), question),
+                afterTheSystemPrompt(requests.get(1).getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void aVoiceNoteRefusedWithNoTranscriptToSendInItsPlaceLeavesTheQuestionUnanswered() {
+        model.listing(HeldModel.Capability.AUDIO);
+        var convo = seed("web");
+        seedNote(convo);
+        refusal = AUDIO_REFUSAL;
+        answer = request -> carries(request, "input_audio") ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(ErrorRendering.RICH.render(LlmErrorTemplates.forFailure(new LlmErrorTemplates.Failure(
+                LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider, HeldModel.MODEL, null, null))),
+                result.responseText());
+        assertEquals(1, requests.size());
+        assertEquals(List.of(), SideThreads.of(convo.id));
+    }
+
+    @Test
+    void aPictureRefusedForAnotherReasonIsNotSentAgain() {
+        model.listing(HeldModel.Capability.VISION);
+        var convo = seed("web");
+        seedPhoto(convo, PHOTO_CAPTION);
+        answer = _ -> null;
+
+        var result = btw(convo, ASK);
+
+        assertEquals(ErrorRendering.RICH.render(LlmErrorTemplates.forFailure(new LlmErrorTemplates.Failure(
+                LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider, HeldModel.MODEL, null, null))),
+                result.responseText());
+        assertEquals(1, requests.size());
+        assertEquals(List.of(), usageRows(convo.id));
+    }
+
+    @Test
+    void aPictureTheModelAndItsFallbackBothRefuseIsSentAgainAsItsDescriptionAndPricedOnTheModelThatAnswered()
+            throws IOException {
+        var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
+        try (var fallback = new HeldModel((_, exchange, request) -> {
+            reachedTheFallback.add(request);
+            if (!carries(request, "image_url")) {
+                LlmReplyFixture.send(exchange, completion(FALLBACK_ANSWER));
+                return;
+            }
+            var body = IMAGE_REFUSAL.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(400, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        })) {
+            model.listing(HeldModel.Capability.VISION);
+            fallback.listing(HeldModel.Capability.VISION);
+            var convo = seed("web");
+            var photo = seedPhoto(convo, PHOTO_CAPTION);
+            withFallback(convo, fallback.provider, HeldModel.MODEL);
+            refusal = IMAGE_REFUSAL;
+            answer = request -> carries(request, "image_url") ? null : completion(SIDE);
+
+            var result = btw(convo, ASK);
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+            var asPixels = List.of(userParts(PHOTO_QUESTION + imageNote(photo), imagePart(PHOTO)),
+                    message("assistant", "Noted."), message("user", SideQuestion.QUESTION_PREFIX + ASK));
+            assertEquals(2, requests.size());
+            assertEquals(asPixels, afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+            assertEquals(List.of(userParts(PHOTO_QUESTION + captionBlock(photo)), message("assistant", "Noted."),
+                    message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                    afterTheSystemPrompt(requests.get(1).getAsJsonArray("messages"), convo));
+            assertEquals(1, reachedTheFallback.size());
+            assertEquals(asPixels,
+                    afterTheSystemPrompt(reachedTheFallback.getFirst().getAsJsonArray("messages"), convo));
+            var recorded = JsonParser.parseString(usageRows(convo.id).getFirst()).getAsJsonObject();
+            assertEquals(model.provider, recorded.get("modelProvider").getAsString());
+            assertEquals(HeldModel.MODEL, recorded.get("modelId").getAsString());
+        }
+    }
+
+    @Test
+    void anUploadWhoseDescriptionNoLongerFitsTheWindowLeavesTheOldestMessagesOut() {
+        var history = "The backup copies every table to the archive before the move starts. ".repeat(400);
+        var caption = "A rack of servers with blue status lights and a label on every drive bay. ".repeat(400).strip();
+        var convo = seed("web", "Plan the migration.", history);
+        var photo = seedPhoto(convo, caption);
+        var prompt = nextTurnMessages(convo).getFirst();
+        // Wide enough for the history beside the picture, and too narrow for it beside the picture's description.
+        var fits = tokens(prompt) + tokens(ChatMessage.assistant(history)) + tokens(ChatMessage.user(caption)) / 2;
+        model.listing((int) Math.ceil(fits * ContextWindowManager.resolveSafetyMultiplier(model.provider,
+                HeldModel.MODEL)) + REPLY_RESERVE);
+        answer = request -> sendsMedia(request) ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        var sent = requests.getFirst().getAsJsonArray("messages");
+        assertEquals(wire(List.of(prompt)).getFirst() + TWO_LEFT_OUT, wire(sent).getFirst());
+        var rest = new ArrayList<JsonObject>();
+        for (int i = 1; i < sent.size(); i++) rest.add(sent.get(i).getAsJsonObject());
+        assertEquals(List.of(userParts(PHOTO_QUESTION + captionBlock(caption, photo)), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)), rest);
+    }
+
+    @Test
+    void aModelItsProviderDoesNotListGetsThePictureAndVoiceNoteAsText() {
+        var convo = seed("web");
+        var upload = seedPictureAndNote(convo);
+        Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            conversation.modelProviderOverride = model.provider;
+            conversation.modelIdOverride = "unlisted-model";
+            conversation.save();
+        });
+        answer = request -> sendsMedia(request) ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of("unlisted-model"), models(requests));
+        assertEquals(List.of(described(upload), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void aVoiceNoteWithNoTranscriptReachesAModelWithoutAudioAsANoteSayingSo() {
+        var convo = seed("web");
+        var note = seedNote(convo);
+        answer = request -> sendsMedia(request) ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(userParts(NOTE_QUESTION + "\n\n[Voice note note.mp3: transcription unavailable"
+                        + audioFileNote(note) + "]"), message("assistant", "Noted."),
                 message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                 afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
     }
@@ -1105,46 +1290,28 @@ class SideQuestionTest extends UnitTest {
         return false;
     }
 
+    /** Whether {@code request} carries a content part of {@code type}, such as {@code image_url}. */
+    private static boolean carries(JsonObject request, String type) {
+        for (var element : request.getAsJsonArray("messages")) {
+            if (!(element.getAsJsonObject().get("content") instanceof JsonArray parts)) continue;
+            for (var part : parts) {
+                if (type.equals(part.getAsJsonObject().get("type").getAsString())) return true;
+            }
+        }
+        return false;
+    }
+
+    /** The model each request named, in order. */
+    private static List<String> models(List<JsonObject> requests) {
+        return requests.stream().map(r -> r.get("model").getAsString()).toList();
+    }
+
     /** A model on a provider of its own that answers {@link #FALLBACK_ANSWER}, adding each request to {@code requests}. */
     private static HeldModel recording(List<JsonObject> requests) throws IOException {
         return new HeldModel((_, exchange, request) -> {
             requests.add(request);
             LlmReplyFixture.send(exchange, completion(FALLBACK_ANSWER));
         });
-    }
-
-    /** Lists {@code held}'s {@link HeldModel#MODEL} with these capabilities, and its {@link HeldModel#OTHER_MODEL} with none. */
-    private static void listing(HeldModel held, String capabilities) {
-        listing(held, capabilities, 100_000);
-    }
-
-    /** {@link #listing(HeldModel, String)} with {@link HeldModel#MODEL}'s window this many tokens. */
-    private static void listing(HeldModel held, String capabilities, int contextWindow) {
-        ConfigService.set("provider." + held.provider + ".models", "[{\"id\":\"" + HeldModel.MODEL
-                + "\",\"name\":\"Turn\",\"contextWindow\":" + contextWindow + ",\"maxTokens\":4096" + capabilities
-                + "},{\"id\":\"" + HeldModel.OTHER_MODEL
-                + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        // refresh() returns at once while another thread's refresh runs, and that one may predate this write.
-        for (int i = 0; i < 50 && !lists(held, capabilities, contextWindow); i++) {
-            ProviderRegistry.refresh();
-            if (!lists(held, capabilities, contextWindow)) {
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
-        assertTrue(lists(held, capabilities, contextWindow), "test precondition: the provider lists " + capabilities);
-    }
-
-    private static boolean lists(HeldModel held, String capabilities, int contextWindow) {
-        return ModelRouter.findModel(held.provider, HeldModel.MODEL)
-                .filter(m -> m.supportsVision() == capabilities.contains(VISION)
-                        && m.supportsAudio() == capabilities.contains(AUDIO)
-                        && m.supportsVideo() == capabilities.contains(VIDEO)
-                        && m.contextWindow() == contextWindow)
-                .isPresent();
     }
 
     /** Workspace paths of an upload's photo and voice note. */
@@ -1161,6 +1328,30 @@ class SideQuestionTest extends UnitTest {
             note.save();
             ConversationService.appendAssistantMessage(conversation, "Noted.", null);
             return new PictureAndNote(picture, AttachmentService.workspaceRelativePath(note));
+        });
+    }
+
+    /** An earlier exchange whose question carries a photo with {@code caption} saved; the photo's workspace path. */
+    private static String seedPhoto(Conversation convo, String caption) {
+        return Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            var message = ConversationService.appendUserMessage(conversation, PHOTO_QUESTION);
+            var photo = attach(message, MessageAttachment.KIND_IMAGE, "image/png", "photo.png", PHOTO);
+            photo.caption = caption;
+            photo.save();
+            ConversationService.appendAssistantMessage(conversation, "Noted.", null);
+            return AttachmentService.workspaceRelativePath(photo);
+        });
+    }
+
+    /** An earlier exchange whose question carries a voice note Whisper found no words in; the note's workspace path. */
+    private static String seedNote(Conversation convo) {
+        return Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            var message = ConversationService.appendUserMessage(conversation, NOTE_QUESTION);
+            var note = attach(message, MessageAttachment.KIND_AUDIO, "audio/mpeg", "note.mp3", NOTE);
+            ConversationService.appendAssistantMessage(conversation, "Noted.", null);
+            return AttachmentService.workspaceRelativePath(note);
         });
     }
 
@@ -1242,17 +1433,43 @@ class SideQuestionTest extends UnitTest {
 
     /** {@code upload}'s question as a model with neither vision nor audio is sent it: the transcript, then the caption. */
     private static JsonObject described(PictureAndNote upload) {
-        return userParts(PICTURE_AND_NOTE + "\n\n[Voice note transcription: " + NOTE_TRANSCRIPT + " (the audio file "
-                + "\"note.mp3\" is in your workspace at \"" + upload.note() + "\" — manage it with the "
-                + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]"
-                + captionBlock(upload.picture()));
+        return userParts(PICTURE_AND_NOTE + transcriptBlock(upload.note()) + captionBlock(upload.picture()));
+    }
+
+    private static String transcriptBlock(String note) {
+        return "\n\n[Voice note transcription: " + NOTE_TRANSCRIPT + audioFileNote(note) + "]";
+    }
+
+    private static String audioFileNote(String note) {
+        return " (the audio file \"note.mp3\" is in your workspace at \"" + note + "\" — manage it with the "
+                + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)";
     }
 
     private static String captionBlock(String picture) {
-        return "\n\n[Image description: " + PHOTO_CAPTION + " (auto-generated — you cannot read the image contents "
+        return captionBlock(PHOTO_CAPTION, picture);
+    }
+
+    private static String captionBlock(String caption, String picture) {
+        return "\n\n[Image description: " + caption + " (auto-generated — you cannot read the image contents "
                 + "directly, so treat this description as your own observation of the image and answer from it; do not "
                 + "tell the user you cannot see images. The file is in your workspace at \"" + picture + "\", which you "
                 + "can move/copy/send with the documents or filesystem tools)]";
+    }
+
+    /** What follows a question's text for each picture a model with vision is sent. */
+    private static String imageNote(String picture) {
+        return "\n[The image above is in your workspace at \"" + picture + "\" — use that path with the printer, "
+                + "documents or filesystem tools]";
+    }
+
+    /** What follows a question's text for each voice note a model with audio is sent. */
+    private static String audioNote(String note) {
+        return "\n[The audio above is in your workspace at \"" + note + "\" — use that path with the documents, "
+                + "filesystem or diarize_audio tools]";
+    }
+
+    private static int tokens(ChatMessage message) {
+        return TokenUsageEstimator.estimateMessage(HeldModel.MODEL, message).tokens();
     }
 
     private static MessageAttachment attach(Message message, String kind, String mimeType, String filename,
