@@ -73,7 +73,9 @@ import ChatBtwSection from '~/components/chat/panels/ChatBtwSection.vue'
 import { useChatBtw } from '~/composables/useChatBtw'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import { runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
+import { isChannelQueue, ownQueuedLabel } from '~/utils/channel-queue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
@@ -408,10 +410,18 @@ const stopLabel = computed(() => stopDrops.value
   ? `Stop and drop ${stopDrops.value} queued`
   : 'Stop generating')
 // A quoted reply waits with the quote the server folded into its text, which the row shows as ChatMessage does.
-// Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give.
+// Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give. On a Telegram,
+// Slack or WhatsApp conversation only the operator's own show (M1-31): its senders' wait in the Queue alone. A send
+// shown before a read lists it carries no id, and is the operator's.
 const queuedRows = computed(() => {
-  const places = runPlaces(queuedMessages.value)
-  return queuedMessages.value.map((q, k) => ({
+  const waiting = queuedMessages.value
+  if (isChannelQueue(queueChannel.value)) {
+    return waiting.flatMap((q, k) => (q.fromChat || q.id == null
+      ? [{ ...q, quoted: splitQuotedReply(q.text), label: ownQueuedLabel(waiting, k) }]
+      : []))
+  }
+  const places = runPlaces(waiting)
+  return waiting.map((q, k) => ({
     ...q,
     quoted: splitQuotedReply(q.text),
     label: q.paused ? 'Paused' : `Queued, position ${places[k]}`,
@@ -517,8 +527,11 @@ watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.val
 
 // The Queue section's reports to the frame, made here since the rail slot renders only while the rail shows: the rail
 // docks by itself only once a request waits, while its toggle stays on every web conversation so the empty Queue is
-// reachable (M1 D10). A channel conversation's line is its senders', which JF-690's read-only view shows.
+// reachable (M1 D10). A Telegram, Slack or WhatsApp conversation's line is its senders', which the read-only view lists
+// while one waits; a voice or app conversation has no Queue (D51).
 const queueIsOperators = computed(() => queueChannel.value === 'web')
+const queueIsReadOnly = computed(() => isChannelQueue(queueChannel.value))
+const queueShown = computed(() => queueIsOperators.value || queueIsReadOnly.value)
 const queueActions = useChatQueueActions({
   conversationId: selectedConvoId,
   line: queueLine,
@@ -537,10 +550,10 @@ watch(queueLine, () => {
 })
 // Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering.
 const queueHasContent = computed(() => queueWaiting.value > 0 || (queueRunning.value != null && chatShell.rail.value.shown))
-watch([selectedConvoId, queueIsOperators, queueHasContent, queueWaiting], () => {
+watch([selectedConvoId, queueIsOperators, queueShown, queueHasContent, queueWaiting], () => {
   chatShell.setReachable('rail', queueIsOperators.value, 'queue')
-  chatShell.setAvailable('rail', queueIsOperators.value && queueHasContent.value, 'queue')
-  chatShell.setBadge('queue', queueIsOperators.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
+  chatShell.setAvailable('rail', queueShown.value && queueHasContent.value, 'queue')
+  chatShell.setBadge('queue', queueShown.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
 }, { immediate: true })
 
 const { pending: mcpElicitations, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
@@ -2332,6 +2345,14 @@ function exportConversation() {
               :actions="queueActions"
               :running="queueRunning"
               :limit="queueLimit"
+              :timezone="queueTimezone"
+              :arrivals="queueArrivals"
+            />
+            <ChatQueueChannelSection
+              v-else-if="selectedConvoId != null && queueIsReadOnly && queueChannel"
+              :actions="queueActions"
+              :channel="queueChannel"
+              :running="queueRunning"
               :timezone="queueTimezone"
               :arrivals="queueArrivals"
             />

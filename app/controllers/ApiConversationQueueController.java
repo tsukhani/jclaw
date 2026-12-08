@@ -32,7 +32,7 @@ import static utils.GsonHolder.GSON;
  * changes the server's line, so every tab open on the conversation reads the same one (the {@code conversation.busy}
  * event cues their reads). A request a write names by its id that no longer waits answers 409
  * {@link ApiResponses#QUEUE_ITEM_GONE} and changes nothing. Another channel's conversation answers 400: its waiting
- * messages are its senders', not the operator's.
+ * messages are its senders', not the operator's, bar a message the operator sent there from Chat, which Cancel takes.
  *
  * <p>{@code @NoTransaction}: a write that runs the next request must not wait on a request transaction's commit, and
  * each stores the line's order and pauses in a transaction of its own.
@@ -137,14 +137,26 @@ public class ApiConversationQueueController extends Controller {
         done();
     }
 
-    /** DELETE /api/conversations/{id}/queue/{itemId} — Cancel: it never runs, and the reply that runs carries on. */
+    /**
+     * DELETE /api/conversations/{id}/queue/{itemId} — Cancel: it never runs, and the reply that runs carries on. On a
+     * Telegram, Slack or WhatsApp conversation only a message the operator sent from Chat (JF-690, M1 D11).
+     */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
     @Operation(summary = "Cancel a waiting request")
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void cancel(Long id, @Nullable Long itemId) {
-        requireWebConversation(id);
-        if (ConversationQueue.cancel(id, requireItemId(itemId)) == ConversationQueue.ItemChange.GONE) gone();
+        var channel = conversationChannel(id);
+        ConversationQueue.ItemChange change;
+        if (ChannelType.WEB.value.equals(channel)) {
+            change = ConversationQueue.cancel(id, requireItemId(itemId));
+        } else if (ConversationQueue.EXTERNAL_CHANNELS.contains(channel)) {
+            change = ConversationQueue.cancelFromChat(id, requireItemId(itemId));
+        } else {
+            throw sendersOnly(channel);
+        }
+        if (change == ConversationQueue.ItemChange.NOT_FROM_CHAT) throw sendersOnly(channel);
+        if (change == ConversationQueue.ItemChange.GONE) gone();
         done();
     }
 
@@ -183,15 +195,23 @@ public class ApiConversationQueueController extends Controller {
     }
 
     private static void requireWebConversation(Long id) {
+        var channel = conversationChannel(id);
+        if (!ChannelType.WEB.value.equals(channel)) throw sendersOnly(channel);
+    }
+
+    private static String conversationChannel(Long id) {
         Conversation conversation = Tx.run(() -> ConversationService.findById(id));
         if (conversation == null) {
             notFound();
             throw ApiResponses.unreachable();
         }
-        if (!ChannelType.WEB.value.equals(conversation.channelType)) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
-                    "A " + conversation.channelType + " conversation's waiting messages are its senders'.");
-        }
+        return conversation.channelType;
+    }
+
+    private static AssertionError sendersOnly(String channel) {
+        ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                "A " + channel + " conversation's waiting messages are its senders'.");
+        return ApiResponses.unreachable();
     }
 
     /** Play binds a path segment that is no number, as in {@code /queue/abc/pause}, to null. */

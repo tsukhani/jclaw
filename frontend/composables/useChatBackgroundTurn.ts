@@ -14,6 +14,13 @@ export interface QueuedMessageView {
   /** Held back until resumed: it keeps its place and the line runs on past it. */
   paused?: boolean
   queuedAt?: string
+  /**
+   * On a Telegram, Slack or WhatsApp conversation, the turn that answers it, 1 for the next: messages sharing one are
+   * answered together, as one reply (JF-690). Null elsewhere, where each runs as its own.
+   */
+  batch?: number | null
+  /** The operator sent it from Chat; on a channel conversation the rest are its senders'. */
+  fromChat?: boolean
 }
 
 /** The request the running turn answers; `text` is null for a turn a subagent result started. */

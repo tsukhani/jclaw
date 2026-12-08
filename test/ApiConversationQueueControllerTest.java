@@ -130,9 +130,9 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 {"busy":true,"queueSize":2,"stoppable":true,"stopDropsQueue":false,"pending":[
                   {"id":%d,"text":"Compare these two configs","attachmentNames":[],"position":1,"paused":false,
-                   "queuedAt":"2026-12-05T07:38:48Z"},
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true},
                   {"id":%d,"text":"Then open a ticket","attachmentNames":[],"position":2,"paused":true,
-                   "queuedAt":"2026-12-05T07:38:48Z"}],
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Add the timeline as a table","attachmentNames":[],
                    "startedAt":"2026-12-05T07:38:48Z"},
@@ -317,6 +317,114 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertError(400, "invalid_request", message, DELETE(queuePath(convo)));
         assertEquals(List.of("B"), line(convo), "nothing changed");
         assertEquals("telegram", read(convo).get("channel").getAsString(), "the panel shows no controls for it");
+    }
+
+    // ── A Telegram, Slack or WhatsApp conversation's read-only view (JF-690) ──
+
+    /** A member's message on a group chat's line: {@code sender} is the id the channel gives them. */
+    private static QueuedMessage fromSender(Conversation convo, String sender, String text) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false, List.of(), null, false,
+                sender);
+    }
+
+    private static QueuedMessage fromChat(Conversation convo, String text) {
+        return new QueuedMessage(text, "web", "admin", convo.agent);
+    }
+
+    @Test
+    void aTelegramConversationsReadNumbersEachMessageByTheReplyThatAnswersItAndMarksTheOperatorsOwn() {
+        var convo = seed("jf690-read", "telegram");
+        ConfigService.set("app.timezone", "Asia/Kuala_Lumpur");
+        var at = Clock.fixed(Instant.parse("2026-12-05T07:36:10Z"), ZoneOffset.UTC);
+        var running = AppClock.callWith(at, () -> {
+            var flag = new AtomicBoolean(false);
+            assertTrue(ConversationQueue.tryAcquireOwnership(convo.id,
+                    fromSender(convo, "501", "Yes please, hold it under Mei Lin Tan"), flag) >= 0);
+            for (var message : List.of(fromSender(convo, "501", "Hi, is the pool open on Sunday?"),
+                    fromSender(convo, "501", "Also can we get a baby cot in the room"),
+                    fromSender(convo, "502", "Can I move my booking to the 14th?"),
+                    fromChat(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"))) {
+                ConversationQueue.tryAcquire(convo.id, message);
+            }
+            return flag;
+        });
+
+        assertEquals(JsonParser.parseString("""
+                {"busy":true,"queueSize":4,"stoppable":true,"stopDropsQueue":false,"pending":[
+                  {"id":%d,"text":"Hi, is the pool open on Sunday?","attachmentNames":[],"position":1,"paused":false,
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false},
+                  {"id":%d,"text":"Also can we get a baby cot in the room","attachmentNames":[],"position":2,
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false},
+                  {"id":%d,"text":"Can I move my booking to the 14th?","attachmentNames":[],"position":3,"paused":false,
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":2,"fromChat":false},
+                  {"id":%d,"text":"Tell Mei Lin the pool closes at 9 pm on Sundays","attachmentNames":[],"position":4,
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true}],
+                 "clears":0,
+                 "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
+                   "startedAt":"2026-12-05T07:36:10Z"},
+                 "limit":20,"channel":"telegram","timezone":"Asia/Kuala_Lumpur"}
+                """.formatted(id(convo, "Hi, is the pool open on Sunday?"),
+                id(convo, "Also can we get a baby cot in the room"), id(convo, "Can I move my booking to the 14th?"),
+                id(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"),
+                ConversationQueue.ownerTurnOf(convo.id, running))), read(convo));
+    }
+
+    @Test
+    void cancelOnATelegramConversationTakesTheOperatorsOwnMessageAndASecondCancelIs409() {
+        var convo = seed("jf690-cancel-own", "telegram");
+        var running = busyWith(convo, "A", "B");
+        ConversationQueue.tryAcquire(convo.id, fromChat(convo, "mine"));
+        var path = itemPath(convo, "mine", "");
+
+        assertBody("{\"result\":\"done\"}", DELETE(path));
+        assertEquals(List.of("B"), line(convo));
+        assertFalse(running.get(), "the running reply carries on");
+        assertEquals(1, read(convo).get("clears").getAsInt());
+
+        assertError(409, "queue_item_gone", GONE, DELETE(path));
+    }
+
+    @Test
+    void cancelOnASendersMessageInAWhatsAppConversationIs400AndChangesNothing() {
+        var convo = seed("jf690-cancel-guest", "whatsapp");
+        busyWith(convo, "A", "B");
+        ConversationQueue.tryAcquire(convo.id, fromChat(convo, "mine"));
+
+        assertError(400, "invalid_request", "A whatsapp conversation's waiting messages are its senders'.",
+                DELETE(itemPath(convo, "B", "")));
+        assertEquals(List.of("B", "mine"), line(convo));
+        assertEquals(0, read(convo).get("clears").getAsInt());
+    }
+
+    @Test
+    void cancelOnAVoiceConversationIs400EvenForAMessageFromChat() {
+        var convo = seed("jf690-cancel-voice", "voice");
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, fromChat(convo, "mine"));
+
+        assertError(400, "invalid_request", "A voice conversation's waiting messages are its senders'.",
+                DELETE(itemPath(convo, "mine", "")));
+        assertEquals(List.of("mine"), line(convo));
+        assertTrue(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject().get("batch").isJsonNull(),
+                "a voice line runs each message as its own turn");
+    }
+
+    @Test
+    void theOperatorsOwnMessageOnASlackConversationCanBeCanceledButNotRunPausedOrMoved() {
+        var convo = seed("jf690-own-controls", "slack");
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, fromChat(convo, "mine"));
+        var item = itemPath(convo, "mine", "");
+        var message = "A slack conversation's waiting messages are its senders'.";
+
+        assertError(400, "invalid_request", message, POST(item + "/run", "application/json", "{}"));
+        assertError(400, "invalid_request", message, POST(item + "/pause", "application/json", "{}"));
+        assertError(400, "invalid_request", message,
+                POST(item + "/move", "application/json", "{\"to\":0,\"order\":[]}"));
+        assertEquals(List.of("mine"), line(convo));
+
+        assertBody("{\"result\":\"done\"}", DELETE(item));
+        assertEquals(List.of(), line(convo));
     }
 
     @Test

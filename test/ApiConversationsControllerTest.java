@@ -691,9 +691,9 @@ class ApiConversationsControllerTest extends FunctionalTest {
             + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0}";
 
     /**
-     * The queue read, less what these tests leave to ApiConversationQueueControllerTest (JF-228): each request's id
-     * and queued time, an unpaused request's pause, the running request, the zone, the limit and the channel, the last
-     * two checked here.
+     * The queue read, less what these tests leave to ApiConversationQueueControllerTest (JF-228, JF-690): each
+     * request's id, queued time, batch and whether it came from Chat, an unpaused request's pause, the running request,
+     * the zone, the limit and the channel, the last two checked here.
      */
     private static void assertQueue(String expected, Long convId) {
         var response = GET("/api/conversations/" + convId + "/queue");
@@ -707,6 +707,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
         for (var item : body.getAsJsonArray("pending")) {
             var request = item.getAsJsonObject();
             request.remove("id");
+            request.remove("batch");
+            request.remove("fromChat");
             Instant.parse(request.remove("queuedAt").getAsString());
             if (!request.get("paused").getAsBoolean()) request.remove("paused");
         }

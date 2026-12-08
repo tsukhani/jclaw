@@ -153,6 +153,11 @@ public class ConversationQueue {
         public List<String> attachmentNames() {
             return attachments.stream().map(a -> a.originalFilename() != null ? a.originalFilename() : a.kind()).toList();
         }
+
+        /** Whether the operator sent it from Chat: on a Telegram, Slack or WhatsApp line, theirs rather than a sender's. */
+        public boolean fromChat() {
+            return ChannelType.WEB.value.equals(channelType);
+        }
     }
 
     /**
@@ -1195,21 +1200,13 @@ public class ConversationQueue {
      */
     private static List<QueuedMessage> handOver(QueueState state) {
         state.ownerTurn = TURNS.incrementAndGet();
-        List<QueuedMessage> handed;
         int at = 0;
         while (state.pending.get(at).paused) at++;
-        var first = state.pending.remove(at).message;
-        var waiter = first.waiter();
+        var run = state.pending.subList(at, turnEnd(state.pending, at));
+        List<QueuedMessage> handed = run.stream().map(w -> w.message).toList();
+        run.clear();
+        var waiter = handed.getFirst().waiter();
         state.ownerCancel = waiter != null ? waiter.cancel() : new AtomicBoolean(false);
-        if (batchesBySender(first)) {
-            handed = new ArrayList<>(List.of(first));
-            while (at < state.pending.size() && !state.pending.get(at).paused
-                    && sameSendersRun(first, state.pending.get(at).message)) {
-                handed.add(state.pending.remove(at).message);
-            }
-        } else {
-            handed = List.of(first);
-        }
         state.ownerNotice = replyTarget(handed.getFirst());
         var sender = handed.getFirst().senderId();
         state.ownerSender = handed.stream().allMatch(m -> Objects.equals(sender, m.senderId())) ? sender : null;
@@ -1219,6 +1216,19 @@ public class ConversationQueue {
         state.ownerMessage = handed.getFirst();
         state.ownerStartedAt = AppClock.now();
         return handed;
+    }
+
+    /**
+     * Where the turn that hands over {@code line[at]} ends, exclusive: the end of the front sender's run on Telegram,
+     * Slack and WhatsApp, else just past it. The drain and the Queue panel's batches both read it, so the batches the
+     * panel shows are the turns the drain runs.
+     */
+    private static int turnEnd(List<Waiting> line, int at) {
+        var first = line.get(at).message;
+        int end = at + 1;
+        if (!batchesBySender(first)) return end;
+        while (end < line.size() && !line.get(end).paused && sameSendersRun(first, line.get(end).message)) end++;
+        return end;
     }
 
     /** Whether the messages waiting behind {@code message} run together: a sender's on Telegram, Slack and WhatsApp. */
@@ -1458,9 +1468,13 @@ public class ConversationQueue {
      * @param position        its place in line, 1 for the next to run, paused requests counted where they stand
      * @param paused          skipped until resumed
      * @param queuedAt        when it was sent, ISO-8601
+     * @param batch           on a Telegram, Slack or WhatsApp conversation, the turn that answers it, 1 for the next to
+     *                        run: the messages that share one are answered together, as one reply (JF-690); null on any
+     *                        other conversation, where each runs as its own
+     * @param fromChat        the operator sent it from Chat ({@link QueuedMessage#fromChat})
      */
     public record PendingView(long id, String text, List<String> attachmentNames, int position, boolean paused,
-                              String queuedAt) {}
+                              String queuedAt, @Nullable Integer batch, boolean fromChat) {}
 
     /**
      * The request the running turn answers, as the Queue panel marks it (JF-228).
@@ -1496,14 +1510,19 @@ public class ConversationQueue {
             return new Snapshot(false, 0, false, stopDropsQueue(channelType), List.of(), 0, null, MAX_QUEUE_SIZE);
         }
         var views = new ArrayList<PendingView>();
+        boolean batches = channelType != null && EXTERNAL_CHANNELS.contains(channelType);
         synchronized (state) {
-            int position = 0;
-            for (var waiting : state.pending) {
-                position++;
+            int turn = 0;
+            for (int at = 0, end = 0; at < state.pending.size(); at++) {
+                if (at == end) {
+                    turn++;
+                    end = turnEnd(state.pending, at);
+                }
+                var waiting = state.pending.get(at);
                 if (!waiting.listed()) continue;
                 var message = waiting.message;
-                views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), position,
-                        waiting.paused, waiting.queuedAt.toString()));
+                views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
+                        waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat()));
             }
             @Nullable RunningView running = null;
             var owner = state.ownerMessage;
@@ -1674,7 +1693,9 @@ public class ConversationQueue {
          * A move named another line than the one waiting now: a turn took its first request, or another write changed it.
          * Nothing changed.
          */
-        LINE_CHANGED
+        LINE_CHANGED,
+        /** A channel sender's message, which is theirs and not the operator's to cancel. Nothing changed. */
+        NOT_FROM_CHAT
     }
 
     /** What Run now did (JF-228 Decided 3, D7). */
@@ -1804,6 +1825,18 @@ public class ConversationQueue {
      * it. The running reply carries on.
      */
     public static ItemChange cancel(Long conversationId, long itemId) {
+        return cancel(conversationId, itemId, false);
+    }
+
+    /**
+     * Cancel on a Telegram, Slack or WhatsApp conversation (JF-690, M1 D11): the operator's own message from Chat goes
+     * as {@link #cancel(Long, long)} takes it; a sender's message stays, {@link ItemChange#NOT_FROM_CHAT}.
+     */
+    public static ItemChange cancelFromChat(Long conversationId, long itemId) {
+        return cancel(conversationId, itemId, true);
+    }
+
+    private static ItemChange cancel(Long conversationId, long itemId, boolean onlyFromChat) {
         var state = queues.get(conversationId);
         if (state == null) return ItemChange.GONE;
         boolean busy;
@@ -1811,6 +1844,7 @@ public class ConversationQueue {
         synchronized (state) {
             waiting = state.find(itemId);
             if (waiting == null || !waiting.listed()) return ItemChange.GONE;
+            if (onlyFromChat && !waiting.message.fromChat()) return ItemChange.NOT_FROM_CHAT;
             state.pending.remove(waiting);
             state.clears++;
             discardPending(waitingPendingIds(List.of(waiting)));

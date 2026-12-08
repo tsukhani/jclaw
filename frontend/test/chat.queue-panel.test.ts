@@ -342,8 +342,73 @@ describe('Chat page — the Queue section', () => {
     answer()
   })
 
-  it('offers no Queue and no rail toggle for it on a channel conversation, whose waiting messages are its senders\'', async () => {
-    serveQueue(6, { busy: true, queueSize: 1, pending: [waiting(61, 'from telegram')], channel: 'telegram' })
+  it.each(['voice', 'app'])('offers no Queue and no rail toggle for it on a conversation from %s (D51)', async (channel) => {
+    serveQueue(6, { busy: true, queueSize: 1, pending: [{ ...waiting(61, 'said while it answered'), fromChat: false }],
+      running: { turn: 9, text: 'what is on today', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }, channel })
+
+    const page = await openConversation(6, 1440)
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await flushPromises()
+
+    expect(railToggle(page).exists()).toBe(false)
+    expect(queueSection(page).exists()).toBe(false)
+  })
+})
+
+describe('Chat page — a Telegram, Slack or WhatsApp conversation\'s Queue (JF-690)', () => {
+  const telegramLine = {
+    busy: true,
+    queueSize: 3,
+    pending: [
+      { ...waiting(61, 'Hi, is the pool open on Sunday?'), batch: 1, fromChat: false },
+      { ...waiting(62, 'Can I move my booking to the 14th?', 2), batch: 2, fromChat: false },
+      { ...waiting(63, 'Tell Mei Lin the pool closes at 9 pm on Sundays', 3), batch: 3, fromChat: true },
+    ],
+    running: { turn: 9, text: 'Yes please, hold it under Mei Lin Tan', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+    channel: 'telegram',
+  }
+
+  it('docks the rail by itself with the read-only Queue, one group per reply, and badges the toggle', async () => {
+    serveQueue(6, telegramLine)
+
+    const page = await openConversation(6, 1440)
+
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+    expect(page.find('[data-testid="queue-channel"]').exists()).toBe(true)
+    expect(page.find('[data-testid="chat-rail-section-queue-count"]').text()).toBe('3 waiting')
+    expect(page.findAll('[data-testid="queue-channel"] section h4').map(h4 => h4.text()))
+      .toEqual(['Next reply · 1 message', 'Then · 1 message', 'You, from Chat · runs as its own turn'])
+    expect(page.find('[data-testid="queue-limit"]').exists()).toBe(false)
+    expect(named(page, 'Pause all')).toBeUndefined()
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    expect(page.find('[data-testid="chat-rail-badge"]').text()).toBe('3')
+  })
+
+  it('shows only the operator\'s own waiting message in the transcript, saying it runs after the guests\' replies', async () => {
+    serveQueue(6, telegramLine)
+
+    const page = await openConversation(6, 1440)
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-message"]')).toHaveLength(1), { timeout: 3000 })
+    expect(page.find('[data-testid="queued-message"]').text())
+      .toBe('Tell Mei Lin the pool closes at 9 pm on SundaysQueued · runs as its own turn, after the guests’ replies')
+  })
+
+  it('says only that the operator\'s message runs as its own turn when no guest\'s waits ahead of it', async () => {
+    serveQueue(6, { ...telegramLine, queueSize: 2, pending: [
+      { ...waiting(63, 'Tell Mei Lin the pool closes at 9 pm on Sundays'), batch: 1, fromChat: true },
+      { ...waiting(61, 'Hi, is the pool open on Sunday?', 2), batch: 2, fromChat: false },
+    ] })
+
+    const page = await openConversation(6, 1440)
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-label"]')).toHaveLength(1), { timeout: 3000 })
+    expect(page.find('[data-testid="queued-label"]').text()).toBe('Queued · runs as its own turn')
+  })
+
+  it('leaves the rail closed and offers no toggle for it on a channel conversation with nothing waiting', async () => {
+    serveQueue(6, { channel: 'whatsapp' })
 
     const page = await openConversation(6, 1440)
     await new Promise(resolve => setTimeout(resolve, 1100))
