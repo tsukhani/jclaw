@@ -1,5 +1,7 @@
 package agents;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
@@ -29,6 +31,7 @@ import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -54,7 +58,8 @@ import java.util.regex.Pattern;
  * each, are sent; the rest are named by the files the tool results name. Pixels ride only within the turn that took
  * them: later turns see the file's line.
  *
- * <p>One instance serves a whole turn, on the turn's thread.
+ * <p>One instance serves a whole turn, on the turn's thread, except that a failover may caption its images on the
+ * stream's thread while the turn's waits ({@link #withCaptions}).
  */
 public final class ToolImages {
 
@@ -94,6 +99,12 @@ public final class ToolImages {
     private static final Set<String> NAMED_SUBTYPES = Set.of("png", "jpeg", "gif", "bmp", "tiff", "webp", "svg", "avif",
             "heic", "heif", "jxl");
     private static final AtomicLong SEQUENCE = new AtomicLong();
+    /**
+     * Each message {@link #weave} built with pixels, by instance, and the same round as captions: a fallback without
+     * vision is sent those in its place ({@link #withCaptions}).
+     */
+    private static final Cache<ChatMessage, Supplier<ChatMessage>> PIXEL_CARRIERS =
+            Caffeine.newBuilder().weakKeys().build();
 
     /** The caption backend a model without vision gets its images from. */
     @FunctionalInterface
@@ -153,7 +164,7 @@ public final class ToolImages {
 
     private final Captioner captioner;
     private final List<Round> rounds = new ArrayList<>();
-    private final Map<ToolImage, String> captions = new IdentityHashMap<>();
+    private final Map<ToolImage, String> captions = Collections.synchronizedMap(new IdentityHashMap<>());
     private boolean downgraded;
     private boolean pixelsSent;
 
@@ -561,6 +572,21 @@ public final class ToolImages {
         return MessageRole.TOOL.value.equals(message.role()) && round.callIds().contains(message.toolCallId());
     }
 
+    /**
+     * {@code request} with each message {@link #weave} built with pixels in it replaced by the same round's captions,
+     * as a model without vision is sent them; {@code request} itself when it holds none.
+     */
+    public static List<ChatMessage> withCaptions(List<ChatMessage> request) {
+        List<ChatMessage> out = null;
+        for (int i = 0; i < request.size(); i++) {
+            var captioned = PIXEL_CARRIERS.getIfPresent(request.get(i));
+            if (captioned == null) continue;
+            if (out == null) out = new ArrayList<>(request);
+            out.set(i, captioned.get());
+        }
+        return out == null ? request : out;
+    }
+
     private ChatMessage carrier(Round round, boolean pixels) {
         if (pixels) {
             var parts = new ArrayList<Map<String, Object>>();
@@ -571,7 +597,9 @@ public final class ToolImages {
                 }
                 if (!entry.images().isEmpty() && !entry.unshown().isEmpty()) parts.add(textPart(unshown(entry)));
             }
-            return new ChatMessage(MessageRole.USER.value, parts, null, null, null);
+            var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
+            PIXEL_CARRIERS.put(message, () -> carrier(round, false));
+            return message;
         }
         var blocks = new ArrayList<String>();
         for (var entry : round.entries()) {

@@ -1,5 +1,8 @@
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmResilience;
+import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
@@ -412,6 +415,69 @@ class LlmProviderFailoverTest extends UnitTest {
         }
     }
 
+    // === a fallback whose request is reshaped (JF-838) ===
+
+    @Test
+    void aFailoverSendsTheFallbackTheRequestItReshapesAndThePrimaryItsOwn() throws Exception {
+        primaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        secondaryServer = started(jsonResponse(200, completionBody("from-secondary", "ok")));
+        var primaryName = "jf838-sync-primary-" + System.nanoTime();
+        var secondaryName = "jf838-sync-secondary-" + System.nanoTime();
+        try {
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")
+                    .sending(messages -> List.of(ChatMessage.user("reshaped from " + messages.size())));
+
+            var result = LlmProvider.chatWithFailover(openAiPointingAt(primaryServer, primaryName), fallback,
+                    "test-model", List.of(ChatMessage.user("hi")), List.of(), null, null, "web");
+
+            assertEquals("from-secondary", result.id());
+            assertEquals(List.of("hi"), contents(primaryServer));
+            assertEquals(List.of("reshaped from 1"), contents(secondaryServer));
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStreamedFailoverSendsTheFallbackTheRequestItReshapes(Engine engine) throws Exception {
+        primaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        secondaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "Reshaped."))));
+        var primaryName = "jf838-streamed-primary-" + System.nanoTime();
+        var secondaryName = "jf838-streamed-secondary-" + System.nanoTime();
+        try {
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")
+                    .sending(messages -> List.of(ChatMessage.user("reshaped from " + messages.size())));
+
+            assertEquals("Reshaped.", engine.ask(openAiPointingAt(primaryServer, primaryName), fallback));
+            assertEquals(List.of(), contents(primaryServer));
+            assertEquals(List.of("reshaped from 0"), contents(secondaryServer));
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @Test
+    void aFallbackWithNoReshapeIsSentThePrimarysRequestItself() {
+        var provider = new OpenAiProvider(new ProviderConfig("jf838-plain", "http://127.0.0.1:9", "sk-test", List.of()));
+        var request = List.of(ChatMessage.user("hi"));
+
+        assertSame(request, new LlmProvider.Fallback(provider, "m").request(request));
+    }
+
+    @Test
+    void aFallbackHasVisionOnlyWhenItsProviderListsItsModelWithVision() {
+        var seeing = new ModelInfo("seeing", "Seeing", 100000, 4096, false, true, false, false, true, -1, -1, -1, -1,
+                null, false);
+        var blind = new ModelInfo("blind", "Blind", 100000, 4096, false);
+        var provider = new OpenAiProvider(new ProviderConfig("jf838-vision", "http://127.0.0.1:9", "sk-test",
+                List.of(seeing, blind)));
+
+        assertTrue(new LlmProvider.Fallback(provider, "seeing").supportsVision());
+        assertFalse(new LlmProvider.Fallback(provider, "blind").supportsVision());
+        assertFalse(new LlmProvider.Fallback(provider, "unlisted").supportsVision(), "an unlisted model is not assumed");
+    }
+
     /** The streamed call each engine makes: a sync turn's, and a streamed turn's with no reader attached (JF-203). */
     enum Engine {
         SYNC {
@@ -480,6 +546,15 @@ class LlmProviderFailoverTest extends UnitTest {
         server.start();
         for (var reply : replies) server.enqueue(reply);
         return server;
+    }
+
+    /** The text of each message in the one request {@code server} took. */
+    private static List<String> contents(MockWebServer server) throws InterruptedException {
+        var body = JsonParser.parseString(server.takeRequest().getBody().utf8()).getAsJsonObject();
+        return body.getAsJsonArray("messages").asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .map(m -> m.get("content").getAsString())
+                .toList();
     }
 
     private static void forgetBreakers(String... providers) {

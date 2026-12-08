@@ -74,14 +74,18 @@ public final class ModelResolver {
      * has since lost its configuration — logged by {@link LlmProvider.Fallback#forAgent}, so a
      * fallback that silently stopped existing is visible. Not subject to the conversation override:
      * the fallback is the agent's, and a per-turn provider override that lands on it is handled by
-     * the failover entry points.
+     * the failover entry points. One whose model takes no images is sent each request with the
+     * captions of its uploaded and its tools' images in place of their pixels (JF-838).
      */
     public static LlmProvider.@Nullable Fallback fallbackFor(@Nullable Agent agent, @Nullable Conversation conv) {
         var routed = RoutedTurn.current(conv);
         var target = routed != null ? routed.fallback() : null;
         var provider = target != null ? ProviderRegistry.get(target.provider()) : null;
-        if (target != null && provider != null) return new LlmProvider.Fallback(provider, target.modelId());
-        return LlmProvider.Fallback.forAgent(agent);
+        var fallback = target != null && provider != null
+                ? new LlmProvider.Fallback(provider, target.modelId())
+                : LlmProvider.Fallback.forAgent(agent);
+        if (fallback == null || fallback.supportsVision()) return fallback;
+        return fallback.sending(request -> ToolImages.withCaptions(VisionAudioAssembler.withCaptions(request)));
     }
 
     /**

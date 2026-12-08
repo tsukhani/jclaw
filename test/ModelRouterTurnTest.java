@@ -12,6 +12,7 @@ import llm.routing.TaskClass;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +25,10 @@ import services.Tx;
 import slash.Commands;
 import utils.CircuitBreakers;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -54,6 +58,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     private String perToken;
     private final AtomicInteger subscriptionCalls = new AtomicInteger();
     private final AtomicInteger perTokenCalls = new AtomicInteger();
+    private final List<String> subscriptionBodies = new CopyOnWriteArrayList<>();
+    private final List<String> perTokenBodies = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -188,6 +194,32 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFallbackWithoutVisionThatTakesOverTheTurnGetsAnUploadsCaptionInPlaceOfItsPixels() throws Exception {
+        startServer(402, 200);
+        configure(",\"supportsVision\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-picture");
+        var picture = seedPicture(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
+                    + "\" — use that path with the printer, documents or filesystem tools]", "image_url"),
+                    pictureParts(subscriptionBodies.getFirst()), "the model with vision got the pixels");
+            assertEquals(List.of(PICTURE_QUESTION + "\n\n[Image description: " + PICTURE_CAPTION + " (auto-generated — "
+                    + "you cannot read the image contents directly, so treat this description as your own observation of "
+                    + "the image and answer from it; do not tell the user you cannot see images. The file is in your "
+                    + "workspace at \"" + picture + "\", which you can move/copy/send with the documents or filesystem "
+                    + "tools)]"), pictureParts(perTokenBodies.getFirst()));
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
     void aRouterWithNothingToRouteToFailsTheTurnWithAnActionableError() throws Exception {
         startServer(200, 200);
         configure();
@@ -288,17 +320,17 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     /** The subscription provider answers at {@code /sub}, the per-token one at {@code /pt}. */
     private void startServer(int subscriptionStatus, int perTokenStatus) throws Exception {
         llmServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        llmServer.createContext("/sub/chat/completions",
-                exchange -> answer(exchange, subscriptionStatus, "from the subscription", subscriptionCalls));
+        llmServer.createContext("/sub/chat/completions", exchange -> answer(exchange, subscriptionStatus,
+                "from the subscription", subscriptionCalls, subscriptionBodies));
         llmServer.createContext("/pt/chat/completions",
-                exchange -> answer(exchange, perTokenStatus, "from per-token", perTokenCalls));
+                exchange -> answer(exchange, perTokenStatus, "from per-token", perTokenCalls, perTokenBodies));
         llmServer.start();
     }
 
     private static void answer(com.sun.net.httpserver.HttpExchange exchange, int status, String content,
-                               AtomicInteger calls) throws java.io.IOException {
+                               AtomicInteger calls, List<String> bodies) throws java.io.IOException {
         calls.incrementAndGet();
-        exchange.getRequestBody().readAllBytes();
+        bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
         byte[] bytes;
         if (status == 200) {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -313,16 +345,21 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     private void configure() {
+        configure("");
+    }
+
+    /** Both providers, the subscription's model with {@code subscriptionCapabilities} added to its entry. */
+    private void configure(String subscriptionCapabilities) {
         var port = llmServer.getAddress().getPort();
         var models = "[{\"id\":\"test-model\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":4096,"
-                + "\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]}]";
+                + "\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]%s}]";
         ConfigService.set("provider." + subscription + ".baseUrl", "http://127.0.0.1:" + port + "/sub");
         ConfigService.set("provider." + subscription + ".apiKey", "sk-test");
-        ConfigService.set("provider." + subscription + ".models", models);
+        ConfigService.set("provider." + subscription + ".models", models.formatted(subscriptionCapabilities));
         ConfigService.set("provider." + subscription + ".paymentModality", "SUBSCRIPTION");
         ConfigService.set("provider." + perToken + ".baseUrl", "http://127.0.0.1:" + port + "/pt");
         ConfigService.set("provider." + perToken + ".apiKey", "sk-test");
-        ConfigService.set("provider." + perToken + ".models", models);
+        ConfigService.set("provider." + perToken + ".models", models.formatted(""));
         for (var i = 0; i < 50 && (ProviderRegistry.get(subscription) == null || ProviderRegistry.get(perToken) == null); i++) {
             ProviderRegistry.refresh();
         }
@@ -342,6 +379,62 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         agent.enabled = true;
         agent.save();
         return agent;
+    }
+
+    private static final String PICTURE_QUESTION = "What is in this picture?";
+    private static final String PICTURE_CAPTION = "A red bicycle leaning on a brick wall";
+
+    /** An earlier exchange whose question carries a captioned picture; returns the picture's path in the workspace. */
+    private static String seedPicture(Agent agent, Conversation convo) throws IOException {
+        var question = new Message();
+        question.conversation = convo;
+        question.role = MessageRole.USER.value;
+        question.content = PICTURE_QUESTION;
+        question.save();
+        var uuid = UUID.randomUUID().toString();
+        var relative = "attachments/" + convo.id + "/" + uuid + ".png";
+        var file = AgentService.acquireWorkspacePath(agent.name, relative);
+        Files.createDirectories(file.getParent());
+        Files.write(file, new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
+        var att = new MessageAttachment();
+        att.message = question;
+        att.uuid = uuid;
+        att.kind = MessageAttachment.KIND_IMAGE;
+        att.mimeType = "image/png";
+        att.originalFilename = "media.png";
+        att.storagePath = agent.name + "/" + relative;
+        att.sizeBytes = 8L;
+        att.caption = PICTURE_CAPTION;
+        att.save();
+        var answer = new Message();
+        answer.conversation = convo;
+        answer.role = MessageRole.ASSISTANT.value;
+        answer.content = "Noted.";
+        answer.save();
+        return relative;
+    }
+
+    /** The picture question's parts in {@code body}: each text part's text, and {@code image_url} for each image. */
+    private static List<String> pictureParts(String body) {
+        for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
+            var content = message.getAsJsonObject().get("content");
+            if (!content.isJsonArray()) continue;
+            var parts = new java.util.ArrayList<String>();
+            for (var part : content.getAsJsonArray()) {
+                var object = part.getAsJsonObject();
+                parts.add("text".equals(object.get("type").getAsString()) ? object.get("text").getAsString()
+                        : object.get("type").getAsString());
+            }
+            if (parts.getFirst().startsWith(PICTURE_QUESTION)) return parts;
+        }
+        throw new AssertionError("the request carried no picture question: " + body);
+    }
+
+    private static void deleteDir(java.nio.file.Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (var paths = Files.walk(dir)) {
+            for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        }
     }
 
     private static void commit() {

@@ -82,6 +82,15 @@ public final class VisionAudioAssembler {
     // not in the row, so ToolResultPruner shortens only that prefix, whose hash ccr_retrieve finds (JF-417).
     private static final Cache<String, Integer> STORED_TEXT = Caffeine.newBuilder().weakKeys().build();
 
+    /**
+     * Each user message built with its images as pixels, by instance: a fallback without vision is sent its captions in
+     * its place ({@link #withCaptions}).
+     */
+    private static final Cache<ChatMessage, Pictured> PICTURED = Caffeine.newBuilder().weakKeys().build();
+
+    /** The row a pictured message was built from, its image attachments, and whether its audio rode natively. */
+    private record Pictured(Long msgId, List<Long> imageAttachmentIds, boolean supportsAudio) {}
+
     private VisionAudioAssembler() {
     }
 
@@ -245,7 +254,44 @@ public final class VisionAudioAssembler {
             parts.add(Map.of("type", "text", "text", combinedText));
         }
         addMediaParts(parts, atts, supportsAudio, supportsVision);
-        return new ChatMessage(MessageRole.USER.value, parts, null, null, null);
+        var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
+        var imageIds = atts.stream().filter(MessageAttachment::isImage).map(a -> a.id).toList();
+        if (supportsVision && msg.id != null && !imageIds.isEmpty()) {
+            PICTURED.put(message, new Pictured(msg.id, imageIds, supportsAudio));
+        }
+        return message;
+    }
+
+    /**
+     * {@code request} with each user message this class built with its images as pixels rebuilt with their captions,
+     * as a model without vision is sent it, computing a missing caption first; {@code request} itself when it holds
+     * none. Like {@link #applyCaptionsForCapability}, it rebuilds from the stored row, so a message
+     * {@link ToolResultPruner} sent shortened goes whole.
+     */
+    public static List<ChatMessage> withCaptions(List<ChatMessage> request) {
+        var found = new LinkedHashMap<Integer, Pictured>();
+        for (int i = 0; i < request.size(); i++) {
+            var pictured = PICTURED.getIfPresent(request.get(i));
+            if (pictured != null) found.put(i, pictured);
+        }
+        if (found.isEmpty()) return request;
+        ensureCaptions(found.entrySet().stream()
+                .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
+                .toList());
+        return Tx.run(() -> {
+            var rewritten = new ArrayList<>(request);
+            found.forEach((index, pictured) -> {
+                var msg = (Message) Message.findById(pictured.msgId());
+                if (msg != null) rewritten.set(index, userMessageFor(msg, pictured.supportsAudio(), false));
+            });
+            return rewritten;
+        });
+    }
+
+    /** {@code copy}, a shortened {@code original}, keeps its pixels, so {@link #withCaptions} replaces it too. */
+    static void carryPictured(ChatMessage original, ChatMessage copy) {
+        var pictured = PICTURED.getIfPresent(original);
+        if (pictured != null) PICTURED.put(copy, pictured);
     }
 
     /**

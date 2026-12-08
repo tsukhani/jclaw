@@ -500,6 +500,8 @@ class StreamedTurnRoundsTest extends UnitTest {
     @Test
     void anImageTheRoutersNextModelRefusesIsResentToItWithItsCaption() {
         routeEveryTaskClassToTheModelThenTheFallback();
+        register(fallbackProvider, FALLBACK_MODEL, MEDIA_MODEL_CAPS);
+        ProviderRegistry.refresh();
         script.addAll(List.of(status(400, "refused"), status(400, IMAGE_REFUSAL), json(reply("A red bicycle."))));
         var convo = seedConversation(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
         var picture = seedPicture(convo);
@@ -513,6 +515,23 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
         assertEquals(List.of("user: " + ASK, "assistant: A red bicycle."), rowsAfterTheSeededExchange(convo.id));
+    }
+
+    @Test
+    void anImageTheRoutersNextModelCannotSeeIsSentToItAsItsCaption() {
+        routeEveryTaskClassToTheModelThenTheFallback();
+        script.addAll(List.of(status(400, "refused"), json(reply("A red bicycle."))));
+        var convo = seedConversation(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        var picture = seedPicture(convo);
+
+        var outcome = runOnCallerThread(convo, false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
+                false), outcome);
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)), "the model with vision got the image");
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
     }
 
     @Test

@@ -1,3 +1,6 @@
+import agents.ToolResultPruner;
+import agents.VisionAudioAssembler;
+import llm.LlmTypes.ChatMessage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -248,7 +251,79 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 "text part must lead the content-parts array");
     }
 
+    // --- a fallback without vision (JF-838) ---
+
+    @Test
+    void aMessageBuiltWithItsImagesAsPixelsIsSentToAModelWithoutVisionAsTheirCaptions() throws Exception {
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        var fresh = Message.<Message>findById(message.id);
+        var pixels = VisionAudioAssembler.userMessageFor(fresh, false, true);
+        var request = List.of(ChatMessage.system("sys"), pixels, ChatMessage.assistant("seen"));
+
+        var sent = VisionAudioAssembler.withCaptions(request);
+
+        assertEquals(List.of(request.get(0), VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(2)),
+                sent);
+        assertNull(firstPartOfType((List<?>) sent.get(1).content(), "image_url"));
+        assertNotNull(firstPartOfType((List<?>) request.get(1).content(), "image_url"),
+                "the request built with pixels keeps them");
+    }
+
+    @Test
+    void anEarlierMessageThePrunerShortenedIsSentWholeAsItsCaptions() throws Exception {
+        message.content = "Describe this. " + "x".repeat(4_000);
+        message.save();
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(VisionAudioAssembler.userMessageFor(fresh, false, true), ChatMessage.assistant("seen"),
+                ChatMessage.user("and now?"));
+        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
+        assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
+
+        assertEquals(List.of(VisionAudioAssembler.userMessageFor(fresh, false, false), request.get(1), request.get(2)),
+                VisionAudioAssembler.withCaptions(shortened));
+    }
+
+    @Test
+    void aRequestWithNoMessageBuiltWithPixelsIsLeftAsItIs() throws Exception {
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        var fresh = Message.<Message>findById(message.id);
+        var pixels = VisionAudioAssembler.userMessageFor(fresh, false, true);
+        var captionsAlready = List.of(VisionAudioAssembler.userMessageFor(fresh, false, false));
+        var lookalike = List.of(new ChatMessage(pixels.role(), pixels.content(), null, null, null));
+        List<ChatMessage> empty = List.of();
+
+        assertSame(captionsAlready, VisionAudioAssembler.withCaptions(captionsAlready));
+        assertSame(lookalike, VisionAudioAssembler.withCaptions(lookalike),
+                "a pictured message is the one this class built, not its parts");
+        assertSame(empty, VisionAudioAssembler.withCaptions(empty));
+    }
+
+    @Test
+    void aMessageWithNoImageBuiltForAModelWithVisionIsLeftAsItIs() throws Exception {
+        persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {1, 2, 3});
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+
+        assertSame(request, VisionAudioAssembler.withCaptions(request));
+    }
+
+    @Test
+    void aMessageWhoseRowIsGoneKeepsItsPixels() throws Exception {
+        captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[] {1, 2, 3}));
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true));
+        MessageAttachment.delete("message.id = ?1", message.id);
+        Message.delete("id = ?1", message.id);
+        play.db.jpa.JPA.em().clear();
+
+        assertEquals(request, VisionAudioAssembler.withCaptions(request));
+    }
+
     // --- helpers ---
+
+    private static void captioned(MessageAttachment att) {
+        att.caption = "A red bicycle leaning on a brick wall";
+        att.save();
+    }
 
     private MessageAttachment persistAttachment(String filename, String mimeType,
                                                  String kind, byte[] bytes) throws Exception {

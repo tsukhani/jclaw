@@ -276,7 +276,9 @@ public final class ToolResultPruner {
             var preview = previewOf(m.content(), thresholdChars);
             if (preview == null) continue;
             if (out == null) out = new ArrayList<>(messages);
-            out.set(i, new ChatMessage(m.role(), preview.content(), m.toolCalls(), m.toolCallId(), m.toolName()));
+            var copy = new ChatMessage(m.role(), preview.content(), m.toolCalls(), m.toolCallId(), m.toolName());
+            VisionAudioAssembler.carryPictured(m, copy);
+            out.set(i, copy);
             shortened++;
             elided += preview.elided();
         }

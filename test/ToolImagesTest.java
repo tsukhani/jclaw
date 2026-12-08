@@ -728,6 +728,45 @@ class ToolImagesTest extends UnitTest {
     }
 
     @Test
+    void aRequestWovenWithPixelsIsSentToAModelWithoutVisionWithEachRoundsCaptionInstead() throws Exception {
+        var asked = new AtomicInteger();
+        var images = new ToolImages(_ -> {
+            asked.incrementAndGet();
+            return "A red bicycle.";
+        });
+        addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
+                result(new ToolImage("one.png", JPEG, 2, 2, 2, 2))});
+        addRound(images, List.of(call("c2")), new ToolRegistry.ToolResult[] {
+                result(new ToolImage("two.png", JPEG, 2, 2, 2, 2))});
+        var view = List.of(ChatMessage.user("look"),
+                ChatMessage.assistant("", List.of(call("c1"))), tool("c1"),
+                ChatMessage.assistant("", List.of(call("c2"))), tool("c2"));
+        var request = images.weave(view, true);
+
+        var captioned = ToolImages.withCaptions(request);
+
+        assertEquals(List.of(view.get(0), view.get(1), view.get(2), captionOf("one.png", "A red bicycle."), view.get(3),
+                view.get(4), captionOf("two.png", "A red bicycle.")), captioned);
+        assertEquals(2, asked.get());
+        assertEquals(2, request.stream().filter(m -> m.content() instanceof List).count(),
+                "the request built with pixels keeps them");
+    }
+
+    @Test
+    void aRequestHoldingNoCarrierWovenWithPixelsIsLeftAsItIs() throws Exception {
+        var images = new ToolImages(_ -> "A cat.");
+        var shot = new ToolImage("a.png", JPEG, 2, 2, 2, 2);
+        addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {result(shot)});
+        var captionsAlready = images.weave(oneRoundView(), false);
+        var lookalike = append(oneRoundView(), carrierOf(shot));
+        List<ChatMessage> empty = List.of();
+
+        assertSame(captionsAlready, ToolImages.withCaptions(captionsAlready));
+        assertSame(lookalike, ToolImages.withCaptions(lookalike), "a carrier is the message weave built, not its parts");
+        assertSame(empty, ToolImages.withCaptions(empty));
+    }
+
+    @Test
     void theCaptionOfAnImageCutToItsTopSaysSoAndNamesTheFullImage() throws Exception {
         var images = new ToolImages(_ -> "A long list of products.");
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
@@ -851,6 +890,12 @@ class ToolImagesTest extends UnitTest {
 
     private static Map<String, Object> imagePart(ToolImage image) {
         return Map.of("type", "image_url", "image_url", Map.of("url", image.dataUrl()));
+    }
+
+    /** The message a model without vision is sent for a round of one whole image. */
+    private static ChatMessage captionOf(String file, String caption) {
+        return ChatMessage.user("Caption of the image from mcp_shots, saved as \"" + file + "\" (written by a captioning "
+                + "model, as the image itself is not sent here). " + WARNING + " The caption: " + caption);
     }
 
     private static ChatMessage carrierOf(ToolImage image) {

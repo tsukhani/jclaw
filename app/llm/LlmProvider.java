@@ -65,6 +65,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Abstract base for LLM provider integrations. Implements shared OpenAI-compatible
@@ -1027,8 +1028,30 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * Where a turn goes when its primary fails it (JCLAW-1190): the provider the operator chose
      * on the agent and the model registered there. The model is part of the choice rather than
      * derived, because the primary's model id need not exist on the fallback.
+     *
+     * @param reshape how a request built for the primary is made one for this model, as {@link #request} applies it;
+     *                null to send the primary's as it is
      */
-    public record Fallback(LlmProvider provider, String modelId) {
+    public record Fallback(LlmProvider provider, String modelId, @Nullable UnaryOperator<List<ChatMessage>> reshape) {
+
+        public Fallback(LlmProvider provider, String modelId) {
+            this(provider, modelId, null);
+        }
+
+        /** This fallback, sent each request as {@code reshape} makes it from the one built for the primary. */
+        public Fallback sending(UnaryOperator<List<ChatMessage>> reshape) {
+            return new Fallback(provider, modelId, reshape);
+        }
+
+        /** The request this fallback is sent in place of {@code messages}, the one built for the primary. */
+        public List<ChatMessage> request(List<ChatMessage> messages) {
+            return reshape == null ? messages : reshape.apply(messages);
+        }
+
+        /** Whether the model takes images, as its provider lists it; false for a model the provider does not list. */
+        public boolean supportsVision() {
+            return provider.config().models().stream().anyMatch(m -> modelId.equals(m.id()) && m.supportsVision());
+        }
 
         /**
          * The operator's fallback for {@code agent}: null when none is set, or when the chosen
@@ -1089,7 +1112,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 EventLogger.warn("llm", "Failing over from %s to %s: %s"
                         .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
                 onFailover.run();
-                return fallback.provider().chat(fallback.modelId(), messages, tools, maxTokens, thinkingMode, channel);
+                return fallback.provider().chat(fallback.modelId(), fallback.request(messages), tools, maxTokens,
+                        thinkingMode, channel);
             }
             throw e;
         }
@@ -1125,8 +1149,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                     primary.config().name(), fallback.describe(),
                     LlmResilience.openBreakerFailure(primary.config().name()).getMessage()));
-            return fallback.provider().chatStreamAccumulate(fallback.modelId(), messages, tools, onToken,
-                    onReasoning, maxTokens, thinkingMode, channel);
+            return fallback.provider().chatStreamAccumulate(fallback.modelId(), fallback.request(messages), tools,
+                    onToken, onReasoning, maxTokens, thinkingMode, channel);
         }
         var accumulator = new StreamAccumulator();
         Consumer<Exception> settle = e -> {
@@ -1146,12 +1170,28 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                             primary.config().name(), fallback.describe(), failure.getMessage()));
                     accumulator.forgetUnseenAttempt();
-                    try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
-                        var fallbackProvider = fallback.provider();
-                        fallbackProvider.streamInto(accumulator,
-                                LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
-                                messages, tools, onToken, onReasoning, maxTokens, thinkingMode, channel, settle);
-                    }
+                    Runnable failOver = () -> {
+                        try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
+                            List<ChatMessage> request;
+                            try {
+                                request = fallback.request(messages);
+                            } catch (RuntimeException e) {
+                                // Unsettled, the call would hold its turn until the turn is stopped.
+                                EventLogger.warn("llm", "The request for %s could not be built, so the call fails: %s"
+                                        .formatted(fallback.describe(), e.getMessage()));
+                                settle.accept(failure);
+                                return;
+                            }
+                            var fallbackProvider = fallback.provider();
+                            fallbackProvider.streamInto(accumulator,
+                                    LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
+                                    request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel, settle);
+                        }
+                    };
+                    // A reshape can wait on a model, such as a caption's, and a stalled stream's failure arrives on the
+                    // one stall sweeper every stream shares.
+                    if (fallback.reshape() == null) failOver.run();
+                    else Thread.ofVirtual().name("llm-failover").start(failOver);
                 });
         return accumulator;
     }
@@ -1196,8 +1236,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 EventLogger.warn("llm", "Failing over from %s to %s: %s"
                         .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
                 onFailover.run();
-                return fallback.provider().chatStreamed(fallback.modelId(), messages, tools, maxTokens, thinkingMode,
-                        channel, false);
+                return fallback.provider().chatStreamed(fallback.modelId(), fallback.request(messages), tools,
+                        maxTokens, thinkingMode, channel, false);
             }
             throw e;
         }
@@ -1235,8 +1275,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
                     .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
             try {
-                return fallback.provider().chatStreamedAccumulate(fallback.modelId(), messages, tools, maxTokens,
-                        thinkingMode, channel, false, attempts);
+                return fallback.provider().chatStreamedAccumulate(fallback.modelId(), fallback.request(messages), tools,
+                        maxTokens, thinkingMode, channel, false, attempts);
             } catch (LlmException fallbackFailure) {
                 return failedCall(fallbackFailure, attempts);
             }

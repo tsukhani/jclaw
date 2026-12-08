@@ -25,6 +25,7 @@ import models.McpServer;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,8 @@ class ToolImageTurnTest extends UnitTest {
     private static final String EARLIER_ANSWER = "An earlier answer. "
             + "The harbor office logged the tide tables for the season. ".repeat(250);
     private static final String CAPTION = "A blue square in the corner of a red field.";
+    private static final String PICTURE_CAPTION = "A red bicycle leaning on a brick wall";
+    private static final String PRIMARY_DOWN = "The model is unavailable";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -675,6 +678,230 @@ class ToolImageTurnTest extends UnitTest {
         return kept;
     }
 
+    // --- a fallback, which gets pixels only when its model has vision (JF-838) ---
+
+    @Test
+    void aSyncRoundFailingOverToAFallbackWithoutVisionSendsItBothImagesAsText() {
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("Both described.", result.response());
+        assertEquals(3, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(1), bodies.get(2));
+    }
+
+    @Test
+    void aStreamedRoundFailingOverToAFallbackWithoutVisionSendsItBothImagesAsText() {
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Both described."), outcome);
+        assertEquals(3, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(1), bodies.get(2));
+    }
+
+    @Test
+    void anUnreadStreamedRoundFailingOverToAFallbackWithoutVisionSendsItBothImagesAsText() {
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var outcome = unread(convo);
+
+        assertEquals(replied(convo, "Both described."), outcome);
+        assertEquals(3, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(1), bodies.get(2));
+    }
+
+    @Test
+    void aSyncFirstRoundFailingOverToAFallbackWithoutVisionSendsItTheUploadAsText() {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A red bicycle."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("A red bicycle.", result.response());
+        assertEquals(2, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(0), bodies.get(1));
+    }
+
+    @Test
+    void aStreamedFirstRoundFailingOverToAFallbackWithoutVisionSendsItTheUploadAsText() {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A red bicycle."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A red bicycle."), outcome);
+        assertEquals(2, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(0), bodies.get(1));
+    }
+
+    @Test
+    void aSyncSynthesisRetryOnAFallbackWithoutVisionSendsItBothImagesAsText() {
+        script.addAll(List.of(json(snapCall()), json(reply("")), json(reply("")), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("Both described.", result.response());
+        assertEquals(4, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(2), bodies.get(3));
+    }
+
+    @Test
+    void aStreamedSynthesisRetryOnAFallbackWithoutVisionSendsItBothImagesAsText() {
+        script.addAll(List.of(json(snapCall()), json(reply("")), json(reply("")), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Both described."), outcome);
+        assertEquals(4, bodies.size());
+        assertTheFallbackGotItAsText(convo, picture, bodies.get(2), bodies.get(3));
+    }
+
+    @Test
+    void aFallbackWithoutVisionHasEachImageThatHadNoCaptionCaptionedFirst() {
+        var captionRequests = new CopyOnWriteArrayList<String>();
+        llmServer.createContext("/caption/chat/completions", exchange -> {
+            captionRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var reply = ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + CAPTION + "\"}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, reply.length);
+            exchange.getResponseBody().write(reply);
+            exchange.close();
+        });
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both described."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo, png, null);
+        var captionBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/caption";
+
+        var outcome = withConfig("caption.provider", "openai", () -> withConfig("provider.openai.baseUrl", captionBase,
+                () -> withConfig("provider.openai.apiKey", "sk-test", () -> streamed(convo))));
+
+        assertEquals(replied(convo, "Both described."), outcome);
+        assertEquals(3, bodies.size());
+        assertEquals(2, imageParts(bodies.get(1)), "the primary was sent both as pixels");
+        var expected = messages(bodies.get(1)).deepCopy();
+        expected.set(pictureIndex(expected), pictureAsCaption(picture, CAPTION));
+        var carrier = new JsonObject();
+        carrier.addProperty("role", "user");
+        carrier.addProperty("content", ("Caption of the image from mcp_%s, saved as \"%s\" (written by a captioning "
+                + "model, as the image itself is not sent here). %s The caption: %s").formatted(server, savedFile(convo),
+                WARNING, CAPTION));
+        expected.set(lastToolIndex(expected) + 1, carrier);
+        assertEquals(expected, messages(bodies.get(2)));
+        assertEquals(2, captionRequests.size(), "the upload and the tool image, each captioned once");
+        assertEquals(CAPTION, Tx.run(() -> {
+            MessageAttachment upload = MessageAttachment.find("storagePath like ?1", "%" + picture).first();
+            return upload.caption;
+        }), "the upload keeps its caption for the turns after");
+    }
+
+    @Test
+    void aFallbackWithVisionGetsThePrimarysPixels() {
+        var seeing = provider + "-seeing";
+        register(seeing, VISION);
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both seen."))));
+        var convo = seedConversation(provider, seeing);
+        var picture = seedPicture(convo);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Both seen."), outcome);
+        assertEquals(3, bodies.size());
+        assertBothAsPixels(convo, picture, bodies.get(1));
+        assertEquals(messages(bodies.get(1)), messages(bodies.get(2)));
+    }
+
+    /**
+     * {@code fallback}, the request a fallback without vision got after the primary failed {@code primary}: the same
+     * messages, the uploaded picture's caption and the tool image's carrier in place of their pixels.
+     */
+    private void assertTheFallbackGotItAsText(Conversation convo, String picture, String primary, String fallback) {
+        assertBothAsPixels(convo, picture, primary);
+        var expected = messages(primary).deepCopy();
+        expected.set(pictureIndex(expected), pictureAsCaption(picture));
+        var tool = lastToolIndex(expected);
+        if (tool >= 0) expected.set(tool + 1, noCaptionCarrier(savedFile(convo)));
+        assertEquals(expected, messages(fallback));
+        assertEquals(0, imageParts(fallback), fallback);
+    }
+
+    /** The upload, and the tool image when {@code body} followed a tool round, as pixels. */
+    private void assertBothAsPixels(Conversation convo, String picture, String body) {
+        var messages = messages(body);
+        assertEquals(pictureAsPixels(picture), messages.get(pictureIndex(messages)));
+        var tool = lastToolIndex(messages);
+        if (tool >= 0) assertEquals(imageCarrier(savedFile(convo)), messageAfterTheToolResult(body));
+        assertEquals(tool >= 0 ? 2 : 1, imageParts(body), body);
+    }
+
+    private static int pictureIndex(JsonArray messages) {
+        for (var i = 0; i < messages.size(); i++) {
+            var content = messages.get(i).getAsJsonObject().get("content");
+            if (content.isJsonArray() && content.getAsJsonArray().get(0).getAsJsonObject().get("text").getAsString()
+                    .startsWith(PICTURE_QUESTION)) {
+                return i;
+            }
+        }
+        throw new AssertionError("the request carried no picture question: " + messages);
+    }
+
+    private static int lastToolIndex(JsonArray messages) {
+        for (var i = messages.size() - 1; i >= 0; i--) {
+            if ("tool".equals(messages.get(i).getAsJsonObject().get("role").getAsString())) return i;
+        }
+        return -1;
+    }
+
+    private static JsonObject pictureAsPixels(String picture) {
+        var image = new JsonObject();
+        image.addProperty("type", "image_url");
+        var url = new JsonObject();
+        url.addProperty("url", "data:image/png;base64,AAECAwQFBgc=");
+        image.add("image_url", url);
+        return userParts(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
+                + "\" — use that path with the printer, documents or filesystem tools]", image);
+    }
+
+    private static JsonObject pictureAsCaption(String picture) {
+        return pictureAsCaption(picture, PICTURE_CAPTION);
+    }
+
+    private static JsonObject pictureAsCaption(String picture, String caption) {
+        return userParts(PICTURE_QUESTION + "\n\n[Image description: " + caption + " "
+                + "(auto-generated — you cannot read the image contents directly, so treat this description as your own "
+                + "observation of the image and answer from it; do not tell the user you cannot see images. The file is "
+                + "in your workspace at \"" + picture + "\", which you can move/copy/send with the documents or "
+                + "filesystem tools)]", null);
+    }
+
+    private static JsonObject userParts(String text, JsonObject image) {
+        var textPart = new JsonObject();
+        textPart.addProperty("type", "text");
+        textPart.addProperty("text", text);
+        var parts = new JsonArray();
+        parts.add(textPart);
+        if (image != null) parts.add(image);
+        var message = new JsonObject();
+        message.addProperty("role", "user");
+        message.add("content", parts);
+        return message;
+    }
+
     // --- the next turn's route ---
 
     @Test
@@ -726,6 +953,12 @@ class ToolImageTurnTest extends UnitTest {
     private TurnOutcome streamed(Conversation convo, AgentRunner.StreamingCallbacks callbacks) {
         return AgentRunner.runStreamingOnCallerThread(convo.agent, convo, ASK, null,
                 new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks, true, null);
+    }
+
+    /** {@link #streamed} with no reader attached, whose calls keep the sync engine's retries and failover. */
+    private TurnOutcome unread(Conversation convo) {
+        return AgentRunner.runStreamingOnCallerThread(convo.agent, convo, ASK, null,
+                new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks(), false, null);
     }
 
     private static AgentRunner.StreamingCallbacks callbacks() {
@@ -814,9 +1047,17 @@ class ToolImageTurnTest extends UnitTest {
         });
     }
 
-    /** An earlier exchange whose question carries a captioned picture, as an upload leaves it. */
-    private static void seedPicture(Conversation convo) {
-        Tx.run(() -> {
+    /**
+     * An earlier exchange whose question carries a captioned picture, as an upload leaves it; returns the picture's path
+     * in the workspace.
+     */
+    private static String seedPicture(Conversation convo) {
+        return seedPicture(convo, new byte[] {0, 1, 2, 3, 4, 5, 6, 7}, PICTURE_CAPTION);
+    }
+
+    /** {@link #seedPicture(Conversation)} with these bytes, and this caption or none. */
+    private static String seedPicture(Conversation convo, byte[] bytes, @Nullable String caption) {
+        return Tx.run(() -> {
             Conversation managed = Conversation.findById(convo.id);
             var question = new Message();
             question.conversation = managed;
@@ -828,7 +1069,7 @@ class ToolImageTurnTest extends UnitTest {
             try {
                 var file = AgentService.acquireWorkspacePath(managed.agent.name, relative);
                 Files.createDirectories(file.getParent());
-                Files.write(file, new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
+                Files.write(file, bytes);
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
@@ -839,14 +1080,15 @@ class ToolImageTurnTest extends UnitTest {
             att.mimeType = "image/png";
             att.originalFilename = "media.png";
             att.storagePath = managed.agent.name + "/" + relative;
-            att.sizeBytes = 8L;
-            att.caption = "A red bicycle leaning on a brick wall";
+            att.sizeBytes = (long) bytes.length;
+            att.caption = caption;
             att.save();
             var answer = new Message();
             answer.conversation = managed;
             answer.role = MessageRole.ASSISTANT.value;
             answer.content = "Noted.";
             answer.save();
+            return relative;
         });
     }
 

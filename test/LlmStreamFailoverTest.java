@@ -1,3 +1,5 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonParser;
 import llm.LlmProvider;
 import llm.LlmProvider.LlmException;
 import llm.LlmResilience;
@@ -217,11 +219,74 @@ class LlmStreamFailoverTest extends UnitTest {
         assertEquals(0, server(secondary).getRequestCount(), "a stopped turn asks nobody else");
     }
 
+    // ─── a fallback whose request is reshaped (JF-838) ───────────────────
+
+    @Test
+    void anAdmittedFailureSendsTheSecondaryTheRequestItsFallbackReshapesOffTheStreamsThread() throws Exception {
+        var primary = provider("jf838-admitted-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf838-admitted-secondary", "from-secondary");
+        var reshapedOn = new AtomicReference<String>();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            reshapedOn.set(Thread.currentThread().getName());
+            return List.of(ChatMessage.user("reshaped from " + messages.size()));
+        });
+
+        var accumulator = streamVia(primary, fallback);
+
+        assertNull(accumulator.error());
+        assertEquals("from-secondary", accumulator.content());
+        assertEquals(sentMessages(ChatMessage.user("hi")), messages(server(primary)));
+        assertEquals(sentMessages(ChatMessage.user("reshaped from 1")), messages(server(secondary)));
+        assertEquals("llm-failover", reshapedOn.get(), "a reshape may wait on a model, so it gets a thread of its own");
+    }
+
+    @Test
+    void anOpenPrimarySendsTheSecondaryTheRequestItsFallbackReshapes() throws Exception {
+        var primary = streamingProvider("jf838-open-primary", "from-primary");
+        var secondary = streamingProvider("jf838-open-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf838-open-primary").trip();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
+                .sending(_ -> List.of(ChatMessage.user("reshaped")));
+
+        var accumulator = streamVia(primary, fallback);
+
+        assertNull(accumulator.error());
+        assertEquals("from-secondary", accumulator.content());
+        assertEquals(sentMessages(ChatMessage.user("reshaped")), messages(server(secondary)));
+    }
+
+    @Test
+    void aReshapeThatFailsEndsTheCallInThePrimarysErrorAndAsksNoSecondary() throws Exception {
+        var primary = provider("jf838-unbuilt-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf838-unbuilt-secondary", "from-secondary");
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(_ -> {
+            throw new IllegalStateException("no captions");
+        });
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("The request for jf838-unbuilt-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.get().error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
+                "The request for jf838-unbuilt-secondary / x-fallback could not be built, so the call fails: no captions",
+                null)), events);
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────
 
     private LlmProvider.StreamAccumulator stream(LlmProvider primary, @Nullable LlmProvider secondary)
             throws InterruptedException {
-        var fallback = secondary == null ? null : new LlmProvider.Fallback(secondary, "x-fallback");
+        return streamVia(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, "x-fallback"));
+    }
+
+    private LlmProvider.StreamAccumulator streamVia(LlmProvider primary, LlmProvider.@Nullable Fallback fallback)
+            throws InterruptedException {
         var accumulator = LlmProvider.chatStreamAccumulateWithFailover(
                 primary, fallback, "x", List.of(ChatMessage.user("hi")), null,
                 _ -> { }, _ -> { }, null, null, null);
@@ -230,8 +295,12 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     private LlmProvider.StreamAccumulator streamOrFail(LlmProvider primary, @Nullable LlmProvider secondary) {
+        return streamViaOrFail(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, "x-fallback"));
+    }
+
+    private LlmProvider.StreamAccumulator streamViaOrFail(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
         try {
-            return stream(primary, secondary);
+            return streamVia(primary, fallback);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError("interrupted while streaming", e);
@@ -284,6 +353,23 @@ class LlmStreamFailoverTest extends UnitTest {
         names.add(name);
         server.enqueue(reply);
         return new OpenAiProvider(new ProviderConfig(name, server.url("/v1").toString(), "sk-test", List.of()));
+    }
+
+    /** The messages of the one request {@code server} took. */
+    private static JsonArray messages(MockWebServer server) throws InterruptedException {
+        return JsonParser.parseString(server.takeRequest().getBody().utf8()).getAsJsonObject().getAsJsonArray("messages");
+    }
+
+    /** {@code messages} as a request carries them. */
+    private static JsonArray sentMessages(ChatMessage... messages) {
+        var out = new JsonArray();
+        for (var message : messages) {
+            var json = new com.google.gson.JsonObject();
+            json.addProperty("role", message.role());
+            json.addProperty("content", (String) message.content());
+            out.add(json);
+        }
+        return out;
     }
 
     private MockWebServer server(LlmProvider provider) {

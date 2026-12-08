@@ -1057,6 +1057,8 @@ final class StreamingAgentRunner {
             modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
             fallback = ModelResolver.fallbackFor(agent, conversation);
             roundOneFallback = fallback;
+            // The prologue built the uploads for the model that refused (JF-838).
+            if (modelInfo == null || !modelInfo.supportsVision()) messages = VisionAudioAssembler.withCaptions(messages);
             // The promoted call starts round 1 again, from its checkpoint.
             AgentRunner.checkSubagentCancel(conversation);
             var promotedRound = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
