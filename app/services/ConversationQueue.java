@@ -58,8 +58,9 @@ public class ConversationQueue {
     private static final ConcurrentHashMap<Long, QueueState> queues = new ConcurrentHashMap<>();
     /**
      * How many requests may wait. In a web conversation a Chat send past it is refused, so the operator chooses in the
-     * Queue panel what goes (JF-228 D6). In any other conversation, which has no Queue panel, an arrival past it drops
-     * the oldest it {@link Waiting#droppable may} (JF-245), a Chat send into it included.
+     * Queue panel what goes (JF-228 D6). In any other conversation, whose Queue panel only lists the senders' messages
+     * (JF-690) or is not offered, an arrival past it drops the oldest it {@link Waiting#droppable may} (JF-245), a Chat
+     * send into it included.
      */
     public static final int MAX_QUEUE_SIZE = 20;
     // Process-wide so a state evicted and recreated under a still-running stopped turn never reissues its generation.
@@ -457,8 +458,9 @@ public class ConversationQueue {
                 markQueued(message);
                 // A web conversation never drops a waiting request (D6): a Chat send is refused above, and anything else
                 // runs its line over the limit, as a restore does. Any other conversation keeps JF-245's oldest-first
-                // drop, a Chat send into it included: no Queue panel is offered there, so a refusal would leave only
-                // /queue clear.
+                // drop, a Chat send into it included: a Telegram, Slack or WhatsApp Queue only lists the senders'
+                // messages and a voice or app conversation has none, so a refusal would leave only /queue clear to make
+                // room.
                 if (!ChannelType.WEB.value.equals(conversationChannel) && state.pending.size() >= MAX_QUEUE_SIZE) {
                     var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
                     if (oldest.isPresent()) {

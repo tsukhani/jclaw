@@ -228,11 +228,32 @@ describe('ChatQueueChannelSection: what it shows', () => {
     expect(w.find('[data-item-id="92"] .sr-only').text()).toBe('2 attachments: passport.jpg, visa.pdf')
   })
 
-  it('shows no group and no count with nothing waiting', async () => {
-    line = []
+  it('heads the first group Then when an unlisted turn waits ahead of it', async () => {
+    line = [message(91, 'Hi', 2), message(92, 'Also', 2), message(93, 'Can I move my booking?', 3)]
     const w = await mountQueue()
 
-    expect(w.findAll('section section')).toHaveLength(0)
+    expect(groupHeads(w)).toEqual(['Then · 2 messages', 'Then · 1 message'])
+    expect(w.findAll('[data-testid="queue-channel-group"]').map(s => s.attributes('aria-label')))
+      .toEqual(['Then: 2 messages', 'Then: 1 message'])
+  })
+
+  it('heads the first group Next reply when the server did not number it', async () => {
+    line = [message(91, 'Hi', null), message(92, 'Also', null)]
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 1 message', 'Then · 1 message'])
+  })
+
+  it.each([
+    ['while the last batch is answered', true],
+    ['while nothing runs', false],
+  ])('shows only its title with nothing waiting, %s', async (_, isRunning) => {
+    line = []
+    if (!isRunning) running = null
+    const w = await mountQueue()
+
+    expect(w.text()).toBe('Queue')
+    expect(w.find('[data-testid="queue-channel"]').exists()).toBe(false)
     expect(w.find('[data-testid="chat-rail-section-queue-count"]').exists()).toBe(false)
   })
 
@@ -266,6 +287,19 @@ describe('ChatQueueChannelSection: Cancel on the operator\'s own message', () =>
     await cancel.trigger('click')
     await settle()
 
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-rail-section-queue-toggle')
+  })
+
+  it('keeps focus on the section\'s toggle when the Cancel empties the line', async () => {
+    line = [own(95, 'Mine', 1)]
+    const w = await mountQueue({ attach: true })
+    const cancel = w.findAll('button').find(b => b.attributes('aria-label') === 'Cancel: Mine')!
+    ;(cancel.element as HTMLElement).focus()
+
+    await cancel.trigger('click')
+    await settle()
+
+    expect(w.text()).toBe('Queue')
     expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-rail-section-queue-toggle')
   })
 

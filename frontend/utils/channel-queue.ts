@@ -31,9 +31,11 @@ export function channelQueueGroups<T extends QueuedMessageView>(line: readonly T
       continue
     }
     key = next
+    // An unlisted result or wake waiting first takes turn 1, so the first group listed may not be the next reply.
+    const isNext = item.batch != null ? item.batch === 1 : groups.length === 0
     groups.push(item.fromChat
       ? { kind: 'chat', items: [item] }
-      : { kind: 'senders', label: groups.length === 0 ? 'Next reply' : 'Then', items: [item] })
+      : { kind: 'senders', label: isNext ? 'Next reply' : 'Then', items: [item] })
   }
   return groups
 }

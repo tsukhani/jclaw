@@ -135,7 +135,9 @@ watch([items, notes, bulkNote], () => {
     </template>
 
     <TooltipProvider :delay-duration="100">
+      <!-- A running reply or Background can keep the rail docked with nothing waiting: "Waiting on" over nothing misleads. -->
       <div
+        v-if="items.length"
         data-testid="queue-channel"
         class="px-3"
       >
