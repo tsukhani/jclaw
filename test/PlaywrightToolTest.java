@@ -247,7 +247,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
             assertEquals(1, result.modelImages().size(), result.text());
             var image = result.modelImages().getFirst();
-            assertTrue(image.file().matches("screenshot-\\d+\\.png"), image.file());
+            assertTrue(image.file().matches("tool-images/screenshot-\\d{13}\\.png"), image.file());
             assertEquals(List.of(784, 1568, 1280, 8000, 2560), List.of(image.width(), image.height(),
                     image.originalWidth(), image.originalHeight(), image.shownHeight()));
             assertEquals(PlaywrightBrowserTool.formatScreenshotResult("/api/agents/" + agent.id + "/files/" + image.file())

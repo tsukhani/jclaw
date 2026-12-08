@@ -364,13 +364,14 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                 var result = utils.AppClock.callWith(clock, () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7,\"fullPage\":true}"));
 
                 assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
-                        "/api/agents/" + agent.id + "/files/screenshot-1700000000000.png")
-                        + "\n[Tool image saved in your workspace: screenshot-1700000000000.png]", result.text());
-                var saved = AgentService.workspacePath(agent.name).resolve("screenshot-1700000000000.png");
+                        "/api/agents/" + agent.id + "/files/tool-images/screenshot-1700000000000.png")
+                        + "\n[Tool image saved in your workspace: tool-images/screenshot-1700000000000.png]", result.text());
+                var saved = AgentService.workspacePath(agent.name).resolve("tool-images/screenshot-1700000000000.png");
                 assertArrayEquals(png, java.nio.file.Files.readAllBytes(saved));
+                assertFalse(java.nio.file.Files.exists(AgentService.workspacePath(agent.name).resolve("screenshot-1700000000000.png")));
                 assertTrue(fake.sent.getLast().get("fullPage").getAsBoolean());
                 var image = result.modelImages().getFirst();
-                assertEquals(List.of("screenshot-1700000000000.png", 40, 30), List.of(image.file(), image.width(), image.height()));
+                assertEquals(List.of("tool-images/screenshot-1700000000000.png", 40, 30), List.of(image.file(), image.width(), image.height()));
                 assertEquals(1, result.modelImages().size());
             });
         } finally {
@@ -391,15 +392,41 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                 var result = utils.AppClock.callWith(clock, () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
 
                 assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
-                        "/api/agents/" + agent.id + "/files/screenshot-1700000000000.png")
+                        "/api/agents/" + agent.id + "/files/tool-images/screenshot-1700000000000.png")
                         + "\n[Tool image could not be read: it is not in a format JClaw reads (JPEG, PNG, GIF, BMP, TIFF "
-                        + "or WebP); the file is in your workspace at \"screenshot-1700000000000.png\"]", result.text());
+                        + "or WebP); the file is in your workspace at \"tool-images/screenshot-1700000000000.png\"]",
+                        result.text());
                 assertEquals(List.of(), result.modelImages());
                 assertArrayEquals(notAPng, java.nio.file.Files.readAllBytes(
-                        AgentService.workspacePath(agent.name).resolve("screenshot-1700000000000.png")));
+                        AgentService.workspacePath(agent.name).resolve("tool-images/screenshot-1700000000000.png")));
             });
         } finally {
             AgentService.delete(agent);
+        }
+    }
+
+    @Test
+    void aScreenshotWhoseFolderIsALinkOutOfTheWorkspaceIsNotSaved() throws Exception {
+        var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
+        var elsewhere = java.nio.file.Files.createTempDirectory("jf837-");
+        try {
+            allow(agent, "example.com");
+            java.nio.file.Files.createSymbolicLink(
+                    AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER), elsewhere);
+            var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
+                    + java.util.Base64.getEncoder().encodeToString(png(4, 3)) + "\"}");
+            ChromeBridgeFixture.with(fake, () -> {
+                var result = runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}");
+
+                assertEquals("Error: the screenshot could not be saved.", result.text());
+                assertEquals(List.of(), result.modelImages());
+                try (var outside = java.nio.file.Files.list(elsewhere)) {
+                    assertEquals(List.of(), outside.toList());
+                }
+            });
+        } finally {
+            AgentService.delete(agent);
+            java.nio.file.Files.deleteIfExists(elsewhere);
         }
     }
 

@@ -23,6 +23,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -64,13 +65,20 @@ public final class ToolImages {
     public static final int MAX_EDGE = 1568;
     public static final int MAX_PER_CALL = 4;
     public static final int MAX_RESULTS_WITH_PIXELS = 3;
-    /** Where an image a tool returned as data is saved, in the agent's workspace. */
+    /**
+     * Where a tool saves an image, in the agent's workspace: an MCP tool's, and the {@code browser} and
+     * {@code chrome_control} screenshots. {@code jobs.ToolImageCleanupJob} deletes those past their retention window,
+     * and nothing else in the workspace.
+     */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
     private static final long MAX_SOURCE_PIXELS = 100_000_000L;
     /** The longest start of a saved image's name, the MCP server's and tool's names made safe. */
     public static final int MAX_STEM_CHARS = 80;
     private static final Pattern UNSAFE_NAME = Pattern.compile("[^A-Za-z0-9._-]+");
+    /** The names {@link #save} and {@link #screenshotFile} give a file in {@link #FOLDER}. */
+    private static final Pattern SAVED_NAME = Pattern.compile(
+            "screenshot-\\d{13}\\.png|[A-Za-z0-9._-]{0," + MAX_STEM_CHARS + "}-\\d{13}-\\d+\\.[a-z0-9]+");
     /**
      * The declared image subtypes a file JClaw cannot read is named after: any other would let a server name the file
      * {@code .html} or {@code .sh}.
@@ -183,15 +191,43 @@ public final class ToolImages {
         var file = FOLDER + "/" + safeStem(stem) + "-" + AppClock.now().toEpochMilli() + "-"
                 + SEQUENCE.incrementAndGet() + "." + extension(bytes, mimeType);
         try {
-            var path = AgentService.acquireWorkspacePath(agent.name, file);
-            Files.createDirectories(Objects.requireNonNull(path.getParent()));
-            NoFollowWrite.write(path, bytes);
+            write(agent.name, file, bytes);
         } catch (IOException | RuntimeException e) {
             EventLogger.warn("tool", agent.name, null,
                     "A tool image could not be saved as %s: %s".formatted(file, e.getMessage()));
             return unreadable("it could not be saved in your workspace");
         }
         return saved(file, bytes);
+    }
+
+    /** Where in the workspace a screenshot taken now is saved. */
+    public static String screenshotFile() {
+        return FOLDER + "/screenshot-" + AppClock.now().toEpochMilli() + ".png";
+    }
+
+    /**
+     * Writes {@code bytes} at {@code file}, a path in {@code agentName}'s workspace, making its folder first.
+     *
+     * @throws IOException when it cannot be written, or {@code file} leads out of the workspace, as through a link an
+     *                     agent put at the folder's name
+     */
+    public static void write(String agentName, String file, byte[] bytes) throws IOException {
+        Path path;
+        try {
+            path = AgentService.acquireWorkspacePath(agentName, file);
+        } catch (SecurityException e) {
+            throw new IOException(e.getMessage(), e);
+        }
+        Files.createDirectories(Objects.requireNonNull(path.getParent()));
+        NoFollowWrite.write(path, bytes);
+    }
+
+    /**
+     * Whether {@code name}, of a file in {@link #FOLDER}, is a name a tool saves an image under: a file an agent or the
+     * operator put there under any other name is never deleted.
+     */
+    public static boolean isSavedName(String name) {
+        return SAVED_NAME.matcher(name).matches();
     }
 
     /**

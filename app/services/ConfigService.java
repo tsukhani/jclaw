@@ -9,6 +9,7 @@ import jakarta.persistence.PersistenceException;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import jobs.EventLogCleanupJob;
+import jobs.ToolImageCleanupJob;
 import jobs.ToolRegistrationJob;
 import llm.LlmResilience;
 import llm.OllamaProvider;
@@ -453,6 +454,11 @@ public class ConfigService {
             (key, value) -> key.equals(BackgroundCompletion.WAKE_KEY) && !isTrueOrFalse(value)
                     ? key + " must be 'true' or 'false'." : null,
             atLeast(ToolResultPruner.EVERY_TURNS_KEY, 1, " must be a whole number of turns, at least 1."),
+            // The resolver would read a typo as the default, and the operator would think it applied.
+            (key, value) -> key.equals(ToolImageCleanupJob.CONFIG_KEY)
+                    && !isIntBetween(value, 0, ToolImageCleanupJob.MAX_RETENTION_DAYS)
+                    ? key + " must be a whole number of days from 0 to " + ToolImageCleanupJob.MAX_RETENTION_DAYS
+                            + "; 0 keeps every image." : null,
             (key, value) -> key.equals(ToolResultPruner.USER_PREVIEW_PERCENT_KEY) && !isIntBetween(value, 0, 100)
                     ? key + " must be a whole number from 0 to 100; 0 sends every earlier message whole." : null,
             under(TelegramSettings.PREFIX, TelegramSettings::rejectionFor),

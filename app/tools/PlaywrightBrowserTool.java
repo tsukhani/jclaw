@@ -18,7 +18,6 @@ import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
-import services.AgentService;
 import services.EventLogger;
 import services.browser.BrowserSetup;
 import services.browser.PlaywrightDriverDir;
@@ -27,7 +26,6 @@ import tools.jev.JevPage;
 import tools.jev.JevRun;
 import tools.jev.JevSettings;
 import utils.AppClock;
-import utils.NoFollowWrite;
 import utils.SsrfGuard;
 
 import java.io.IOException;
@@ -444,11 +442,10 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     }
 
     private String screenshot(Page page, String agentName, Long agentId, List<ToolImage> images) {
-        var timestamp = AppClock.now().toEpochMilli();
-        var filename = "screenshot-%d.png".formatted(timestamp);
+        var filename = ToolImages.screenshotFile();
         var png = page.screenshot(new Page.ScreenshotOptions().setFullPage(true));
         try {
-            NoFollowWrite.write(AgentService.workspacePath(agentName).resolve(filename), png);
+            ToolImages.write(agentName, filename, png);
         } catch (IOException e) {
             return "Error: the screenshot could not be saved: " + e.getMessage();
         }

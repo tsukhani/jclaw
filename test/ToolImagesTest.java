@@ -300,6 +300,40 @@ class ToolImagesTest extends UnitTest {
     }
 
     @Test
+    void aScreenshotIsSavedInTheToolImagesFolderNamedForItsTime() {
+        assertEquals("tool-images/screenshot-1700000000000.png", AppClock.callWith(CLOCK, ToolImages::screenshotFile));
+    }
+
+    @Test
+    void everyNameAToolSavesAnImageUnderIsOneTheCleanupDeletes() throws IOException {
+        var names = new ArrayList<String>();
+        names.add(AppClock.callWith(CLOCK, ToolImages::screenshotFile).substring(ToolImages.FOLDER.length() + 1));
+        for (var save : List.of(List.of("../evil/name with spaces", "image/png"),
+                List.of("s".repeat(ToolImages.MAX_STEM_CHARS + 5), "image/png"), List.of("", "image/png"),
+                List.of("shots-snap", "image/svg+xml"), List.of("shots-snap", "unknown"))) {
+            var agent = agent();
+            var bytes = "image/png".equals(save.get(1)) ? png(2, 2) : "not an image".getBytes();
+            AppClock.callWith(CLOCK, () -> ToolImages.save(agent, save.getFirst(), bytes, save.get(1)));
+            names.add(onlySavedFile(agent).substring(ToolImages.FOLDER.length() + 1));
+        }
+
+        assertEquals(6, names.size(), names.toString());
+        assertEquals(List.of(), names.stream().filter(n -> !ToolImages.isSavedName(n)).toList());
+    }
+
+    @Test
+    void aSavedNameHasAThirteenDigitTimeAndAStemOfAtMostEightySafeCharacters() {
+        var stem = "s".repeat(ToolImages.MAX_STEM_CHARS);
+        assertEquals(List.of(true, false, false, false),
+                List.of("screenshot-1700000000000.png", "screenshot-170000000000.png", "screenshot-17000000000000.png",
+                        "screenshot-1700000000000.jpg").stream().map(ToolImages::isSavedName).toList());
+        assertEquals(List.of(true, false, true, false, false, false, false),
+                List.of(stem + "-1700000000000-1.png", stem + "s-1700000000000-1.png", "-1700000000000-12.bin",
+                        "shots snap-1700000000000-1.png", "shots-1700000000000-.png", "shots-1700000000000-1.PNG",
+                        "shots-1700000000000-1").stream().map(ToolImages::isSavedName).toList());
+    }
+
+    @Test
     void anImageThatCannotBeSavedIsNotShownAndTheFailureIsLogged() throws IOException {
         var agent = agent();
         var workspace = AgentService.workspacePath(agent.name);

@@ -268,6 +268,7 @@ public final class ConfigKeyCatalog {
             telegram.reactions.notify
             telegram.replyTo.mode
             tool.approval.offChannelPolicy
+            toolImages.retentionDays
             tools.maskTokenShapes
             transcription.asr.local.*
             transcription.diarization.emotionModel

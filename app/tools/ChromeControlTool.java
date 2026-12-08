@@ -10,11 +10,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
-import services.AgentService;
 import services.ChromeBridge;
 import services.ChromeBridgePolicy;
-import utils.AppClock;
-import utils.NoFollowWrite;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -448,9 +445,9 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         } catch (IllegalArgumentException _) {
             return ERROR + "the screenshot was not a valid image.";
         }
-        var filename = "screenshot-%d.png".formatted(AppClock.now().toEpochMilli());
+        var filename = ToolImages.screenshotFile();
         try {
-            NoFollowWrite.write(AgentService.workspacePath(agent.name).resolve(filename), png);
+            ToolImages.write(agent.name, filename, png);
         } catch (IOException _) {
             return ERROR + "the screenshot could not be saved.";
         }
