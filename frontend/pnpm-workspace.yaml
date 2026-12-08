@@ -8,3 +8,8 @@ allowBuilds:
 # new upgrades are never held back or auto-excluded per-version. Do not
 # reintroduce minimumReleaseAge / minimumReleaseAgeExclude here.
 minimumReleaseAge: 0
+# Agent instructions in this repo are reviewed and committed; a skill a dependency ships would change with each
+# bump unreviewed, since pnpm approves a package's skills by name, not by version.
+permissions:
+  '@tanstack/vue-table':
+    skills: false
