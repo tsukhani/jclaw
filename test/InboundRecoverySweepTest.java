@@ -15,6 +15,7 @@ import models.MessageAttachment;
 import models.MessageRole;
 import models.PendingInbound;
 import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -292,8 +293,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            sweepAfter(restart);
-            sweepAfter(restart);
+            awaitNotice(sweepAfter(restart));
+            awaitNotice(sweepAfter(restart));
             TelegramStreamingRecoveryJob.sweep(cutoff());
             sent = sentMessages(telegram);
         } finally {
@@ -334,7 +335,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
             // As the boot job does, outside the class's transaction: the stream is told once the notice commits.
-            SeparateTx.run(() -> sweepAfter(restart));
+            awaitNotice(SeparateTx.run(() -> sweepAfter(restart)));
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -361,7 +362,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         restartFinished();
 
         // As the boot job does, outside the class's transaction: the resumed turns write the notice's conversation.
-        SeparateTx.run(() -> sweepAfter(restart));
+        awaitNotice(SeparateTx.run(() -> sweepAfter(restart)));
         awaitIdle(web);
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
@@ -441,7 +442,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             var restart = askedFrom(agent, convo.id);
             restartFinished();
 
-            sweepAfter(restart);
+            // As the boot job does, outside the class's transaction: the notice writes the row the sweep clears.
+            awaitNotice(SeparateTx.run(() -> sweepAfter(restart)));
             edited = telegram.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
                     .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
@@ -489,7 +491,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         var restart = askedFrom(agent, convo.id);
         restartFinished();
 
-        sweepAfter(restart);
+        awaitNotice(sweepAfter(restart));
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("user", "are you back?")), rows(convo));
         assertFalse(ConversationQueue.isBusy(convo.id), "a conversation the notice skips is not held");
@@ -557,7 +559,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            sweepAfter(restart);
+            awaitNotice(sweepAfter(restart));
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -588,7 +590,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            sweepAfter(restart);
+            awaitNotice(sweepAfter(restart));
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -642,14 +644,19 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         return rows;
     }
 
-    /** The boot sweep after {@code restart}, at {@link #BACK_AT}. */
-    private static void sweepAfter(SystemEvents.SystemEvent restart) {
+    /** The boot sweep after {@code restart}, at {@link #BACK_AT}: returns the thread its notice goes out on. */
+    private static @Nullable Thread sweepAfter(SystemEvents.SystemEvent restart) {
         try {
-            AppClock.callWith(Clock.fixed(BACK_AT, ZoneOffset.UTC),
-                    () -> TelegramStreamingRecoveryJob.sweep(cutoff(), restart));
+            return AppClock.callWith(Clock.fixed(BACK_AT, ZoneOffset.UTC),
+                    () -> TelegramStreamingRecoveryJob.sweep(cutoff(), restart)).notice();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Until the notice's thread has made each destination's first send. */
+    private static void awaitNotice(@Nullable Thread notice) throws InterruptedException {
+        if (notice != null) assertTrue(notice.join(Duration.ofSeconds(30)), "the notice's thread ended");
     }
 
     /** The notice the conversation that asked gets, the operator's clock set to UTC. */

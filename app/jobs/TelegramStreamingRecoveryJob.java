@@ -70,18 +70,30 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
 
     @Override
     public void doJob() {
+        boot();
+    }
+
+    /** The boot sweep of this JVM, after the hand-off that stopped the previous run; null in a training run. */
+    public static @Nullable Swept boot() {
         var runtime = ManagementFactory.getRuntimeMXBean();
         // jclaw.sh stops a training JVM right after its first answered request: a re-queued turn would die mid-call.
-        if (AotTraining.isTrainingRun(runtime.getInputArguments())) return;
+        if (AotTraining.isTrainingRun(runtime.getInputArguments())) return null;
         var start = Instant.ofEpochMilli(runtime.getStartTime());
         // After the training check: a restart's training JVM boots first and must leave the event to the real boot.
-        sweep(start, SystemEventDelivery.newest(SystemEvents.claim(start, start.toEpochMilli())));
+        return sweep(start, SystemEventDelivery.newest(SystemEvents.claim(start, start.toEpochMilli())));
     }
 
     /** {@link #sweep(Instant, SystemEvents.SystemEvent)} after a stop no hand-off recorded. */
     public static InboundRecoverySweep.Outcome sweep(Instant bootCutoff) {
-        return sweep(bootCutoff, null);
+        return sweep(bootCutoff, null).outcome();
     }
+
+    /**
+     * What the boot sweep did.
+     *
+     * @param notice the thread {@link SystemEventDelivery#deliver} sends the notice on; null when it sends nothing
+     */
+    public record Swept(InboundRecoverySweep.Outcome outcome, @Nullable Thread notice) {}
 
     /**
      * The boot sweep, which tests run with a cutoff and an event of their own: only the boot claims events from the
@@ -90,24 +102,27 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
      * @param bootCutoff placeholders and rows from before it belong to a process that no longer runs
      * @param event      the hand-off that stopped the previous run; null for none
      */
-    public static InboundRecoverySweep.Outcome sweep(Instant bootCutoff, SystemEvents.@Nullable SystemEvent event) {
+    public static Swept sweep(Instant bootCutoff, SystemEvents.@Nullable SystemEvent event) {
         var stoppedAt = InboundRecoverySweep.previousRunStopped(bootCutoff);
         var askerId = InboundRecoverySweep.restartAsker(event, bootCutoff, stoppedAt);
         var held = askerId == null || stoppedAt == null ? null
                 : InboundRecoverySweep.holdAsker(askerId, bootCutoff, stoppedAt);
+        InboundRecoverySweep.Outcome outcome;
+        Thread notice = null;
         try {
             var recovered = recoverPlaceholders(bootCutoff, held == null ? null : held.conversationId());
             if (held != null) held = held.withPlaceholder(recovered.askerPlaceholder());
-            return InboundRecoverySweep.run(bootCutoff, stoppedAt, recovered.edited(),
+            outcome = InboundRecoverySweep.run(bootCutoff, stoppedAt, recovered.edited(),
                     held == null ? null : held.conversationId());
         } finally {
             // Last, so the asker's restored messages are in its queue, behind the notice, before the hold ends.
             if (event != null) {
-                SystemEventDelivery.deliver(event, held, stoppedAt);
+                notice = SystemEventDelivery.deliver(event, held, stoppedAt);
             } else if (held != null) {
                 ConversationQueue.handOn(held.conversationId(), held.generation());
             }
         }
+        return new Swept(outcome, notice);
     }
 
     /**

@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -79,10 +80,11 @@ class RestartNoticeBootTest extends FunctionalTest {
                 {"startedAt":%d,"state":"done","finishedAt":%d,"phases":[]}""".formatted(
                 before.getEpochSecond(), JVM_START.getEpochSecond()));
 
-        AppClock.callWith(Clock.fixed(JVM_START, ZoneOffset.UTC), () -> {
-            new TelegramStreamingRecoveryJob().doJob();
-            return null;
-        });
+        var swept = AppClock.callWith(Clock.fixed(JVM_START, ZoneOffset.UTC), TelegramStreamingRecoveryJob::boot);
+        assertNotNull(swept);
+        var notice = swept.notice();
+        assertNotNull(notice, "the boot sends the notice");
+        assertTrue(notice.join(Duration.ofSeconds(15)), "the notice's thread ended");
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + local(before) + " and was back at " + local(JVM_START) + " (Asia/Kuala_Lumpur). The restart "

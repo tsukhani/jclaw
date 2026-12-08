@@ -56,7 +56,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +65,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JF-351: once JClaw is back after a hand-off that stopped it, the operator's own direct messages, and the
@@ -747,7 +747,7 @@ class SystemEventDeliveryTest extends UnitTest {
         var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, web.id);
         writeRestartStatus(HANDED_OFF, "running", "");
 
-        deliverAt(BACK, restart, hold(web), null);
+        startDeliveryAt(BACK, restart, hold(web), null);
 
         assertTrue(ConversationQueue.isBusy(web.id), "the asker is held until its notice is sent");
         assertEquals(List.of("restart JClaw"), contents(web));
@@ -772,7 +772,7 @@ class SystemEventDeliveryTest extends UnitTest {
         });
 
         try {
-            deliverAt(BACK, restart, hold(web), null);
+            startDeliveryAt(BACK, restart, hold(web), null);
             awaitNotBusy(web);
             awaitSize(published, 1);
         } finally {
@@ -792,10 +792,9 @@ class SystemEventDeliveryTest extends UnitTest {
         var web = conversation(asking, "web", "admin", "restart JClaw");
         var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, web.id);
         writeRestartStatus(HANDED_OFF, "running", "");
-        var earlier = noticeThreads();
 
-        deliverAt(BACK, restart, hold(web), null);
-        var waiting = noticeThreads().stream().filter(t -> !earlier.contains(t)).findFirst().orElseThrow();
+        var waiting = startDeliveryAt(BACK, restart, hold(web), null);
+        assertNotNull(waiting);
         // Only while it sleeps between polls: the notice thread reads the database once the wait ends.
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         while (waiting.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.sleep(5);
@@ -805,6 +804,125 @@ class SystemEventDeliveryTest extends UnitTest {
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). Its result was not recorded yet."),
                 contents(web));
+    }
+
+    // --- off the boot's thread, which jclaw.sh kills if JClaw does not answer in time ---
+
+    @Test
+    void aKnownResultsNoticeGoesOutOnAThreadOfItsOwnSoASendThatBlocksDoesNotHoldTheBoot() throws Exception {
+        var slackAgent = agent("slack-blocked");
+        bindSlack(slackAgent, "xoxb-351-blocked", "U444");
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, null, null);
+        writeRestartStatus(HANDED_OFF, "done", "");
+        var sending = new CountDownLatch(1);
+        var letItThrough = new CountDownLatch(1);
+        SENDER_FIELD.set(null, (DeliverySender) (botToken, target, text) -> {
+            slackSent.add(botToken + " -> " + target + ": " + text);
+            sending.countDown();
+            awaitLatch(letItThrough);
+            return DeliveryOutcome.delivered();
+        });
+
+        var noticeThread = new AtomicReference<Thread>();
+        boolean returnedWhileSending;
+        SystemEvent whileSending;
+        try {
+            var booting = Thread.ofVirtual().start(() -> noticeThread.set(startDeliveryAt(BACK, restart, null, null)));
+            awaitLatch(sending);
+            returnedWhileSending = booting.join(Duration.ofSeconds(10));
+            whileSending = SystemEvents.allForTest().getFirst();
+        } finally {
+            letItThrough.countDown();
+        }
+        assertTrue(returnedWhileSending, "deliver returned while the operator's send was still blocked");
+        awaitEnded(noticeThread.get());
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+        assertEquals(List.of(), whileSending.deliveredTo(), "nobody is marked told before their send ends");
+        assertNull(whileSending.deliveredAt());
+        assertEquals(List.of("xoxb-351-blocked -> U444: " + notice), slackSent);
+        var ended = SystemEvents.allForTest().getFirst();
+        assertEquals(List.of("slack:" + slackAgent.id + ":U444"), ended.deliveredTo());
+        assertEquals(BACK, ended.deliveredAt(), "marked delivered once the send ended");
+    }
+
+    @Test
+    void theAskerStaysHeldUntilItsOwnSendEndsThoughDeliverHasReturned() throws Exception {
+        var asking = agent("asker");
+        var token = "351-tg-" + UUID.randomUUID();
+        bindTelegram(asking, token, "111", true);
+        var asker = conversation(asking, "telegram", "111", "restart JClaw");
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, asker.id);
+        writeRestartStatus(HANDED_OFF, "done", "");
+        var letItThrough = new CountDownLatch(1);
+
+        boolean heldWhileSending;
+        List<Sent> sent;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            telegram.holdNext("sendMessage", letItThrough);
+            Thread noticeThread;
+            try {
+                noticeThread = startDeliveryAt(BACK, restart, hold(asker), null);
+                heldWhileSending = ConversationQueue.isBusy(asker.id);
+            } finally {
+                letItThrough.countDown();
+            }
+            awaitEnded(noticeThread);
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+        assertTrue(heldWhileSending, "the asker is held while its notice is sent");
+        assertFalse(ConversationQueue.isBusy(asker.id), "its hold ends once its notice is told");
+        assertEquals(List.of(new Sent("111", notice)), sent, "the owner's chat is the asker's, so told once");
+        assertEquals(List.of("restart JClaw", notice), contents(asker));
+    }
+
+    @Test
+    void theAskerOfAHandOffThatDidNotStopJClawGetsItsInterruptNoteOnAThreadOfItsOwn() throws Exception {
+        var asking = agent("asker");
+        var token = "351-tg-" + UUID.randomUUID();
+        bindTelegram(asking, token, "111", true);
+        var asker = conversation(asking, "telegram", "111", "restart JClaw");
+        recordAt(HANDED_OFF, Kind.RESTART, asking.name, asker.id);
+        SystemEvents.markStopped(HANDED_OFF.plus(Duration.ofHours(1)).plusSeconds(1), HANDED_OFF);
+        var stale = SystemEvents.allForTest().getFirst();
+        var back = HANDED_OFF.plus(Duration.ofHours(2));
+        var letItThrough = new CountDownLatch(1);
+
+        boolean heldWhileEditing;
+        List<String> edited;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            telegram.holdNext("editMessageText", letItThrough);
+            var held = hold(asker).withPlaceholder(new InboundRecoverySweep.Placeholder(token, "111", 351));
+            Thread noticeThread;
+            try {
+                noticeThread = startDeliveryAt(back, stale, held, null);
+                heldWhileEditing = ConversationQueue.isBusy(asker.id);
+            } finally {
+                letItThrough.countDown();
+            }
+            awaitEnded(noticeThread);
+            edited = telegram.requests().stream()
+                    .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
+                    .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                    .toList();
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        assertTrue(heldWhileEditing, "the asker is held until its note is sent");
+        assertFalse(ConversationQueue.isBusy(asker.id), "its hold ends once the note is sent");
+        assertEquals(List.of(InboundRecoverySweep.INTERRUPT_NOTE), edited);
+        assertEquals(back, SystemEvents.allForTest().getFirst().deliveredAt(), "marked delivered with nobody told");
     }
 
     // --- a hand-off that failed before it stopped JClaw ---
@@ -924,14 +1042,30 @@ class SystemEventDeliveryTest extends UnitTest {
         }
     }
 
+    /** {@link #startDeliveryAt}, returning once the thread it started has made each destination's first send. */
     private static void deliverAt(Instant back, SystemEvent event, InboundRecoverySweep.@Nullable HeldAsker asker,
                                   @Nullable Instant lastDbWrite) {
+        awaitEnded(startDeliveryAt(back, event, asker, lastDbWrite));
+    }
+
+    /** As the boot delivers it at {@code back}: returns the thread the notice goes out on without waiting for it. */
+    private static @Nullable Thread startDeliveryAt(Instant back, SystemEvent event,
+                                                    InboundRecoverySweep.@Nullable HeldAsker asker,
+                                                    @Nullable Instant lastDbWrite) {
         try {
-            AppClock.callWith(Clock.fixed(back, ZoneOffset.UTC), () -> {
-                SystemEventDelivery.deliver(event, asker, lastDbWrite);
-                return null;
-            });
+            return AppClock.callWith(Clock.fixed(back, ZoneOffset.UTC),
+                    () -> SystemEventDelivery.deliver(event, asker, lastDbWrite));
         } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void awaitEnded(@Nullable Thread notice) {
+        if (notice == null) return;
+        try {
+            assertTrue(notice.join(Duration.ofSeconds(15)), "the notice's thread ended");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
     }
@@ -984,14 +1118,6 @@ class SystemEventDeliveryTest extends UnitTest {
 
     private static List<String> described(List<EventLogger.Captured> events) {
         return events.stream().map(e -> e.level() + " " + e.channel() + " " + e.agentId() + " " + e.message()).toList();
-    }
-
-    private static Set<Thread> noticeThreads() {
-        var threads = new HashSet<Thread>();
-        for (var thread : Thread.getAllStackTraces().keySet()) {
-            if (thread.getName().equals("system-event-notice")) threads.add(thread);
-        }
-        return threads;
     }
 
     /** As the boot holds the asker before the notice goes out. */

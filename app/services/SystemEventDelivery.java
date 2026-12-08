@@ -5,6 +5,7 @@ import channels.SlackChannel;
 import channels.SlackWebApi;
 import channels.TelegramChannel;
 import channels.WhatsAppChannelFactory;
+import io.opentelemetry.context.Context;
 import models.Agent;
 import models.ChannelType;
 import models.SlackBinding;
@@ -23,6 +24,7 @@ import utils.RetryScheduler;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -41,8 +43,8 @@ import java.util.function.Consumer;
 /**
  * Tells the operator, and the conversation whose turn asked, that JClaw is back after a hand-off that stopped it
  * (JF-351). The notice says what stopped JClaw, when it went down and came back, and how the hand-off ended as
- * jclaw.sh recorded it, which it does only once the new JVM answers: the boot holds the asker and waits for that
- * result off its own thread.
+ * jclaw.sh recorded it, which it does only once the new JVM answers: the boot holds the asker, and the notice waits
+ * for that result and goes out on a thread of its own.
  *
  * <p>The operator's ruling on delivery (JF-351, 2026-12-05): only the newest event is told, each destination is
  * marked delivered once its own send succeeded, and a failed send is retried a few times during the boot before it
@@ -149,51 +151,62 @@ public final class SystemEventDelivery {
 
     /**
      * Deliver {@code event}'s notice to each destination not told yet, and end {@code asker}'s hold once its own send
-     * is told or given up: at once when the result is known, else on a thread of its own once jclaw.sh records it.
+     * is told or given up. The sends run on a thread of their own, so the boot never waits on a channel: at once when
+     * the result is known, else once jclaw.sh records it.
      *
      * @param asker         the conversation that asked, held for the notice; null when no conversation is told
      * @param lastMessageAt the newest message the previous run saved ({@link InboundRecoverySweep#previousRunStopped}),
      *                      which stands in for when it stopped after a hard stop that stamped no event; null for none.
      *                      A run idle for over an hour before a hard stop therefore reads as having stopped earlier
+     * @return the thread the sends run on, which ends once each has made its first attempt; null when there are none
      */
-    public static void deliver(SystemEvent event, @Nullable HeldAsker asker, @Nullable Instant lastMessageAt) {
+    public static @Nullable Thread deliver(SystemEvent event, @Nullable HeldAsker asker, @Nullable Instant lastMessageAt) {
         var back = AppClock.now();
         var stoppedAt = event.stoppedAt();
         var ranUntil = stoppedAt != null ? stoppedAt : lastMessageAt;
         if (ranUntil != null && ranUntil.isAfter(event.occurredAt().plus(STALE_AFTER))) {
-            untold(event, asker, back, "did not stop JClaw, which ran until " + ranUntil);
-            return;
+            return untold(event, asker, back, "did not stop JClaw, which ran until " + ranUntil);
         }
         var result = resultOf(event, back);
         // jclaw.sh gave up before its stop step (a failed download, a checksum mismatch), and JClaw ran on until
         // something else stopped it.
         if (result.outcome() == Outcome.FAILED && ranUntil != null && recordedBefore(event.kind(), ranUntil)) {
-            untold(event, asker, back, "failed before it stopped JClaw, which ran until " + ranUntil);
-            return;
+            return untold(event, asker, back, "failed before it stopped JClaw, which ran until " + ranUntil);
         }
+        // Read here: a ScopedValue clock binding does not cross to the notice's thread.
+        var clock = AppClock.clock();
         if (result.outcome() != Outcome.PENDING) {
-            deliverNow(event, asker, result, back);
-            return;
+            return noticeThread(() -> deliverNow(event, asker, result, back, clock));
         }
         var poll = Objects.requireNonNullElse(pauseForTest, POLL);
         // A platform thread: it sleeps between polls, which a virtual thread must not do on a timed wait (JDK-8373224).
-        Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice").start(() -> {
+        return Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice").start(() -> {
             var awaited = awaitResult(event, back, poll);
             // The notice reads and writes the database, and an H2 read on an interrupted thread closes its file.
             if (Thread.interrupted()) {
                 EventLogger.info(CATEGORY, "The wait for the %s's result was interrupted, so its notice goes without it"
                         .formatted(event.kind().subcommand()));
             }
-            deliverNow(event, asker, awaited, back);
+            deliverNow(event, asker, awaited, back, clock);
         });
     }
 
     /** Marks {@code event} delivered with nobody told, since it did not bring JClaw down. */
-    private static void untold(SystemEvent event, @Nullable HeldAsker asker, Instant back, String why) {
+    private static @Nullable Thread untold(SystemEvent event, @Nullable HeldAsker asker, Instant back, String why) {
         SystemEvents.markDelivered(event.id(), back);
         EventLogger.info(CATEGORY, "The %s recorded at %s %s, so nobody is told JClaw is back"
                 .formatted(event.kind().subcommand(), event.occurredAt(), why));
-        release(asker, false);
+        // The asker's interrupt note, which release sends, is a channel send too.
+        return asker == null ? null : noticeThread(() -> release(asker, false));
+    }
+
+    /**
+     * A virtual thread, since nothing on it waits on a timer: a channel waits out a rate limit untimed, on
+     * {@link RetryScheduler}.
+     */
+    private static Thread noticeThread(Runnable sends) {
+        return Thread.ofVirtual().inheritInheritableThreadLocals(false).name("system-event-notice")
+                .start(Context.current().wrap(sends));
     }
 
     private static Result awaitResult(SystemEvent event, Instant back, Duration poll) {
@@ -211,7 +224,8 @@ public final class SystemEventDelivery {
                 .formatted(POLL.multipliedBy(RESULT_POLLS).toMinutes()));
     }
 
-    private static void deliverNow(SystemEvent event, @Nullable HeldAsker asker, Result result, Instant back) {
+    private static void deliverNow(SystemEvent event, @Nullable HeldAsker asker, Result result, Instant back,
+                                   Clock clock) {
         boolean askerSending = false;
         boolean askerTold = false;
         try {
@@ -236,10 +250,10 @@ public final class SystemEventDelivery {
             var dms = ownerDestinations(dmNotice, toldAsker, pending.deliveredTo());
             destinations.addAll(dms);
             askerSending = destinations.size() > dms.size();
-            start(event, destinations);
+            start(event, destinations, clock);
             EventLogger.info(CATEGORY, "Telling the operator JClaw is back after the %s on %d direct message(s)"
                     .formatted(event.kind().subcommand(), dms.size()));
-            publish(payload(event, result, back, dmNotice));
+            publish(payload(event, result, back, dmNotice), clock.instant());
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "The notice that JClaw is back after the %s was not completed"
                     .formatted(event.kind().subcommand()), e.toString());
@@ -278,16 +292,17 @@ public final class SystemEventDelivery {
 
     /**
      * Sends each destination's notice, retrying a failed one after each of {@link #RETRY_PAUSES}, and ends the event's
-     * delivery once every destination is told or given up. The first attempts run on this thread.
+     * delivery once every destination is told or given up. The first attempts run on this thread, each until its send
+     * ends, so never on the boot's.
      */
-    private static void start(SystemEvent event, List<Destination> destinations) {
+    private static void start(SystemEvent event, List<Destination> destinations, Clock clock) {
         if (destinations.isEmpty()) {
-            SystemEvents.markDelivered(event.id(), AppClock.now());
+            SystemEvents.markDelivered(event.id(), clock.instant());
             return;
         }
         var unsettled = new AtomicInteger(destinations.size());
         Runnable settledOne = () -> {
-            if (unsettled.decrementAndGet() == 0) SystemEvents.markDelivered(event.id(), AppClock.now());
+            if (unsettled.decrementAndGet() == 0) SystemEvents.markDelivered(event.id(), clock.instant());
         };
         for (var destination : destinations) attempt(event, destination, 1, settledOne);
     }
@@ -342,8 +357,8 @@ public final class SystemEventDelivery {
         return RETRY_PAUSES.size() + 1;
     }
 
-    private static void publish(Map<String, Object> payload) {
-        lastPublished = new Published(payload, AppClock.now());
+    private static void publish(Map<String, Object> payload, Instant at) {
+        lastPublished = new Published(payload, at);
         NotificationBus.publishDetached(NotificationBus.BUS_SYSTEM_BACK, payload);
     }
 

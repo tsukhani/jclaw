@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -406,7 +407,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aTabThatOpensAfterTheJClawIsBackNoticeWentOutReadsItAndBeforeAnyWentOutReadsNone() {
+    void aTabThatOpensAfterTheJClawIsBackNoticeWentOutReadsItAndBeforeAnyWentOutReadsNone() throws Exception {
         login();
         var before = GET("/api/system/back");
         assertEquals(200, before.status.intValue());
@@ -419,7 +420,8 @@ class ApiSystemControllerTest extends FunctionalTest {
             if (NotificationBus.BUS_SYSTEM_BACK.equals(type)) published.add(GSON.toJson(data));
         });
         try {
-            SystemEventDelivery.deliver(event, null, null);
+            var notice = SystemEventDelivery.deliver(event, null, null);
+            if (notice != null) assertTrue(notice.join(Duration.ofSeconds(15)), "the notice's thread ended");
         } finally {
             unsubscribe.run();
         }
