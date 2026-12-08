@@ -157,7 +157,7 @@ Separate what you ran from what you inferred, and say which is which.
 
 Instrumentation, helpers and prior verdicts already in the repo beat improvising:
 
-- Latency: `LatencyStats` / `LatencyTrace`, `/api/metrics/latency`, the `./jclaw.sh loadtest` harness and JProfiler, not a hand-rolled stopwatch.
+- Latency: `LatencyStats` / `LatencyTrace`, `/api/metrics/latency`, the `./jclaw.sh loadtest` harness and JFR, not a hand-rolled stopwatch.
 - A static-analysis finding: check how the same rule was resolved elsewhere in this project. A verdict that contradicts an established one either changes both places or is wrong.
 - Test fixtures and helpers: match the existing construction (`AgentService.create`, `Tx.run` for a seed, the probe `setForTest` seams) rather than building a parallel one.
 
