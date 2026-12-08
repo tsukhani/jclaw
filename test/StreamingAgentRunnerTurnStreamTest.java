@@ -767,8 +767,10 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aDrainedTurnStoppedMidRoundEndsAndTheNextMessageRunsToItsReply() throws Exception {
-        var convo = seedConversation("web", "web-drained-stopped-" + UUID.randomUUID());
+    void aSyncTurnOnAHandedOverQueueStoppedMidRoundEndsAndTheNextMessageRunsToItsReply() throws Exception {
+        // The sync engine's owned-queue entry, which no drain takes since JF-679: DrainedTurnStreamingTest stops a
+        // drained turn.
+        var convo = seedConversation("web", "web-handed-stopped-" + UUID.randomUUID());
         var reached = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         responder = heldThenCalling(reached, release, "datetime");
@@ -778,19 +780,19 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertFalse(ConversationQueue.tryAcquire(convo.id,
                 new ConversationQueue.QueuedMessage("What time is it?", "web", convo.peerId, convo.agent)));
         assertEquals(1, ConversationQueue.drain(convo.id, held).size(), "test precondition: the message takes over");
-        var drained = new AtomicReference<AgentRunner.RunResult>();
+        var result = new AtomicReference<AgentRunner.RunResult>();
         var run = QueueDrainOrchestrator.startDrainThread(() ->
-                drained.set(AgentRunner.runWithOwnedQueue(convo.agent, convo, "What time is it?")));
+                result.set(AgentRunner.runWithOwnedQueue(convo.agent, convo, "What time is it?")));
         try {
-            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the drained turn reached the model");
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id));
         } finally {
             release.countDown();
         }
         run.join(60_000);
-        assertFalse(run.isAlive(), "the stopped drained turn never ended");
+        assertFalse(run.isAlive(), "the stopped turn never ended");
 
-        assertEquals(ConversationService.STOP_MARKER_CONTENT, drained.get().response());
+        assertEquals(ConversationService.STOP_MARKER_CONTENT, result.get().response());
         assertEquals(1, calls.get(), "the stopped turn made no round after the stop");
         assertEquals(List.of("user What time is it?", "assistant " + ConversationService.STOP_MARKER_CONTENT),
                 rows(convo.id));

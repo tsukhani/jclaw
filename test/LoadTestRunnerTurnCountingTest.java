@@ -145,11 +145,12 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     }
 
     @Test
-    void onTheTurnPathATurnThatQueuedCountsOnceItDrainsAndIsTimedToItsOwnEnd() {
-        // Each start queues behind a turn that streams a token and ends; the drained turn then runs for 50 ms.
+    void onTheTurnPathATurnThatQueuedCountsOnceItDrainsIsTimedToItsOwnEndAndAddsNoTtft() {
+        // Each start queues behind a turn that streams a token and ends; the drained turn then streams its own (JF-679)
+        // and ends 50 ms later.
         var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.queued(1,
                 List.of(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE), 50,
-                FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE));
+                FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE));
 
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
@@ -157,7 +158,8 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertTrue(r.minPerRequestMs() >= 50, r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 0),
-                () -> "a drained turn shows no token frame of its own: " + r.turnBuckets());
+                () -> "a queued turn's first token, timed from a start that waited in line, is no TTFT: "
+                        + r.turnBuckets());
         assertEquals(0, r.clientTtftMeanMs(), r::toString);
         var byConversation = requestsByConversation();
         var ids = List.copyOf(byConversation.keySet());

@@ -31,10 +31,6 @@ public sealed interface TurnOwnership {
         public Owned {
             pendingIds = List.copyOf(pendingIds);
         }
-
-        public Owned(long generation, boolean skipUserAppend, List<Long> pendingIds) {
-            this(generation, skipUserAppend, pendingIds, null);
-        }
     }
 
     /**

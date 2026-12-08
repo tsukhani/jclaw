@@ -47,8 +47,8 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
      * A turn as the client saw it.
      *
      * @param completed  whether it ended in {@code complete}, or the start answered a command
-     * @param queued     whether the start was answered {@code queued}: the turn waited behind another and ran on the
-     *                   sync path when it drained, which streams no tokens
+     * @param queued     whether the start was answered {@code queued}: the turn waited behind another and ran when it
+     *                   drained, so its times include the wait
      * @param ttftMs     from the start's send to the turn's own first {@code token} frame; -1 when none came
      * @param durationMs from the start's send to the turn's own terminal frame, or to the failure
      */

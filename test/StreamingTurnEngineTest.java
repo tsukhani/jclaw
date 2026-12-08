@@ -359,8 +359,8 @@ class StreamingTurnEngineTest extends UnitTest {
         assertTrue(ConversationQueue.isBusy(gone.id), "test precondition: the drain handed the turn the queue");
         var tab = new Tab();
 
-        var outcome = runOnCallerThread(gone, "Queued earlier", new TurnOwnership.Owned(generation, false, List.of()),
-                tab, false);
+        var outcome = runOnCallerThread(gone, "Queued earlier",
+                new TurnOwnership.Owned(generation, false, List.of(), null), tab, false);
 
         assertFailed(outcome, null, "", RuntimeException.class, "Conversation not found");
         assertSame(outcome.failure(), tab.error.get());
@@ -395,7 +395,7 @@ class StreamingTurnEngineTest extends UnitTest {
         var pendingId = seedPending(convo, "Queued earlier");
 
         var outcome = runOnCallerThread(convo, "Queued earlier",
-                new TurnOwnership.Owned(generation, false, List.of(pendingId)), new Tab(), false);
+                new TurnOwnership.Owned(generation, false, List.of(pendingId), null), new Tab(), false);
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Drained.", false, List.of(), null, false), outcome);
         assertEquals(List.of("user: Queued earlier", "assistant: Drained."), rows(convo.id));
@@ -415,7 +415,7 @@ class StreamingTurnEngineTest extends UnitTest {
         var tab = new Tab();
 
         var outcome = runOnCallerThread(convo, "Queued earlier",
-                new TurnOwnership.Owned(generation, false, List.of(pendingId)), tab, false);
+                new TurnOwnership.Owned(generation, false, List.of(pendingId), null), tab, false);
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
         assertTrue(tab.cancelled.get(), "the owner's flag at that generation is set, so the turn ends at its first check");
@@ -434,8 +434,8 @@ class StreamingTurnEngineTest extends UnitTest {
             ConversationService.appendUserMessage(ConversationService.findById(convo.id), "Saved by the announce");
         });
 
-        var outcome = runOnCallerThread(convo, "", new TurnOwnership.Owned(generation, true, List.of()), new Tab(),
-                false);
+        var outcome = runOnCallerThread(convo, "", new TurnOwnership.Owned(generation, true, List.of(), null),
+                new Tab(), false);
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Picked it up.", false, List.of(), null, false),
                 outcome);

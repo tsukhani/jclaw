@@ -599,8 +599,9 @@ public class ConversationQueue {
     }
 
     /**
-     * The current ownership generation, for an owned-queue caller that was handed ownership
-     * without its generation (the public 3-arg {@code AgentRunner.runWithOwnedQueue}).
+     * The current ownership generation, for a caller that holds the queue without having been handed its generation:
+     * an inline child's turn inside its parent's, and the sync engine's owned-queue entry, which only tests call (the
+     * 3-arg {@code AgentRunner.runWithOwnedQueue}).
      */
     public static long currentGeneration(Long conversationId) {
         var state = queues.get(conversationId);

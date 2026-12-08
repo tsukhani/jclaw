@@ -4837,7 +4837,8 @@ buckets = data.get("turnBuckets") or []
 if buckets:
     print()
     print("Per-turn breakdown (TTFT and duration are client-measured, ms):")
-    # A turn that queued streams no token when it drains, so TTFT counts only the turns that did.
+    # The first token of a queued turn is timed from a start that waited in line, so TTFT counts only the turns
+    # that started at once.
     headers = ("Turn", "N", "TTFT N", "TTFT mean", "TTFT p50", "TTFT p95",
                "Dur mean", "Dur p50", "Dur p95")
     fmt = "  {:>4}  {:>3}  {:>6}  {:>9}  {:>8}  {:>8}  {:>8}  {:>7}  {:>7}"
@@ -4862,7 +4863,7 @@ if segs:
 for run in (data, data.get("baseline") or {}):
     if run.get("queuedCount"):
         print()
-        print("%s run: %d turn(s) queued behind the turn before them and ran on the sync path, which streams no tokens."
+        print("%s run: %d turn(s) queued behind the turn before them: their durations include the wait, and TTFT leaves them out."
               % (run["path"], run["queuedCount"]))
 costs = data.get("subscriberCost") or []
 if costs:

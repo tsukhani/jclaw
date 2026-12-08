@@ -88,15 +88,16 @@ class LoadTestTurnClientTest extends UnitTest {
 
     @Test
     void aTurnThatQueuedIsReadFromItsOwnFramesWhenItDrains() {
-        // A drained turn runs on the sync path, which sends its init and its end but no tokens.
+        // The turn ahead's token comes at once; the drained turn streams its own 300 ms later (JF-679).
         var turn = FakeChatRoutes.Turn.queued(1, TURN_41_ENDING, 300, FakeChatRoutes.initOf(42),
-                FakeChatRoutes.COMPLETE);
+                FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE);
         try (var client = client((_, _) -> turn, Duration.ofSeconds(10))) {
             var outcome = client.runTurn(BODY);
 
             assertTrue(outcome.completed(), outcome::toString);
             assertTrue(outcome.queued(), outcome::toString);
-            assertEquals(-1, outcome.ttftMs(), () -> "the token was the turn ahead's: " + outcome);
+            assertTrue(outcome.ttftMs() >= 300 && outcome.ttftMs() <= outcome.durationMs(),
+                    () -> "its own token, not the turn ahead's: " + outcome);
             assertTrue(outcome.durationMs() >= 300 && outcome.durationMs() < 10_000, outcome::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }

@@ -149,7 +149,7 @@ public class ApiMetricsController extends Controller {
      * @param totalRequests      total requests issued in the run
      * @param successCount       requests that returned a successful response
      * @param errorCount         requests that errored
-     * @param queuedCount        turns whose start was answered {@code queued}, which then ran on the sync path
+     * @param queuedCount        turns whose start was answered {@code queued}, which then ran when they drained
      * @param wallClockMs        end-to-end wall-clock duration in ms
      * @param avgPerRequestMs    average per-request duration in ms
      * @param minPerRequestMs    fastest per-request duration in ms

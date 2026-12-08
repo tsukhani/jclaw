@@ -214,13 +214,14 @@ public final class LoadTestRunner {
      *                           the time the model spent thinking before emitting
      *                           the first visible token.
      * @param clientTtftMeanMs   Mean client-measured TTFT, in ms, over the successful turns that
-     *                           showed a {@code token} frame.
+     *                           started at once and showed a {@code token} frame.
      * @param clientDurationMeanMs Mean client-measured duration of the successful turns, in ms, from
      *                           each start's send to its {@code complete} frame on either path.
      * @param path               How the run's turns were started and read.
-     * @param queuedCount        Turns whose start was answered {@code queued}: each ran on the sync
-     *                           path when it drained, which streams no tokens, so a run with any is
-     *                           not measuring the chat page's streamed turn alone.
+     * @param queuedCount        Turns whose start was answered {@code queued}: each ran when it drained,
+     *                           with no reader attached, and is timed from a start that waited in line,
+     *                           so a run with any is not measuring the chat page's turn alone. Their
+     *                           durations count; their TTFTs do not.
      * @param avgResponseTokens  Mean visible response tokens (provider-reported
      *                           {@code completion} minus {@code reasoning}) per
      *                           assistant message persisted by the loadtest
@@ -283,8 +284,9 @@ public final class LoadTestRunner {
      * @param turn           turn position (1-indexed)
      * @param count          successful turns at this position (excludes
      *                       errors / timeouts)
-     * @param ttftCount      those of them that showed a {@code token} frame: a turn that queued runs on the sync
-     *                       path when it drains, which sends no tokens to the conversation stream
+     * @param ttftCount      those of them that started at once and showed a {@code token} frame: a turn that
+     *                       queued streams its tokens when it drains, but its first is timed from a start that
+     *                       waited in line
      * @param ttftMeanMs     mean TTFT in ms across the {@code ttftCount} turns
      * @param ttftP50Ms      median TTFT in ms
      * @param ttftP95Ms      95th-percentile TTFT in ms
@@ -808,7 +810,7 @@ public final class LoadTestRunner {
             metrics.success.incrementAndGet();
             if (!outcome.queued()) metrics.streamedCompletions.incrementAndGet();
             metrics.turnDurationMs[workerIdx][t] = d;
-            if (outcome.ttftMs() >= 0) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
+            if (outcome.ttftMs() >= 0 && !outcome.queued()) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
         } else {
             metrics.error.incrementAndGet();
         }

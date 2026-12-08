@@ -46,6 +46,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
     private static final String ASK = "Check on the report.";
     private static final String REPLY = "Here is your answer.";
     private static final String PEER = "4343";
+    /** What a streamed turn logs as it ends on its stop's flag ({@code CancellationManager}). */
+    private static final String STREAM_CANCELED = "Stream canceled by client disconnect";
 
     private HttpServer llmServer;
     private String provider;
@@ -255,18 +257,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
             var token = bindTelegram(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
-                hold = new Hold();
-                var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
-                long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
-                assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
-                QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
-                try {
-                    assertTrue(hold.reached().await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
-                    assertTrue(ConversationQueue.stop(conversationId), "the queued turn holds a flag of its own");
-                } finally {
-                    hold.release().countDown();
-                }
-                awaitEnded(conversationId);
+
+                stopAQueuedTurnWhileTheModelIsCalled(conversationId, ConversationQueue::stop);
 
                 assertEquals(0, telegram.countRequests("sendMessage"), "the stopped turn's reply is not sent");
             } finally {
@@ -345,18 +337,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
             var token = bindTelegram(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
-                hold = new Hold();
-                var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
-                long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
-                assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
-                QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
-                try {
-                    assertTrue(hold.reached().await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
-                    assertTrue(stopFromChat(conversationId, "telegram"), "the queued turn holds a flag of its own");
-                } finally {
-                    hold.release().countDown();
-                }
-                awaitRequest(telegram, "sendMessage");
+
+                stopAQueuedTurnWhileTheModelIsCalled(conversationId, id -> stopFromChat(id, "telegram"));
 
                 assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
             } finally {
@@ -371,22 +353,10 @@ class YieldedTurnDeliveryTest extends UnitTest {
             var token = bindTelegram(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
-                hold = new Hold();
-                var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
-                long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
-                assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
-                QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
-                try {
-                    assertTrue(hold.reached().await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
-                    // The person's own /stop: its "Stopped." is their answer.
-                    assertEquals(ConversationQueue.OperatorStop.STOPPED,
-                            ConversationQueue.stopOperatorTurn(conversationId, "telegram", false));
-                } finally {
-                    hold.release().countDown();
-                }
-                awaitEnded(conversationId);
-                // A notice would go out off the stop's thread: 500 ms lets a send that was coming arrive.
-                Thread.sleep(500);
+
+                // The person's own /stop: its "Stopped." is their answer.
+                stopAQueuedTurnWhileTheModelIsCalled(conversationId, id -> ConversationQueue.stopOperatorTurn(id,
+                        "telegram", false) == ConversationQueue.OperatorStop.STOPPED);
 
                 assertEquals(List.of(), sentTexts(telegram), "neither the reply nor a notice");
             } finally {
@@ -482,20 +452,59 @@ class YieldedTurnDeliveryTest extends UnitTest {
         if (error.get() != null) throw new AssertionError(error.get());
     }
 
-    /** Runs {@code ASK} the way a queue drain does, on a conversation this test owns, and waits for it to end. */
+    /**
+     * Runs {@code ASK} the way a queue drain does, on a conversation this test owns, and waits for the conversation to
+     * be free: a drained turn that is not stopped sends its reply before it frees it (JF-263).
+     */
     private void runQueued(Long conversationId) throws InterruptedException {
         var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
         long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
         QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
-        awaitEnded(conversationId);
-    }
-
-    /** Waits, up to 30 s, for the turn on {@code conversationId} to end: a drained turn sends its reply before that. */
-    private static void awaitEnded(Long conversationId) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) Thread.sleep(50);
         assertFalse(ConversationQueue.isBusy(conversationId), "the queued turn ended");
+    }
+
+    /**
+     * Runs {@code ASK} the way a queue drain does, stops it with {@code stop} once it calls the model, and returns once
+     * the drained turn has itself ended, plus a send's window. The stop frees the conversation before then, so its
+     * being free says nothing: what the stopped turn sends, it sends after its stop handed the conversation on.
+     */
+    private void stopAQueuedTurnWhileTheModelIsCalled(Long conversationId, Predicate<Long> stop)
+            throws InterruptedException {
+        hold = new Hold();
+        var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
+        long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
+        String agentName = agent().name;
+        EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
+            QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
+            try {
+                assertTrue(hold.reached().await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+                assertTrue(stop.test(conversationId), "the queued turn holds a flag of its own");
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            } finally {
+                hold.release().countDown();
+            }
+            awaitLogged(seen, STREAM_CANCELED);
+        });
+        // The drain thread sends what the turn ended on just after that line: 500 ms lets a send that was coming
+        // arrive.
+        Thread.sleep(500);
+    }
+
+    private static void awaitLogged(List<EventLogger.Captured> seen, String message) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (seen.stream().noneMatch(e -> e.message().equals(message)) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }
+        assertTrue(seen.stream().anyMatch(e -> e.message().equals(message)), "never logged: " + message);
     }
 
     /** Waits, up to 10 s, for {@code method} to reach the mock: a stop's notice is sent off the stop's thread. */
