@@ -318,24 +318,30 @@ public final class ToolImages {
                 var name = entry.getFileName();
                 var id = takenIn.idOf(name.toString());
                 if (id == null || !ids.contains(id)) continue;
-                BasicFileAttributes attributes;
-                try {
-                    attributes = folder.getFileAttributeView(name, BasicFileAttributeView.class,
-                            LinkOption.NOFOLLOW_LINKS).readAttributes();
-                } catch (NoSuchFileException _) {
-                    continue;
-                }
-                if (!attributes.isRegularFile()) continue;
-                try {
-                    folder.deleteFile(name);
-                    deleted++;
-                } catch (NoSuchFileException _) {
-                    // Gone since it was listed.
-                }
+                if (deleteRegularFile(folder, name)) deleted++;
             }
             return deleted;
         } catch (NoSuchFileException _) {
             return 0;
+        }
+    }
+
+    /** Deletes {@code name} from {@code folder} when it is a regular file there; false when it is not, or is gone. */
+    private static boolean deleteRegularFile(SecureDirectoryStream<Path> folder, Path name) throws IOException {
+        BasicFileAttributes attributes;
+        try {
+            attributes = folder.getFileAttributeView(name, BasicFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS).readAttributes();
+        } catch (NoSuchFileException _) {
+            return false;
+        }
+        if (!attributes.isRegularFile()) return false;
+        try {
+            folder.deleteFile(name);
+            return true;
+        } catch (NoSuchFileException _) {
+            // Gone since it was listed.
+            return false;
         }
     }
 
@@ -442,38 +448,38 @@ public final class ToolImages {
             return new ToolImage(file, PrintFormatNegotiator.toJpeg(scaledOnWhite(image, w, h)), w, h, width, height,
                     shownHeight);
         }
-    }
 
-    /**
-     * {@code source} stretched to exactly {@code width} x {@code height} on white, which also flattens a transparent PNG
-     * for the JPEG. One bilinear draw reads only the four source pixels nearest each output pixel, so a step of more
-     * than 2x skips thin strokes: the image is halved first, each halving from an even span so it averages every 2x2
-     * block, until at most twice the target is left.
-     */
-    private static BufferedImage scaledOnWhite(BufferedImage source, int width, int height) {
-        var image = source;
-        while (image.getWidth() > 2 * width || image.getHeight() > 2 * height) {
-            var halfWidth = Math.max(width, image.getWidth() / 2);
-            var halfHeight = Math.max(height, image.getHeight() / 2);
-            var even = image.getSubimage(0, 0, Math.min(image.getWidth(), 2 * halfWidth),
-                    Math.min(image.getHeight(), 2 * halfHeight));
-            image = drawnOnWhite(even, halfWidth, halfHeight);
+        /**
+         * {@code source} stretched to exactly {@code width} x {@code height} on white, which also flattens a
+         * transparent PNG for the JPEG. One bilinear draw reads only the four source pixels nearest each output pixel,
+         * so a step of more than 2x skips thin strokes: the image is halved first, each halving from an even span so it
+         * averages every 2x2 block, until at most twice the target is left.
+         */
+        private static BufferedImage scaledOnWhite(BufferedImage source, int width, int height) {
+            var image = source;
+            while (image.getWidth() > 2 * width || image.getHeight() > 2 * height) {
+                var halfWidth = Math.max(width, image.getWidth() / 2);
+                var halfHeight = Math.max(height, image.getHeight() / 2);
+                var even = image.getSubimage(0, 0, Math.min(image.getWidth(), 2 * halfWidth),
+                        Math.min(image.getHeight(), 2 * halfHeight));
+                image = drawnOnWhite(even, halfWidth, halfHeight);
+            }
+            return drawnOnWhite(image, width, height);
         }
-        return drawnOnWhite(image, width, height);
-    }
 
-    private static BufferedImage drawnOnWhite(BufferedImage source, int width, int height) {
-        var canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        var g = canvas.createGraphics();
-        try {
-            g.setColor(Color.WHITE);
-            g.fillRect(0, 0, width, height);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(source, 0, 0, width, height, null);
-        } finally {
-            g.dispose();
+        private static BufferedImage drawnOnWhite(BufferedImage source, int width, int height) {
+            var canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            var g = canvas.createGraphics();
+            try {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, width, height);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(source, 0, 0, width, height, null);
+            } finally {
+                g.dispose();
+            }
+            return canvas;
         }
-        return canvas;
     }
 
     /**

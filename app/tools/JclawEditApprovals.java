@@ -251,6 +251,41 @@ public final class JclawEditApprovals {
             changes.put(JclawEditRecords.FIELD_DETAIL, detail);
             JclawEditRecords.update(request.conversationId(), request.recordId(), changes);
         }
+
+        /** The checks a spawn runs before raising a request, run again on approval, with the failure in both voices. */
+        private static @Nullable Failure startFailure(Agent spawning, JsonObject args) {
+            var name = spawning.name;
+            Agent current = Tx.run(() -> Agent.<Agent>findById(spawning.id));
+            if (current == null) return new Failure("agent '" + name + "' was deleted.", name + " was deleted");
+            if (!current.isMain() && !current.acpAllowed) {
+                return new Failure("agent '" + name + "' may no longer use runtime=\"acp\".",
+                        name + " is no longer allowed to start coding runs");
+            }
+            if (SubagentAcpRunner.resolveAcpCommand().isEmpty()) {
+                return new Failure("no harness command is set ('" + SubagentSpawnTool.ACP_COMMAND_KEY + "').",
+                        "no coding harness is set up any more (Settings › Coding)");
+            }
+            var acpError = SubagentAcpRunner.acpRuntimeError(args, current);
+            if (acpError != null) {
+                return new Failure(acpError, "the coding harness settings in Settings › Coding are not valid any more");
+            }
+            var limit = Tx.run(() -> SubagentLimits.enforceRecursionLimits(current));
+            if (limit != null) {
+                var breadth = BREADTH.matcher(limit);
+                if (breadth.find()) {
+                    return new Failure(limit, "%s already had %s subagents running, the most Settings › Subagents allows at once"
+                            .formatted(name, breadth.group(1)));
+                }
+                if (limit.startsWith("parent agent")) return new Failure(limit, name + " was deleted");
+                return new Failure(limit, name + " is already as deep as Settings › Subagents allows subagents to go");
+            }
+            var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
+            if (unconfined != null) {
+                return new Failure("its sandbox cannot start here: " + unconfined + ".",
+                        "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
+            }
+            return null;
+        }
     }
 
     private record Failure(String forAgent, String forOperator) {}
@@ -302,8 +337,7 @@ public final class JclawEditApprovals {
         }
         var web = ChannelOriginTrust.WEB.equals(origin) || origin == null;
         if (app || !web || !McpElicitations.offeredHere()) {
-            // A web-chat turn no one can stop, such as an /api/chat/send call's, is the API's.
-            var from = app ? APP_ORIGIN : web ? API_ORIGIN : Objects.requireNonNullElse(origin, API_ORIGIN);
+            var from = notAskedOrigin(app, web, origin);
             notAsked(conversationId, spawning, task, JclawEditRecords.NOT_WEB_CHAT, from, null);
             return ("Not started: JClaw asks the operator to approve a run that edits its own files only in its web chat,"
                     + " and this turn came from %s. Tell the operator to ask for it in JClaw's web chat.")
@@ -325,6 +359,14 @@ public final class JclawEditApprovals {
     }
 
     private record Where(String channel, boolean child) {}
+
+    /** The origin a {@code not_web_chat} record gives a turn: a hosted app, the API, or the turn's own channel. */
+    private static String notAskedOrigin(boolean app, boolean web, @Nullable String origin) {
+        if (app) return APP_ORIGIN;
+        // A web-chat turn no one can stop, such as an /api/chat/send call's, is the API's.
+        if (web) return API_ORIGIN;
+        return Objects.requireNonNullElse(origin, API_ORIGIN);
+    }
 
     private static String unasked(Agent spawning, String why) {
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -529,41 +571,6 @@ public final class JclawEditApprovals {
         return Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** The checks a spawn runs before raising a request, run again on approval, with the failure in both voices. */
-    private static @Nullable Failure startFailure(Agent spawning, JsonObject args) {
-        var name = spawning.name;
-        Agent current = Tx.run(() -> Agent.<Agent>findById(spawning.id));
-        if (current == null) return new Failure("agent '" + name + "' was deleted.", name + " was deleted");
-        if (!current.isMain() && !current.acpAllowed) {
-            return new Failure("agent '" + name + "' may no longer use runtime=\"acp\".",
-                    name + " is no longer allowed to start coding runs");
-        }
-        if (SubagentAcpRunner.resolveAcpCommand().isEmpty()) {
-            return new Failure("no harness command is set ('" + SubagentSpawnTool.ACP_COMMAND_KEY + "').",
-                    "no coding harness is set up any more (Settings › Coding)");
-        }
-        var acpError = SubagentAcpRunner.acpRuntimeError(args, current);
-        if (acpError != null) {
-            return new Failure(acpError, "the coding harness settings in Settings › Coding are not valid any more");
-        }
-        var limit = Tx.run(() -> SubagentLimits.enforceRecursionLimits(current));
-        if (limit != null) {
-            var breadth = BREADTH.matcher(limit);
-            if (breadth.find()) {
-                return new Failure(limit, "%s already had %s subagents running, the most Settings › Subagents allows at once"
-                        .formatted(name, breadth.group(1)));
-            }
-            if (limit.startsWith("parent agent")) return new Failure(limit, name + " was deleted");
-            return new Failure(limit, name + " is already as deep as Settings › Subagents allows subagents to go");
-        }
-        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
-        if (unconfined != null) {
-            return new Failure("its sandbox cannot start here: " + unconfined + ".",
-                    "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
-        }
-        return null;
-    }
-
     /** The requests waiting in {@code conversationId}, oldest first. */
     public static List<Request> pendingFor(long conversationId) {
         return WAITING.values().stream()
@@ -590,8 +597,10 @@ public final class JclawEditApprovals {
     public static Outcome resolve(String id, @Nullable String action) {
         var waiting = WAITING.get(id);
         if (waiting == null) return new Outcome.NotPending();
-        var taken = APPROVE.equals(action) ? APPROVE : DECLINE.equals(action) ? DECLINE : null;
-        if (taken == null) return new Outcome.Refused("Field 'action' must be approve or decline");
+        if (!APPROVE.equals(action) && !DECLINE.equals(action)) {
+            return new Outcome.Refused("Field 'action' must be approve or decline");
+        }
+        var taken = APPROVE.equals(action) ? APPROVE : DECLINE;
         if (taken.equals(APPROVE) && ConversationService.hasReadOutsideContent(waiting.request().conversationId())) {
             return close(id, TAINTED, "the conversation read outside content while it waited")
                     ? new Outcome.Tainted(TAINTED_ANSWER) : new Outcome.NotPending();

@@ -49,14 +49,24 @@ final class SkillKeyFinder {
     record Found(int start, int end, String value, @Nullable String beside, @Nullable String shape, int line) {}
 
     private static final String MASK = SecretRedactor.MASK;
+    private static final String SHELL_VARIABLE = "\\$\\{?[A-Za-z_]\\w*+}?";
+    private static final String MSBUILD_PROPERTY = "\\$\\([A-Za-z_][\\w.]*+\\)?+";
+    private static final String WINDOWS_VARIABLE = "%[A-Za-z_]\\w*+%";
+    private static final String POWERSHELL_VARIABLE = "\\$env:[A-Za-z_]\\w*+";
+    private static final String OPENSSL_VARIABLE = "\\$ENV::[A-Za-z_]\\w*+";
+    private static final String TEMPLATE_FIELD = "\\{\\{.*}}|\\{[^{}]*}";
+    private static final String BRACKETED_PLACEHOLDER = "<[^<>]*>|\\[[^\\[\\]]*]";
+    private static final String FORMAT_SPECIFIER = "%(?:\\d++\\$)?+[-+ 0#]*+\\d*+(?:\\.\\d++)?+[A-Za-z]";
+    private static final String DRIVE = "[A-Za-z]:";
+    private static final String FOLDERS_AND_FILE = "(?:[\\w.~-]*+[/\\\\])++[\\w.-]++";
     /**
      * Where a value goes rather than a value: a variable, MSBuild's {@code $(DbPassword)}, whose closing parenthesis
      * {@link #stripEdges} cuts, a template's field, a format specifier such as {@code %1$s} or {@code %-12s}, or a
      * placeholder in brackets.
      */
-    private static final Pattern REFERENCE = Pattern.compile(
-            "\\$\\{?[A-Za-z_]\\w*+}?|\\$\\([A-Za-z_][\\w.]*+\\)?+|%[A-Za-z_]\\w*+%|\\$env:[A-Za-z_]\\w*+|\\{\\{.*}}"
-                    + "|\\{[^{}]*}|<[^<>]*>|\\[[^\\[\\]]*]|%(?:\\d++\\$)?+[-+ 0#]*+\\d*+(?:\\.\\d++)?+[A-Za-z]");
+    private static final Pattern REFERENCE = Pattern.compile(SHELL_VARIABLE + "|" + MSBUILD_PROPERTY + "|"
+            + WINDOWS_VARIABLE + "|" + POWERSHELL_VARIABLE + "|" + TEMPLATE_FIELD + "|" + BRACKETED_PLACEHOLDER + "|"
+            + FORMAT_SPECIFIER);
     private static final String PLACEHOLDER_WORDS =
             "(?i)your|example|placeholder|changeme|change[-_]me|dummy|sample|replace|insert|redacted|xxxx|\\*\\*\\*|\\.\\.\\.|…|\\$\\{";
     private static final Pattern PLACEHOLDER = Pattern.compile(PLACEHOLDER_WORDS + "|<|>");
@@ -87,8 +97,8 @@ final class SkillKeyFinder {
      * {@code $dir/private/ca.key.pem}, {@code ${dir}/…}, {@code $ENV::HOME/…}, {@code %CA_HOME%\…} or
      * {@code /root/ca/private/ca.key.pem} is.
      */
-    private static final Pattern PATH = Pattern.compile(
-            "(?:\\$\\{?[A-Za-z_]\\w*+}?|\\$ENV::[A-Za-z_]\\w*+|%[A-Za-z_]\\w*+%|[A-Za-z]:)?(?:[\\w.~-]*+[/\\\\])++[\\w.-]++");
+    private static final Pattern PATH = Pattern.compile("(?:" + SHELL_VARIABLE + "|" + OPENSSL_VARIABLE + "|"
+            + WINDOWS_VARIABLE + "|" + DRIVE + ")?" + FOLDERS_AND_FILE);
     /**
      * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension
      * tells such a path from a password holding a slash, as {@code $Xk9/aB3q7Zp} is.
@@ -228,7 +238,7 @@ final class SkillKeyFinder {
         var m = START_TAG.matcher(text);
         while (m.find()) {
             var local = m.group(2);
-            if (!credential.computeIfAbsent(local, SkillKeyFinder::namesACredential)) continue;
+            if (!Boolean.TRUE.equals(credential.computeIfAbsent(local, SkillKeyFinder::namesACredential))) continue;
             var run = elementText(text, m.end(), m.group(1), ends);
             // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
             // coversAll walk the spans in order, so none may overlap another.
@@ -271,7 +281,10 @@ final class SkillKeyFinder {
             case CODE -> oneWord && QUOTES.indexOf(run.charAt(0)) < 0
                     && QUOTES.indexOf(run.charAt(run.length() - 1)) < 0 ? Reading.VALUE : Reading.NONE;
             case DOCUMENT -> oneWord && !CONCATENATION.matcher(run).matches() ? Reading.VALUE : Reading.NONE;
-            case DATA -> CONCATENATION.matcher(run).matches() ? Reading.NONE : oneWord ? Reading.VALUE : Reading.PHRASE;
+            case DATA -> {
+                if (CONCATENATION.matcher(run).matches()) yield Reading.NONE;
+                yield oneWord ? Reading.VALUE : Reading.PHRASE;
+            }
         };
     }
 
@@ -285,6 +298,40 @@ final class SkillKeyFinder {
     private static @Nullable Span elementText(String text, int at, String qname, Ends ends) {
         int start = skipSpaceAndMarkup(text, at, ends);
         if (start < 0) return null;
+        var body = bodyFrom(text, start, ends);
+        if (body == null) return null;
+        int end = body.end();
+        int close = body.close();
+        if (!text.startsWith("</" + qname, close)) return null;
+        int gt = skipSpace(text, close + 2 + qname.length());
+        if (gt >= text.length() || text.charAt(gt) != '>') return null;
+        boolean unwrapped = body.sections() == 1 && !body.plain();
+        if (unwrapped) {
+            start += CDATA_START.length();
+            end -= CDATA_END.length();
+        }
+        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
+        while (start < end && Character.isWhitespace(text.charAt(start))) start++;
+        if (start == end) return null;
+        // Unwrapped, the text is a CDATA section's, whose < is a character; otherwise each < in it opens markup.
+        var run = text.substring(start, end);
+        var value = unwrapped || run.indexOf('<') < 0 ? null : withoutMarkup(run);
+        if (value != null && value.isBlank()) return null;
+        return new Span(start, end, true, false, false, null, value);
+    }
+
+    /**
+     * An element's text from where it starts: {@code end} past its last plain text or CDATA section, {@code close} at
+     * the {@code <} after it that opens no comment, instruction or CDATA section, how many CDATA sections it holds,
+     * and whether it holds plain text.
+     */
+    private record Body(int end, int close, int sections, boolean plain) {}
+
+    /**
+     * The element text from {@code start}; null when no {@code <} ends it, or a comment, instruction or CDATA section
+     * in it never closes.
+     */
+    private static @Nullable Body bodyFrom(String text, int start, Ends ends) {
         int end = start;
         int close = start;
         int sections = 0;
@@ -306,28 +353,9 @@ final class SkillKeyFinder {
             }
             int past = pastMarkup(text, lt, ends);
             if (past < 0) return null;
-            if (past == lt) {
-                close = lt;
-                break;
-            }
+            if (past == lt) return new Body(end, lt, sections, plain);
             close = past;
         }
-        if (!text.startsWith("</" + qname, close)) return null;
-        int gt = skipSpace(text, close + 2 + qname.length());
-        if (gt >= text.length() || text.charAt(gt) != '>') return null;
-        boolean unwrapped = sections == 1 && !plain;
-        if (unwrapped) {
-            start += CDATA_START.length();
-            end -= CDATA_END.length();
-        }
-        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
-        while (start < end && Character.isWhitespace(text.charAt(start))) start++;
-        if (start == end) return null;
-        // Unwrapped, the text is a CDATA section's, whose < is a character; otherwise each < in it opens markup.
-        var run = text.substring(start, end);
-        var value = unwrapped || run.indexOf('<') < 0 ? null : withoutMarkup(run);
-        if (value != null && value.isBlank()) return null;
-        return new Span(start, end, true, false, false, null, value);
     }
 
     /** {@code run} without its comments and instructions, each CDATA section's text unwrapped; each one closes in it. */

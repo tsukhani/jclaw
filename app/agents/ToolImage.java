@@ -66,10 +66,12 @@ public record ToolImage(String file, byte[] jpeg, int width, int height, int ori
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof ToolImage other && file.equals(other.file) && Arrays.equals(jpeg, other.jpeg)
-                && width == other.width && height == other.height
-                && originalWidth == other.originalWidth && originalHeight == other.originalHeight
-                && shownHeight == other.shownHeight;
+        return o instanceof ToolImage(var otherFile, var otherJpeg, var otherWidth, var otherHeight,
+                                     var otherOriginalWidth, var otherOriginalHeight, var otherShownHeight)
+                && file.equals(otherFile) && Arrays.equals(jpeg, otherJpeg)
+                && width == otherWidth && height == otherHeight
+                && originalWidth == otherOriginalWidth && originalHeight == otherOriginalHeight
+                && shownHeight == otherShownHeight;
     }
 
     @Override

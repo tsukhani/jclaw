@@ -431,6 +431,11 @@ final class SkillValueFiles {
             found.add(new Assignment(section, m.group(1), unquote(m.group(3))));
         }
         if (found.isEmpty()) return null;
+        return new Parsed(named(found), flags);
+    }
+
+    /** Each of {@code found} by its name, its section's in front where two sections share its key. */
+    private static List<Value> named(List<Assignment> found) {
         var sharedBy = new HashMap<String, Set<String>>();
         for (var a : found) sharedBy.computeIfAbsent(name(a.key()), _ -> new HashSet<>()).add(String.valueOf(a.section()));
         var out = new ArrayList<Value>();
@@ -441,7 +446,7 @@ final class SkillValueFiles {
             out.add(new Value(valid(shared && a.section() != null ? name(a.section() + "_" + a.key()) : name(a.key()), ""),
                     key, a.value()));
         }
-        return new Parsed(out, flags);
+        return out;
     }
 
     private static String unquote(String value) {

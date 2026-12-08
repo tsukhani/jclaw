@@ -526,26 +526,9 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // round to an error can lose the run with it.
         final boolean inlineRanAsSession = ToolContext.noParentChat() && MODE_INLINE.equals(requested.resolvedMode());
         final var parsed = inlineRanAsSession ? requested.asSession() : requested;
-        // JCLAW-499: validate the runtime (native | acp) before any DB work.
-        var acpError = SubagentAcpRunner.acpRuntimeError(args, parentAgent);
-        if (acpError != null) return acpError;
         var editsJclaw = SubagentAcpRunner.asksToEditJclaw(args);
-        if (editsJclaw) {
-            var unasked = JclawEditApprovals.refusalHere(parentAgent, parsed.resolvedTask());
-            if (unasked != null) return unasked;
-        }
-
-        // JCLAW-266: enforce recursion caps before touching the DB. Both checks
-        // run inside a Tx so the ancestor walk and the RUNNING-row count see a
-        // consistent snapshot. On refusal we emit SUBAGENT_LIMIT_EXCEEDED and
-        // return a plain-text error — no SubagentRun row, no child Agent, no
-        // child Conversation gets written.
-        var refusal = Tx.run(() -> SubagentLimits.enforceRecursionLimits(parentAgent));
-        if (refusal != null) {
-            EventLogger.recordSubagentLimitExceeded(parentAgent.name, refusal);
-            return refusalPrefix + refusal;
-        }
-        if (insideTransaction(parentAgent)) return INSIDE_TRANSACTION;
+        var refused = refusalBeforeSpawn(args, parentAgent, parsed, editsJclaw, refusalPrefix);
+        if (refused != null) return refused;
 
         // Resolve the parent conversation: the calling turn's own, else the
         // agent's most recent (DeliveryResolver.operatingConversation);
@@ -575,31 +558,95 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             if (failed != null) return failed;
         }
 
+        ChildSetup.Ready ready;
+        switch (setUpChild(args, parentAgent, parentConv, parentTaskRunId, parsed, approval)) {
+            case ChildSetup.NotStarted(var text) -> { return text; }
+            case ChildSetup.Ready written -> ready = written;
+        }
+        var runId = ready.runId();
+
+        final boolean inlineMode = MODE_INLINE.equals(parsed.resolvedMode());
+        if (inlineMode && parentConvIdFinal != null
+                && !SubagentResponses.writeInlineStartMarker(parentConvIdFinal, runId, parsed.label(), parsed.resolvedTask())) {
+            SubagentRegistry.kill(runId, PARENT_STOPPED_REASON);
+            return STOPPED_BEFORE_START;
+        }
+
+        boolean acpBridged = SubagentAcpRunner.isAcpRuntime(args);
+        var spawn = new Spawn(runId, ready.child(), parentAgent.name, parsed, acpBridged, handOffs);
+        if (parsed.asyncRequested()) return dispatchAsync(spawn, parentConv);
+        var note = inlineRanAsSession ? INLINE_RAN_AS_SESSION : null;
+        return runSyncSpawn(spawn, parentConvIdFinal, note, resultExtras);
+    }
+
+    /**
+     * Why {@link #spawnOne} starts no child, decided before it writes anything; null when it may go on. A cap refusal
+     * reads {@code refusalPrefix} followed by the reason.
+     */
+    private static @Nullable String refusalBeforeSpawn(JsonObject args, Agent parentAgent, SubagentSpawnArgs parsed,
+                                                       boolean editsJclaw, String refusalPrefix) {
+        // JCLAW-499: validate the runtime (native | acp) before any DB work.
+        var acpError = SubagentAcpRunner.acpRuntimeError(args, parentAgent);
+        if (acpError != null) return acpError;
+        if (editsJclaw) {
+            var unasked = JclawEditApprovals.refusalHere(parentAgent, parsed.resolvedTask());
+            if (unasked != null) return unasked;
+        }
+
+        // JCLAW-266: enforce recursion caps before touching the DB. Both checks
+        // run inside a Tx so the ancestor walk and the RUNNING-row count see a
+        // consistent snapshot. On refusal we emit SUBAGENT_LIMIT_EXCEEDED and
+        // return a plain-text error — no SubagentRun row, no child Agent, no
+        // child Conversation gets written.
+        var refusal = Tx.run(() -> SubagentLimits.enforceRecursionLimits(parentAgent));
+        if (refusal != null) {
+            EventLogger.recordSubagentLimitExceeded(parentAgent.name, refusal);
+            return refusalPrefix + refusal;
+        }
+        if (insideTransaction(parentAgent)) return INSIDE_TRANSACTION;
+        return null;
+    }
+
+    /** What {@link #setUpChild} came to: the child's rows written, or the tool's text when none are. */
+    private sealed interface ChildSetup {
+        record Ready(SubagentChildBootstrap.Bootstrap child, Long runId) implements ChildSetup {}
+
+        record NotStarted(String text) implements ChildSetup {}
+    }
+
+    /**
+     * Writes the child's agent, conversation and run row, logs the spawn and registers an acp run's harness command.
+     * An {@code approval} to edit JClaw's own files learns whether the run row was written.
+     */
+    private static ChildSetup setUpChild(JsonObject args, Agent parentAgent, @Nullable Conversation parentConv,
+                                         @Nullable Long parentTaskRunId, SubagentSpawnArgs parsed,
+                                         JclawEditApprovals.@Nullable Approval approval) {
+        var parentConvId = parentConv == null ? null : parentConv.id;
         SubagentChildBootstrap.Bootstrap bootstrap;
         Long runId;
         @Nullable String summaryError;
         try {
-            var summary = SubagentChildBootstrap.buildInheritSummary(parentAgent, parentConvIdFinal, parsed.resolvedContext());
+            var summary = SubagentChildBootstrap.buildInheritSummary(parentAgent, parentConvId, parsed.resolvedContext());
             // The summary can be a model call: a turn stopped meanwhile starts no child and writes no rows.
             if (ToolContext.cancelled()) {
                 if (approval != null) approval.failed("the turn was stopped before the run started");
-                return STOPPED_BEFORE_START;
+                return new ChildSetup.NotStarted(STOPPED_BEFORE_START);
             }
             bootstrap = SubagentChildBootstrap.bootstrapChildInTx(parentAgent, parentConv, parsed, summary);
             if (bootstrap.error() != null) {
                 if (approval != null) approval.failed("JClaw could not set the run up");
-                return bootstrap.error();
+                return new ChildSetup.NotStarted(bootstrap.error());
             }
             // Step 3: insert the SubagentRun audit row (RUNNING + startedAt). It commits at once, and is
             // visible to the thread we hand the run to, only because insideTransaction refused a caller
             // holding a transaction: its Tx.run would join that one.
-            runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(), parentConvIdFinal,
+            runId = SubagentRunStore.insertSubagentRun(parentAgent.id, bootstrap.childAgentId(), parentConvId,
                     parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
             if (approval != null) {
                 approval.started(runId);
                 // The harness's reply is outside content, which readsOutsideContent left unmarked for this call. Marked
                 // before the run can start, so no failure once it has run leaves the conversation free to ask again.
-                if (parentConvIdFinal != null) ConversationService.noteReadOutsideContent(parentConvIdFinal);
+                if (parentConvId != null) ConversationService.noteReadOutsideContent(parentConvId);
             }
             summaryError = summary.errorReason();
         } catch (RuntimeException e) {
@@ -613,7 +660,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 runIdStr, parsed.resolvedMode(), parsed.resolvedContext());
 
         // JCLAW-499: register the external-harness command for this run when
-        // runtime=acp (already validated above); executeChildRun consumes it.
+        // runtime=acp (validated in refusalBeforeSpawn); executeChildRun consumes it.
         if (SubagentAcpRunner.isAcpRuntime(args)) {
             var launch = SubagentAcpRunner.resolveAcpLaunch(args);
             SubagentAcpRunner.ACP_RUNS.put(runId,
@@ -631,18 +678,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                     parentAgent.name, childAgentName,
                     runIdStr, parsed.resolvedMode(), parsed.resolvedContext(), summaryError);
         }
-
-        final boolean inlineMode = MODE_INLINE.equals(parsed.resolvedMode());
-        if (inlineMode && parentConvIdFinal != null
-                && !SubagentResponses.writeInlineStartMarker(parentConvIdFinal, runId, parsed.label(), parsed.resolvedTask())) {
-            SubagentRegistry.kill(runId, PARENT_STOPPED_REASON);
-            return STOPPED_BEFORE_START;
-        }
-
-        boolean acpBridged = SubagentAcpRunner.isAcpRuntime(args);
-        var spawn = new Spawn(runId, bootstrap, parentAgent.name, parsed, acpBridged, handOffs);
-        return parsed.asyncRequested() ? dispatchAsync(spawn, parentConv)
-                : runSyncSpawn(spawn, parentConvIdFinal, inlineRanAsSession ? INLINE_RAN_AS_SESSION : null, resultExtras);
+        return new ChildSetup.Ready(bootstrap, runId);
     }
 
     /** A child whose run row is written, on its way to running. */

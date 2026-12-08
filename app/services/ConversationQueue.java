@@ -429,15 +429,7 @@ public class ConversationQueue {
                 state.processing = true;
                 state.generation = GENERATIONS.incrementAndGet();
                 handedGeneration = state.generation;
-                var queued = message;
-                if (isStored(message)) {
-                    try {
-                        queued = message.withPendingId(insertPending(conversationId, message));
-                    } catch (RuntimeException e) {
-                        storeFailure = e;
-                    }
-                }
-                state.pending.add(new Waiting(queued));
+                storeFailure = addWaiting(state, conversationId, message);
                 handed = handOver(state);
             } else if (!state.processing) {
                 state.processing = true;
@@ -469,16 +461,8 @@ public class ConversationQueue {
                     }
                 }
                 // Written under the lock, so no drain can take the message before its row commits.
-                var queued = message;
                 discardPending(waitingPendingIds(dropped));
-                if (isStored(message)) {
-                    try {
-                        queued = message.withPendingId(insertPending(conversationId, message));
-                    } catch (RuntimeException e) {
-                        storeFailure = e;
-                    }
-                }
-                state.pending.add(new Waiting(queued));
+                storeFailure = addWaiting(state, conversationId, message);
             }
         }
 
@@ -508,6 +492,25 @@ public class ConversationQueue {
                         .formatted(conversationId, getQueueSize(conversationId)));
 
         return NOT_ACQUIRED;
+    }
+
+    /**
+     * Puts {@code message} at the end of {@code state}'s line, with its row written first when it is stored; the
+     * caller holds {@code state}'s lock. Returns the write's failure, which leaves the message waiting unstored, else
+     * null.
+     */
+    private static @Nullable RuntimeException addWaiting(QueueState state, Long conversationId, QueuedMessage message) {
+        var queued = message;
+        @Nullable RuntimeException failure = null;
+        if (isStored(message)) {
+            try {
+                queued = message.withPendingId(insertPending(conversationId, message));
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+        }
+        state.pending.add(new Waiting(queued));
+        return failure;
     }
 
     /**

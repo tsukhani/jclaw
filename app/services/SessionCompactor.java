@@ -2069,8 +2069,10 @@ public final class SessionCompactor {
      */
     private static int firstCut(List<Message> rows, Set<Long> held, @Nullable Instant floor, int lowest) {
         int i = 0;
-        for (int taken = 0; i < rows.size() && taken < lowest; i++) {
+        int taken = 0;
+        while (i < rows.size() && taken < lowest) {
             if (!isHeld(rows.get(i), held)) taken++;
+            i++;
         }
         return Math.max(i, onFloor(rows, m -> m.createdAt, floor));
     }
