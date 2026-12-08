@@ -468,8 +468,8 @@ public class AgentRunner {
             if (reply != null) reply.accept(answer);
             return new RunResult(answer, conversation);
         }
-        return runAfterAcquire(agent, conversation, userMessage, attachments, false, null, generation, true, true,
-                List.of(), turnCancel, reply);
+        return runAfterAcquire(agent, conversation, userMessage, attachments, generation, true, true, turnCancel,
+                reply);
     }
 
     /**
@@ -489,7 +489,7 @@ public class AgentRunner {
     public static RunResult runWithOwnedQueue(Agent agent, Conversation conversation, String userMessage) {
         long generation = ConversationQueue.currentGeneration(conversation.id);
         boolean owned = ConversationQueue.isBusy(conversation.id);
-        return runAfterAcquire(agent, conversation, userMessage, null, false, null, generation, owned, true, List.of(),
+        return runAfterAcquire(agent, conversation, userMessage, null, generation, owned, true,
                 owned ? ConversationQueue.ownerCancel(conversation.id, generation) : null, null);
     }
 
@@ -505,9 +505,8 @@ public class AgentRunner {
      */
     public static RunResult runInParentConversation(Agent agent, Conversation conversation, String task) {
         // A parent on a conversation nothing owns (a task fire's spawn) has no stop to fence against.
-        return runAfterAcquire(agent, conversation, task, null, false, null,
-                ConversationQueue.currentGeneration(conversation.id), ConversationQueue.isBusy(conversation.id), false,
-                List.of(), null, null);
+        return runAfterAcquire(agent, conversation, task, null, ConversationQueue.currentGeneration(conversation.id),
+                ConversationQueue.isBusy(conversation.id), false, null, null);
     }
 
     /**
@@ -515,6 +514,9 @@ public class AgentRunner {
      * {@link ConversationQueue.QueuedMessage} carrying {@code skipUserAppend}
      * (JCLAW-273). Package-private: only {@link QueueDrainOrchestrator} has a
      * message whose intent is already known.
+     *
+     * <p>The turn streams with no reader attached (JF-679), as a yield resume does (JF-678): the conversation's views
+     * get its tokens as the model sends them, and the owner's flag at {@code generation} stops it.
      *
      * @param agent          the executing agent
      * @param conversation   the conversation the caller already owns
@@ -524,7 +526,7 @@ public class AgentRunner {
      * @param notice         the {@link BackgroundCompletion} notice a drained wake reads, or null
      * @param generation     the queue ownership generation the drain transferred
      * @param pendingIds     the drained messages' stored rows, deleted with the USER-row append (JCLAW-1521)
-     * @param reply          where the turn's {@link RunResult#channelText} goes, or null when it goes nowhere
+     * @param reply          where what the turn ends on ({@link RunResult#sentOnEnd}) goes, or null when it goes nowhere
      * @return the run outcome
      */
     @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows and where its reply goes
@@ -532,8 +534,9 @@ public class AgentRunner {
                                        List<AttachmentService.Input> attachments, boolean skipUserAppend,
                                        @Nullable Long notice, long generation, List<Long> pendingIds,
                                        @Nullable Consumer<String> reply) {
-        return runAfterAcquire(agent, conversation, userMessage, attachments, skipUserAppend, notice, generation, true,
-                true, pendingIds, ConversationQueue.ownerCancel(conversation.id, generation), reply);
+        // No stop-notice target: the drain's hand-over registered the drained message's as the owner's.
+        return runUnread(agent, conversation, userMessage, attachments,
+                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice), null, reply);
     }
 
     /**
@@ -579,6 +582,22 @@ public class AgentRunner {
         var turnCancel = new AtomicBoolean(false);
         var reply = delivers ? ConversationQueue.replyTarget(conversation.id, new ConversationQueue.QueuedMessage("",
                 conversation.channelType, conversation.peerId, agent, true), turnCancel) : null;
+        // Empty text + skipUserAppend: the child's reply is already the persisted announce row. A stop's notice goes to
+        // the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
+        return runUnread(agent, conversation, "", null, new TurnOwnership.Acquire(turnCancel, true, notice),
+                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId), reply);
+    }
+
+    /**
+     * The streaming engine's turn in {@code conversation} on the caller's thread with no reader attached, held as
+     * {@code ownership} says, its end as the sync engine's result ({@link RunResult#of}). What it ends on
+     * ({@link RunResult#sentOnEnd}) goes to {@code reply} before the conversation is released (JF-263); a send that
+     * throws still releases, then reaches the caller. {@code stopNotice} is where a stop of a turn that acquires sends
+     * its notice itself (JF-197b).
+     */
+    private static RunResult runUnread(Agent agent, Conversation conversation, String userMessage,
+                                       @Nullable List<AttachmentService.Input> attachments, TurnOwnership ownership,
+                                       @Nullable Consumer<String> stopNotice, @Nullable Consumer<String> reply) {
         var sendFailure = new AtomicReference<@Nullable RuntimeException>();
         Consumer<TurnOutcome> send = reply == null ? null : outcome -> {
             var text = RunResult.sentOnEnd(outcome);
@@ -587,13 +606,9 @@ public class AgentRunner {
             try { reply.accept(text); }
             catch (RuntimeException e) { sendFailure.set(e); }
         };
-        // Empty text + skipUserAppend: the child's reply is already the persisted announce row. A stop's notice goes to
-        // the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
         var outcome = StreamingAgentRunner.runOnCallerThread(new StreamingAgentRunner.TurnRequest(agent,
-                conversation.id, conversation.channelType, conversation.peerId, "", null,
-                new TurnOwnership.Acquire(turnCancel, true, notice), NO_READER, null, null,
-                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId), null, false, null,
-                send));
+                conversation.id, conversation.channelType, conversation.peerId, userMessage, attachments, ownership,
+                NO_READER, null, null, stopNotice, null, false, null, send));
         var failed = sendFailure.get();
         if (failed != null) throw failed;
         return RunResult.of(outcome, conversation);
@@ -884,19 +899,12 @@ public class AgentRunner {
      * channel's send can be several messages, and the reply of a message waiting behind the turn must not land among
      * them. A send that throws still releases, then propagates.
      */
-    @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows, cancel flag and reply
+    @SuppressWarnings("java:S107") // the turn's inputs, its ownership, cancel flag and reply
     private static RunResult runAfterAcquire(Agent agent, Conversation conversation, String userMessage,
-                                             @Nullable List<AttachmentService.Input> attachments,
-                                             boolean skipUserAppend, @Nullable Long notice, long generation,
-                                             boolean fenced, boolean releases, List<Long> pendingIds,
-                                             @Nullable AtomicBoolean turnCancel, @Nullable Consumer<String> reply) {
+                                             @Nullable List<AttachmentService.Input> attachments, long generation,
+                                             boolean fenced, boolean releases, @Nullable AtomicBoolean turnCancel,
+                                             @Nullable Consumer<String> reply) {
         final Long conversationId = conversation.id;
-        // Once per turn and ahead of any stop check, so a turn stopped at once leaves no notice held. A withdrawn
-        // notice was read inline by a subagent_yield: the wake has nothing to answer.
-        if (notice != null && !BackgroundCompletion.take(conversationId, notice)) {
-            if (releases) QueueDrainOrchestrator.processQueueDrain(conversationId, generation);
-            return new RunResult("", conversation);
-        }
         // JCLAW-21: every persistence write inside the runner routes
         // through this sink. ConversationSink keeps existing chat
         // semantics (re-fetch managed entity, delegate to
@@ -906,7 +914,7 @@ public class AgentRunner {
         // Fenced on the acquired generation, so an inline child's rows in a stopped parent conversation drop.
         // Announcing: no tab streams this sink's rows, an inline child's inside a streamed parent turn included.
         final var sink = releases
-                ? ConversationSink.announcing(conversation, fenced, generation, turnCancel, pendingIds)
+                ? ConversationSink.announcing(conversation, fenced, generation, turnCancel, List.of())
                 : ConversationSink.insideParentTurn(conversation, fenced, generation, turnCancel);
         // Non-streaming callers (background jobs, webhook follow-ups) have
         // no pre-runner queue-accept timestamp, so queue_wait is naturally
@@ -932,7 +940,7 @@ public class AgentRunner {
                     : TurnBroadcast.joining(conversationId);
             var turnBroadcast = broadcast;
             result = unlessStopped(turnCancel, sink, conversationId, () -> runBoundTurn(agent, conversation,
-                    userMessage, attachments, skipUserAppend, sink, trace, turnBroadcast, turnCancel));
+                    userMessage, attachments, sink, trace, turnBroadcast, turnCancel));
             return result;
         } catch (RuntimeException e) {
             failure = e;
@@ -980,7 +988,7 @@ public class AgentRunner {
     /** {@link #runAfterAcquire}'s turn, inside its trace binding. */
     @SuppressWarnings("java:S107") // the turn's inputs, its sink and trace, where its frames go, and its cancel flag
     private static RunResult runBoundTurn(Agent agent, Conversation conversation, String userMessage,
-                                          @Nullable List<AttachmentService.Input> attachments, boolean skipUserAppend,
+                                          @Nullable List<AttachmentService.Input> attachments,
                                           AgentExecutionSink sink, LatencyTrace trace, TurnBroadcast broadcast,
                                           @Nullable AtomicBoolean turnCancel) {
         final Long conversationId = conversation.id;
@@ -997,7 +1005,7 @@ public class AgentRunner {
         var route = TurnRouting.decide(agent, conversation, userMessage, attachments, conversation.channelType, trace);
         if (route == null && TurnRouting.usesRouter(agent, conversation)) {
             Tx.run(() -> {
-                if (!skipUserAppend) sink.appendUserMessage(userMessage, attachments);
+                sink.appendUserMessage(userMessage, attachments);
                 sink.appendAssistantMessage(TurnRouting.ROUTER_UNAVAILABLE_ERROR, null);
             });
             broadcast.init(agent, conversation);
@@ -1006,29 +1014,28 @@ public class AgentRunner {
         }
         if (route == null) {
             return FallbackTurn.run(agent, conversation,
-                    () -> runPreparedTurn(agent, conversation, userMessage, attachments, skipUserAppend, sink, trace,
-                            broadcast, turnCancel));
+                    () -> runPreparedTurn(agent, conversation, userMessage, attachments, sink, trace, broadcast,
+                            turnCancel));
         }
         return QueryEmbedPrefetch.callWith(embedding, () -> RoutedTurn.callWith(route, conversation,
-                () -> runPreparedTurn(agent, conversation, userMessage, attachments, skipUserAppend, sink, trace,
-                        broadcast, turnCancel)));
+                () -> runPreparedTurn(agent, conversation, userMessage, attachments, sink, trace, broadcast,
+                        turnCancel)));
     }
 
     /** The sync turn from prologue to persisted reply; {@link #runAfterAcquire} owns the trace and the queue. */
     @SuppressWarnings("java:S107") // runBoundTurn's call surface
     private static RunResult runPreparedTurn(Agent agent, Conversation conversation, String userMessage,
                                              @Nullable List<AttachmentService.Input> attachments,
-                                             boolean skipUserAppend, AgentExecutionSink sink, LatencyTrace trace,
-                                             TurnBroadcast broadcast, @Nullable AtomicBoolean turnCancel) {
+                                             AgentExecutionSink sink, LatencyTrace trace, TurnBroadcast broadcast,
+                                             @Nullable AtomicBoolean turnCancel) {
         final Long conversationId = conversation.id;
 
         // Short setup transaction: persist user message, assemble prompt, resolve provider.
         // Re-fetch the conversation by ID so it is managed in this persistence context.
-        // Callers on virtual threads (webhooks, queue drains) pass entities that were
-        // loaded in a separate, already-committed Tx.run() — those are detached and
-        // would throw PersistentObjectException on save().
-        var preparedOpt = AgentPromptPreparer.prepareSyncData(agent, userMessage, attachments,
-                skipUserAppend, conversationId, sink, trace);
+        // Callers pass entities that were loaded in a separate, already-committed
+        // Tx.run() — those are detached and would throw PersistentObjectException on save().
+        var preparedOpt = AgentPromptPreparer.prepareSyncData(agent, userMessage, attachments, conversationId, sink,
+                trace);
         // After the user row commits, as a streamed turn's init is, so a watcher that reloads on it sees the row.
         broadcast.init(agent, conversation);
 

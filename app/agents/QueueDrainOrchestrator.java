@@ -76,7 +76,8 @@ public final class QueueDrainOrchestrator {
      * re-process any waiting messages on a virtual thread. Each drained
      * message gets a full {@link AgentRunner#runWithOwnedQueue}
      * invocation (which reuses the queue ownership transferred by this
-     * method's {@link ConversationQueue#drain} call). For external
+     * method's {@link ConversationQueue#drain} call), streamed with no reader
+     * attached, so the conversation's open views get its tokens. For external
      * channels (Telegram, Slack, WhatsApp), the response is dispatched
      * back through the channel via {@link AgentRunner#dispatchToChannel}
      * before the run releases the conversation (JF-263),
@@ -99,8 +100,8 @@ public final class QueueDrainOrchestrator {
     static void processQueueDrain(Long conversationId, long generation) {
         // JCLAW-117: drain() now keeps processing=true when it returns a
         // non-empty list — ownership transfers to this call. The drain
-        // thread runOwned starts must either re-drain on success (runAfterAcquire's
-        // finally will re-invoke processQueueDrain, and a later empty drain
+        // thread runOwned starts must either re-drain on success (the turn's
+        // end will re-invoke processQueueDrain, and a later empty drain
         // releases) or explicitly releaseOwnership on early-exit paths
         // (findById returned null, or run threw before finally could fire).
         var drained = ConversationQueue.drain(conversationId, generation);

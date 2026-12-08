@@ -981,21 +981,16 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         storeBeforeRestart(agent, convo, List.of("kept across the restart", "also kept"));
         modelHeld = new CountDownLatch(1);
 
-        EventLogger.captureMatchingForTest(e -> agent.name.equals(e.agentId()), seen -> {
-            try {
-                assertEquals(2, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
-                assertTrue(modelReached.await(30, TimeUnit.SECONDS), "test precondition: the restored message ran");
-                assertTrue(ConversationQueue.stop(convo.id), "the restored message's turn holds a flag of its own");
-                // The marker is written in this thread's transaction; until it commits, the run the stop handed the
-                // conversation to waits on its lock.
-                commit();
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
-            } finally {
-                modelHeld.countDown();
-            }
-            awaitLogged(seen, "Response generated");
-        });
+        try {
+            assertEquals(2, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
+            assertTrue(modelReached.await(30, TimeUnit.SECONDS), "test precondition: the restored message ran");
+            assertTrue(ConversationQueue.stop(convo.id), "the restored message's turn holds a flag of its own");
+            // The marker is written in this thread's transaction; until it commits, the run the stop handed the
+            // conversation to waits on its lock.
+            commit();
+        } finally {
+            modelHeld.countDown();
+        }
 
         awaitIdle(convo);
         assertEquals(List.of(new Row("user", "kept across the restart"),

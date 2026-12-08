@@ -23,11 +23,17 @@ public sealed interface TurnOwnership {
     /**
      * Owns the queue already at {@code generation}, which a drain handed over: the drained messages' stored rows,
      * {@code pendingIds}, go with the user row, the owner's flag at that generation stops the turn, and its end hands
-     * the queue to the next message.
+     * the queue to the next message. {@code notice} is the {@link BackgroundCompletion} notice a drained wake's turn
+     * takes before anything else.
      */
-    record Owned(long generation, boolean skipUserAppend, List<Long> pendingIds) implements TurnOwnership {
+    record Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice)
+            implements TurnOwnership {
         public Owned {
             pendingIds = List.copyOf(pendingIds);
+        }
+
+        public Owned(long generation, boolean skipUserAppend, List<Long> pendingIds) {
+            this(generation, skipUserAppend, pendingIds, null);
         }
     }
 

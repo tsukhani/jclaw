@@ -58,6 +58,9 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     private static final String REPLY = "It is now.";
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
+    /** What a drained turn's watchers hear of one tool round then the reply: it streams with no reader (JF-679). */
+    private static final List<String> DRAINED_TURN =
+            List.of("init", "status", "status", "tool_call", "status", "token", "status", "status", "complete");
 
     private final AtomicInteger calls = new AtomicInteger();
     private volatile Responder responder;
@@ -462,8 +465,9 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertEquals(0, types.indexOf("init"));
         assertTrue(firstComplete < secondInit, "the streamed turn ended before the drained turn began: " + types);
         assertEquals(normalized(streamed.frames()), normalized(heard.subList(0, firstComplete + 1)));
-        assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(secondInit, types.size()),
-                "the drained turn is a background turn: its start, its tool round and its end, no token");
+        assertEquals(DRAINED_TURN, types.subList(secondInit, types.size()),
+                "the drained turn streams: its start, its tool round, its reply's token and its end");
+        assertEquals(json(TurnFrames.complete(REPLY)), heard.getLast());
         unsubscribe.run();
     }
 
@@ -504,7 +508,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             int firstComplete = types.indexOf("complete");
             assertEquals(normalized(streamed.frames()), normalized(heard.subList(0, firstComplete + 1)),
                     "the streamed turn ended on its own reply: " + types);
-            assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(firstComplete + 1, types.size()),
+            assertEquals(DRAINED_TURN, types.subList(firstComplete + 1, types.size()),
                     "and the drained turn began after it");
         } finally {
             hold.countDown();
@@ -544,8 +548,10 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             assertEquals(REPLY, result.get().response());
             assertEquals(new QueueAtTerminal(1, true), atTerminal.get(),
                     "the turn still owned the conversation, its next message waiting, as it published its terminal");
-            assertEquals(List.of("init", "status", "tool_call", "complete", "init", "status", "tool_call", "complete"),
-                    heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
+            var types = heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList();
+            assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(0, 4),
+                    "the sync turn: its start, its tool round and its end, no token");
+            assertEquals(DRAINED_TURN, types.subList(4, types.size()), "then the drained turn, streamed");
             assertEquals(json(TurnFrames.complete(REPLY)), heard.get(3), "the first turn ended on its own reply");
         } finally {
             hold.countDown();

@@ -1254,7 +1254,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aTurnStartedOnABusyConversationQueuesPublishingNothingUntilItDrainsAsABackgroundTurn() throws Exception {
+    void aTurnStartedOnABusyConversationQueuesPublishingNothingUntilItDrainsAndStreamsItsReply() throws Exception {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
@@ -1272,8 +1272,10 @@ class ApiChatControllerTest extends FunctionalTest {
                 QueueDrainOrchestrator.runOwned(chat.conversationId(), held,
                         ConversationQueue.drain(chat.conversationId(), held));
                 var heard = ConversationTurnStreamTest.data(sink.awaitData(COMPLETE_REPLY));
-                assertEquals(List.of("init", "complete"), types(heard),
-                        "the queued send published nothing of its own, and it drained as a background turn: " + heard);
+                assertEquals(List.of("init", "token", "status", "status", "complete"), types(heard),
+                        "the queued send published nothing of its own, and its drained turn streamed: " + heard);
+                assertEquals(TURN_REPLY, JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content")
+                        .getAsString());
             } finally {
                 awaitIdle(chat.conversationId());
                 unsubscribe.run();

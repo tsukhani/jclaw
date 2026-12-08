@@ -1,6 +1,5 @@
 import agents.AgentRunner;
 import agents.ConversationSink;
-import agents.QueueDrainOrchestrator;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
@@ -111,7 +110,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
         var stop = new AtomicReference<OperatorStop>();
 
-        whileTheDrainedPrologueHoldsItsRequest(convo, ASK,
+        whileTheSyncPrologueHoldsItsRequest(convo, ASK,
                 () -> stop.set(readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "web"))));
         awaitIdle(convo.id);
         awaitCommitted(convo.id, "user: " + ASK);
@@ -124,7 +123,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     void theMessageQueuedBehindTheStoppedRequestRunsOnlyOnceTheMarkerIsUnderIt() throws Exception {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
 
-        whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+        whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
             assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
                     "test precondition: the next message queues behind the running turn");
             assertEquals(OperatorStop.STOPPED,
@@ -146,7 +145,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             try {
                 var stop = new AtomicReference<OperatorStop>();
 
-                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> stop.set(readingCommittedRowsOnly(
+                whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> stop.set(readingCommittedRowsOnly(
                         () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram"))));
                 awaitIdle(convo.id);
                 awaitCommitted(convo.id, "user: " + ASK);
@@ -171,7 +170,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             var noticeSent = new CountDownLatch(1);
             telegram.holdNext("sendMessage", noticeSent);
             try {
-                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+                whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
                     assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
                             "test precondition: the next message queues behind the running turn");
                     assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
@@ -209,7 +208,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             var convo = seedConversation("telegram", PEER);
             var token = bindTelegram(telegram, convo.agent);
             try {
-                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+                whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
                     assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
                             "test precondition: the next message queues behind the running turn");
                     assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
@@ -242,7 +241,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             throws Exception {
         var convo = seedConversation("voice", "voice-" + UUID.randomUUID());
 
-        whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+        whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
             assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
                     "test precondition: the utterance queues behind the running turn");
             assertEquals(OperatorStop.STOPPED,
@@ -432,16 +431,13 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /**
-     * Runs {@code text} as a message drained to the turn after the one owning {@code convo}, as a queued, restored or
-     * resumed message runs: a sync turn whose prologue transaction writes the request and goes on to assemble the
-     * prompt before it commits. {@code body} runs while that transaction holds the written request uncommitted; the
-     * prologue then goes on.
+     * Runs {@code text} as a sync turn on {@code convo}, on a thread of its own: on Telegram as a message to a binding
+     * that does not stream, its reply and a stop's notice sent to the chat, and on any other channel as a chat send.
+     * Its prologue transaction writes the request and goes on to assemble the prompt before it commits; a streamed
+     * turn, a drained one included, writes its request in a commit no stop can land inside. {@code body} runs while
+     * that transaction holds the written request uncommitted; the prologue then goes on.
      */
-    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Body body) {
-        long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running"), null);
-        assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
-        assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, text)));
-        var handed = ConversationQueue.drain(convo.id, generation);
+    private void whileTheSyncPrologueHoldsItsRequest(Conversation convo, String text, Body body) {
         var agentName = convo.agent.name;
         var held = new AtomicBoolean();
         var inPrologue = new CountDownLatch(1);
@@ -455,7 +451,10 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             }
             return false;
         }, _ -> {
-            QueueDrainOrchestrator.runOwned(convo.id, generation, handed);
+            Thread.ofPlatform().start("telegram".equals(convo.channelType)
+                    ? () -> AgentRunner.processInboundForAgent(convo.agent, convo.channelType, convo.peerId, text,
+                            (peer, reply) -> AgentRunner.dispatchToChannel(convo.agent, convo.channelType, peer, reply))
+                    : () -> AgentRunner.run(convo.agent, convo, text));
             try {
                 assertTrue(inPrologue.await(30, TimeUnit.SECONDS), "test precondition: the prologue wrote the request");
                 body.run();

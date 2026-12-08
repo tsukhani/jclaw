@@ -722,7 +722,7 @@ final class StreamingAgentRunner {
             conversationIdRef[0] = conversation.id;
             // Once per turn and ahead of any stop check, so a turn stopped at once leaves no notice held. A withdrawn
             // notice was read inline by a subagent_yield: the wake has nothing to answer, and its watchers see no turn.
-            var notice = turn.ownership() instanceof TurnOwnership.Acquire acquire ? acquire.notice() : null;
+            var notice = noticeOf(turn.ownership());
             if (notice != null && !BackgroundCompletion.take(conversation.id, notice)) {
                 terminal.record(TurnOutcome.withdrawn(conversation.id));
                 return Optional.empty();
@@ -749,6 +749,14 @@ final class StreamingAgentRunner {
         var attachments = turn.attachments();
         return new ConversationQueue.QueuedMessage(turn.userMessage(), turn.channelType(), turn.peerId(), turn.agent(),
                 acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter());
+    }
+
+    private static @Nullable Long noticeOf(TurnOwnership ownership) {
+        return switch (ownership) {
+            case TurnOwnership.Acquire acquire -> acquire.notice();
+            case TurnOwnership.Owned owned -> owned.notice();
+            case TurnOwnership.Inline _ -> null;
+        };
     }
 
     private static boolean skipsUserAppend(TurnOwnership ownership) {

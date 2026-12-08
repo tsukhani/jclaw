@@ -85,16 +85,15 @@ final class AgentPromptPreparer {
     ) {}
 
     /**
-     * Synchronous prologue Tx: persist the user message (unless
-     * {@code skipUserAppend}), re-fetch the managed conversation, assemble the
-     * system prompt + compaction summary + parent-context, hydrate messages and
-     * tool definitions, and resolve the provider. Returns {@link Optional#empty()}
-     * (after persisting the canned error via the sink) when no provider is configured.
+     * Synchronous prologue Tx: persist the user message, re-fetch the managed
+     * conversation, assemble the system prompt + compaction summary + parent-context,
+     * hydrate messages and tool definitions, and resolve the provider. Returns
+     * {@link Optional#empty()} (after persisting the canned error via the sink) when no
+     * provider is configured.
      */
     static Optional<PreparedData> prepareSyncData(Agent agent, String userMessage,
                                         @Nullable List<AttachmentService.Input> attachments,
-                                        boolean skipUserAppend, Long conversationId,
-                                        AgentExecutionSink sink, LatencyTrace trace) {
+                                        Long conversationId, AgentExecutionSink sink, LatencyTrace trace) {
         // JCLAW-960: BEFORE the Tx. Everything below runs in one transaction by design, so
         // recall's embedding round-trip would otherwise hold a pooled connection across it.
         var queryEmbedding = QueryEmbedPrefetch.embed(userMessage);
@@ -103,13 +102,7 @@ final class AgentPromptPreparer {
             // miss means the row vanished mid-turn rather than a bad id.
             var conv = Objects.requireNonNull(ConversationService.findById(conversationId),
                     "conversation disappeared mid-turn");
-            // JCLAW-273: skipUserAppend=true comes from runYieldResume — the
-            // yield-resume announce was already persisted as a USER-role
-            // Message before this call, so re-appending would duplicate the
-            // row in both the chat scrollback and the LLM context.
-            if (!skipUserAppend) {
-                sink.appendUserMessage(userMessage, attachments);
-            }
+            sink.appendUserMessage(userMessage, attachments);
             trace.mark(LatencyTrace.PROLOGUE_CONV_RESOLVED);
             trace.agentId(AgentRunner.agentIdOf(agent));
 

@@ -222,19 +222,14 @@ class BackgroundTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aWakesTraceTimesWhatTheSyncEnginesWakeTimedPlusItsFirstTokenAndToolRound() throws Exception {
+    void aWakesTraceTimesWhatASyncTurnTimedPlusItsFirstTokenAndToolRound() throws Exception {
         script.addAll(List.of(json(toolCall()), json(reply("Done.")), json(toolCall()), json(reply("Done."))));
         var suffix = Long.toString(System.nanoTime() % 10_000_000_000L);
         var syncChannel = "jf678-sync-" + suffix;
         var resumeChannel = "jf678-resume-" + suffix;
-        // A wake that finds its conversation busy is drained by the sync engine, on the same input as a free one's.
+        // Every wake streams, a drained one too (JF-679): a sync turn on the wake's text is the baseline.
         var sync = seedConversation(syncChannel);
-        long held = ConversationQueue.tryAcquireOwnership(sync.id,
-                new ConversationQueue.QueuedMessage("held", syncChannel, sync.peerId, sync.agent), null);
-        BackgroundCompletion.wake(sync.agent, sync, postNotice(sync, ScrapeJobService.MESSAGE_KIND_COMPLETE, JOB_DONE),
-                true);
-        QueueDrainOrchestrator.runOwned(sync.id, held, ConversationQueue.drain(sync.id, held));
-        await(() -> !ConversationQueue.isBusy(sync.id) && rows(sync.id).size() == 4, "the drained wake replied");
+        AgentRunner.run(sync.agent, sync, JOB_DONE);
         var resumed = seedConversation(resumeChannel);
 
         BackgroundCompletion.wake(resumed.agent, resumed,
@@ -246,6 +241,9 @@ class BackgroundTurnStreamingTest extends UnitTest {
         var syncSegments = segmentCounts(syncChannel);
         var resumeSegments = segmentCounts(resumeChannel);
         assertEquals(1L, syncSegments.get("total"));
+        // The sync turn recalls memories on its text; a wake's request is the saved notice, so it has none to recall on.
+        assertEquals(1L, syncSegments.remove("memory_recall_count"));
+        syncSegments.remove("memory_recall");
         var shared = new TreeMap<>(resumeSegments);
         shared.keySet().retainAll(syncSegments.keySet());
         assertEquals(syncSegments, shared, "every segment the sync engine timed, timed as often");
