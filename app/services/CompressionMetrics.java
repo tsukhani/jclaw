@@ -17,6 +17,7 @@ import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 /**
@@ -86,6 +87,9 @@ public final class CompressionMetrics {
             + " OR SUM(raw_before) <> SUM(rolled_before) OR SUM(raw_after) <> SUM(rolled_after)";
 
     private static final int FETCH_SIZE = 500;
+
+    // Two reconciles reading one difference before either applied it would each add it.
+    private static final ReentrantLock RECONCILE = new ReentrantLock();
 
     private CompressionMetrics() {}
 
@@ -192,15 +196,40 @@ public final class CompressionMetrics {
             throw new IllegalStateException(
                     "The compression rollup reconcile commits a day at a time, so it must run with no transaction open");
         }
-        var days = Tx.run(() -> differingDays());
-        var probe = PROBE.isBound() ? PROBE.get() : null;
-        int hours = 0;
-        long events = 0;
-        for (var day : days.values()) {
-            hours += day.hours().cardinality();
-            events += Tx.run(() -> setRight(day, probe));
+        RECONCILE.lock();
+        try {
+            var days = Tx.run(() -> differingDays());
+            var probe = PROBE.isBound() ? PROBE.get() : null;
+            int hours = 0;
+            long events = 0;
+            for (var day : days.values()) {
+                hours += day.hours().cardinality();
+                events += Tx.run(() -> setRight(day, probe));
+            }
+            return new Rebuilt(hours, events);
+        } finally {
+            RECONCILE.unlock();
         }
-        return new Rebuilt(hours, events);
+    }
+
+    /**
+     * Deletes the raw rows recorded before the UTC hour {@code before} falls in, and returns how many went (JF-908).
+     * Whole hours, as {@link #reconcileRollup} requires, so the rollup keeps every deleted hour as it was and the next
+     * reconcile reads none of them.
+     *
+     * <p>The rollup is reconciled first, under the same lock, so a raw row it lacks is counted before the row goes: an
+     * install upgrading from a release without the rollup starts this delete beside {@code CompressionRollupJob}.
+     * Call it with no transaction open, as the reconcile requires.
+     */
+    public static int deleteRawBefore(Instant before) {
+        var hour = before.truncatedTo(ChronoUnit.HOURS);
+        RECONCILE.lock();
+        try {
+            reconcileRollup();
+            return Tx.run(() -> CompressionMetric.delete("createdAt < ?1", hour));
+        } finally {
+            RECONCILE.unlock();
+        }
     }
 
     /** What a reconcile did: the hours whose counts differed, and the raw events of the groups it set right. */

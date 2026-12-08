@@ -6,7 +6,6 @@ import models.CompressionRollup;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.Invoker;
 import play.db.jpa.JPA;
 import play.jobs.Job;
 import play.test.UnitTest;
@@ -17,7 +16,6 @@ import services.CompressionMetrics.Rebuilt;
 import services.CompressionMetrics.RollupRead;
 import services.Tx;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -638,29 +636,10 @@ class CompressionRollupTest extends UnitTest {
                 refused.getMessage());
     }
 
-    /** Whether a job's body, run as Play runs it with {@code context}, finds a transaction open. */
-    private static boolean findsATransaction(Invoker.InvocationContext context) throws Exception {
-        var inside = new AtomicReference<Boolean>();
-        var failure = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().start(() -> {
-            Invoker.InvocationContext.current.set(context);
-            try {
-                inside.set(JPA.withinFilter(JPA::isInsideTransaction));
-            } catch (Throwable t) {
-                failure.set(t);
-            } finally {
-                Invoker.InvocationContext.current.remove();
-            }
-        });
-        assertTrue(thread.join(Duration.ofSeconds(30)));
-        if (failure.get() != null) throw new IllegalStateException(failure.get());
-        return inside.get();
-    }
-
     @Test
     void theStartJobRunsWithNoTransactionOpenSoEachDayCommitsOnItsOwn() throws Exception {
-        assertTrue(findsATransaction(new Job<Void>() {}.getInvocationContext()),
+        assertTrue(JobInvocation.findsATransaction(new Job<Void>() {}.getInvocationContext()),
                 "a job without @NoTransaction must find one, or this measures nothing");
-        assertFalse(findsATransaction(new CompressionRollupJob().getInvocationContext()));
+        assertFalse(JobInvocation.findsATransaction(new CompressionRollupJob().getInvocationContext()));
     }
 }

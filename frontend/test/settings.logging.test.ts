@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { setResponseStatus } from 'h3'
+import { readBody, setResponseStatus } from 'h3'
 import { clearNuxtData } from '#app'
 import Settings from '~/pages/settings.vue'
 
@@ -62,6 +62,71 @@ describe('Settings page — Event Log Retention', () => {
     await flushPromises()
 
     expect(row.find('[role="alert"]').text()).toContain('at least 1')
+  })
+})
+
+describe('Settings page — Compression Metrics Retention', () => {
+  beforeEach(() => {
+    clearNuxtData()
+    registerEndpoint('/api/agents', () => [])
+    registerEndpoint('/api/channels', () => [])
+    registerEndpoint('/api/ocr/status', () => ({ providers: [] }))
+    registerEndpoint('/api/providers', () => [])
+    registerEndpoint('/api/logging/levels', () => ({ entries: [], validLevels: ['INFO'], knownLoggers: [] }))
+    registerEndpoint('/api/config', { method: 'GET', handler: () => ({ entries: [] }) })
+  })
+
+  async function editTo(value: string) {
+    const component = await mountSettingsSection('logging')
+    const row = component.find('[data-testid="config-field-compression.metrics.retentionDays"]')
+    await row.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    await row.find('input').setValue(value)
+    await row.find('button[title="Save"]').trigger('click')
+    await flushPromises()
+    return row
+  }
+
+  it('shows the 30-day default and saves a new window under its key', async () => {
+    const posted: unknown[] = []
+    registerEndpoint('/api/config', {
+      method: 'POST',
+      handler: async (event) => {
+        posted.push(await readBody(event))
+        return { ok: true }
+      },
+    })
+    const component = await mountSettingsSection('logging')
+    const row = component.find('[data-testid="config-field-compression.metrics.retentionDays"]')
+    expect(row.text()).toContain('30')
+    expect(row.find('[role="alert"]').exists()).toBe(false)
+
+    await row.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    await row.find('input').setValue('0')
+    await row.find('button[title="Save"]').trigger('click')
+    await flushPromises()
+
+    expect(posted).toEqual([{ key: 'compression.metrics.retentionDays', value: '0' }])
+    expect(row.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('shows why a window outside 0 to 3650 is refused', async () => {
+    registerEndpoint('/api/config', {
+      method: 'POST',
+      handler: (event) => {
+        setResponseStatus(event, 403)
+        return {
+          type: 'error',
+          code: 'forbidden',
+          message: 'compression.metrics.retentionDays must be a whole number of days from 0 to 3650; 0 keeps every event.',
+        }
+      },
+    })
+    const row = await editTo('3651')
+
+    expect(row.find('[role="alert"]').text())
+      .toBe('compression.metrics.retentionDays must be a whole number of days from 0 to 3650; 0 keeps every event.')
   })
 })
 

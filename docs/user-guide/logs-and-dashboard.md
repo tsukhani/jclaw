@@ -108,6 +108,8 @@ Below them are **Saved by content type**, **Algorithm usage**, and **Fetch-back 
 
 The trash icon (**Reset compression metrics**) deletes every recorded compression event, not just the current window, without confirmation.
 
+Each compression event is kept for 30 days by default, set under **Settings → Logging → Compression Metrics Retention**. The panel's totals stay when older events are deleted, so the **All** window still covers every event.
+
 ### Recent Activity
 
 This panel is a live tail of the last 10 events. It shows the same message columns as the [Logs](/logs) page, but **without** the expand chevron. Events cannot be expanded inline here:

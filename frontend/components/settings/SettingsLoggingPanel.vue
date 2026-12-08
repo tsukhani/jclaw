@@ -217,5 +217,27 @@ async function deleteLoggerLevel(logger: string) {
     </div>
   </div>
 
+  <div class="mb-6 space-y-4">
+    <h2 class="text-sm font-medium text-fg-muted">
+      Compression Metrics Retention
+    </h2>
+    <p class="text-xs text-fg-muted">
+      How long each compression event is kept. A cleanup that runs at startup and
+      then daily deletes older events. The Chat Compression panel on the Dashboard
+      keeps its totals.
+    </p>
+    <div class="bg-surface-elevated border border-border">
+      <SettingsConfigField
+        config-key="compression.metrics.retentionDays"
+        label="retentionDays"
+        kind="number"
+        fallback="30"
+        :min="0"
+        :max="3650"
+        tip="Days a compression event is kept before the cleanup deletes it. 0 keeps every event. Max 3650."
+      />
+    </div>
+  </div>
+
   <SettingsLogsPanel />
 </template>

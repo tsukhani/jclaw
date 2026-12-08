@@ -31,6 +31,10 @@ JClaw applies the overrides through log4j2 *after* Play's own logging init, so a
 
 `logs.retentionDays` (default 30) sets how long entries on the [Logs](/logs) page are kept. A cleanup runs at startup and then daily, deleting anything older. The minimum is 1 day.
 
+### Compression metrics retention
+
+`compression.metrics.retentionDays` (default 30) sets how long each compression event is kept. A cleanup runs at startup and then daily, and deletes older events in whole hours. The **Chat Compression** panel on the [Dashboard](/) keeps its totals in every window, **All** included, because it reads hourly sums that the cleanup keeps. Below 30 days, its **30d** window can miss events from its first hour. `0` keeps every event, and the maximum is 3650.
+
 ### Disk used by logs
 
 At the foot of the same section, a **Logs** block reports what the levels above are costing you on disk: the current log file, how many archives exist and what they occupy, and a total for the whole directory. The total covers every file in `logs/`, not just those two categories, so an ad-hoc file left behind by a test run cannot hide from it.

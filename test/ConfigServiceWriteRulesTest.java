@@ -189,6 +189,18 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theCompressionMetricsWindowIsAWholeNumberOfDaysFromZeroToTenYears() {
+        var expected = "compression.metrics.retentionDays must be a whole number of days from 0 to 3650;"
+                + " 0 keeps every event.";
+        for (var value : List.of("-1", "3651", "thirty", "1.5", "")) {
+            assertRefused(expected, "compression.metrics.retentionDays", value);
+        }
+        for (var value : List.of("0", "1", "3650", " 30 ")) {
+            assertAccepted("compression.metrics.retentionDays", value);
+        }
+    }
+
+    @Test
     void thePauseAfterFailedRunsCountMustBeAWholeNumberOfZeroOrMore() {
         var expected = "tasks.pauseAfterFailedOccurrences must be a whole number of failed runs; 0 turns pausing off.";
         assertRefused(expected, "tasks.pauseAfterFailedOccurrences", "-1");

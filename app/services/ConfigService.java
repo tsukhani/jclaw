@@ -8,6 +8,7 @@ import channels.TelegramSettings;
 import jakarta.persistence.PersistenceException;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
+import jobs.CompressionMetricCleanupJob;
 import jobs.EventLogCleanupJob;
 import jobs.ToolRegistrationJob;
 import llm.LlmResilience;
@@ -402,6 +403,9 @@ public class ConfigService {
             ConfigService::rejectOcrKey,
             // No "off" for the event log: JCLAW-1269 kept this refusal, leaving 0 a separate decision.
             atLeast(EventLogCleanupJob.CONFIG_KEY, 1, " must be a whole number of days, at least 1."),
+            (key, value) -> key.equals(CompressionMetricCleanupJob.CONFIG_KEY)
+                    && !isIntBetween(value, 0, CompressionMetricCleanupJob.MAX_RETENTION_DAYS)
+                    ? key + " must be a whole number of days from 0 to 3650; 0 keeps every event." : null,
             atLeast(TaskFireDeadline.MAX_DURATION_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(TaskFireDeadline.IDLE_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(JClawFailureHandler.PAUSE_AFTER_KEY, 0, " must be a whole number of failed runs; 0 turns pausing off."),
