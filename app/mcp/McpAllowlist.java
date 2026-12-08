@@ -2,6 +2,7 @@ package mcp;
 
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.SubagentRun;
 import play.db.jpa.JPA;
 import services.Tx;
 
@@ -135,7 +136,9 @@ public final class McpAllowlist {
     }
 
     /**
-     * Release a finished subagent's MCP grants, at the point its run settles.
+     * Release a finished subagent's MCP grants, at the point its run settles: its
+     * allowlist rows here and the MCP tool rows its spawn copied from its parent
+     * ({@link McpGrants#revokeAll}).
      *
      * <p>No-op unless the agent is genuinely a spawned subagent. A spawn may
      * instead name an existing agent to run as ({@code agentId}), and that row
@@ -148,7 +151,7 @@ public final class McpAllowlist {
      */
     public static int releaseSubagentGrants(Agent child) {
         if (child == null || !child.isSubagent()) return 0;
-        return revokeForAgent(child);
+        return revokeForAgent(child) + McpGrants.revokeAll(child);
     }
 
     /**
@@ -159,7 +162,9 @@ public final class McpAllowlist {
      * and rows stranded when a server was renamed or deleted while disconnected
      * (the delete path only clears the name it knew). Left in place they are
      * re-read on every connect, which is what made a large server take minutes
-     * to report CONNECTED.
+     * to report CONNECTED. A subagent's MCP tool rows go too
+     * ({@link McpGrants#revokeSettledCopies}); a removed server's go with it, by
+     * the database's cascade.
      *
      * @param liveServerNames servers currently configured; rows naming anything
      *                        else are stranded
@@ -179,7 +184,20 @@ public final class McpAllowlist {
             if (runningAgentIds.contains(agent.id)) continue;
             removed += revokeForAgent(agent);
         }
-        return removed;
+        return removed + McpGrants.revokeSettledCopies(runningAgentIds);
+    }
+
+    /**
+     * {@link #sweepStaleGrants(Set, Set)}, sparing every subagent with a run the database
+     * still shows {@code RUNNING}. At boot such a run is one the last process left behind,
+     * and {@code SubagentOrphanRecoveryJob} releases its grants when it settles it.
+     */
+    public static int sweepStaleGrants(Set<String> liveServerNames) {
+        var running = JPA.em().createQuery(
+                        "select distinct r.childAgent.id from SubagentRun r where r.status = :running", Long.class)
+                .setParameter("running", SubagentRun.Status.RUNNING)
+                .getResultList();
+        return sweepStaleGrants(liveServerNames, new HashSet<>(running));
     }
 
     /**

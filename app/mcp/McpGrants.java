@@ -5,9 +5,12 @@ import models.Agent;
 import models.AgentToolConfig;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
+import services.Tx;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * How a per-agent grant row addresses the tool it grants (JCLAW-983).
@@ -51,6 +54,7 @@ public final class McpGrants {
      * runs on the subagent-spawn path.
      */
     public static void grantAll(Agent agent, List<ToolRegistry.Tool> tools) {
+        var em = JPA.em();
         var servers = new HashMap<String, McpServer>();
         for (var tool : tools) {
             var row = new AgentToolConfig();
@@ -58,8 +62,41 @@ public final class McpGrants {
             assign(row, tool.name(),
                     tool.group() == null ? null : servers.computeIfAbsent(tool.group(), McpServer::findByName));
             row.enabled = true;
-            row.save();
+            em.persist(row);
         }
+        // One flush for the lot: save() flushes per row, and each flush dirty-checks every entity the context holds.
+        em.flush();
+    }
+
+    /**
+     * Delete every MCP tool row {@code agent} holds. Its native rows stay: those are its own
+     * grants and restrictions, not a server's.
+     *
+     * @return rows removed
+     */
+    public static int revokeAll(Agent agent) {
+        if (agent.id == null) return 0;
+        int removed = AgentToolConfig.delete("agent = ?1 AND mcpServer is not null", agent);
+        // After the commit, or a concurrent read re-caches the rows this transaction has not removed yet (JCLAW-1042).
+        if (removed > 0) Tx.afterCommit(() -> ToolRegistry.invalidateDisabledToolsCache(agent));
+        return removed;
+    }
+
+    /**
+     * Delete the MCP tool rows of every spawned copy outside {@code runningAgentIds}. A copy is
+     * kept once its run settles, one per spawn, so this is one statement rather than one per copy.
+     *
+     * @return rows removed
+     */
+    public static int revokeSettledCopies(Set<Long> runningAgentIds) {
+        // JPQL has no empty IN list.
+        var delete = JPA.em().createQuery("delete from AgentToolConfig c where c.mcpServer is not null"
+                + " and c.agent in (select a from Agent a where a.parentAgent is not null"
+                + (runningAgentIds.isEmpty() ? ")" : " and a.id not in :running)"));
+        if (!runningAgentIds.isEmpty()) delete.setParameter("running", runningAgentIds);
+        int removed = delete.executeUpdate();
+        if (removed > 0) Tx.afterCommit(ToolRegistry::clearDisabledToolsCache);
+        return removed;
     }
 
     /** Populate exactly one of the two addressing forms and clear the other. */

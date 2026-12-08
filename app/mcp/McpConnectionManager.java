@@ -142,9 +142,11 @@ public final class McpConnectionManager {
     }
 
     /**
-     * Reclaim allowlist rows no live agent or server can use. Boot is the whole
+     * Reclaim MCP grant rows no live agent or server can use. Boot is the whole
      * window: no subagent survives a restart (their virtual threads don't), so
-     * every subagent grant present now belongs to a finished run.
+     * every subagent grant present now belongs to a finished run, bar one whose
+     * row still reads RUNNING, which keeps its grants until
+     * {@code SubagentOrphanRecoveryJob} settles it.
      *
      * <p>Best-effort — a failure here costs disk, not correctness, and must not
      * stop servers from connecting.
@@ -154,11 +156,11 @@ public final class McpConnectionManager {
             var removed = Tx.run(() -> {
                 var live = new HashSet<String>();
                 for (McpServer s : McpServer.<McpServer>findAll()) live.add(s.name);
-                return McpAllowlist.sweepStaleGrants(live, Set.of());
+                return McpAllowlist.sweepStaleGrants(live);
             });
             if (removed > 0) {
                 EventLogger.info(CATEGORY_CONNECT,
-                        "Reclaimed %d stale MCP allowlist row(s) from finished subagents and removed servers"
+                        "Reclaimed %d stale MCP grant row(s) from finished subagents and removed servers"
                                 .formatted(removed));
             }
         } catch (RuntimeException e) {

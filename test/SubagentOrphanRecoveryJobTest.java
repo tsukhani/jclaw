@@ -1,6 +1,8 @@
 import jobs.SubagentOrphanRecoveryJob;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
+import models.McpServer;
 import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,5 +83,45 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
         SubagentRun fresh = Tx.run(() -> (SubagentRun) SubagentRun.findById(youngId));
         assertEquals(SubagentRun.Status.RUNNING, fresh.status,
                 "young RUNNING row must not be touched");
+    }
+
+    @Test
+    void anOrphanedCopyLosesItsMcpToolRowsWhenItsRunIsSettled() {
+        // The boot sweep spares a copy whose run still reads RUNNING; settling the orphan is what releases it.
+        var ids = Tx.run(() -> {
+            Agent parent = AgentService.create("orphan-copy-parent", "openrouter", "gpt-4.1");
+            Agent copy = AgentService.create("orphan-copy-parent-sub", "openrouter", "gpt-4.1");
+            copy.parentAgent = parent;
+            copy.save();
+            var server = new McpServer();
+            server.name = "orphan-copy-svc";
+            server.transport = McpServer.Transport.STDIO;
+            server.configJson = "{\"command\":\"true\",\"args\":[]}";
+            server.enabled = false;
+            server.save();
+            for (var action : new String[] {"", "search"}) {
+                var row = new AgentToolConfig();
+                row.agent = copy;
+                row.mcpServer = server;
+                row.mcpAction = action;
+                row.enabled = true;
+                row.save();
+            }
+            SubagentRun run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = copy;
+            run.parentConversation = ConversationService.create(parent, "web", "u");
+            run.childConversation = ConversationService.create(copy, "subagent", null);
+            run.status = SubagentRun.Status.RUNNING;
+            run.startedAt = Instant.now().minusSeconds(3600);
+            run.save();
+            return new Long[] {copy.id, run.id};
+        });
+
+        new SubagentOrphanRecoveryJob().doJob();
+
+        assertEquals(SubagentRun.Status.FAILED, Tx.run(() -> ((SubagentRun) SubagentRun.findById(ids[1])).status));
+        assertEquals(0, Tx.run(() -> AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", ids[0])),
+                "a settled orphan's copy holds no MCP tool rows");
     }
 }

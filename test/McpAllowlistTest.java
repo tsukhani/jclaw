@@ -1,15 +1,22 @@
+import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import mcp.McpAllowlist;
+import mcp.McpGrants;
 import mcp.McpToolDef;
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.AgentToolConfig;
+import models.McpServer;
+import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.ConversationService;
 import services.Tx;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * Direct unit coverage of {@link McpAllowlist}: row writes/deletes against
@@ -350,7 +357,182 @@ class McpAllowlistTest extends UnitTest {
                 "deleting an agent must take its MCP grants with it");
     }
 
+    // ==================== a copy's MCP tool rows (JF-906) ====================
+    // The spawn writes one AgentToolConfig row per MCP action the parent grants (about 615 a copy
+    // on the measured install), beside the allowlist rows above.
+
+    @Test
+    void anOperatorAgentRunAsASubagentKeepsEveryToolRow() {
+        // A spawn naming an existing agent runs as the operator's own agent, which stays top-level.
+        var agentId = Tx.run(() -> {
+            mcpServer(SERVER);
+            var operatorAgent = newAgent("operator-run-as-subagent");
+            McpGrants.grantAll(operatorAgent, mcpTools(SERVER, "", "search", "fetch"));
+            nativeRow(operatorAgent, "exec", true);
+            grant(operatorAgent, "mcp:" + SERVER, "search");
+            return operatorAgent.id;
+        });
+
+        var removed = Tx.run(() -> McpAllowlist.releaseSubagentGrants(Agent.findById(agentId)));
+
+        assertEquals(0, removed, "an operator agent's rows are not the run's to release");
+        Tx.run(() -> {
+            assertEquals(3, mcpToolRows(agentId));
+            assertEquals(4, AgentToolConfig.count("agent.id = ?1", agentId));
+            assertEquals(1, AgentSkillAllowedTool.count("agent.id = ?1", agentId));
+        });
+    }
+
+    @Test
+    void aSettledCopyHoldsNoMcpToolRows() throws Exception {
+        var tools = mcpTools(SERVER, "", "search");
+        var handle = McpServer.toolName(SERVER, "");
+        ToolRegistry.publishExternal(SERVER, tools);
+        try {
+            var copyId = Tx.run(() -> {
+                mcpServer(SERVER);
+                var copy = newSubagent("parent-sub-settling", newAgent("parent"));
+                McpGrants.grantAll(copy, tools);
+                nativeRow(copy, "browser", false);
+                grant(copy, "mcp:" + SERVER, "search");
+                return copy.id;
+            });
+            assertFalse(Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(copyId))).contains(handle),
+                    "premise: while it runs, the copy is offered the server");
+
+            var removed = Tx.run(() -> McpAllowlist.releaseSubagentGrants(Agent.findById(copyId)));
+
+            assertEquals(3, removed, "its two MCP tool rows and its allowlist row");
+            Tx.run(() -> {
+                assertEquals(0, mcpToolRows(copyId));
+                assertEquals(1, AgentToolConfig.count("agent.id = ?1", copyId), "its native row is no MCP grant");
+                assertEquals(0, AgentSkillAllowedTool.count("agent.id = ?1", copyId));
+            });
+            assertTrue(Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(copyId))).contains(handle),
+                    "the cached tool set must not go on offering the server");
+        } finally {
+            ToolRegistry.unpublishExternal(SERVER);
+        }
+    }
+
+    @Test
+    void theSweepRemovesTheToolRowsOfSettledCopiesAndSparesTheRest() {
+        var ids = Tx.run(() -> {
+            mcpServer(SERVER);
+            var parent = newAgent("parent");
+            McpGrants.grantAll(parent, mcpTools(SERVER, ""));
+            var settled = newSubagent("parent-sub-left-over", parent);
+            McpGrants.grantAll(settled, mcpTools(SERVER, "", "search", "fetch"));
+            nativeRow(settled, "browser", false);
+            var running = newSubagent("parent-sub-still-running", parent);
+            McpGrants.grantAll(running, mcpTools(SERVER, "", "search"));
+            return List.of(parent.id, settled.id, running.id);
+        });
+
+        var removed = Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER), Set.of(ids.get(2))));
+
+        assertEquals(3, removed, "the settled copy's three MCP tool rows");
+        Tx.run(() -> {
+            assertEquals(0, mcpToolRows(ids.get(1)));
+            assertEquals(1, AgentToolConfig.count("agent.id = ?1", ids.get(1)), "its native row stays");
+            assertEquals(2, mcpToolRows(ids.get(2)), "a copy with a run in flight keeps its rows");
+            assertEquals(1, mcpToolRows(ids.get(0)), "a top-level agent keeps its rows");
+        });
+    }
+
+    @Test
+    void theBootSweepSparesACopyWhoseRunIsInFlightAndClearsOneWhoseRunSettled() {
+        var ids = Tx.run(() -> {
+            mcpServer(SERVER);
+            var parent = newAgent("parent");
+            var inFlight = newSubagent("parent-sub-in-flight", parent);
+            McpGrants.grantAll(inFlight, mcpTools(SERVER, "", "search"));
+            grant(inFlight, "mcp:" + SERVER, "search");
+            run(parent, inFlight, SubagentRun.Status.RUNNING);
+            var settled = newSubagent("parent-sub-settled-before-boot", parent);
+            McpGrants.grantAll(settled, mcpTools(SERVER, "", "search"));
+            grant(settled, "mcp:" + SERVER, "search");
+            run(parent, settled, SubagentRun.Status.COMPLETED);
+            return List.of(inFlight.id, settled.id);
+        });
+
+        var removed = Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER)));
+
+        assertEquals(3, removed, "the settled copy's two MCP tool rows and its allowlist row");
+        Tx.run(() -> {
+            assertEquals(2, mcpToolRows(ids.get(0)), "a copy with a run in flight keeps its tool rows");
+            assertEquals(1, AgentSkillAllowedTool.count("agent.id = ?1", ids.get(0)), "and its allowlist row");
+            assertEquals(0, mcpToolRows(ids.get(1)));
+            assertEquals(0, AgentSkillAllowedTool.count("agent.id = ?1", ids.get(1)));
+        });
+    }
+
+    @Test
+    void theBootSweepWithNoRunInFlightClearsEveryCopy() {
+        var copyId = Tx.run(() -> {
+            mcpServer(SERVER);
+            var copy = newSubagent("parent-sub-no-run", newAgent("parent"));
+            McpGrants.grantAll(copy, mcpTools(SERVER, ""));
+            return copy.id;
+        });
+
+        assertEquals(1, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER))));
+        assertEquals(0, Tx.run(() -> mcpToolRows(copyId)));
+    }
+
     // ==================== helpers ====================
+
+    private static final String SERVER = "jf906svc";
+
+    private static void run(Agent parent, Agent child, SubagentRun.Status status) {
+        var run = new SubagentRun();
+        run.parentAgent = parent;
+        run.childAgent = child;
+        run.childConversation = ConversationService.create(child, "subagent", null);
+        run.status = status;
+        run.save();
+    }
+
+    private static McpServer mcpServer(String name) {
+        var server = new McpServer();
+        server.name = name;
+        server.transport = McpServer.Transport.STDIO;
+        server.configJson = "{\"command\":\"true\",\"args\":[]}";
+        server.enabled = false;
+        server.save();
+        return server;
+    }
+
+    /** One registry tool per action of {@code server}; the empty action is the server-level handle. */
+    private static List<ToolRegistry.Tool> mcpTools(String server, String... actions) {
+        var tools = new java.util.ArrayList<ToolRegistry.Tool>();
+        for (var action : actions) {
+            var name = McpServer.toolName(server, action);
+            tools.add(new ToolRegistry.Tool() {
+                @Override public String name() { return name; }
+                @Override public String description() { return name; }
+                @Override public String summary() { return name; }
+                @Override public String category() { return "MCP"; }
+                @Override public String group() { return server; }
+                @Override public boolean isServerLevel() { return action.isEmpty(); }
+                @Override public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
+                @Override public String execute(String argsJson, Agent agent) { return ""; }
+            });
+        }
+        return tools;
+    }
+
+    private static void nativeRow(Agent agent, String toolName, boolean enabled) {
+        var row = new AgentToolConfig();
+        row.agent = agent;
+        row.toolName = toolName;
+        row.enabled = enabled;
+        row.save();
+    }
+
+    private static long mcpToolRows(Long agentId) {
+        return AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", agentId);
+    }
 
     private Agent newSubagent(String name, Agent parent) {
         var a = newAgent(name);

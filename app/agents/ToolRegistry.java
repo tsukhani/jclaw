@@ -835,8 +835,8 @@ public class ToolRegistry {
 
     /**
      * Per-agent cache of disabled-tool names. AgentToolConfig's writers
-     * ({@link controllers.ApiToolsController}, EvalCapture, SubagentChildBootstrap)
-     * call {@link #invalidateDisabledToolsCache}. Every other caller
+     * ({@link controllers.ApiToolsController}, EvalCapture, SubagentChildBootstrap,
+     * McpGrants' revokes) call {@link #invalidateDisabledToolsCache}. Every other caller
      * is a read, and each streaming turn reads once, so caching here eliminates a
      * DB round-trip per turn. Keyed by agent ID; values are unmodifiable to guard
      * against callers accidentally mutating the cached set. JCLAW-203 moved from

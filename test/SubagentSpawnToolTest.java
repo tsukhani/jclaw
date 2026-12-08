@@ -887,7 +887,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @Test
-    void freshSubagentInheritsParentMcpGrants() throws Exception {
+    void freshSubagentInheritsParentMcpGrantsForItsRunOnly() throws Exception {
         // JCLAW-495: MCP grouped tools are default-disabled for non-main agents
         // and a fresh subagent gets no explicit grant rows, so without
         // inheritance it sees zero MCP tools even when the parent has them. A
@@ -899,12 +899,25 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             @Override public String summary() { return "test mcp"; }
             @Override public String category() { return "MCP"; }
             @Override public String group() { return "testsvc"; }
+            @Override public boolean isServerLevel() { return true; }
             @Override public java.util.Map<String, Object> parameters() { return java.util.Map.of(); }
             @Override public String execute(String argsJson, Agent agent) { return ""; }
         };
         ToolRegistry.publishExternal("testsvc", java.util.List.of(mcpTool));
         try {
-            startLlmServer(simpleResponse("Subagent reply: done."));
+            // Only the child's turn calls the model, so every request here is the copy's.
+            var offered = new CopyOnWriteArrayList<java.util.Set<String>>();
+            startLlmServer(exchange -> {
+                var request = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes())).getAsJsonObject();
+                var names = new java.util.TreeSet<String>();
+                if (request.has("tools")) {
+                    for (var tool : request.getAsJsonArray("tools")) {
+                        names.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString());
+                    }
+                }
+                offered.add(names);
+                LlmReplyFixture.send(exchange, simpleResponse("Subagent reply: done."));
+            });
             configureProvider();
 
             // The server row the handle is published from: JCLAW-983 keys the grant by its
@@ -934,13 +947,22 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             var parsed = JsonParser.parseString(reply).getAsJsonObject();
             var runId = Long.parseLong(parsed.get("run_id").getAsString());
 
+            assertEquals("COMPLETED", parsed.get("status").getAsString(), parsed.toString());
+            assertFalse(offered.isEmpty(), "the child's turn must have called the model");
+            assertTrue(offered.getFirst().contains(mcpHandle),
+                    "a fresh subagent must inherit the parent's enabled MCP handle (JCLAW-495): " + offered.getFirst());
+
+            // JF-906: the copy's grant rows go when its run settles, and its parent's stay.
             JPA.em().clear();
             SubagentRun run = SubagentRun.findById(runId);
             assertNotNull(run.childAgent, "fresh spawn must create a child agent");
             Agent child = Agent.findById(run.childAgent.id);
-            ToolRegistry.invalidateDisabledToolsCache(child);
-            assertFalse(ToolRegistry.loadDisabledTools(child).contains(mcpHandle),
-                    "a fresh subagent must inherit the parent's enabled MCP handle (JCLAW-495)");
+            assertEquals(0, AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", child.id),
+                    "a settled copy holds no MCP tool rows");
+            assertEquals(1, AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", parent.id),
+                    "the parent keeps its grant");
+            assertTrue(ToolRegistry.loadDisabledTools(child).contains(mcpHandle),
+                    "the copy's cached tool set must not go on offering the server");
         } finally {
             ToolRegistry.unpublishExternal("testsvc");
         }
