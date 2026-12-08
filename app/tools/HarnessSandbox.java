@@ -1089,7 +1089,12 @@ public final class HarnessSandbox {
      *                  operator's rulings of 2026-12-06): the jars in {@code lib/} and the classes in
      *                  {@code precompiled/} JClaw loads at its next start, the web interface in {@code public/spa/}, the
      *                  sidecars' Python environments, and the lint-staged in {@code frontend/node_modules} the pre-commit
-     *                  hook runs. The run leaves its changes uncommitted.
+     *                  hook runs. So is what JClaw itself runs or serves from the checkout without a restart, where an
+     *                  edit would run before the operator reads the diff (the operator's ruling of 2026-12-08): the
+     *                  sidecars it starts on demand from {@code sidecar/}, with the root {@code pyproject.toml} and
+     *                  {@code uv.toml} {@code uv run} reads there, the {@code jclaw.sh} a restart or an upgrade runs, the
+     *                  installer the Factory page runs from {@code .sandcastle/}, the scripts in {@code conf/} it reads
+     *                  at first use, and {@code public/}, which it serves. The run leaves its changes uncommitted.
      * @param hidden    neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
      *                  ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
      *                  agent's own edit waits on the operator to change (JF-136, D6a)
@@ -1104,15 +1109,17 @@ public final class HarnessSandbox {
     public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies) {
 
         /**
-         * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
-         * one file a bundle install, which has no repository to ask, keeps too, and the ignored ones whose absence the
-         * listing would miss but macOS still keeps unmade, among them what a tool the operator runs in the checkout
-         * loads on its own once it exists: Claude Code's {@code .mcp.json}, Codex's {@code .agents/}, the editors'
-         * folders and the {@code .env} Nuxt reads.
+         * What inside the checkout an approved run reads but never writes whether or not git ignores it: what a bundle
+         * install, which has no repository to ask, keeps too, and the names whose absence the listing would miss but
+         * macOS still keeps unmade, among them uv's two at the root and what a tool the operator runs in the checkout
+         * loads on its own once it exists: Claude Code's {@code .mcp.json}, Codex's {@code .agents/} and
+         * {@code .codex/}, whose hooks Codex runs unconfined (JF-833), the editors' folders and the {@code .env} Nuxt
+         * reads.
          */
         public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
-                "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules",
-                ".mcp.json", ".agents", ".vscode", ".idea", "frontend/.env");
+                "lib", "precompiled", "frontend/node_modules", "public", "sidecar", "pyproject.toml", "uv.toml",
+                "jclaw.sh", ".sandcastle", "conf/mcp-app-input-relay.js", "conf/browser", ".mcp.json", ".agents",
+                ".codex", ".vscode", ".idea", "frontend/.env");
 
         /** {@link #ownCopies}, inside the checkout. */
         public static final List<String> OWN_COPIES = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
@@ -1393,8 +1400,25 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static List<String> wrapJclawEdit(List<String> argv, JclawEditFence fence, List<String> allowances) {
+        return launchJclawEdit(argv, fence, allowances, false).argv();
+    }
+
+    /**
+     * An approved self-edit run's command line, and the Claude Code folder {@link #launchJclawEdit} made for it, which
+     * the caller removes with {@link JclawEditClaudeConfig#removeAfterRun} once the run ended; null where it made none.
+     */
+    public record JclawEditLaunch(List<String> argv, @Nullable Path claudeConfig) {}
+
+    /**
+     * {@link #wrapJclawEdit}, for a run whose harness is Claude Code when {@code claudeCode}: on macOS its Claude Code
+     * then keeps its state in a folder of the run's own ({@link JclawEditClaudeConfig#make}), which
+     * {@link JclawEditClaudeConfig#VARIABLE} names, and {@code allowances}, the operator's {@code ~/.claude} and
+     * {@code ~/.claude.json}, stay read-only (JF-833). On Linux the run's home folder is its own already.
+     */
+    public static JclawEditLaunch launchJclawEdit(List<String> argv, JclawEditFence fence, List<String> allowances,
+                                                  boolean claudeCode) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
-        if (override == CustomAgentOverride.PASSTHROUGH) return argv;
+        if (override == CustomAgentOverride.PASSTHROUGH) return new JclawEditLaunch(argv, null);
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
@@ -1416,8 +1440,8 @@ public final class HarnessSandbox {
             }
             var present = new JclawEditFence(fence.checkout(), fence.readOnly(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), ownCopies);
-            return jclawEditLinuxArgv(argv, present, withTrustFolder(allowances), home, RUNS_AS_ROOT,
-                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
+            return new JclawEditLaunch(jclawEditLinuxArgv(argv, present, withTrustFolder(allowances), home, RUNS_AS_ROOT,
+                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids()), null);
         }
         var unstartable = assignmentCommandRejection(argv);
         if (unstartable != null) throw new SandboxUnavailableException(unstartable);
@@ -1426,11 +1450,15 @@ public final class HarnessSandbox {
         var unnameable = macFolderRejection(folders);
         if (unnameable != null) throw new SandboxUnavailableException(unnameable);
         var attach = newAttachFolder(folders);
-        var gradleHome = newJclawEditGradleHome(folders.temp().resolve(attach));
-        var profile = jclawEditMacosProfile(fence, allowances, home, declaredSockets(allowances, home), folders, attach,
+        var runFolder = folders.temp().resolve(attach);
+        var env = new ArrayList<>(List.of(GRADLE_USER_HOME_ENV + "=" + newJclawEditGradleHome(runFolder)));
+        var writable = claudeCode ? List.<String>of() : allowances;
+        var profile = jclawEditMacosProfile(fence, writable, home, declaredSockets(writable, home), folders, attach,
                 ProcessHandle.current().pid());
-        return sandboxExec(profile + macTrustFolderReadOnly(), attach, List.of(GRADLE_USER_HOME_ENV + "=" + gradleHome),
-                argv);
+        // Made last, so no later step that throws leaves the sign-in with no run to remove it.
+        var claudeConfig = claudeCode ? JclawEditClaudeConfig.make(runFolder) : null;
+        if (claudeConfig != null) env.add(JclawEditClaudeConfig.VARIABLE + "=" + claudeConfig);
+        return new JclawEditLaunch(sandboxExec(profile + macTrustFolderReadOnly(), attach, env, argv), claudeConfig);
     }
 
     /** The variable that names Gradle's user home, which the wrapper and Gradle read before any property. */

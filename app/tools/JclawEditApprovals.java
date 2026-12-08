@@ -473,9 +473,11 @@ public final class JclawEditApprovals {
 
     /**
      * The state the harness the run would start declares ({@link HarnessAdapter#sandboxAllowances}), all of it, though
-     * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less.
+     * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less. None for
+     * Claude Code, whose run keeps its state in a folder of its own in the temp folder (JF-833).
      */
     private static List<String> harnessAllowances() {
+        if (SubagentAcpRunner.claudeCodeHarness()) return List.of();
         var adapter = SubagentAcpRunner.resolveAdapter();
         return adapter == null ? List.of() : adapter.sandboxAllowances();
     }

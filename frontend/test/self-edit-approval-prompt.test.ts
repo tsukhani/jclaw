@@ -46,8 +46,7 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.findAll('[data-testid="self-edit-approval-outside"] li').map(li => [li.find('code').text(), li.find('span').text()]))
       .toEqual([['conf/', 'JClaw reads it when it next starts']])
     expect(c.findAll('[data-testid="self-edit-approval-others"] li').map(li => li.text())).toEqual(['app/', 'frontend/', 'test/'])
-    expect(text(c, 'writable-outside')).toBe(
-      'Also outside it: /Users/op/.claude, /Users/op/.claude.json, /private/tmp and /private/var/folders.')
+    expect(text(c, 'writable-outside')).toBe('Also outside it: /private/tmp and /private/var/folders.')
     expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
     expect(text(c, 'hidden')).toBe('data/, certs/, logs/, workspace/, JClaw\'s backups, ~/.ssh, ~/.aws, ~/.gnupg, '
       + '~/.config/gcloud, ~/.kube and ~/.netrc. The run can neither read nor change them.')

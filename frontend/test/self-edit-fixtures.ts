@@ -31,7 +31,7 @@ export function editRequest(overrides: Partial<JclawEditRequest> = {}): JclawEdi
     readOnly: [],
     hidden: ['certs', 'data', 'logs', 'workspace'],
     hiddenOutside: ['/Users/op/.jclaw/backups'],
-    writableOutside: ['/Users/op/.claude', '/Users/op/.claude.json', '/private/tmp', '/private/var/folders'],
+    writableOutside: ['/private/tmp', '/private/var/folders'],
     hiddenHome: ['.ssh', '.aws', '.gnupg', '.config/gcloud', '.kube', '.netrc'],
     raisedAt: '2026-12-05T06:22:00Z',
     expiresAt: '2026-12-05T06:27:00Z',

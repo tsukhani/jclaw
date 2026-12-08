@@ -71,6 +71,17 @@ public final class AcpCapabilityCatalog {
         return cap == null ? null : cap.acpCommand();
     }
 
+    private static volatile boolean noStdioLaunch;
+
+    /**
+     * Test seam: {@link #stdioAcpLaunchCommand} finds no ACP adapter, so a spawn test whose harness stands in for one
+     * the host has installed runs the stand-in, never the installed harness. Process-global: a class sets it in its
+     * setup and clears it in its teardown.
+     */
+    public static void setNoStdioLaunchForTest(boolean none) {
+        noStdioLaunch = none;
+    }
+
     /**
      * The ACP launch command to drive a harness over STDIO on THIS host, or
      * {@code null} when it isn't stdio-ACP-usable: not in the catalog,
@@ -79,6 +90,7 @@ public final class AcpCapabilityCatalog {
      * ACP via this command instead of the stdin/stdout wrapper."
      */
     public static @Nullable String stdioAcpLaunchCommand(String id) {
+        if (noStdioLaunch) return null;
         var cap = CATALOG.get(id);
         if (cap == null || !STDIO.equals(cap.transport())) return null;
         var binary = cap.acpCommand().strip().split("\\s+")[0];
