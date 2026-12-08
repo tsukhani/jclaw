@@ -84,8 +84,9 @@ public final class AgentDeletionCascade {
         var workspaces = names.stream().map(BackgroundProcesses::workspaceOf).distinct().toList();
         var rootWorkspaces = subtree.stream().filter(a -> a.parentAgent == null)
                 .map(a -> BackgroundProcesses.workspaceOf(a.name)).toList();
+        var subtreeIds = subtree.stream().map(a -> a.id).toList();
         var conversationIds = em.createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id IN :ids", Long.class)
-                .setParameter("ids", subtree.stream().map(a -> a.id).toList())
+                .setParameter("ids", subtreeIds)
                 .getResultList();
         var deletedConversationIds = withDescendants(em, conversationIds);
         var ownConversations = Set.copyOf(conversationIds);
@@ -94,6 +95,8 @@ public final class AgentDeletionCascade {
         // Every conversation the delete takes, not only those whose workspace goes below: a hand-off child's images
         // are in its own agent's workspace, which stays.
         ToolImageDeletion.deleteAfterCommit(deletedConversationIds);
+        // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
+        ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:

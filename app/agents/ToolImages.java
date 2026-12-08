@@ -84,9 +84,9 @@ public final class ToolImages {
     public static final int MAX_RESULTS_WITH_PIXELS = 3;
     /**
      * Where a tool saves an image, in the agent's workspace: an MCP tool's, and the {@code browser} and
-     * {@code chrome_control} screenshots. One saved in a conversation's turn is named for it, and deleted with it
-     * ({@code services.ToolImageDeletion}), since the chat draws it from this file; one saved in a turn with no
-     * conversation, as a task run's, is kept.
+     * {@code chrome_control} screenshots. One saved in a conversation's or a task run's turn is named for it, and
+     * deleted with it ({@code services.ToolImageDeletion}), since the chat draws it from this file; one saved in a turn
+     * with neither, as an eval capture's, is kept.
      */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
@@ -95,11 +95,12 @@ public final class ToolImages {
     public static final int MAX_STEM_CHARS = 80;
     private static final Pattern UNSAFE_NAME = Pattern.compile("[^A-Za-z0-9._-]+");
     /**
-     * The names {@link #save} and {@link #screenshotFile} give in a conversation's turn, its id in a group. The id ends
-     * the name, after the time and sequence, so no stem a server's name makes can pass for another conversation's.
+     * The names {@link #save} and {@link #screenshotFile} give in a conversation's or a task run's turn, its
+     * {@link TakenIn} letter and id in groups. The id ends the name, after the time and sequence, so no stem a server's
+     * name makes can pass for another conversation's or task run's.
      */
-    private static final Pattern TAKEN_NAME = Pattern.compile("screenshot-\\d{13}-c([1-9]\\d{0,18})\\.png|[A-Za-z0-9._-]{0,"
-            + MAX_STEM_CHARS + "}-\\d{13}-\\d+-c([1-9]\\d{0,18})\\.[a-z0-9]+");
+    private static final Pattern TAKEN_NAME = Pattern.compile("screenshot-\\d{13}-([ct])([1-9]\\d{0,18})\\.png"
+            + "|[A-Za-z0-9._-]{0," + MAX_STEM_CHARS + "}-\\d{13}-\\d+-([ct])([1-9]\\d{0,18})\\.[a-z0-9]+");
     /**
      * The declared image subtypes a file JClaw cannot read is named after: any other would let a server name the file
      * {@code .html} or {@code .sh}.
@@ -113,6 +114,34 @@ public final class ToolImages {
      */
     private static final Cache<ChatMessage, Supplier<ChatMessage>> PIXEL_CARRIERS =
             Caffeine.newBuilder().weakKeys().build();
+
+    /** What a saved image was taken in: its name ends with this letter and that one's id, and it goes when that does. */
+    public enum TakenIn {
+        CONVERSATION("c"), TASK_RUN("t");
+
+        private final String letter;
+
+        TakenIn(String letter) {
+            this.letter = letter;
+        }
+
+        /** The conversation or task run, of this kind, whose turn saved the image named {@code name}, else null. */
+        public @Nullable Long idOf(String name) {
+            var matcher = TAKEN_NAME.matcher(name);
+            if (!matcher.matches()) return null;
+            var screenshot = matcher.group(1) != null;
+            if (!letter.equals(matcher.group(screenshot ? 1 : 3))) return null;
+            try {
+                return Long.valueOf(matcher.group(screenshot ? 2 : 4));
+            } catch (NumberFormatException _) {
+                return null;
+            }
+        }
+
+        private String tag(long id) {
+            return "-" + letter + id;
+        }
+    }
 
     /** The caption backend a model without vision gets its images from. */
     @FunctionalInterface
@@ -216,7 +245,7 @@ public final class ToolImages {
     public static Received save(Agent agent, String stem, byte @Nullable [] bytes, String mimeType) {
         if (bytes == null || bytes.length == 0) return unreadable("its data is not valid base64");
         var file = FOLDER + "/" + safeStem(stem) + "-" + AppClock.now().toEpochMilli() + "-"
-                + SEQUENCE.incrementAndGet() + conversationTag() + "." + extension(bytes, mimeType);
+                + SEQUENCE.incrementAndGet() + takenInTag() + "." + extension(bytes, mimeType);
         try {
             write(agent.name, file, bytes);
         } catch (IOException | RuntimeException e) {
@@ -229,13 +258,15 @@ public final class ToolImages {
 
     /** Where in the workspace a screenshot taken now is saved. */
     public static String screenshotFile() {
-        return FOLDER + "/screenshot-" + AppClock.now().toEpochMilli() + conversationTag() + ".png";
+        return FOLDER + "/screenshot-" + AppClock.now().toEpochMilli() + takenInTag() + ".png";
     }
 
-    /** What names an image for the conversation whose turn is dispatching the tool, when there is one. */
-    private static String conversationTag() {
+    /** What names an image for the conversation or task run whose turn is dispatching the tool, when there is one. */
+    private static String takenInTag() {
         var conversationId = ToolContext.conversationId();
-        return conversationId == null ? "" : "-c" + conversationId;
+        if (conversationId != null) return TakenIn.CONVERSATION.tag(conversationId);
+        var taskRunId = ToolContext.taskRunId();
+        return taskRunId == null ? "" : TakenIn.TASK_RUN.tag(taskRunId);
     }
 
     /**
@@ -269,35 +300,24 @@ public final class ToolImages {
         }
     }
 
-    /** The conversation whose turn saved the image named {@code name} in {@link #FOLDER}, or null for any other name. */
-    public static @Nullable Long conversationOf(String name) {
-        var matcher = TAKEN_NAME.matcher(name);
-        if (!matcher.matches()) return null;
-        try {
-            return Long.valueOf(Objects.requireNonNullElse(matcher.group(1), matcher.group(2)));
-        } catch (NumberFormatException _) {
-            return null;
-        }
-    }
-
     /**
-     * Deletes from {@link #FOLDER} of {@code workspace} each image a tool saved in a turn of one of
-     * {@code conversationIds}, and returns how many went. Only a regular file directly in the folder whose name
-     * {@link #conversationOf} reads as one of them goes; another name there, a folder inside it, and everything else in
-     * the workspace stay. The folder is opened as {@link #write} opens it, so a link at the workspace's or the folder's
-     * name leads the delete nowhere outside it.
+     * Deletes from {@link #FOLDER} of {@code workspace} each image a tool saved in a turn of one of {@code ids}, the
+     * conversations or task runs {@code takenIn} names, and returns how many went. Only a regular file directly in the
+     * folder whose name {@link TakenIn#idOf} reads as one of them goes; another name there, a folder inside it, and
+     * everything else in the workspace stay. The folder is opened as {@link #write} opens it, so a link at the
+     * workspace's or the folder's name leads the delete nowhere outside it.
      *
      * @throws IOException when the folder cannot be opened, other than for being absent, or is a link or a file of
      *                     any other kind
      */
-    public static int deleteTaken(Path workspace, Set<Long> conversationIds) throws IOException {
-        if (conversationIds.isEmpty()) return 0;
+    public static int deleteTaken(Path workspace, TakenIn takenIn, Set<Long> ids) throws IOException {
+        if (ids.isEmpty()) return 0;
         try (var folder = openFolder(workspace)) {
             var deleted = 0;
             for (var entry : folder) {
                 var name = entry.getFileName();
-                var conversationId = conversationOf(name.toString());
-                if (conversationId == null || !conversationIds.contains(conversationId)) continue;
+                var id = takenIn.idOf(name.toString());
+                if (id == null || !ids.contains(id)) continue;
                 BasicFileAttributes attributes;
                 try {
                     attributes = folder.getFileAttributeView(name, BasicFileAttributeView.class,

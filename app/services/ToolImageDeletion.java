@@ -1,21 +1,26 @@
 package services;
 
 import agents.ToolImages;
+import agents.ToolImages.TakenIn;
+import jakarta.persistence.Query;
 import play.db.jpa.JPA;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Gatherers;
 
 /**
- * Deletes the images tools saved in the turns of conversations being deleted (JF-848): the chat draws each from its
- * file, so it lives exactly as long as its conversation. Every route that deletes conversations calls this first, since
- * a bulk or cascading delete runs no entity hook ({@code ToolImageDeletionConformanceTest}).
+ * Deletes the images tools saved in the turns of conversations (JF-848) or task runs (JF-854) being deleted: the chat
+ * draws each from its file, so it lives exactly as long as what took it. Every route that deletes either calls this
+ * first, since a bulk or cascading delete runs no entity hook ({@code ToolImageDeletionConformanceTest}).
  */
 public final class ToolImageDeletion {
 
@@ -31,37 +36,66 @@ public final class ToolImageDeletion {
      */
     public static void deleteAfterCommit(Collection<Long> conversationIds) {
         if (conversationIds.isEmpty()) return;
-        var byWorkspace = byWorkspace(conversationIds);
-        Tx.afterCommit(() -> byWorkspace.forEach(ToolImageDeletion::deleteIn));
+        var rows = new ArrayList<Object[]>();
+        for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
+            rows.addAll(JPA.em().createQuery("SELECT c.id, c.agent.name FROM Conversation c WHERE c.id IN :ids",
+                    Object[].class).setParameter("ids", chunk).getResultList());
+        }
+        deleteTakenAfterCommit(TakenIn.CONVERSATION, rows);
     }
 
-    private static Map<Path, Set<Long>> byWorkspace(Collection<Long> conversationIds) {
+    /**
+     * Deletes the images of the task runs matching {@code taskRunWhere} once the caller's transaction commits, as
+     * {@link #deleteAfterCommit(Collection)} does a conversation's. Call it before the rows go, with the predicate they
+     * are deleted by.
+     *
+     * @param taskRunWhere the JPQL predicate over {@code TaskRun r} the caller deletes by
+     * @param bind         binds that predicate's parameters
+     */
+    @SuppressWarnings("java:S2077") // taskRunWhere is a constant at every call site and its values arrive through bind
+    public static void deleteForTaskRunsAfterCommit(String taskRunWhere, Consumer<Query> bind) {
+        var query = JPA.em().createQuery("SELECT r.id, r.task.agent.name FROM TaskRun r WHERE " + taskRunWhere,
+                Object[].class);
+        bind.accept(query);
+        deleteTakenAfterCommit(TakenIn.TASK_RUN, query.getResultList());
+    }
+
+    /** {@code rows}, each an id and the name of the agent whose turn it was, deleted from their workspaces. */
+    private static void deleteTakenAfterCommit(TakenIn takenIn, List<Object[]> rows) {
+        if (rows.isEmpty()) return;
+        var byWorkspace = byWorkspace(takenIn, rows);
+        Tx.afterCommit(() -> byWorkspace.forEach((workspace, ids) -> deleteIn(workspace, takenIn, ids)));
+    }
+
+    private static Map<Path, Set<Long>> byWorkspace(TakenIn takenIn, List<Object[]> rows) {
         var byAgent = new LinkedHashMap<String, Set<Long>>();
-        for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
-            for (var row : JPA.em().createQuery("SELECT c.id, c.agent.name FROM Conversation c WHERE c.id IN :ids",
-                    Object[].class).setParameter("ids", chunk).getResultList()) {
-                byAgent.computeIfAbsent((String) row[1], _ -> new HashSet<>()).add((Long) row[0]);
-            }
-        }
+        for (var row : rows) byAgent.computeIfAbsent((String) row[1], _ -> new HashSet<>()).add((Long) row[0]);
         var byWorkspace = new LinkedHashMap<Path, Set<Long>>();
         byAgent.forEach((agentName, ids) -> {
             try {
                 byWorkspace.computeIfAbsent(AgentService.workspacePath(agentName), _ -> new HashSet<>()).addAll(ids);
             } catch (SecurityException e) {
                 EventLogger.warn("tool", agentName, null,
-                        "The images of the deleted conversations were not deleted: " + e.getMessage());
+                        "The images of the deleted %s were not deleted: %s".formatted(what(takenIn), e.getMessage()));
             }
         });
         return byWorkspace;
     }
 
-    private static void deleteIn(Path workspace, Set<Long> conversationIds) {
+    private static void deleteIn(Path workspace, TakenIn takenIn, Set<Long> ids) {
         try {
-            ToolImages.deleteTaken(workspace, conversationIds);
+            ToolImages.deleteTaken(workspace, takenIn, ids);
         } catch (IOException e) {
             EventLogger.warn("tool", String.valueOf(workspace.getFileName()), null,
-                    "The images of the deleted conversations were not deleted from %s/%s: %s"
-                            .formatted(workspace.getFileName(), ToolImages.FOLDER, e.getMessage()));
+                    "The images of the deleted %s were not deleted from %s/%s: %s".formatted(what(takenIn),
+                            workspace.getFileName(), ToolImages.FOLDER, e.getMessage()));
         }
+    }
+
+    private static String what(TakenIn takenIn) {
+        return switch (takenIn) {
+            case CONVERSATION -> "conversations";
+            case TASK_RUN -> "task runs";
+        };
     }
 }

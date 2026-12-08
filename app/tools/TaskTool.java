@@ -19,6 +19,7 @@ import services.SubagentRegistry;
 import services.TaskRunReports;
 import services.TaskSchedulingService;
 import services.TaskWriteService;
+import services.ToolImageDeletion;
 import services.Tx;
 import services.WebDeliveryScope;
 import services.search.LuceneIndexer;
@@ -905,6 +906,8 @@ public class TaskTool implements ToolRegistry.Tool {
             final String taskIdParam = "taskId";
             for (var task : tasks) {
                 var taskId = task.id;
+                ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId",
+                        q -> q.setParameter(taskIdParam, taskId));
                 SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
                 // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
                 @SuppressWarnings("unchecked")

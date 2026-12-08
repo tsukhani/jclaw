@@ -9,6 +9,7 @@ import services.search.LuceneIndexer;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * JCLAW-676: dashboard-KPI read aggregates and the stats-reset delete for the
@@ -123,12 +124,13 @@ public final class TaskStatsService {
         @SuppressWarnings("unchecked")
         List<Long> transcriptIds = idQ.getResultList();
 
-        SubagentRegistry.deleteRunsStartedBy(
-                "r.status <> :running" + scopeWhere(RUN_TASK_ALIAS, scope),
-                q -> {
-                    q.setParameter(PARAM_RUNNING, TaskRun.Status.RUNNING);
-                    bindScope(q, scope);
-                });
+        var finishedRuns = "r.status <> :running" + scopeWhere(RUN_TASK_ALIAS, scope);
+        Consumer<Query> bindFinishedRuns = q -> {
+            q.setParameter(PARAM_RUNNING, TaskRun.Status.RUNNING);
+            bindScope(q, scope);
+        };
+        ToolImageDeletion.deleteForTaskRunsAfterCommit(finishedRuns, bindFinishedRuns);
+        SubagentRegistry.deleteRunsStartedBy(finishedRuns, bindFinishedRuns);
 
         var msgQ = em.createQuery("DELETE FROM TaskRunMessage m WHERE m.taskRun.status <> :running"
                         + scopeWhere("m.taskRun.task", scope))

@@ -8,6 +8,7 @@ import play.jobs.OnApplicationStart;
 import services.EventLogger;
 import services.SubagentRegistry;
 import services.TaskSchedulingService;
+import services.ToolImageDeletion;
 import services.Tx;
 import services.search.LuceneIndexer;
 import utils.AppClock;
@@ -143,6 +144,7 @@ public class TaskCleanupJob extends PeriodicJob {
         // Drop the FK descendants first, then scheduled_tasks rows, then
         // the Task rows themselves. Same dependency order the per-task
         // ApiTasksController.delete uses.
+        ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id IN :ids", q -> q.setParameter("ids", expiredIds));
         SubagentRegistry.deleteRunsStartedBy("r.task.id IN :ids", q -> q.setParameter("ids", expiredIds));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
         @SuppressWarnings("unchecked")

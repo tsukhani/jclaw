@@ -241,6 +241,7 @@ public final class TaskWriteService {
         final String taskIdParam = "taskId";
 
         var em = JPA.em();
+        ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
         @SuppressWarnings("unchecked")
