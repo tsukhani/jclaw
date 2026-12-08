@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -469,17 +470,64 @@ public final class ToolImages {
     /**
      * {@code view}, a request built from the turn's history, with each round's images after its last tool result: as
      * {@code image_url} parts when {@code vision} and no refusal downgraded the turn, else as captions. A round whose
-     * results the view no longer holds gets none.
+     * results the view no longer holds gets none. {@link #pixelsSent} then says whether it carries pixels.
      */
     public List<ChatMessage> weave(List<ChatMessage> view, boolean vision) {
-        pixelsSent = false;
-        if (rounds.stream().noneMatch(Round::hasImages)) return view;
+        var woven = woven(view, vision);
+        pixelsSent = woven.pixels();
+        return woven.messages();
+    }
+
+    /**
+     * The turn's images as a request to a model with or without {@code vision} carries them: {@link Weave#apply} weaves
+     * a request to send, and the overflow trim counts them through {@link ContextWindowManager.Additions}.
+     */
+    public Weave forModel(boolean vision) {
+        return new Weave(vision);
+    }
+
+    /** {@link #weave} for one model, and what its request adds as the overflow trim counts it. */
+    public final class Weave implements UnaryOperator<List<ChatMessage>>, ContextWindowManager.Additions {
+        private final boolean vision;
+
+        private Weave(boolean vision) {
+            this.vision = vision;
+        }
+
+        @Override
+        public List<ChatMessage> apply(List<ChatMessage> view) {
+            return weave(view, vision);
+        }
+
+        /** {@link #apply} without changing what {@link #pixelsSent} says of the request last sent. */
+        @Override
+        public List<ChatMessage> to(List<ChatMessage> view) {
+            return woven(view, vision).messages();
+        }
+
+        @Override
+        public ContextWindowManager.Additions asText() {
+            return vision && !downgraded ? new Weave(false) : this;
+        }
+
+        @Override
+        public void toText() {
+            downgrade();
+        }
+    }
+
+    private record Woven(List<ChatMessage> messages, boolean pixels) {
+    }
+
+    private Woven woven(List<ChatMessage> view, boolean vision) {
+        if (rounds.stream().noneMatch(Round::hasImages)) return new Woven(view, false);
         var pixels = vision && !downgraded;
         // The turn's rounds all follow its last user message (its question, or the clock after it), and an earlier
         // turn's results precede it: bounding the search there keeps a reused call id from matching an earlier turn.
         var floor = lastUserIndex(view);
         var cursor = view.size();
         var out = new ArrayList<>(view);
+        var placed = false;
         for (int r = rounds.size() - 1; r >= 0; r--) {
             var round = rounds.get(r);
             var last = lastResultOf(view, round, floor, cursor);
@@ -487,9 +535,12 @@ public final class ToolImages {
             var first = last;
             while (first - 1 > floor && isResultOf(view.get(first - 1), round)) first--;
             cursor = first;
-            if (round.hasImages()) out.add(last + 1, carrier(round, pixels));
+            if (round.hasImages()) {
+                out.add(last + 1, carrier(round, pixels));
+                placed = true;
+            }
         }
-        return out;
+        return new Woven(out, pixels && placed);
     }
 
     private static int lastUserIndex(List<ChatMessage> view) {
@@ -517,7 +568,6 @@ public final class ToolImages {
                 for (var image : entry.images()) {
                     parts.add(textPart(label(entry, image)));
                     parts.add(Map.of("type", "image_url", "image_url", Map.of("url", image.dataUrl())));
-                    pixelsSent = true;
                 }
                 if (!entry.images().isEmpty() && !entry.unshown().isEmpty()) parts.add(textPart(unshown(entry)));
             }

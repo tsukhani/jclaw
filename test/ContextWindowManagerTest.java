@@ -491,7 +491,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         next.add(ChatMessage.user("And the next quarter?"));
         var anchor = PromptAnchor.find(conv, PROV, MODEL);
         assertNotNull(anchor);
-        int anchored = CompactionGate.measure(anchor, PROV, MODEL, new SessionCompactor.TurnRequest(next, List.of()))
+        int anchored = CompactionGate.measure(anchor, PROV, MODEL, null, new SessionCompactor.TurnRequest(next, List.of()))
                 .estimatedTokens();
         assertTrue(anchored < 2000, "the anchor counts the request well inside the 2,000 the trim targets: " + anchored);
 

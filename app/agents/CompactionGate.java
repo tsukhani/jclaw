@@ -154,8 +154,8 @@ public final class CompactionGate {
         if (primary == null || primary.config() == null) return current;
         final var providerName = primary.config().name();
         final var modelId = snapshot.modelId();
-        final var measure = measure(snapshot.anchor(), providerName, modelId, current.messages(), tools)
-                .plus(reservedTokens);
+        final var measure = measure(snapshot.anchor(), providerName, modelId, snapshot.modelInfo(), current.messages(),
+                tools).plus(reservedTokens);
         if (!snapshot.pastHistoryLimit() && !reachesTrigger(measure, snapshot.modelInfo())) return current;
 
         // Copied: the turn goes on with its own list while the summary call reads this one.
@@ -193,7 +193,8 @@ public final class CompactionGate {
         });
         // The reserve joins the measure unconverted, so it joins the after-count the same way.
         progress.done(measure.toTriggerUnits(ContextWindowManager.adjustedPromptTokens(providerName, modelId,
-                TokenUsageEstimator.estimateChatRequest(modelId, rebuilt.messages(), tools))) + reservedTokens,
+                ContextWindowManager.asSent(TokenUsageEstimator.estimateChatRequest(modelId, rebuilt.messages(), tools),
+                        snapshot.modelInfo()))) + reservedTokens,
                 (System.nanoTime() - startNs) / 1_000_000L);
         return rebuilt;
     }
@@ -223,7 +224,7 @@ public final class CompactionGate {
         var snapshot = snapshot(agent, conversationId, primary);
         if (turn == null || snapshot == null || snapshot.modelId() == null || primary.config() == null) return NOT_NEAR;
         var modelId = snapshot.modelId();
-        var measure = measure(snapshot.anchor(), primary.config().name(), modelId, turn);
+        var measure = measure(snapshot.anchor(), primary.config().name(), modelId, snapshot.modelInfo(), turn);
         var modelInfo = snapshot.modelInfo();
         if (!snapshot.pastHistoryLimit()
                 && !SessionCompactor.nearCompaction(measure.estimatedTokens(), measure.fixedTokens(), modelInfo)
@@ -250,16 +251,18 @@ public final class CompactionGate {
 
     /**
      * {@code turn} as the trigger counts it on {@code providerName}/{@code modelId}, from {@code anchor} when it counts
-     * this request's encoding (see {@link PromptAnchor#find}), else from the adjusted estimate of the whole request.
+     * this request's encoding (see {@link PromptAnchor#find}), else from the adjusted estimate of the whole request;
+     * its images count only when {@code modelInfo} is sent them ({@link ContextWindowManager#asSent}).
      */
     public static Measure measure(@Nullable PromptAnchor anchor, String providerName, String modelId,
-                                  SessionCompactor.TurnRequest turn) {
-        return measure(anchor, providerName, modelId, turn.messages(), turn.tools());
+                                  @Nullable ModelInfo modelInfo, SessionCompactor.TurnRequest turn) {
+        return measure(anchor, providerName, modelId, modelInfo, turn.messages(), turn.tools());
     }
 
     private static Measure measure(@Nullable PromptAnchor anchor, String providerName, String modelId,
-                                   List<ChatMessage> messages, List<ToolDef> tools) {
-        var estimate = TokenUsageEstimator.estimateChatRequest(modelId, messages, tools);
+                                   @Nullable ModelInfo modelInfo, List<ChatMessage> messages, List<ToolDef> tools) {
+        var estimate = ContextWindowManager.asSent(TokenUsageEstimator.estimateChatRequest(modelId, messages, tools),
+                modelInfo);
         int whole = ContextWindowManager.adjustedPromptTokens(providerName, modelId, estimate);
         int fixed = ContextWindowManager.adjustedMessageTokens(estimate.fixedTokens(), estimate.modelMatched(),
                 providerName, modelId);

@@ -189,7 +189,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
         assertNotNull(anchor);
         var next = plus(history(), ChatMessage.assistant("Day one."));
 
-        var measure = CompactionGate.measure(anchor, provider, MATCHED, new SessionCompactor.TurnRequest(next, TOOLS));
+        var measure = CompactionGate.measure(anchor, provider, MATCHED, null, new SessionCompactor.TurnRequest(next, TOOLS));
 
         assertFalse(anchor.measures(estimate(MATCHED, next)));
         assertNull(measure.anchor());
@@ -386,7 +386,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
     }
 
     private CompactionGate.Measure measure(Conversation convo, String model, List<ChatMessage> messages) {
-        return CompactionGate.measure(PromptAnchor.find(convo, provider, model), provider, model,
+        return CompactionGate.measure(PromptAnchor.find(convo, provider, model), provider, model, null,
                 new SessionCompactor.TurnRequest(messages, TOOLS));
     }
 

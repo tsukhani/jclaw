@@ -4,6 +4,12 @@ import llm.TokenUsageEstimator;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import javax.imageio.ImageIO;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -105,5 +111,43 @@ class TokenUsageEstimatorTest extends UnitTest {
 
         assertTrue(withReasoning.tokens() > contentOnly.tokens(),
                 "reasoning text must contribute to fallback completion accounting");
+    }
+
+    // --- images (JF-839) ---
+
+    @Test
+    void anImagePartAddsItsPixelSizesCostToTheMessageAndIsReportedApart() throws IOException {
+        var text = Map.<String, Object>of("type", "text", "text", "What is on this screen?");
+        var withImage = new ChatMessage("user", List.of(text, imagePart(1568, 1018)), null, null, null);
+        var textOnly = new ChatMessage("user", List.of(text), null, null, null);
+
+        var counted = TokenUsageEstimator.estimateMessage("gpt-4o", withImage);
+
+        assertEquals(TokenUsageEstimator.estimateMessage("gpt-4o", textOnly).tokens() + 2072, counted.tokens());
+        assertEquals(2072, counted.imageTokens());
+        assertEquals(0, TokenUsageEstimator.estimateMessage("gpt-4o", textOnly).imageTokens());
+    }
+
+    @Test
+    void aRequestsImageTokensAreThoseOfAllItsImagesAndPartOfItsPrompt() throws IOException {
+        var system = ChatMessage.system("You read screenshots.");
+        var question = ChatMessage.user("Compare them.");
+        var pictures = new ChatMessage("user", List.of(imagePart(1568, 1018), imagePart(40, 30)), null, null, null);
+        var empty = new ChatMessage("user", List.of(), null, null, null);
+
+        var request = TokenUsageEstimator.estimateChatRequest("gpt-4o", List.of(system, question, pictures), List.of());
+        var withoutThem = TokenUsageEstimator.estimateChatRequest("gpt-4o", List.of(system, question, empty), List.of());
+
+        assertEquals(2076, request.imageTokens());
+        assertEquals(withoutThem.promptTokens() + 2076, request.promptTokens());
+        assertEquals(withoutThem.fixedTokens(), request.fixedTokens(), "no image is in the fixed part");
+        assertEquals(0, withoutThem.imageTokens());
+    }
+
+    private static Map<String, Object> imagePart(int width, int height) throws IOException {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "jpeg", out);
+        return Map.of("type", "image_url", "image_url",
+                Map.of("url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(out.toByteArray())));
     }
 }

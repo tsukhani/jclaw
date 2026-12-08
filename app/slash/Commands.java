@@ -881,7 +881,7 @@ public final class Commands {
             var conv = ConversationService.findById(current.id);
             return conv != null ? PromptAnchor.find(conv, providerName, modelId) : null;
         });
-        var before = CompactionGate.measure(anchor, providerName, modelId, turn);
+        var before = CompactionGate.measure(anchor, providerName, modelId, counted.info(), turn);
         int tokensBefore = before.estimatedTokens();
         long startNs = System.nanoTime();
         var progress = CompactionProgress.open(tokensBefore);
@@ -894,7 +894,9 @@ public final class Commands {
             CompactionGate.logCompacted(Agent.nameOf(agent), channelType, summary, result, tookMs);
             var after = CompactionGate.nextTurnRequest(agent, current.id);
             tokensAfter[0] = after == null ? 0 : before.toTriggerUnits(ContextWindowManager.adjustedPromptTokens(
-                    providerName, modelId, TokenUsageEstimator.estimateChatRequest(modelId, after.messages(), after.tools())));
+                    providerName, modelId, ContextWindowManager.asSent(
+                            TokenUsageEstimator.estimateChatRequest(modelId, after.messages(), after.tools()),
+                            counted.info())));
             progress.done(tokensAfter[0], tookMs);
         } else {
             progress.skipped(result.skipReason());

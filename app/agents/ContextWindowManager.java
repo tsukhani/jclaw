@@ -109,11 +109,15 @@ public final class ContextWindowManager {
      * returns the raw estimate. When it does not (cl100k_base fallback for
      * non-OpenAI providers), multiplies by the resolved per-provider /
      * per-model safety multiplier — see {@link #resolveSafetyMultiplier}.
+     * The request's images are left out of the multiplication: their cost
+     * comes from their size, not from a tokenizer.
      */
     public static int adjustedPromptTokens(@Nullable String providerName, @Nullable String modelId,
                                            TokenUsageEstimator.ChatRequestTokens estimate) {
         if (estimate.modelMatched()) return estimate.promptTokens();
-        return (int) Math.ceil(estimate.promptTokens() * resolveSafetyMultiplier(providerName, modelId));
+        int images = estimate.imageTokens();
+        return (int) Math.ceil((estimate.promptTokens() - images) * resolveSafetyMultiplier(providerName, modelId))
+                + images;
     }
 
     /**
@@ -135,6 +139,37 @@ public final class ContextWindowManager {
                                             @Nullable String providerName, @Nullable String modelId) {
         if (modelMatched) return rawTokens;
         return (int) Math.ceil(rawTokens * resolveSafetyMultiplier(providerName, modelId));
+    }
+
+    /**
+     * Whether a model of {@code modelInfo} is sent a request's images as pictures. One without vision, or one missing
+     * from its provider's list, gets their captions in their place once compaction and the trim have run
+     * ({@link VisionAudioAssembler#applyCaptionsForCapability}), so a list measured before then counts no picture,
+     * and no caption either.
+     */
+    static boolean picturesSent(LlmTypes.@Nullable ModelInfo modelInfo) {
+        return modelInfo != null && modelInfo.supportsVision();
+    }
+
+    /**
+     * {@code estimate} of a request as a model of {@code modelInfo} is sent it: without its images unless
+     * {@link #picturesSent}.
+     */
+    public static TokenUsageEstimator.ChatRequestTokens asSent(TokenUsageEstimator.ChatRequestTokens estimate,
+                                                               LlmTypes.@Nullable ModelInfo modelInfo) {
+        return picturesSent(modelInfo) ? estimate : estimate.withoutImages();
+    }
+
+    /**
+     * {@code message} counted as {@link #asSent} counts a request, and scaled as {@link #adjustedPromptTokens} scales
+     * one.
+     */
+    private static int messageTokens(ChatMessage message, boolean pictures, @Nullable String providerName,
+                                     @Nullable String modelId) {
+        var count = TokenUsageEstimator.estimateMessage(modelId, message);
+        if (!pictures) count = count.withoutImages();
+        return adjustedMessageTokens(count.tokens() - count.imageTokens(), count.modelMatched(), providerName, modelId)
+                + count.imageTokens();
     }
 
     /**
@@ -342,9 +377,10 @@ public final class ContextWindowManager {
         // instead of dropping entire history turns. Cheaper and preserves
         // conversational structure — drop-oldest is the fallback below.
         var truncationResult = truncateOversizedToolResults(messages, providerName, modelId, modelMatched,
-                trimTarget, estimatedTokens, agent,
+                trimTarget, estimatedTokens,
                 ConfigService.getInt(TOOL_TRUNCATE_PRESERVE_RECENT_KEY, DEFAULT_TOOL_TRUNCATE_PRESERVE_RECENT));
         if (truncationResult != null) {
+            truncationResult.report(agent);
             if (truncationResult.adjustedEstimate() <= trimTarget) {
                 // Truncating tool results alone got us under the budget.
                 return new Trimmed(truncationResult.messages(), 0);
@@ -363,9 +399,9 @@ public final class ContextWindowManager {
         int total = estimatedTokens;
         int dropCount = 0;
         int notice = noticeTokens(messages, tools, providerName, modelId);
+        boolean pictures = picturesSent(modelInfo);
         for (int i = 1; i < messages.size() - 1 && total + notice > trimTarget; i++) {
-            int rawMsgTokens = TokenUsageEstimator.estimateMessage(modelId, messages.get(i)).tokens();
-            total -= adjustedMessageTokens(rawMsgTokens, modelMatched, providerName, modelId);
+            total -= messageTokens(messages.get(i), pictures, providerName, modelId);
             dropCount++;
         }
         if (dropCount > 0) {
@@ -465,33 +501,94 @@ public final class ContextWindowManager {
     static final double OVERFLOW_RETRY_SHARE = 0.75;
 
     /**
+     * What a request adds to the history it is built from just before it is sent: the images the turn's tools
+     * returned ({@link ToolImages#forModel}). The overflow trim counts them with the history, each with the message it
+     * follows, so dropping a round's results drops its images too.
+     */
+    public interface Additions {
+
+        /** A request that adds nothing. */
+        Additions NONE = new Additions() {
+            @Override
+            public List<ChatMessage> to(List<ChatMessage> view) {
+                return view;
+            }
+
+            @Override
+            public Additions asText() {
+                return this;
+            }
+
+            @Override
+            public void toText() {
+                // Nothing is added, so nothing changes.
+            }
+        };
+
+        /** {@code view} with the additions in place, as the request would carry them. */
+        List<ChatMessage> to(List<ChatMessage> view);
+
+        /** These additions with their pictures as captions; this instance when they hold no picture. */
+        Additions asText();
+
+        /** Makes {@link #to} add what {@link #asText} does, for the rest of the turn. */
+        void toText();
+    }
+
+    /**
      * One turn's answer to a provider refusing a request as longer than its context window: unset
      * until the first refusal, then the prompt-token budget the retry and every later round of the
-     * turn are trimmed to. Set once, so a turn resends a refused request at most once.
+     * turn are fitted to. Set once, so a turn resends a refused request at most once.
      */
     public static final class OverflowBudget {
         private @Nullable Integer tokens;
 
-        /** {@code messages} trimmed to the budget once a refusal set one, else unchanged. */
+        /**
+         * {@code messages} fitted to the budget with {@code additions}, by {@link #fitToBudget}, once a refusal set
+         * one.
+         */
         List<ChatMessage> apply(List<ChatMessage> messages, Agent agent, Conversation conv,
-                                LlmProvider provider, @Nullable List<ToolDef> tools) {
+                                LlmProvider provider, @Nullable List<ToolDef> tools, Additions additions) {
             var budget = tokens;
             if (budget == null) return messages;
-            var trimmed = trimToBudget(messages, agent, conv, provider, tools, budget);
-            return trimmed != null ? trimmed : messages;
+            var fitted = fitToBudget(messages, agent, conv, provider, tools, budget, additions);
+            return fitted != null ? fitted : messages;
         }
 
         /**
-         * Sets the budget from {@code refused} and returns that list trimmed to it; null when this
-         * turn already spent its retry or nothing could be removed.
+         * Sets the budget from {@code refused} as it was sent, with {@code additions}, and returns that list fitted to
+         * it by {@link #fitToBudget}; null when this turn already spent its retry or nothing changed.
          */
         @Nullable List<ChatMessage> trimForRetry(List<ChatMessage> refused, Agent agent, Conversation conv,
-                                                 LlmProvider provider, @Nullable List<ToolDef> tools) {
+                                                 LlmProvider provider, @Nullable List<ToolDef> tools,
+                                                 Additions additions) {
             if (tokens != null) return null;
-            int budget = overflowBudget(refused, agent, conv, provider, tools);
+            int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools);
             tokens = budget;
-            return trimToBudget(refused, agent, conv, provider, tools, budget);
+            return fitToBudget(refused, agent, conv, provider, tools, budget, additions);
         }
+    }
+
+    /**
+     * {@code messages} cut to {@code budget} with {@code additions} counted, as {@link #trimToBudget} cuts them. When
+     * the request is still over the budget, and it would be within it with the additions as text, they turn to text for
+     * the rest of the turn and the cut is made for them instead: a picture becomes its caption only when that is what
+     * lets the request fit. Null when nothing changed.
+     */
+    static @Nullable List<ChatMessage> fitToBudget(List<ChatMessage> messages, Agent agent, Conversation conv,
+                                                   LlmProvider provider, @Nullable List<ToolDef> tools, int budget,
+                                                   Additions additions) {
+        var cut = cut(messages, agent, conv, provider, tools, budget, additions);
+        var text = additions.asText();
+        if (cut.tokens() > budget && text != additions) {
+            var asText = cut(messages, agent, conv, provider, tools, budget, text);
+            if (asText.tokens() <= budget) {
+                additions.toText();
+                var kept = asText.reported();
+                return kept != null ? kept : messages;
+            }
+        }
+        return cut.reported();
     }
 
     /** {@code t} when it is a provider's refusal of a request longer than the model's context window, else null. */
@@ -526,18 +623,36 @@ public final class ContextWindowManager {
     static @Nullable List<ChatMessage> trimToBudget(List<ChatMessage> messages, Agent agent, Conversation conv,
                                                     LlmProvider provider, @Nullable List<ToolDef> tools,
                                                     int budget) {
+        return cut(messages, agent, conv, provider, tools, budget, Additions.NONE).reported();
+    }
+
+    /**
+     * What {@link #trimToBudget} would leave of {@code messages}, null when it would remove nothing; the estimate of
+     * that request with {@code additions}; and the reporting of the cut, run only for the cut that is sent.
+     */
+    private record Cut(@Nullable List<ChatMessage> kept, int tokens, Runnable report) {
+        @Nullable List<ChatMessage> reported() {
+            report.run();
+            return kept;
+        }
+    }
+
+    private static Cut cut(List<ChatMessage> messages, Agent agent, Conversation conv, LlmProvider provider,
+                           @Nullable List<ToolDef> tools, int budget, Additions additions) {
         var modelId = modelIdFor(agent, conv, provider);
         var providerName = providerNameFor(provider);
-        var rawEstimate = estimateProviderPromptTokens(agent, conv, provider, messages, tools);
+        boolean pictures = picturesSent(ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null));
+        var rawEstimate = estimateProviderPromptTokens(agent, conv, provider, additions.to(messages), tools);
         int estimate = adjustedPromptTokens(providerName, modelId, rawEstimate);
-        if (estimate <= budget) return null;
+        if (estimate <= budget) return new Cut(null, estimate, () -> { });
         boolean modelMatched = rawEstimate.modelMatched();
 
         // The result that overflowed the window is usually the newest, so none is preserved here.
         var truncation = truncateOversizedToolResults(messages, providerName, modelId, modelMatched,
-                budget, estimate, agent, 0);
+                budget, estimate, 0);
         var working = truncation != null ? truncation.messages() : messages;
         int total = truncation != null ? truncation.adjustedEstimate() : estimate;
+        var added = addedTokens(working, additions, pictures, providerName, modelId);
 
         int n = working.size();
         int finalGroup = finalGroupStart(working);
@@ -555,27 +670,50 @@ public final class ContextWindowManager {
             int end = groupEnd(working, i);
             if (i < userTurnStart || i > latestUser) {
                 for (int j = i; j < end; j++) {
-                    int raw = TokenUsageEstimator.estimateMessage(modelId, working.get(j)).tokens();
-                    total -= adjustedMessageTokens(raw, modelMatched, providerName, modelId);
+                    total -= messageTokens(working.get(j), pictures, providerName, modelId) + added[j];
                     dropped[j] = true;
                 }
                 dropCount += end - i;
             }
             i = end;
         }
-        if (truncation == null && dropCount == 0) return null;
+        if (truncation == null && dropCount == 0) return new Cut(null, estimate, () -> { });
         var kept = new ArrayList<ChatMessage>(n - dropCount);
         for (int j = 0; j < n; j++) {
             if (!dropped[j]) kept.add(working.get(j));
         }
-        if (dropCount > 0) {
+        if (dropCount == 0) return new Cut(kept, total, () -> report(truncation, agent));
+        int left = total + notice;
+        int leftOut = leftOutAfter(kept.getFirst(), dropCount);
+        int count = dropCount;
+        kept.set(0, withTrimNotice(kept.getFirst(), dropCount, tools));
+        return new Cut(kept, left, () -> {
+            report(truncation, agent);
             EventLogger.warn("llm", agent.name, null,
                     "Left %d earlier %s out of the resend of a request the provider refused as longer than its context window: it came to about %d tokens, over the %d the resend aims at, and to about %d without them. They are still stored."
-                            .formatted(dropCount, messagesWord(dropCount), estimate, budget, total + notice));
-            CompactionProgress.trimmed(leftOutAfter(kept.getFirst(), dropCount));
-            kept.set(0, withTrimNotice(kept.getFirst(), dropCount, tools));
+                            .formatted(count, messagesWord(count), estimate, budget, left));
+            CompactionProgress.trimmed(leftOut);
+        });
+    }
+
+    /**
+     * What {@code additions} put after each message of {@code view}, by the message's index, scaled as the trim scales a
+     * message: a round's images follow its last result, so they go when its results are dropped.
+     */
+    private static int[] addedTokens(List<ChatMessage> view, Additions additions, boolean pictures,
+                                     @Nullable String providerName, @Nullable String modelId) {
+        var added = new int[view.size()];
+        var woven = additions.to(view);
+        if (woven == view) return added;
+        int at = -1;
+        for (var message : woven) {
+            if (at + 1 < view.size() && message == view.get(at + 1)) {
+                at++;
+            } else if (at >= 0) {
+                added[at] += messageTokens(message, pictures, providerName, modelId);
+            }
         }
-        return kept;
+        return added;
     }
 
     /** Index just past the group starting at {@code start}: an assistant tool-call turn owns the results after it. */
@@ -632,9 +770,13 @@ public final class ContextWindowManager {
     static final int DEFAULT_TOOL_TRUNCATE_PRESERVE_RECENT = 4;
 
     /**
-     * Outcome of a truncation pass: the rebuilt messages list and the running adjusted estimate.
+     * Outcome of a truncation pass: the rebuilt messages list, the running adjusted estimate, and the line that
+     * reports it.
      */
-    private record TruncationOutcome(List<ChatMessage> messages, int adjustedEstimate) {
+    private record TruncationOutcome(List<ChatMessage> messages, int adjustedEstimate, String summary) {
+        void report(Agent agent) {
+            EventLogger.warn("llm", agent.name, null, summary);
+        }
     }
 
     /**
@@ -658,9 +800,13 @@ public final class ContextWindowManager {
     private record Candidate(int index, int contentLength) {
     }
 
+    private static void report(@Nullable TruncationOutcome truncation, Agent agent) {
+        if (truncation != null) truncation.report(agent);
+    }
+
     private static @Nullable TruncationOutcome truncateOversizedToolResults(
             List<ChatMessage> messages, @Nullable String providerName, @Nullable String modelId,
-            boolean modelMatched, int trimTarget, int estimatedTokens, Agent agent, int preserveRecent) {
+            boolean modelMatched, int trimTarget, int estimatedTokens, int preserveRecent) {
         int minChars = ConfigService.getInt(TOOL_TRUNCATE_MIN_CHARS_KEY, DEFAULT_TOOL_TRUNCATE_MIN_CHARS);
         int keepHead = ConfigService.getInt(TOOL_TRUNCATE_KEEP_HEAD_CHARS_KEY, DEFAULT_TOOL_TRUNCATE_KEEP_HEAD_CHARS);
         int keepTail = ConfigService.getInt(TOOL_TRUNCATE_KEEP_TAIL_CHARS_KEY, DEFAULT_TOOL_TRUNCATE_KEEP_TAIL_CHARS);
@@ -690,10 +836,9 @@ public final class ContextWindowManager {
         }
 
         if (truncatedCount == 0) return null;
-        EventLogger.warn("llm", agent.name, null,
+        return new TruncationOutcome(working, runningEstimate,
                 "Truncated %d oversized tool result(s) (~%d chars elided, head=%d tail=%d, original estimate=%d, post-truncate=%d, target=%d)"
                         .formatted(truncatedCount, charsElided, keepHead, keepTail, estimatedTokens, runningEstimate, trimTarget));
-        return new TruncationOutcome(working, runningEstimate);
     }
 
     /**
@@ -782,10 +927,12 @@ public final class ContextWindowManager {
         return truncated;
     }
 
+    /** {@code messages} and {@code tools} estimated as the turn's model is sent them ({@link #asSent}). */
     static TokenUsageEstimator.ChatRequestTokens estimateProviderPromptTokens(
             Agent agent, Conversation conv, LlmProvider provider,
             List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
-        return TokenUsageEstimator.estimateChatRequest(modelIdFor(agent, conv, provider), messages, tools);
+        return asSent(TokenUsageEstimator.estimateChatRequest(modelIdFor(agent, conv, provider), messages, tools),
+                ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null));
     }
 
     private static @Nullable String modelIdFor(Agent agent, Conversation conv,

@@ -30,7 +30,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -222,7 +221,7 @@ public final class ToolCallLoopRunner {
         var visionState = new VisionRetryState(modelInfoForOutcome != null && modelInfoForOutcome.supportsVision());
         var overflow = new ContextWindowManager.OverflowBudget();
         var toolImages = new ToolImages();
-        UnaryOperator<List<ChatMessage>> weave = view -> toolImages.weave(view, visionState.supportsVision);
+        var weave = toolImages.forModel(visionState.supportsVision);
         boolean cutOffResent = false;
         String note = null;
 
@@ -274,9 +273,9 @@ public final class ToolCallLoopRunner {
                                                LlmProvider.@Nullable Fallback fallback,
                                                List<ChatMessage> currentMessages,
                                                ContextWindowManager.OverflowBudget overflow, int maxRounds,
-                                               UnaryOperator<List<ChatMessage>> weave) {
+                                               ToolImages.Weave weave) {
         logRoundCap(agent, conversation.channelType, maxRounds);
-        var view = weave.apply(sendView(currentMessages, agent, conversation, primary, null, overflow));
+        var view = weave.apply(sendView(currentMessages, agent, conversation, primary, null, overflow, weave));
         var closing = retrySyncSynthesis(agent, conversation, primary, fallback, view, null, CLOSING_NUDGE);
         return closing != null
                 ? new LoopOutcome(closing.content() + ROUND_CAP_NOTE, closing.truncated())
@@ -320,17 +319,18 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * What a round sends: tool results pruned and compressed (JCLAW-465), then trimmed to the turn's
-     * overflow budget once a refusal set one. The caller's list is left as it was for retries, yield
-     * detection and the next round's appends; earlier turns' results in it are already the prepare
-     * step's compressed copies, which {@link CompressionPipeline} passes through.
+     * What a round sends before {@code images} are woven in: tool results pruned and compressed (JCLAW-465), then
+     * fitted, with the images counted, to the turn's overflow budget once a refusal set one. The caller's list is left
+     * as it was for retries, yield detection and the next round's appends; earlier turns' results in it are already
+     * the prepare step's compressed copies, which {@link CompressionPipeline} passes through.
      */
     private static List<ChatMessage> sendView(List<ChatMessage> messages, Agent agent, Conversation conversation,
                                               LlmProvider provider, @Nullable List<ToolDef> tools,
-                                              ContextWindowManager.OverflowBudget overflow) {
+                                              ContextWindowManager.OverflowBudget overflow,
+                                              ContextWindowManager.Additions images) {
         return overflow.apply(CompressionPipeline.compress(
                 ToolResultPruner.prune(messages, agent, conversation), agent, conversation),
-                agent, conversation, provider, tools);
+                agent, conversation, provider, tools, images);
     }
 
     /**
@@ -396,12 +396,12 @@ public final class ToolCallLoopRunner {
                                                 AudioRetryState audioState, VisionRetryState visionState,
                                                 boolean supportsAudioInitially,
                                                 ContextWindowManager.OverflowBudget overflow, @Nullable String note,
-                                                ToolImages toolImages, UnaryOperator<List<ChatMessage>> weave) {
-        var sendMessages = sendView(currentMessages, agent, conversation, primary, tools, overflow);
+                                                ToolImages toolImages, ToolImages.Weave weave) {
+        var sendMessages = sendView(currentMessages, agent, conversation, primary, tools, overflow, weave);
         ChatResponse response;
         try {
             response = sendRound(agent, conversation, primary, fallback, effectiveModelId, thinkingMode,
-                    sendMessages, tools, overflow, note, toolImages, weave);
+                    sendMessages, tools, overflow, note, weave);
         } catch (Exception e) {
             var retryOutcome = handleLlmCallException(e, agent, conversation, primary, audioBearers, imageBearers,
                     audioState, visionState, supportsAudioInitially, currentMessages, toolImages);
@@ -416,18 +416,17 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * One round's call on {@code view} with {@code toolImages} woven in by {@code weave}, followed by {@code note},
+     * One round's call on {@code view} with the turn's tool images woven in by {@code weave}, followed by {@code note},
      * failover included. A context-length refusal that still surfaces after the failover is resent once per turn with
-     * {@code view} trimmed to the turn's overflow budget, and with the tool images as captions when the refused request
-     * carried them as pixels; a second refusal propagates.
+     * {@code view} fitted, its tool images counted, to the turn's overflow budget, which sends them as captions only
+     * when the pictures do not fit; a second refusal propagates.
      */
     @SuppressWarnings("java:S107") // the round's call surface plus the turn's overflow budget and tool images
     private static ChatResponse sendRound(Agent agent, Conversation conversation, LlmProvider primary,
                                           LlmProvider.@Nullable Fallback fallback, String modelId,
                                           @Nullable String thinkingMode, List<ChatMessage> view,
                                           List<ToolDef> tools, ContextWindowManager.OverflowBudget overflow,
-                                          @Nullable String note, ToolImages toolImages,
-                                          UnaryOperator<List<ChatMessage>> weave) {
+                                          @Nullable String note, ToolImages.Weave weave) {
         var sendMessages = withNote(weave.apply(view), note);
         // Recompute per-round so the clamp tracks the growing history.
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, sendMessages, tools);
@@ -437,12 +436,9 @@ public final class ToolCallLoopRunner {
         } catch (LlmProvider.LlmException e) {
             if (ContextWindowManager.contextWindowRefusal(e) == null) throw e;
             // Trimmed without the note or the images' messages, which the trim would keep as the turn's question in
-            // place of the real one.
-            var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools);
+            // place of the real one; the images are counted with the results they follow.
+            var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave);
             if (trimmed == null) throw e;
-            // The trim counts no image's tokens, so pixels woven back in could overflow the resend again. Read off
-            // the refused request's weave: a refusal before any image leaves later screenshots as pictures.
-            if (toolImages.pixelsSent()) toolImages.downgrade();
             var resend = withNote(weave.apply(trimmed), note);
             logOverflowRetry(agent, conversation.channelType, sendMessages, resend);
             var retryMaxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, resend, tools);
@@ -684,7 +680,7 @@ public final class ToolCallLoopRunner {
                                                        @Nullable RoundFrames frames,
                                                        @Nullable AtomicBoolean turnCancel,
                                                        ToolImages toolImages,
-                                                       UnaryOperator<List<ChatMessage>> weave) {
+                                                       ToolImages.Weave weave) {
         var choice = response.choices().getFirst();
         var assistantMsg = choice.message();
         var assistantToolCalls = assistantMsg.toolCalls();
@@ -700,16 +696,16 @@ public final class ToolCallLoopRunner {
                 var text = MessageHydrator.contentAsString(assistantMsg.content());
                 if (text == null || text.isBlank()) {
                     return recoverEmptySyncReply(agent, conversation, primary, fallback,
-                            weave.apply(overflow.apply(currentMessages, agent, conversation, primary, tools)), tools,
-                            choice.finishReason());
+                            weave.apply(overflow.apply(currentMessages, agent, conversation, primary, tools, weave)),
+                            tools, choice.finishReason());
                 }
                 return new LoopOutcome(text, true);
             }
             var text = MessageHydrator.contentAsString(assistantMsg.content());
             if (round > 0 && text.isBlank()) {
                 return recoverEmptySyncContinuation(agent, conversation, primary, fallback,
-                        weave.apply(overflow.apply(currentMessages, agent, conversation, primary, tools)), tools,
-                        round, choice.finishReason());
+                        weave.apply(overflow.apply(currentMessages, agent, conversation, primary, tools, weave)),
+                        tools, round, choice.finishReason());
             }
             return new LoopOutcome(text);
         }
@@ -1016,8 +1012,10 @@ public final class ToolCallLoopRunner {
         // JCLAW-108: the effective model id honors the conversation override, same as the round-1 call.
         var modelId = Objects.requireNonNull(
                 ModelResolver.effectiveModelId(ctx.agent(), ctx.conversation()), NO_MODEL_CONFIGURED);
-        var view = sendView(messages, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), ctx.overflow());
-        var sendMessages = withNote(woven(ctx, view), note);
+        var images = images(ctx);
+        var view = sendView(messages, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), ctx.overflow(),
+                images);
+        var sendMessages = withNote(images.apply(view), note);
         // Recompute max_tokens against the grown message list so the clamp
         // tightens as the tool loop accumulates history.
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), sendMessages, ctx.tools());
@@ -1084,8 +1082,8 @@ public final class ToolCallLoopRunner {
     /**
      * {@link #recoverOverflowedStream} for a call that sent {@code view} with the turn's tool images, followed by
      * {@code note}. Only {@code view} is trimmed: the trim would keep the note, or an image's message, as the turn's
-     * question in place of the real one. The trimmed resend carries the tool images as captions when the refused
-     * request carried them as pixels.
+     * question in place of the real one. The trim counts the tool images, and the resend carries them as captions only
+     * when the pictures do not fit.
      */
     private static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
                                                                                   List<ChatMessage> view,
@@ -1093,18 +1091,15 @@ public final class ToolCallLoopRunner {
                                                                                   LlmProvider.StreamAccumulator refused)
             throws InterruptedException {
         if (refusedForLength(refused) == null) return refused;
-        // Read before the weave below: whether the refused request carried tool images as pixels.
-        var refusedPixels = ctx.media().toolImages().pixelsSent();
-        var sent = withNote(woven(ctx, view), note);
+        var images = images(ctx);
+        var sent = withNote(images.apply(view), note);
         var attempt = onFallbackIfPrimaryRefused(ctx, sent, refused);
         if (attempt == null || refusedForLength(attempt) == null) return attempt;
         // The prologue's sink binding has ended, so the trim's count reaches the chat through this turn's status frames.
         var trimmed = ScopedValue.where(CompactionProgress.SINK, ctx.cb().onStatus()).call(() ->
-                ctx.overflow().trimForRetry(view, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools()));
+                ctx.overflow().trimForRetry(view, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), images));
         if (trimmed == null) return attempt;
-        // The trim counts no image's tokens, so pixels woven back in could overflow the resend again.
-        if (refusedPixels) ctx.media().toolImages().downgrade();
-        var resend = withNote(woven(ctx, trimmed), note);
+        var resend = withNote(images.apply(trimmed), note);
         logOverflowRetry(ctx.agent(), ctx.channelType(), sent, resend);
         var modelId = Objects.requireNonNull(
                 ModelResolver.effectiveModelId(ctx.agent(), ctx.conversation()), NO_MODEL_CONFIGURED);
@@ -1246,7 +1241,9 @@ public final class ToolCallLoopRunner {
     private static LoopOutcome closeStreamAtRoundCap(StreamingTurnContext ctx, List<ChatMessage> messages,
                                                      String priorContent, int round) {
         logRoundCap(ctx.agent(), ctx.channelType(), round);
-        var view = woven(ctx, sendView(messages, ctx.agent(), ctx.conversation(), ctx.provider(), null, ctx.overflow()));
+        var images = images(ctx);
+        var view = images.apply(sendView(messages, ctx.agent(), ctx.conversation(), ctx.provider(), null, ctx.overflow(),
+                images));
         var recovery = retrySynthesis(ctx, view, null, CLOSING_NUDGE,
                 "Writing a closing answer (tool-round limit reached)...", priorContent, round);
         if (recovery.cancelled() != null) return new LoopOutcome(recovery.cancelled());
@@ -1272,14 +1269,16 @@ public final class ToolCallLoopRunner {
      * with the turn's tool images.
      */
     private static List<ChatMessage> withinBudget(StreamingTurnContext ctx, List<ChatMessage> messages) {
-        return woven(ctx, ctx.overflow().apply(messages, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools()));
+        var images = images(ctx);
+        return images.apply(ctx.overflow().apply(messages, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(),
+                images));
     }
 
-    /** {@code view} with the turn's tool images, as pixels when the model this turn sends to has vision (JF-828). */
-    private static List<ChatMessage> woven(StreamingTurnContext ctx, List<ChatMessage> view) {
+    /** The turn's tool images, as pixels when the model this turn sends to has vision (JF-828). */
+    private static ToolImages.Weave images(StreamingTurnContext ctx) {
         var vision = ModelResolver.resolveModelInfo(ctx.agent(), ctx.conversation(), ctx.provider())
                 .map(ModelInfo::supportsVision).orElse(false);
-        return ctx.media().toolImages().weave(view, vision);
+        return ctx.media().toolImages().forModel(vision);
     }
 
     /** What the reader sees when every retry of a first call came back empty. */

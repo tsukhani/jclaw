@@ -28,7 +28,8 @@ import static utils.GsonHolder.GSON;
  * for providers/routes that omit final usage metadata. It intentionally uses
  * {@link Encoding#countTokensOrdinary(String)} so prompt text that happens to
  * contain tiktoken special-token sentinels is counted as literal user text
- * instead of throwing.
+ * instead of throwing. An {@code image_url} part is counted from its size in
+ * pixels by {@link ImageTokens}.
  */
 public final class TokenUsageEstimator {
 
@@ -59,23 +60,55 @@ public final class TokenUsageEstimator {
     private static final int TOKENS_PER_NAME = 1;
     private static final int ASSISTANT_REPLY_PRIMER = 3;
 
-    public record TokenCount(int tokens, String encodingName, boolean modelMatched) {
+    /**
+     * @param imageTokens the part of {@code tokens} its images cost ({@link ImageTokens}), which no tokenizer counts
+     */
+    public record TokenCount(int tokens, String encodingName, boolean modelMatched, int imageTokens) {
+        /** A count of text alone. */
+        public TokenCount(int tokens, String encodingName, boolean modelMatched) {
+            this(tokens, encodingName, modelMatched, 0);
+        }
+
         public static TokenCount zero(String encodingName, boolean modelMatched) {
             return new TokenCount(0, encodingName, modelMatched);
+        }
+
+        /** This count less what its images cost. */
+        public TokenCount withoutImages() {
+            return imageTokens == 0 ? this : new TokenCount(tokens - imageTokens, encodingName, modelMatched);
         }
     }
 
     /**
      * @param fixedTokens the reply primer, the leading system messages and the tools: the part of the request no
      *                    summary shrinks, measured as {@code CompactionGate} measures it
+     * @param imageTokens the part of {@code promptTokens} the request's images cost ({@link ImageTokens}), which no
+     *                    tokenizer counts
      */
     public record ChatRequestTokens(int messageTokens, int toolTokens, int promptTokens,
-                                    String encodingName, boolean modelMatched, int fixedTokens) {
+                                    String encodingName, boolean modelMatched, int fixedTokens, int imageTokens) {
+        /** An estimate of a request with no images. */
+        public ChatRequestTokens(int messageTokens, int toolTokens, int promptTokens, String encodingName,
+                                 boolean modelMatched, int fixedTokens) {
+            this(messageTokens, toolTokens, promptTokens, encodingName, modelMatched, fixedTokens, 0);
+        }
+
         /** An estimate given no messages to split counts only its tools as fixed. */
         public ChatRequestTokens(int messageTokens, int toolTokens, int promptTokens, String encodingName,
                                  boolean modelMatched) {
             this(messageTokens, toolTokens, promptTokens, encodingName, modelMatched, toolTokens);
         }
+
+        /** This estimate less what its images cost. */
+        public ChatRequestTokens withoutImages() {
+            return imageTokens == 0 ? this : new ChatRequestTokens(messageTokens - imageTokens, toolTokens,
+                    promptTokens - imageTokens, encodingName, modelMatched, fixedTokens);
+        }
+    }
+
+    /** One message's tokens, and the part of them its images cost. */
+    private record Counted(int tokens, int imageTokens) {
+        static final Counted NONE = new Counted(0, 0);
     }
 
     private record ResolvedEncoding(Encoding encoding, String name, boolean modelMatched) {}
@@ -95,13 +128,15 @@ public final class TokenUsageEstimator {
         var resolved = resolveEncoding(model);
         int messageTokens = ASSISTANT_REPLY_PRIMER;
         int leadingSystemTokens = 0;
+        int imageTokens = 0;
         boolean leading = true;
         if (messages != null) {
             for (var message : messages) {
-                int tokens = estimateMessage(resolved.encoding(), message);
-                messageTokens += tokens;
+                var counted = estimateMessage(resolved.encoding(), message);
+                messageTokens += counted.tokens();
+                imageTokens += counted.imageTokens();
                 leading = leading && MessageRole.SYSTEM.value.equals(message.role());
-                if (leading) leadingSystemTokens += tokens;
+                if (leading) leadingSystemTokens += counted.tokens();
             }
         }
         int toolTokens = estimateTools(resolved.encoding(), tools);
@@ -111,14 +146,15 @@ public final class TokenUsageEstimator {
                 messageTokens + toolTokens,
                 resolved.name(),
                 resolved.modelMatched(),
-                ASSISTANT_REPLY_PRIMER + leadingSystemTokens + toolTokens);
+                ASSISTANT_REPLY_PRIMER + leadingSystemTokens + toolTokens,
+                imageTokens);
     }
 
     /** Estimate one chat message without the assistant reply primer. */
     public static TokenCount estimateMessage(@Nullable String model, ChatMessage message) {
         var resolved = resolveEncoding(model);
-        return new TokenCount(estimateMessage(resolved.encoding(), message),
-                resolved.name(), resolved.modelMatched());
+        var counted = estimateMessage(resolved.encoding(), message);
+        return new TokenCount(counted.tokens(), resolved.name(), resolved.modelMatched(), counted.imageTokens());
     }
 
     /**
@@ -154,18 +190,19 @@ public final class TokenUsageEstimator {
         return estimateText(model, reasoningText);
     }
 
-    private static int estimateMessage(Encoding encoding, ChatMessage message) {
-        if (message == null) return 0;
+    private static Counted estimateMessage(Encoding encoding, ChatMessage message) {
+        if (message == null) return Counted.NONE;
         int tokens = TOKENS_PER_MESSAGE;
         tokens += count(encoding, message.role());
-        tokens += countContent(encoding, message.content());
+        var content = countContent(encoding, message.content());
+        tokens += content.tokens();
         tokens += countToolCalls(encoding, message.toolCalls());
         if (message.toolCallId() != null) tokens += count(encoding, message.toolCallId());
         if (message.toolName() != null) {
             tokens += TOKENS_PER_NAME;
             tokens += count(encoding, message.toolName());
         }
-        return tokens;
+        return new Counted(tokens, content.imageTokens());
     }
 
     private static int estimateTools(Encoding encoding, @Nullable List<ToolDef> tools) {
@@ -173,16 +210,20 @@ public final class TokenUsageEstimator {
         return count(encoding, gson.toJson(tools));
     }
 
-    private static int countContent(Encoding encoding, @Nullable Object content) {
-        if (content instanceof String s) return count(encoding, s);
-        if (!(content instanceof List<?> parts)) return 0;
+    private static Counted countContent(Encoding encoding, @Nullable Object content) {
+        if (content instanceof String s) return new Counted(count(encoding, s), 0);
+        if (!(content instanceof List<?> parts)) return Counted.NONE;
         int tokens = 0;
+        int imageTokens = 0;
         for (var part : parts) {
-            if (part instanceof Map<?,?> m && m.get("text") instanceof String t) {
+            if (!(part instanceof Map<?, ?> m)) continue;
+            if (m.get("text") instanceof String t) {
                 tokens += count(encoding, t);
+            } else if ("image_url".equals(m.get("type"))) {
+                imageTokens += ImageTokens.ofImageUrl(m.get("image_url"));
             }
         }
-        return tokens;
+        return new Counted(tokens + imageTokens, imageTokens);
     }
 
     private static int countToolCalls(Encoding encoding, @Nullable List<ToolCall> toolCalls) {

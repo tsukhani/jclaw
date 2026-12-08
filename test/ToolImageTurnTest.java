@@ -586,7 +586,7 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     @Test
-    void aStreamedRoundRefusedForLengthIsResentTrimmedWithTheImageAsText() {
+    void aStreamedRoundRefusedForLengthIsResentTrimmedWithThePictureItStillHasRoomFor() {
         script.addAll(List.of(json(snapCall()), rawStatus(400, CONTEXT_REFUSAL), json(reply("Something square."))));
         var convo = seedConversation(provider);
         seedExchange(convo);
@@ -594,11 +594,11 @@ class ToolImageTurnTest extends UnitTest {
         var outcome = streamed(convo);
 
         assertEquals(replied(convo, "Something square."), outcome);
-        assertTrimmedResendNamesTheImage(convo);
+        assertTrimmedResendKeepsThePicture(convo);
     }
 
     @Test
-    void aSyncRoundRefusedForLengthIsResentTrimmedWithTheImageAsText() {
+    void aSyncRoundRefusedForLengthIsResentTrimmedWithThePictureItStillHasRoomFor() {
         script.addAll(List.of(json(snapCall()), rawStatus(400, CONTEXT_REFUSAL), json(reply("Something square."))));
         var convo = seedConversation(provider);
         seedExchange(convo);
@@ -606,17 +606,71 @@ class ToolImageTurnTest extends UnitTest {
         var result = AgentRunner.run(convo.agent, convo, ASK);
 
         assertEquals("Something square.", result.response());
-        assertTrimmedResendNamesTheImage(convo);
+        assertTrimmedResendKeepsThePicture(convo);
     }
 
-    private void assertTrimmedResendNamesTheImage(Conversation convo) {
+    /** The 40x30 picture costs 4 tokens, fewer than its caption would, so the caption cannot fit where it does not. */
+    private void assertTrimmedResendKeepsThePicture(Conversation convo) {
         assertEquals(3, bodies.size());
-        var file = savedFile(convo);
-        assertEquals(imageCarrier(file), messageAfterTheToolResult(bodies.get(1)));
+        var carrier = imageCarrier(savedFile(convo));
+        assertEquals(carrier, messageAfterTheToolResult(bodies.get(1)));
         assertTrue(bodies.get(1).contains(EARLIER_QUESTION), "the refused request held the earlier exchange");
         assertFalse(bodies.get(2).contains(EARLIER_QUESTION), "the resend left it out");
-        assertEquals(noCaptionCarrier(file), messageAfterTheToolResult(bodies.get(2)));
-        assertFalse(bodies.get(2).contains("image_url"), bodies.get(2));
+        assertEquals(carrier, messageAfterTheToolResult(bodies.get(2)));
+    }
+
+    @Test
+    void aStreamedRoundRefusedForLengthWithNothingToLeaveOutIsResentWithThePictureAsText() throws IOException {
+        mcpResult = imageResult(png(1568, 1568));
+        script.addAll(List.of(json(snapCall()), rawStatus(400, CONTEXT_REFUSAL), json(reply("Something square."))));
+        var convo = seedConversation(provider);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "Something square."), outcome);
+        assertResentWithThePictureAsText(convo);
+    }
+
+    @Test
+    void aSyncRoundRefusedForLengthWithNothingToLeaveOutIsResentWithThePictureAsText() throws IOException {
+        mcpResult = imageResult(png(1568, 1568));
+        script.addAll(List.of(json(snapCall()), rawStatus(400, CONTEXT_REFUSAL), json(reply("Something square."))));
+        var convo = seedConversation(provider);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("Something square.", result.response());
+        assertResentWithThePictureAsText(convo);
+    }
+
+    /**
+     * With nothing to leave out, the request cannot come under its budget, three quarters of itself, with the
+     * 1568x1568 picture's 3,136 tokens in it; with the picture's caption it can, and nothing else changes.
+     */
+    private void assertResentWithThePictureAsText(Conversation convo) {
+        assertEquals(3, bodies.size());
+        assertEquals(1, imageParts(bodies.get(1)), "the refused request carried the picture");
+        assertEquals(noCaptionCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(2)));
+        assertEquals(0, imageParts(bodies.get(2)), bodies.get(2));
+        assertEquals(upToTheToolResult(bodies.get(1)), upToTheToolResult(bodies.get(2)));
+    }
+
+    /** What the MCP tool returns when it returns {@code image} alone. */
+    private static String imageResult(byte[] image) {
+        return "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\""
+                + Base64.getEncoder().encodeToString(image) + "\"}]}";
+    }
+
+    /** A request's messages up to and including its last tool message. */
+    private static JsonArray upToTheToolResult(String body) {
+        var messages = messages(body);
+        var kept = new JsonArray();
+        var last = -1;
+        for (var i = 0; i < messages.size(); i++) {
+            if ("tool".equals(messages.get(i).getAsJsonObject().get("role").getAsString())) last = i;
+        }
+        for (var i = 0; i <= last; i++) kept.add(messages.get(i));
+        return kept;
     }
 
     // --- the next turn's route ---
