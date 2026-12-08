@@ -1,10 +1,22 @@
 package services;
 
 import agents.DangerousActionGate;
+import jakarta.persistence.Cache;
 import jakarta.persistence.EntityManager;
 import memory.MemoryStoreFactory;
 import memory.graph.GraphLifecycle;
 import models.Agent;
+import models.AgentBinding;
+import models.AgentSkillAllowedTool;
+import models.AgentSkillConfig;
+import models.AgentToolConfig;
+import models.Config;
+import models.MessageAttachment;
+import models.SlackBinding;
+import models.TelegramBinding;
+import models.TelegramTopicBinding;
+import models.WhatsAppBinding;
+import org.hibernate.query.NativeQuery;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 import services.secrets.SecretGrants;
@@ -40,6 +52,15 @@ public final class AgentDeletionCascade {
     private static final int ID_CHUNK_SIZE = 1000;
 
     /**
+     * The second-level-cached entities whose rows the database's {@code ON DELETE CASCADE} removes with an agent.
+     * Hibernate evicts only the rows it deletes itself, so {@link #delete} evicts these regions, and the subtree's
+     * agents by id; {@code AgentDeletionCacheTest} fails when a cached entity the cascade reaches is missing here.
+     */
+    public static final List<Class<?>> CASCADE_CACHED_TYPES = List.of(AgentBinding.class, AgentSkillAllowedTool.class,
+            AgentSkillConfig.class, AgentToolConfig.class, MessageAttachment.class, SlackBinding.class,
+            TelegramBinding.class, TelegramTopicBinding.class, WhatsAppBinding.class);
+
+    /**
      * Delete an agent and its entire sub-agent subtree. Every FK from a child
      * row back to this agent (or any descendant) carries {@code ON DELETE CASCADE}
      * (JCLAW-542), so deleting the root Agent row removes all descendant agents
@@ -48,7 +69,7 @@ public final class AgentDeletionCascade {
      * channel bindings, skill/tool configs, tool-approval grants, and
      * notifications — in one statement whose delete order the database computes.
      *
-     * <p>Six resources live outside the FK graph and are still cleaned up by an
+     * <p>Seven resources live outside the FK graph and are still cleaned up by an
      * explicit walk over the subtree, since {@code ON DELETE CASCADE} governs only
      * rows in FK-linked tables:
      * <ul>
@@ -60,6 +81,7 @@ public final class AgentDeletionCascade {
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
+     *   <li>Hibernate's second-level cache of the rows the cascade deletes ({@link #CASCADE_CACHED_TYPES});</li>
      *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, what
      *       {@link ConversationTopics} keeps of its outline and the {@link ConversationQueue} line, its paused requests
      *       included, of each conversation the delete takes, another agent's child of one included, once the delete
@@ -107,8 +129,11 @@ public final class AgentDeletionCascade {
         //     entity attribute `key` unquoted, which H2 rejects as reserved.
         for (var node : subtree) {
             MemoryStoreFactory.get().deleteAll(String.valueOf(node.id));
-            em.createNativeQuery("DELETE FROM config WHERE config_key LIKE ?1")
-                    .setParameter(1, AgentService.AGENT_CONFIG_PREFIX + node.name + ".%").executeUpdate();
+            var configDelete = em.createNativeQuery("DELETE FROM config WHERE config_key LIKE ?1")
+                    .setParameter(1, AgentService.AGENT_CONFIG_PREFIX + node.name + ".%");
+            // A native write naming no table makes Hibernate evict every second-level cache region, Agent's included.
+            configDelete.unwrap(NativeQuery.class).addSynchronizedEntityClass(Config.class);
+            configDelete.executeUpdate();
             // JCLAW-1226: the tool_approval_grant rows cascade at the DB, but the gate's
             // in-process grant cache is not FK-linked and would outlive them.
             DangerousActionGate.revokeGrantsForAgent(node.id);
@@ -130,6 +155,10 @@ public final class AgentDeletionCascade {
         Agent root = Agent.findById(rootId);
         root.delete();
         em.flush();
+        var cache = em.getEntityManagerFactory().getCache();
+        evictCascaded(cache, subtreeIds);
+        // A reader that loaded one of these rows before the commit may have cached it again.
+        Tx.afterCommit(() -> evictCascaded(cache, subtreeIds));
 
         // What the subtree's commands left running goes with it: by conversation where it shares a root's
         // workspace, and everything in a root's own workspace, which is removed below with its files.
@@ -182,6 +211,11 @@ public final class AgentDeletionCascade {
             }
         }
         return List.copyOf(workspaces);
+    }
+
+    private static void evictCascaded(Cache cache, List<Long> subtreeIds) {
+        subtreeIds.forEach(id -> cache.evict(Agent.class, id));
+        CASCADE_CACHED_TYPES.forEach(cache::evict);
     }
 
     /** A rolled-back delete keeps the agent, so its kept files wait for the commit, as its graph does. */
