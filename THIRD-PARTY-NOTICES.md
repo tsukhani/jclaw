@@ -56,9 +56,9 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.aayushatharva.brotli4j:native-windows-x86_64 | 1.24.0 | Apache-2.0 | below | https://github.com/hyperxpro/Brotli4j |
 | com.aayushatharva.brotli4j:service | 1.24.0 | Apache-2.0 | below | https://github.com/hyperxpro/Brotli4j |
 | com.adobe.xmp:xmpcore | 6.1.11 | BSD-3-Clause | below | https://www.adobe.com/devnet/xmp/library/eula-xmp-library-java.html |
-| com.agentclientprotocol:acp-annotations | 0.81.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
-| com.agentclientprotocol:acp-core | 0.81.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
-| com.agentclientprotocol:acp-json-jackson2 | 0.81.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
+| com.agentclientprotocol:acp-annotations | 0.83.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
+| com.agentclientprotocol:acp-core | 0.83.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
+| com.agentclientprotocol:acp-json-jackson2 | 0.83.0 | Apache-2.0 | in the jar | https://github.com/agentclientprotocol/java-sdk |
 | com.alibaba.fastjson2:fastjson2 | 2.0.57 | Apache-2.0 | below | https://github.com/alibaba/fastjson2 |
 | com.beust:jcommander | 1.82 | Apache-2.0 | below | https://jcommander.org |
 | com.drewnoakes:metadata-extractor | 2.22.0 | Apache-2.0 | below | https://drewnoakes.com/code/exif/ |
@@ -79,7 +79,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.github.crawler-commons:crawler-commons | 1.6 | Apache-2.0 | below | https://github.com/crawler-commons/crawler-commons |
 | com.github.jai-imageio:jai-imageio-core | 1.4.0 | BSD-3-Clause | in the jar | https://github.com/jai-imageio/jai-imageio-core |
 | com.github.javaparser:javaparser-core | 3.28.2 | LGPL-2.1 / Apache-2.0 | below | https://github.com/javaparser |
-| com.github.kagkarlsson:db-scheduler | 17.2.0 | Apache-2.0 | below | https://github.com/kagkarlsson/db-scheduler |
+| com.github.kagkarlsson:db-scheduler | 17.3.0 | Apache-2.0 | below | https://github.com/kagkarlsson/db-scheduler |
 | com.github.kokorin.jaffree:jaffree | 2023.09.10 | Apache-2.0 | below | https://github.com/kokorin/Jaffree |
 | com.github.mangstadt:vinnie | 2.0.2 | MIT | below | http://github.com/mangstadt/vinnie |
 | com.github.virtuald:curvesapi | 1.08 | BSD | below | https://github.com/virtuald/curvesapi |
@@ -96,8 +96,8 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.jamonapi:jamon | 2.82 | JAMon License (BSD) | below | http://jamonapi.sourceforge.net/ |
 | com.k2fsa.sherpa.onnx:sherpa-onnx | 1.13.4 | Apache-2.0 | below | https://github.com/k2-fsa/sherpa-onnx |
 | com.knuddels:jtokkit | 1.1.0 | MIT | below | https://github.com/knuddelsgmbh/jtokkit |
-| com.microsoft.playwright:driver | 1.65.1 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
-| com.microsoft.playwright:playwright | 1.65.1 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
+| com.microsoft.playwright:driver | 1.65.2 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
+| com.microsoft.playwright:playwright | 1.65.2 | Apache-2.0 | below | https://github.com/microsoft/playwright-java |
 | com.pff:java-libpst | 0.9.3 | Apache-2.0 | below | https://github.com/rjohnsondev/java-libpst |
 | com.rometools:rome | 2.1.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.rometools/rome |
 | com.rometools:rome-utils | 2.1.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.rometools/rome-utils |
@@ -209,7 +209,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | jakarta.validation:jakarta.validation-api | 3.1.1 | Apache-2.0 | below | https://beanvalidation.org |
 | jakarta.xml.bind:jakarta.xml.bind-api | 4.0.5 | BSD-3-Clause | in the jar | https://github.com/jakartaee/jaxb-api |
 | javax.cache:cache-api | 1.1.1 | Apache-2.0 | below | https://github.com/jsr107/jsr107spec |
-| jaxen:jaxen | 2.0.6 | BSD-2-Clause | below | https://jaxen-xpath.github.io/jaxen/ |
+| jaxen:jaxen | 2.1.0 | BSD-2-Clause | below | https://jaxen-xpath.github.io/jaxen/ |
 | jregex | 1.2_01 | BSD-3-Clause | in the jar | https://jregex.sourceforge.net |
 | net.bytebuddy:byte-buddy | 1.18.17 | Apache-2.0 | in the jar | https://bytebuddy.net |
 | net.dankito.readability4j:readability4j | 1.0.8 | Apache-2.0 | below | https://github.com/dankito/Readability4J |
@@ -298,7 +298,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.javassist:javassist | 3.33.0-GA | MPL-1.1 / LGPL-2.1 / Apache-2.0 | below | https://www.javassist.org/ |
 | org.jboss.logging:jboss-logging | 3.6.3.Final | Apache-2.0 | below | https://www.jboss.org |
 | org.jdom:jdom2 | 2.0.6.1 | Similar to Apache License but with the acknowledgment clause removed | in the jar | http://www.jdom.org |
-| org.jetbrains.kotlin:kotlin-stdlib | 2.4.21 | Apache-2.0 | below | https://kotlinlang.org/ |
+| org.jetbrains.kotlin:kotlin-stdlib | 2.5.0 | Apache-2.0 | below | https://kotlinlang.org/ |
 | org.jetbrains:annotations | 24.0.1 | Apache-2.0 | below | https://github.com/JetBrains/java-annotations |
 | org.jmdns:jmdns | 3.6.5 | Apache-2.0 | below | https://jmdns.org |
 | org.jsoup:jsoup | 1.24.1 | MIT | in the jar | https://jsoup.org/ |
@@ -317,7 +317,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
-| Play Framework 1.x (tsukhani/play1 fork) | 1.13.128 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
+| Play Framework 1.x (tsukhani/play1 fork) | 1.13.129 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
 | tools.jackson.core:jackson-core | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
 | tools.jackson.core:jackson-databind | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
 | tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
@@ -336,7 +336,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | @fontsource-variable/inter | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/inter |
 | @fontsource/caveat | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/caveat |
 | @heroicons/vue | 2.2.0 | MIT | https://github.com/tailwindlabs/heroicons#readme |
-| @lucide/vue | 1.81.0 | ISC | https://lucide.dev |
+| @lucide/vue | 1.87.0 | ISC | https://lucide.dev |
 | @tanstack/store | 0.11.3 | MIT | https://tanstack.com/store |
 | @tanstack/table-core | 9.3.1 | MIT | https://tanstack.com/table |
 | @tanstack/vue-table | 9.3.1 | MIT | https://tanstack.com/table |
@@ -355,7 +355,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | defu | 6.1.7 | MIT | unjs/defu |
 | destr | 2.0.5 | MIT | unjs/destr |
 | dijkstrajs | 1.0.3 | MIT | https://github.com/tcort/dijkstrajs |
-| dompurify | 3.5.0 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
+| dompurify | 3.5.1 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
 | driver.js | 1.14.0 | MIT | https://driverjs.com |
 | fnv1a-64 | 0.1.2 | MIT | danielroe/fnv1a-64 |
 | h3 | 1.15.11 | MIT | h3js/h3 |
@@ -371,7 +371,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | reka-ui | 2.11.0 | MIT | https://github.com/unovue/reka-ui |
 | rolldown | 1.2.19 | MIT | https://rolldown.rs/ |
 | smiles-drawer | 2.4.2 | MIT | https://github.com/reymond-group/smilesDrawer |
-| tailwind-merge | 3.7.1 | MIT | https://github.com/dcastil/tailwind-merge |
+| tailwind-merge | 3.7.3 | MIT | https://github.com/dcastil/tailwind-merge |
 | tailwindcss | 4.3.5 | MIT | https://tailwindcss.com |
 | ufo | 1.6.4 | MIT | unjs/ufo |
 | unhead | 3.5.0 | MIT | https://unhead.unjs.io |
