@@ -33,8 +33,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
@@ -429,6 +432,86 @@ class ConversationTopicsTest extends UnitTest {
         var stored = new ArrayList<>(List.of(new StoredTopic(FOLDED, seeded.lastIdOf(5), FOLDED_BY)));
         stored.addAll(defaultTopics(seeded, 6, 55));
         assertEquals(stored, topics(seeded.conversationId()));
+    }
+
+    // ─── After a restart ───────────────────────────────────────────────
+
+    @Test
+    void aConversationWithTopicsIsOutlinedAtItsNextTurnsEndAfterARestartThoughNoChatShowsIt() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 5);
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
+        restart(() -> {});
+        long lastReply = 0;
+        for (int n = 6; n <= 10; n++) lastReply = append(seeded.conversationId(), start.plusSeconds(2L * n), n);
+
+        awaitSummaryStartedBy(seeded.conversationId(), () -> {
+            endATurn(seeded);
+            assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "its turn's end armed a quiet check");
+        });
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(6, 10)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(5), "seeded"),
+                topic("A topic", lastReply, stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aTurnThatEndsBeforeTheStartsReloadIsDoneIsAnsweredOnceItIs() {
+        var seeded = seed(withCompactionModel(), recent(), 10);
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
+
+        awaitSummaryStartedBy(seeded.conversationId(), () -> {
+            restart(() -> endATurn(seeded));
+            assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the reload armed a quiet check");
+        });
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(6, 10)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(5), "seeded"),
+                topic("A topic", seeded.lastIdOf(10), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aConversationWithNoTopicsIsNotWorkedOnAtItsTurnsEndsAfterARestart() {
+        var seeded = seed(withCompactionModel(), longAgo(), 6);
+
+        restart(() -> endATurn(seeded));
+        assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "a turn's end before the reload was done");
+        endATurn(seeded);
+        assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "a turn's end after it");
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), false));
+        assertEquals(0, stub.requests(stub.compaction).size());
+        assertEquals(List.of(), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void theStartsReloadKnowsThe200MostRecentlyActiveConversationsWithTopicsAndNoOther() {
+        var oldest = seed(withCompactionModel(), recent(), 1);
+        Tx.run(() -> storeTopic(oldest.conversationId(), "Webhook outage", oldest.lastIdOf(1)));
+        List<Long> newer = Tx.run(() -> {
+            Agent agent = Agent.findById(oldest.agentId());
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < 200; i++) {
+                long id = ConversationService.create(agent, "web", "outline").id;
+                storeTopic(id, "Topic " + i, 0L);
+                ids.add(id);
+            }
+            return ids;
+        });
+        conversations.addAll(newer);
+        var the200th = new Seeded(oldest.agentId(), oldest.agentName(), newer.getFirst(), List.of());
+
+        var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category()) && e.agentId() == null,
+                _ -> restart(() -> {}));
+        endATurn(oldest);
+        endATurn(the200th);
+
+        assertNull(ConversationTopics.quietCheckDueInForTest(oldest.conversationId()), "the 201st is not known");
+        assertNotNull(ConversationTopics.quietCheckDueInForTest(the200th.conversationId()), "the 200th is");
+        assertEquals(List.of("INFO Outlining 200 conversations with topics as their turns end, found in N ms"),
+                logged.stream().map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList());
     }
 
     @Test
@@ -1270,6 +1353,38 @@ class ConversationTopicsTest extends UnitTest {
             running.get(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             throw new AssertionError("the summary of conversation " + conversationId + " did not end", e);
+        }
+    }
+
+    /** Forgets what a restart forgets, ends {@code turnsFirst}'s turns, and waits for the start's reload to be done. */
+    private static void restart(Runnable turnsFirst) {
+        try {
+            ConversationTopics.restartForTest(turnsFirst).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("the start's reload did not end", e);
+        }
+    }
+
+    /** Runs {@code action}, then waits until a summary of the conversation that it started on another thread ends. */
+    private static void awaitSummaryStartedBy(long conversationId, Runnable action) {
+        var ended = new CompletableFuture<Void>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_OUTLINE.equals(type)
+                    && Long.valueOf(conversationId).equals(data.get("conversationId"))
+                    && Boolean.FALSE.equals(data.get("summarizing"))) {
+                ended.complete(null);
+            }
+        });
+        try {
+            action.run();
+            ended.get(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new AssertionError("no summary of conversation " + conversationId + " ended", e);
+        } finally {
+            unsubscribe.run();
         }
     }
 

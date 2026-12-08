@@ -132,6 +132,11 @@ public final class ConversationTopics {
     private static final Set<Long> SHOWN = lastUsed(SHOWN_KEPT);
     /** Conversations known to have topics, so the bus listener passes over every other turn's end in memory. */
     private static final Set<Long> OUTLINED = lastUsed(SHOWN_KEPT);
+    /** Turns' ends heard while the start's {@link #reload} runs, which it answers once done. */
+    private static final Set<Long> ENDED_IN_RELOAD = lastUsed(SHOWN_KEPT);
+    private static volatile boolean reloading;
+    private static final AtomicReference<CompletableFuture<Void>> RELOADED =
+            new AtomicReference<>(CompletableFuture.completedFuture(null));
     private static final Map<Long, ScheduledFuture<?>> QUIET_CHECKS = new ConcurrentHashMap<>();
     private static final Map<Long, ScheduledFuture<?>> RETRY_CHECKS = new ConcurrentHashMap<>();
     // A platform thread waits out the quiet minutes, not a parked virtual thread per conversation (JDK-8373224).
@@ -241,17 +246,27 @@ public final class ConversationTopics {
     /**
      * The bus listener: a conversation gone idle has ended an exchange, so a part may be due now, and D32's quiet
      * minutes are counted from here. Only a conversation a chat has shown or that has topics is worked on, so every other
-     * turn's end, a task's or a subagent's, costs no thread, query or timer.
+     * turn's end, a task's or a subagent's, costs no thread, query or timer. Those with topics are known from the start's
+     * {@link #reload} on, and a turn's end heard before it is done waits for it.
      */
     public static BiConsumer<String, Map<String, Object>> listener() {
         return (type, data) -> {
             if (!NotificationBus.BUS_CONVERSATION_BUSY.equals(type) || !Boolean.FALSE.equals(data.get("busy"))) return;
             if (!(data.get("conversationId") instanceof Number id)) return;
             long conversationId = id.longValue();
-            if (!SHOWN.contains(conversationId) && !OUTLINED.contains(conversationId)) return;
-            startNudge(conversationId);
-            arm(QUIET_CHECKS, conversationId, QUIET);
+            if (reloading) {
+                ENDED_IN_RELOAD.add(conversationId);
+                // Whichever takes it from the set answers it: the reload, or this listener once the reload has ended.
+                if (reloading || !ENDED_IN_RELOAD.remove(conversationId)) return;
+            }
+            turnEnded(conversationId);
         };
+    }
+
+    private static void turnEnded(long conversationId) {
+        if (!SHOWN.contains(conversationId) && !OUTLINED.contains(conversationId)) return;
+        startNudge(conversationId);
+        arm(QUIET_CHECKS, conversationId, QUIET);
     }
 
     /** Nudges {@code conversationId} once {@code after} has passed, in place of a check {@code checks} holds for it. */
@@ -308,9 +323,84 @@ public final class ConversationTopics {
         return true;
     }
 
-    /** Subscribes {@link #listener} to the bus, once per application start. */
+    /** Subscribes {@link #listener} to the bus and starts the {@link #reload}, once per application start. */
     public static void install() {
-        if (INSTALLED.compareAndSet(false, true)) NotificationBus.subscribeEvents(listener());
+        if (!INSTALLED.compareAndSet(false, true)) return;
+        reloading = true;
+        NotificationBus.subscribeEvents(listener());
+        RELOADED.set(reload());
+    }
+
+    /**
+     * Learns again, on a thread of its own, which conversations have topics, the {@link #SHOWN_KEPT} most recently active
+     * as {@link #OUTLINED} holds while running, so a channel's conversation no chat shows after a restart is still
+     * outlined as its turns end, not folded once one does; then answers the turns' ends heard meanwhile.
+     */
+    private static CompletableFuture<Void> reload() {
+        var done = new CompletableFuture<Void>();
+        // Off the start's thread, which an upgrade waits on for 120 s (JF-892); never interrupted, as it reads H2.
+        Thread.ofVirtual().name("outline-reload").inheritInheritableThreadLocals(false)
+                .start(Context.current().wrap(() -> {
+                    try {
+                        long start = System.nanoTime();
+                        var ids = Tx.run(ConversationTopics::recentlyOutlined);
+                        // The least active first, so the set drops it first.
+                        OUTLINED.addAll(ids.reversed());
+                        EventLogger.info(CATEGORY, null, null, "Outlining %d conversation%s with topics as their turns end, found in %d ms"
+                                .formatted(ids.size(), ids.size() == 1 ? "" : "s", (System.nanoTime() - start) / 1_000_000L));
+                    } catch (RuntimeException e) {
+                        EventLogger.warn(CATEGORY, null, null,
+                                "Finding the conversations with topics failed: %s; each is outlined again once a chat shows it"
+                                        .formatted(e.getMessage()));
+                    } finally {
+                        reloading = false;
+                        List<Long> heard;
+                        synchronized (ENDED_IN_RELOAD) {
+                            heard = List.copyOf(ENDED_IN_RELOAD);
+                            ENDED_IN_RELOAD.clear();
+                        }
+                        heard.forEach(ConversationTopics::turnEnded);
+                        done.complete(null);
+                    }
+                }));
+        return done;
+    }
+
+    /**
+     * The conversations with topics, the most recently active first, at most {@link #SHOWN_KEPT}: one pass over the
+     * topics' index and a key lookup per conversation with topics, whatever the messages or the other conversations.
+     */
+    private static List<Long> recentlyOutlined() {
+        return JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.id IN"
+                        + " (SELECT t.conversation.id FROM ConversationTopic t) ORDER BY c.updatedAt DESC, c.id DESC", Long.class)
+                .setMaxResults(SHOWN_KEPT)
+                .getResultList();
+    }
+
+    /**
+     * Forgets what a restart forgets, every conversation's failure, shown outline, topics known and checks, runs
+     * {@code beforeReload} as the turns that end before the start's {@link #reload} is done, then starts it; tests only.
+     *
+     * @return completes once the reload is done and has answered those turns' ends
+     */
+    public static CompletableFuture<Void> restartForTest(Runnable beforeReload) {
+        Objects.requireNonNull(RELOADED.get()).join();
+        FAILED.clear();
+        SHOWN.clear();
+        OUTLINED.clear();
+        for (var checks : List.of(QUIET_CHECKS, RETRY_CHECKS)) {
+            checks.values().forEach(check -> check.cancel(false));
+            checks.clear();
+        }
+        reloading = true;
+        CompletableFuture<Void> started;
+        try {
+            beforeReload.run();
+        } finally {
+            started = reload();
+            RELOADED.set(started);
+        }
+        return started.copy();
     }
 
     // The publisher's thread, or the timer's, must not wait on the database.
