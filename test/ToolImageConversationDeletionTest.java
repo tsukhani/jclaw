@@ -1,0 +1,295 @@
+import agents.ToolContext;
+import agents.ToolImages;
+import jobs.VoiceConversationSweepJob;
+import models.Agent;
+import models.ChannelType;
+import models.Conversation;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.ConversationService;
+import services.EventLogger;
+import services.Tx;
+import utils.AppClock;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * JF-848: an image a tool saved goes when the conversation whose turn saved it is deleted, by every route that deletes
+ * one, and at no other time.
+ */
+class ToolImageConversationDeletionTest extends FunctionalTest {
+
+    /** A distinct millisecond for each screenshot, so two never share a name. */
+    private static final AtomicLong SHOT_TIME = new AtomicLong(1_700_000_000_000L);
+
+    private final List<String> agentNames = new ArrayList<>();
+
+    @BeforeEach
+    void setup() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", """
+                {"username": "admin", "password": "changeme"}
+                """));
+    }
+
+    @AfterEach
+    void deleteWorkspaces() throws IOException {
+        for (var name : agentNames) deleteTree(AgentService.workspacePath(name));
+    }
+
+    @Test
+    void deletingAConversationDeletesItsImagesAndNothingElse() throws IOException {
+        var agent = agent();
+        var deleted = conversation(agent, "web");
+        var kept = conversation(agent, "web");
+        savedImage(agent, deleted);
+        screenshot(agent, deleted);
+        var keptImage = savedImage(agent, kept);
+        var keptShot = screenshot(agent, kept);
+        var noConversation = savedImage(agent, null);
+        var workspace = AgentService.workspacePath(agent.name);
+        Files.writeString(workspace.resolve(ToolImages.FOLDER).resolve("notes.txt"), "the agent's own");
+        Files.writeString(workspace.resolve("screenshot-1700000000000.png"), "a file at the workspace's top");
+
+        assertIsOk(DELETE("/api/conversations/" + deleted));
+
+        assertEquals(sorted(List.of(keptImage, keptShot, noConversation, ToolImages.FOLDER + "/notes.txt")),
+                filesIn(agent));
+        assertEquals("a file at the workspace's top",
+                Files.readString(workspace.resolve("screenshot-1700000000000.png")));
+    }
+
+    @Test
+    void aBulkDeleteDeletesTheImagesOfEveryConversationItDeletes() throws IOException {
+        var first = agent();
+        var second = agent();
+        var one = conversation(first, "web");
+        var two = conversation(second, "telegram");
+        var kept = conversation(first, "web");
+        savedImage(first, one);
+        screenshot(second, two);
+        var keptImage = savedImage(first, kept);
+
+        var response = deleteWithJsonBody("/api/conversations", "{\"ids\": [%d, %d]}".formatted(one, two));
+
+        assertIsOk(response);
+        assertEquals("{\"deleted\":2}", getContent(response));
+        assertEquals(List.of(keptImage), filesIn(first));
+        assertEquals(List.of(), filesIn(second));
+    }
+
+    @Test
+    void deletingAConversationDeletesTheImagesOfTheSubagentConversationsUnderIt() throws IOException {
+        var root = agent();
+        var subagent = Tx.run(() -> AgentService.create("jf848-sub-" + suffix(), "openrouter", "gpt-4.1", null, null,
+                false, Agent.findById(root.id)));
+        agentNames.add(subagent.name);
+        var parent = conversation(root, "web");
+        var child = childConversation(subagent, parent);
+        var kept = conversation(root, "web");
+        savedImage(root, parent);
+        savedImage(subagent, child);
+        var keptImage = savedImage(root, kept);
+        assertEquals(3, filesIn(root).size(), "a subagent saves in its root agent's workspace");
+
+        assertIsOk(DELETE("/api/conversations/" + parent));
+
+        assertEquals(List.of(keptImage), filesIn(root));
+    }
+
+    @Test
+    void deletingAnAgentDeletesTheImagesOfAnotherAgentsConversationItTakesAndKeepsThatAgentsOwn() throws IOException {
+        var deleted = agent();
+        var other = agent();
+        var parent = conversation(deleted, "web");
+        var handOff = childConversation(other, parent);
+        var othersOwn = conversation(other, "web");
+        savedImage(deleted, parent);
+        savedImage(other, handOff);
+        var keptImage = savedImage(other, othersOwn);
+
+        assertIsOk(DELETE("/api/agents/" + deleted.id));
+
+        assertFalse(Files.exists(AgentService.workspacePath(deleted.name)));
+        assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", handOff)),
+                "the hand-off's conversation goes with the one above it");
+        assertEquals(List.of(keptImage), filesIn(other));
+    }
+
+    @Test
+    void anImageOfAConversationThatStillExistsIsKeptHoweverOld() throws IOException {
+        var agent = agent();
+        var deleted = conversation(agent, "web");
+        var live = conversation(agent, "web");
+        savedImage(agent, deleted);
+        var old = savedImage(agent, live);
+        var oldFile = AgentService.workspacePath(agent.name).resolve(old);
+        Files.setLastModifiedTime(oldFile, FileTime.from(Instant.parse("2000-01-01T00:00:00Z")));
+
+        assertIsOk(DELETE("/api/conversations/" + deleted));
+
+        assertEquals(List.of(old), filesIn(agent));
+        assertEquals(FileTime.from(Instant.parse("2000-01-01T00:00:00Z")), Files.getLastModifiedTime(oldFile));
+    }
+
+    @Test
+    void aDeleteThatRollsBackKeepsTheImages() throws IOException {
+        var agent = agent();
+        var conversation = conversation(agent, "web");
+        var image = savedImage(agent, conversation);
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            ConversationService.deleteByIds(List.of(conversation));
+            throw new IllegalStateException("rolled back");
+        }));
+
+        assertEquals("rolled back", thrown.getMessage());
+        assertEquals(1L, (long) Tx.run(() -> Conversation.count("id = ?1", conversation)));
+        assertEquals(List.of(image), filesIn(agent));
+    }
+
+    @Test
+    void theVoiceSweepDeletesTheImagesOfTheConversationsItDeletes() throws IOException {
+        var agent = agent();
+        var voice = conversation(agent, ChannelType.VOICE.value);
+        var web = conversation(agent, "web");
+        savedImage(agent, voice);
+        var keptImage = savedImage(agent, web);
+
+        new VoiceConversationSweepJob().doJob();
+
+        assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", voice)));
+        assertEquals(List.of(keptImage), filesIn(agent));
+    }
+
+    @Test
+    void aLinkAtTheFolderKeepsTheDeleteOutOfWhereItLeadsAndIsLogged() throws IOException {
+        var agent = agent();
+        var conversation = conversation(agent, "web");
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var elsewhere = Files.createTempDirectory("jf848-");
+        try {
+            var outside = Files.writeString(elsewhere.resolve("shots-snap-1700000000000-1-c" + conversation + ".png"),
+                    "outside");
+            Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), elsewhere);
+
+            var events = EventLogger.captureForTest(() -> Tx.run(() -> ConversationService.deleteByIds(
+                    List.of(conversation))));
+
+            assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", conversation)));
+            assertEquals("outside", Files.readString(outside));
+            assertEquals(1, events.stream().filter(e -> "WARN".equals(e.level()) && e.message().startsWith(
+                    "The images of the deleted conversations were not deleted from " + agent.name + "/tool-images: "))
+                    .count(), events.toString());
+        } finally {
+            Files.deleteIfExists(workspace.resolve(ToolImages.FOLDER));
+            deleteTree(elsewhere);
+        }
+    }
+
+    // --- helpers ---
+
+    private Agent agent() {
+        var agent = Tx.run(() -> AgentService.create("jf848-" + suffix(), "openrouter", "gpt-4.1"));
+        agentNames.add(agent.name);
+        return agent;
+    }
+
+    private static String suffix() {
+        return UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private static Long conversation(Agent agent, String channel) {
+        return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), channel, "peer").id);
+    }
+
+    /** A conversation of {@code agent}'s under {@code parentId}, as a subagent run or an agent_spawn hand-off makes. */
+    private static Long childConversation(Agent agent, Long parentId) {
+        return Tx.run(() -> {
+            var child = new Conversation();
+            child.agent = Agent.findById(agent.id);
+            child.channelType = "subagent";
+            child.peerId = "peer";
+            child.parentConversation = Conversation.findById(parentId);
+            child.save();
+            return child.id;
+        });
+    }
+
+    /** An MCP image saved in a turn of {@code conversationId}, or of no conversation; its path in the workspace. */
+    private static String savedImage(Agent agent, @Nullable Long conversationId) throws IOException {
+        var png = ToolImagesTest.png(4, 3);
+        var received = ToolContext.withConversation(conversationId,
+                () -> ToolImages.save(agent, "shots-snap", png, "image/png"));
+        assertEquals(1, received.images().size(), received.lines().toString());
+        return received.images().getFirst().file();
+    }
+
+    /** A browser screenshot saved in a turn of {@code conversationId}, as the screenshot tools save one. */
+    private static String screenshot(Agent agent, Long conversationId) throws IOException {
+        var clock = Clock.fixed(Instant.ofEpochMilli(SHOT_TIME.getAndIncrement()), ZoneOffset.UTC);
+        var file = AppClock.callWith(clock, () -> ToolContext.withConversation(conversationId,
+                ToolImages::screenshotFile));
+        ToolImages.write(agent.name, file, ToolImagesTest.png(4, 3));
+        return file;
+    }
+
+    /** What is in the agent's tool-images folder, as paths in its workspace, sorted. */
+    private static List<String> filesIn(Agent agent) throws IOException {
+        var folder = AgentService.workspacePath(agent.name).resolve(ToolImages.FOLDER);
+        if (!Files.isDirectory(folder)) return List.of();
+        try (var files = Files.list(folder)) {
+            return sorted(files.map(f -> ToolImages.FOLDER + "/" + f.getFileName()).toList());
+        }
+    }
+
+    private static List<String> sorted(List<String> names) {
+        return names.stream().sorted().toList();
+    }
+
+    /** Play's {@code DELETE} helper drops the body; {@code ApiConversationsControllerTest} has the full rationale. */
+    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+        var req = newRequest();
+        req.method = "DELETE";
+        req.contentType = "application/json";
+        req.url = url;
+        req.path = url;
+        req.querystring = "";
+        req.body = new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        try {
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            if (cookies != null) req.cookies = cookies;
+        } catch (ReflectiveOperationException _) {
+            // Surfaces as a 401 on the assertion above.
+        }
+        return makeRequest(req);
+    }
+
+    private static void deleteTree(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (var paths = Files.walk(dir)) {
+            for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        }
+    }
+}

@@ -15,7 +15,8 @@ import java.util.stream.Gatherers;
  * four things live outside the FK graph and need an explicit sweep over the
  * subagent-child subtree before the root rows go:
  * <ul>
- *   <li>the on-disk attachment bytes under {@code workspace/{agent}/attachments/{conversationId}/};</li>
+ *   <li>the on-disk attachment bytes under {@code workspace/{agent}/attachments/{conversationId}/}, and the images
+ *       its turns' tools saved ({@link ToolImageDeletion});</li>
  *   <li>{@code SubagentRun} audit rows that FK both ends of a parent/child pair;</li>
  *   <li>the external Lucene index docs for messages and subagent runs — a store
  *       the DB cascade structurally cannot reach, and which a bulk / cascade
@@ -112,6 +113,7 @@ public final class ConversationDeletionCascade {
         for (var row : agentDirs) {
             AttachmentService.deleteConversationAttachments((String) row[1], (Long) row[0]);
         }
+        ToolImageDeletion.deleteAfterCommit(ids);
         // Resolved now, while a subagent's row still leads to the root agent's workspace it ran in.
         var workspaces = agentDirs.stream().map(row -> BackgroundProcesses.workspaceOf((String) row[1])).toList();
         var conversationIds = List.copyOf(ids);

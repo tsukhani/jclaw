@@ -268,7 +268,6 @@ public final class ConfigKeyCatalog {
             telegram.reactions.notify
             telegram.replyTo.mode
             tool.approval.offChannelPolicy
-            toolImages.retentionDays
             tools.maskTokenShapes
             transcription.asr.local.*
             transcription.diarization.emotionModel
@@ -352,6 +351,7 @@ public final class ConfigKeyCatalog {
             decision.baseten.models
             decision.laya.models
             decision.ollama.models
+            toolImages.retentionDays
             transcription.asr.sidecar
             transcription.diarization.backend
             transcription.diarization.model.fallback

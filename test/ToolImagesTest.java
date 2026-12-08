@@ -1,3 +1,4 @@
+import agents.ToolContext;
 import agents.ToolImage;
 import agents.ToolImages;
 import agents.ToolRegistry;
@@ -5,6 +6,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -32,9 +34,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -312,32 +316,62 @@ class ToolImagesTest extends UnitTest {
     }
 
     @Test
-    void everyNameAToolSavesAnImageUnderIsOneTheCleanupDeletes() throws IOException {
-        var names = new ArrayList<String>();
-        names.add(AppClock.callWith(CLOCK, ToolImages::screenshotFile).substring(ToolImages.FOLDER.length() + 1));
-        for (var save : List.of(List.of("../evil/name with spaces", "image/png"),
-                List.of("s".repeat(ToolImages.MAX_STEM_CHARS + 5), "image/png"), List.of("", "image/png"),
-                List.of("shots-snap", "image/svg+xml"), List.of("shots-snap", "unknown"))) {
-            var agent = agent();
-            var bytes = "image/png".equals(save.get(1)) ? png(2, 2) : "not an image".getBytes();
-            AppClock.callWith(CLOCK, () -> ToolImages.save(agent, save.getFirst(), bytes, save.get(1)));
-            names.add(onlySavedFile(agent).substring(ToolImages.FOLDER.length() + 1));
-        }
-
-        assertEquals(6, names.size(), names.toString());
-        assertEquals(List.of(), names.stream().filter(n -> !ToolImages.isSavedName(n)).toList());
+    void aScreenshotTakenInAConversationsTurnIsNamedForThatConversation() {
+        assertEquals("tool-images/screenshot-1700000000000-c42.png", AppClock.callWith(CLOCK,
+                () -> ToolContext.withConversation(42L, ToolImages::screenshotFile)));
     }
 
     @Test
-    void aSavedNameHasAThirteenDigitTimeAndAStemOfAtMostEightySafeCharacters() {
+    void anImageSavedInAConversationsTurnIsNamedForThatConversation() throws IOException {
+        var agent = agent();
+
+        var received = AppClock.callWith(CLOCK, () -> ToolContext.withConversation(42L,
+                () -> ToolImages.save(agent, "shots-snap", pngUnchecked(2, 2), "image/png")));
+
+        var file = onlySavedFile(agent);
+        assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/shots-snap-" + NOW + "-") + "\\d+-c42\\.png",
+                file), file);
+        assertEquals(List.of("[Tool image saved in your workspace: " + file + "]"), received.lines());
+    }
+
+    @Test
+    void everyNameAToolSavesUnderInAConversationsTurnNamesItAndNoNameSavedOutsideOneDoes() throws IOException {
+        var inTurn = new ArrayList<@Nullable Long>();
+        var outside = new ArrayList<@Nullable Long>();
+        for (var conversationId : Arrays.asList(7L, null)) {
+            var names = conversationId == null ? outside : inTurn;
+            var shot = AppClock.callWith(CLOCK, () -> ToolContext.withConversation(conversationId,
+                    ToolImages::screenshotFile));
+            names.add(ToolImages.conversationOf(shot.substring(ToolImages.FOLDER.length() + 1)));
+            for (var save : List.of(List.of("../evil/name with spaces", "image/png"),
+                    List.of("s".repeat(ToolImages.MAX_STEM_CHARS + 5), "image/png"), List.of("", "image/png"),
+                    List.of("c7", "image/png"), List.of("shots-snap", "image/svg+xml"), List.of("shots-snap", "unknown"))) {
+                var agent = agent();
+                var bytes = "image/png".equals(save.get(1)) ? png(2, 2) : "not an image".getBytes();
+                AppClock.callWith(CLOCK, () -> ToolContext.withConversation(conversationId,
+                        () -> ToolImages.save(agent, save.getFirst(), bytes, save.get(1))));
+                names.add(ToolImages.conversationOf(onlySavedFile(agent).substring(ToolImages.FOLDER.length() + 1)));
+            }
+        }
+
+        assertEquals(Collections.nCopies(7, 7L), inTurn);
+        assertEquals(Collections.nCopies(7, null), outside);
+    }
+
+    @Test
+    void aNameIsReadAsAConversationsOnlyInTheShapesATurnsToolsGive() {
         var stem = "s".repeat(ToolImages.MAX_STEM_CHARS);
-        assertEquals(List.of(true, false, false, false),
-                List.of("screenshot-1700000000000.png", "screenshot-170000000000.png", "screenshot-17000000000000.png",
-                        "screenshot-1700000000000.jpg").stream().map(ToolImages::isSavedName).toList());
-        assertEquals(List.of(true, false, true, false, false, false, false),
-                List.of(stem + "-1700000000000-1.png", stem + "s-1700000000000-1.png", "-1700000000000-12.bin",
-                        "shots snap-1700000000000-1.png", "shots-1700000000000-.png", "shots-1700000000000-1.PNG",
-                        "shots-1700000000000-1").stream().map(ToolImages::isSavedName).toList());
+        var names = List.of("screenshot-1700000000000-c42.png", "screenshot-1700000000000.png",
+                "screenshot-170000000000-c42.png", "screenshot-17000000000000-c42.png",
+                "screenshot-1700000000000-c42.jpg", "screenshot-1700000000000-c042.png",
+                "screenshot-1700000000000-c0.png", stem + "-1700000000000-1-c42.png", stem + "s-1700000000000-1-c42.png",
+                "-1700000000000-12-c1.bin", "shots-1700000000000-1.png", "c42-1700000000000-1.png",
+                "x-1700000000000-1-c42-1700000000000-2.png", "shots snap-1700000000000-1-c42.png",
+                "shots-1700000000000-1-c42.PNG", "shots-1700000000000--c42.png", "shots-1700000000000-1-c42",
+                "shots-1700000000000-1-c9223372036854775807.png", "shots-1700000000000-1-c9223372036854775808.png");
+
+        assertEquals(Arrays.asList(42L, null, null, null, null, null, null, 42L, null, 1L, null, null, null, null, null,
+                null, null, Long.MAX_VALUE, null), names.stream().map(ToolImages::conversationOf).toList());
     }
 
     @Test
@@ -535,6 +569,86 @@ class ToolImagesTest extends UnitTest {
         assertEquals("done\n[a]\n[b]", received.appendTo("done"));
         assertEquals("[a]\n[b]", received.appendTo(" "));
         assertEquals("done", ToolImages.Received.NONE.appendTo("done"));
+    }
+
+    // --- which images a conversation's delete takes ---
+
+    @Test
+    void aDeleteTakesOnlyTheRegularFilesNamedForItsConversationsDirectlyInTheFolder() throws IOException {
+        var agent = agent();
+        var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
+        var folder = Files.createDirectories(workspace.resolve(ToolImages.FOLDER));
+        var elsewhere = Files.createTempDirectory("jf848-");
+        try {
+            for (var name : List.of("screenshot-1700000000000-c5.png", "shots-1700000000000-1-c5.png",
+                    "shots-1700000000000-2-c6.jpeg", "shots-1700000000000-3-c55.png", "shots-1700000000000-4.png",
+                    "screenshot-1700000000001.png", "c5-1700000000000-5.png", "notes-c5.png")) {
+                Files.write(folder.resolve(name), png(2, 2));
+            }
+            Files.createDirectories(folder.resolve("screenshot-1700000000002-c5.png"));
+            var target = Files.writeString(elsewhere.resolve("kept.png"), "outside");
+            Files.createSymbolicLink(folder.resolve("shots-1700000000000-6-c5.png"), target);
+            Files.write(workspace.resolve("screenshot-1700000000003-c5.png"), png(2, 2));
+
+            assertEquals(2, ToolImages.deleteTaken(workspace, Set.of(5L)));
+
+            assertEquals(List.of("c5-1700000000000-5.png", "notes-c5.png", "screenshot-1700000000001.png",
+                    "screenshot-1700000000002-c5.png", "shots-1700000000000-2-c6.jpeg", "shots-1700000000000-3-c55.png",
+                    "shots-1700000000000-4.png", "shots-1700000000000-6-c5.png"), namesIn(folder));
+            assertEquals("outside", Files.readString(target));
+            assertTrue(Files.exists(workspace.resolve("screenshot-1700000000003-c5.png")));
+        } finally {
+            deleteDir(elsewhere);
+        }
+    }
+
+    @Test
+    void aDeleteOfSeveralConversationsTakesTheImagesOfEach() throws IOException {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+        var folder = Files.createDirectories(workspace.resolve(ToolImages.FOLDER));
+        for (var name : List.of("shots-1700000000000-1-c5.png", "shots-1700000000000-2-c6.png",
+                "shots-1700000000000-3-c7.png")) {
+            Files.write(folder.resolve(name), png(2, 2));
+        }
+
+        assertEquals(0, ToolImages.deleteTaken(workspace, Set.of()));
+        assertEquals(3, namesIn(folder).size());
+        assertEquals(2, ToolImages.deleteTaken(workspace, Set.of(5L, 7L)));
+
+        assertEquals(List.of("shots-1700000000000-2-c6.png"), namesIn(folder));
+    }
+
+    @Test
+    void aWorkspaceOrFolderThatIsNotThereHasNothingToDelete() throws IOException {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+
+        assertEquals(0, ToolImages.deleteTaken(workspace, Set.of(5L)));
+        Files.createDirectories(workspace);
+        assertEquals(0, ToolImages.deleteTaken(workspace, Set.of(5L)));
+    }
+
+    @Test
+    void aLinkAtTheFolderOrTheWorkspaceIsRefusedAndNothingItLeadsToIsDeleted() throws IOException {
+        var linkedFolder = agent();
+        var linked = AgentService.workspacePath(agent().name);
+        var elsewhere = Files.createTempDirectory("jf848-");
+        try {
+            var image = Files.write(Files.createDirectories(elsewhere.resolve(ToolImages.FOLDER))
+                    .resolve("shots-1700000000000-1-c5.png"), png(2, 2));
+            var workspace = Files.createDirectories(AgentService.workspacePath(linkedFolder.name));
+            Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), elsewhere.resolve(ToolImages.FOLDER));
+            Files.createSymbolicLink(linked, elsewhere);
+
+            assertThrows(IOException.class, () -> ToolImages.deleteTaken(workspace, Set.of(5L)));
+            assertThrows(IOException.class, () -> ToolImages.deleteTaken(linked, Set.of(5L)));
+
+            assertTrue(Files.exists(image));
+        } finally {
+            Files.deleteIfExists(linked);
+            deleteDir(elsewhere);
+        }
     }
 
     // --- where a request carries them ---
@@ -991,6 +1105,12 @@ class ToolImagesTest extends UnitTest {
         var out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
         return out.toByteArray();
+    }
+
+    private static List<String> namesIn(Path dir) throws IOException {
+        try (var files = Files.list(dir)) {
+            return files.map(f -> f.getFileName().toString()).sorted().toList();
+        }
     }
 
     private static Path onlyFileIn(Path dir) throws IOException {

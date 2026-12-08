@@ -2,6 +2,7 @@ package agents;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.google.errorprone.annotations.MustBeClosed;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
@@ -27,9 +28,12 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -80,8 +84,9 @@ public final class ToolImages {
     public static final int MAX_RESULTS_WITH_PIXELS = 3;
     /**
      * Where a tool saves an image, in the agent's workspace: an MCP tool's, and the {@code browser} and
-     * {@code chrome_control} screenshots. {@code jobs.ToolImageCleanupJob} deletes those past their retention window,
-     * and nothing else in the workspace.
+     * {@code chrome_control} screenshots. One saved in a conversation's turn is named for it, and deleted with it
+     * ({@code services.ToolImageDeletion}), since the chat draws it from this file; one saved in a turn with no
+     * conversation, as a task run's, is kept.
      */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
@@ -89,9 +94,12 @@ public final class ToolImages {
     /** The longest start of a saved image's name, the MCP server's and tool's names made safe. */
     public static final int MAX_STEM_CHARS = 80;
     private static final Pattern UNSAFE_NAME = Pattern.compile("[^A-Za-z0-9._-]+");
-    /** The names {@link #save} and {@link #screenshotFile} give a file in {@link #FOLDER}. */
-    private static final Pattern SAVED_NAME = Pattern.compile(
-            "screenshot-\\d{13}\\.png|[A-Za-z0-9._-]{0," + MAX_STEM_CHARS + "}-\\d{13}-\\d+\\.[a-z0-9]+");
+    /**
+     * The names {@link #save} and {@link #screenshotFile} give in a conversation's turn, its id in a group. The id ends
+     * the name, after the time and sequence, so no stem a server's name makes can pass for another conversation's.
+     */
+    private static final Pattern TAKEN_NAME = Pattern.compile("screenshot-\\d{13}-c([1-9]\\d{0,18})\\.png|[A-Za-z0-9._-]{0,"
+            + MAX_STEM_CHARS + "}-\\d{13}-\\d+-c([1-9]\\d{0,18})\\.[a-z0-9]+");
     /**
      * The declared image subtypes a file JClaw cannot read is named after: any other would let a server name the file
      * {@code .html} or {@code .sh}.
@@ -208,7 +216,7 @@ public final class ToolImages {
     public static Received save(Agent agent, String stem, byte @Nullable [] bytes, String mimeType) {
         if (bytes == null || bytes.length == 0) return unreadable("its data is not valid base64");
         var file = FOLDER + "/" + safeStem(stem) + "-" + AppClock.now().toEpochMilli() + "-"
-                + SEQUENCE.incrementAndGet() + "." + extension(bytes, mimeType);
+                + SEQUENCE.incrementAndGet() + conversationTag() + "." + extension(bytes, mimeType);
         try {
             write(agent.name, file, bytes);
         } catch (IOException | RuntimeException e) {
@@ -221,7 +229,13 @@ public final class ToolImages {
 
     /** Where in the workspace a screenshot taken now is saved. */
     public static String screenshotFile() {
-        return FOLDER + "/screenshot-" + AppClock.now().toEpochMilli() + ".png";
+        return FOLDER + "/screenshot-" + AppClock.now().toEpochMilli() + conversationTag() + ".png";
+    }
+
+    /** What names an image for the conversation whose turn is dispatching the tool, when there is one. */
+    private static String conversationTag() {
+        var conversationId = ToolContext.conversationId();
+        return conversationId == null ? "" : "-c" + conversationId;
     }
 
     /**
@@ -245,33 +259,87 @@ public final class ToolImages {
         } catch (SecurityException e) {
             throw new IOException(e.getMessage(), e);
         }
+        // A SecureDirectoryStream cannot make a folder; opening it below refuses a link put here after this.
+        Files.createDirectories(workspace.resolve(FOLDER));
+        try (var folder = openFolder(workspace);
+             var channel = folder.newByteChannel(Path.of(name), Set.of(StandardOpenOption.CREATE_NEW,
+                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
+            var buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) channel.write(buffer);
+        }
+    }
+
+    /** The conversation whose turn saved the image named {@code name} in {@link #FOLDER}, or null for any other name. */
+    public static @Nullable Long conversationOf(String name) {
+        var matcher = TAKEN_NAME.matcher(name);
+        if (!matcher.matches()) return null;
+        try {
+            return Long.valueOf(Objects.requireNonNullElse(matcher.group(1), matcher.group(2)));
+        } catch (NumberFormatException _) {
+            return null;
+        }
+    }
+
+    /**
+     * Deletes from {@link #FOLDER} of {@code workspace} each image a tool saved in a turn of one of
+     * {@code conversationIds}, and returns how many went. Only a regular file directly in the folder whose name
+     * {@link #conversationOf} reads as one of them goes; another name there, a folder inside it, and everything else in
+     * the workspace stay. The folder is opened as {@link #write} opens it, so a link at the workspace's or the folder's
+     * name leads the delete nowhere outside it.
+     *
+     * @throws IOException when the folder cannot be opened, other than for being absent, or is a link
+     */
+    public static int deleteTaken(Path workspace, Set<Long> conversationIds) throws IOException {
+        if (conversationIds.isEmpty()) return 0;
+        try (var folder = openFolder(workspace)) {
+            var deleted = 0;
+            for (var entry : folder) {
+                var name = entry.getFileName();
+                var conversationId = conversationOf(name.toString());
+                if (conversationId == null || !conversationIds.contains(conversationId)) continue;
+                BasicFileAttributes attributes;
+                try {
+                    attributes = folder.getFileAttributeView(name, BasicFileAttributeView.class,
+                            LinkOption.NOFOLLOW_LINKS).readAttributes();
+                } catch (NoSuchFileException _) {
+                    continue;
+                }
+                if (!attributes.isRegularFile()) continue;
+                try {
+                    folder.deleteFile(name);
+                    deleted++;
+                } catch (NoSuchFileException _) {
+                    // Gone since it was listed.
+                }
+            }
+            return deleted;
+        } catch (NoSuchFileException _) {
+            return 0;
+        }
+    }
+
+    /**
+     * {@link #FOLDER} of {@code workspace}, the workspace and the folder each opened relative to the one above and never
+     * through a link.
+     *
+     * @throws IOException when the file system cannot open a folder relative to another, or a link or a file is at the
+     *                     workspace's or the folder's name
+     */
+    @MustBeClosed
+    private static SecureDirectoryStream<Path> openFolder(Path workspace) throws IOException {
         var root = workspace.getParent();
         var workspaceName = workspace.getFileName();
         if (root == null || workspaceName == null) {
             throw new IOException("the workspace " + workspace + " has no folder above it");
         }
-        // A SecureDirectoryStream cannot make a folder; opening it below refuses a link put here after this.
-        Files.createDirectories(workspace.resolve(FOLDER));
         try (var above = Files.newDirectoryStream(root)) {
             if (!(above instanceof SecureDirectoryStream<Path> secureRoot)) {
                 throw new IOException("this file system cannot open a folder without following a link at its name");
             }
-            try (var opened = secureRoot.newDirectoryStream(workspaceName, LinkOption.NOFOLLOW_LINKS);
-                 var folder = opened.newDirectoryStream(Path.of(FOLDER), LinkOption.NOFOLLOW_LINKS);
-                 var channel = folder.newByteChannel(Path.of(name), Set.of(StandardOpenOption.CREATE_NEW,
-                         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
-                var buffer = ByteBuffer.wrap(bytes);
-                while (buffer.hasRemaining()) channel.write(buffer);
+            try (var opened = secureRoot.newDirectoryStream(workspaceName, LinkOption.NOFOLLOW_LINKS)) {
+                return opened.newDirectoryStream(Path.of(FOLDER), LinkOption.NOFOLLOW_LINKS);
             }
         }
-    }
-
-    /**
-     * Whether {@code name}, of a file in {@link #FOLDER}, is a name a tool saves an image under: a file an agent or the
-     * operator put there under any other name is never deleted.
-     */
-    public static boolean isSavedName(String name) {
-        return SAVED_NAME.matcher(name).matches();
     }
 
     /**

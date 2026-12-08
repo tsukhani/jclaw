@@ -1261,10 +1261,11 @@ public final class LoadTestRunner {
                 for (var name : List.of(LOADTEST_AGENT_NAME, LOADTEST_TOOLS_AGENT_NAME)) {
                     var agent = Agent.findByName(name);
                     if (agent == null) continue;
-                    conversationIds.addAll(JPA.em().createQuery(
+                    var agentConversationIds = JPA.em().createQuery(
                             "SELECT c.id FROM Conversation c WHERE c.agent = :agent", Long.class)
                             .setParameter(PARAM_AGENT, agent)
-                            .getResultList());
+                            .getResultList();
+                    conversationIds.addAll(agentConversationIds);
                     // JCLAW-135: collect message ids so their CONVERSATION_MESSAGE Lucene
                     // docs can be evicted after the delete — a bulk / cascade delete never
                     // fires Message.@PostRemove. The Conversation delete cascades
@@ -1274,6 +1275,7 @@ public final class LoadTestRunner {
                             "(SELECT c FROM Conversation c WHERE c.agent = :agent)", Long.class)
                             .setParameter(PARAM_AGENT, agent)
                             .getResultList();
+                    ToolImageDeletion.deleteAfterCommit(agentConversationIds);
                     JPA.em().createQuery("DELETE FROM Conversation c WHERE c.agent = :agent")
                             .setParameter(PARAM_AGENT, agent)
                             .executeUpdate();

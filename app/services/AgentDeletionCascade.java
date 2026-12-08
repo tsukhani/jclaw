@@ -91,6 +91,9 @@ public final class AgentDeletionCascade {
         var ownConversations = Set.copyOf(conversationIds);
         var handOffIds = deletedConversationIds.stream().filter(id -> !ownConversations.contains(id)).toList();
         var handOffWorkspaces = workspacesOf(em, handOffIds);
+        // Every conversation the delete takes, not only those whose workspace goes below: a hand-off child's images
+        // are in its own agent's workspace, which stays.
+        ToolImageDeletion.deleteAfterCommit(deletedConversationIds);
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:

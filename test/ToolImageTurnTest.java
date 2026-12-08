@@ -1277,14 +1277,14 @@ class ToolImageTurnTest extends UnitTest {
         return tools != null && tools.isJsonArray() && !tools.getAsJsonArray().isEmpty();
     }
 
-    /** The one image the MCP tool saved, as its path in the workspace. */
+    /** The one image the MCP tool saved, named for the turn's conversation, as its path in the workspace. */
     private static String savedFile(Conversation convo) {
         var folder = AgentService.workspacePath(convo.agent.name).resolve("tool-images");
         try (var files = Files.list(folder)) {
             var all = files.toList();
             assertEquals(1, all.size(), "files in " + folder + ": " + all);
             var name = all.getFirst().getFileName().toString();
-            assertTrue(name.matches("jf828[0-9a-f]{8}-snap-\\d+-\\d+\\.png"), name);
+            assertTrue(name.matches("jf828[0-9a-f]{8}-snap-\\d+-\\d+-c" + convo.id + "\\.png"), name);
             return "tool-images/" + name;
         } catch (IOException e) {
             throw new AssertionError(e);

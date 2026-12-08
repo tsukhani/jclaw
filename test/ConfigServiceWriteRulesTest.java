@@ -2,7 +2,6 @@ import agents.BackgroundCompletion;
 import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
 import channels.TelegramSettings;
-import jobs.ToolImageCleanupJob;
 import llm.LlmResilience;
 import llm.routing.RouterPolicy;
 import org.apache.logging.log4j.Level;
@@ -412,17 +411,6 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         assertRefused(expected, ToolResultPruner.EVERY_TURNS_KEY, "");
         assertAccepted(ToolResultPruner.EVERY_TURNS_KEY, "1");
         assertAccepted(ToolResultPruner.EVERY_TURNS_KEY, "5");
-    }
-
-    @Test
-    void theToolImageWindowMustBeAWholeNumberOfDaysFromZeroTo3650() {
-        var expected = "toolImages.retentionDays must be a whole number of days from 0 to 3650; 0 keeps every image.";
-        for (var value : List.of("-1", "3651", "1.5", "thirty", "")) {
-            assertRefused(expected, ToolImageCleanupJob.CONFIG_KEY, value);
-        }
-        for (var value : List.of("0", "1", "30", "3650")) {
-            assertAccepted(ToolImageCleanupJob.CONFIG_KEY, value);
-        }
     }
 
     @Test

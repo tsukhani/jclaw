@@ -352,6 +352,31 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aScreenshotTakenInAConversationsTurnIsNamedForThatConversation() throws Exception {
+        var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
+        try {
+            allow(agent, "example.com");
+            var png = png(40, 30);
+            var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
+                    + java.util.Base64.getEncoder().encodeToString(png) + "\"}");
+            ChromeBridgeFixture.with(fake, () -> {
+                var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
+                var result = utils.AppClock.callWith(clock, () -> agents.ToolContext.withConversation(42L,
+                        () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}")));
+
+                assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
+                        "/api/agents/" + agent.id + "/files/tool-images/screenshot-1700000000000-c42.png")
+                        + "\n[Tool image saved in your workspace: tool-images/screenshot-1700000000000-c42.png]",
+                        result.text());
+                assertArrayEquals(png, java.nio.file.Files.readAllBytes(
+                        AgentService.workspacePath(agent.name).resolve("tool-images/screenshot-1700000000000-c42.png")));
+            });
+        } finally {
+            AgentService.delete(agent);
+        }
+    }
+
+    @Test
     void aScreenshotIsSavedToTheAgentsWorkspaceAndReportedAsTheBrowserToolDoes() throws Exception {
         var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
         try {

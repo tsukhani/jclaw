@@ -37,6 +37,11 @@ describe('mcpImageFiles (JF-840)', () => {
     expect(mcpImageFiles(calls)).toEqual(['tool-images/ok-1-1.png'])
   })
 
+  it('names an image saved in a conversation\'s turn, whose name ends with that conversation (JF-848)', () => {
+    const calls = [call('c1', `Here\n${line('tool-images/shots-snap-1700000000000-1-c42.png')}`)]
+    expect(mcpImageFiles(calls)).toEqual(['tool-images/shots-snap-1700000000000-1-c42.png'])
+  })
+
   it('reads a call again when its result text changes', () => {
     const tc = call('c1', 'Working')
     expect(mcpImageFiles([tc])).toEqual([])
