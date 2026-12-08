@@ -403,9 +403,11 @@ public class ConfigService {
             ConfigService::rejectOcrKey,
             // No "off" for the event log: JCLAW-1269 kept this refusal, leaving 0 a separate decision.
             atLeast(EventLogCleanupJob.CONFIG_KEY, 1, " must be a whole number of days, at least 1."),
-            (key, value) -> key.equals(CompressionMetricCleanupJob.CONFIG_KEY)
-                    && !isIntBetween(value, 0, CompressionMetricCleanupJob.MAX_RETENTION_DAYS)
-                    ? key + " must be a whole number of days from 0 to 3650; 0 keeps every event." : null,
+            (key, value) -> key.equals(CompressionMetricCleanupJob.CONFIG_KEY) && !isIntBetween(value, 0, 0)
+                    && !isIntBetween(value, CompressionMetricCleanupJob.MIN_RETENTION_DAYS,
+                            CompressionMetricCleanupJob.MAX_RETENTION_DAYS)
+                    ? key + " must be 0, which keeps every event, or a whole number of days from 30 to 3650: below 30,"
+                            + " the Dashboard's 30d compression window can miss events from its first hour." : null,
             atLeast(TaskFireDeadline.MAX_DURATION_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(TaskFireDeadline.IDLE_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(JClawFailureHandler.PAUSE_AFTER_KEY, 0, " must be a whole number of failed runs; 0 turns pausing off."),

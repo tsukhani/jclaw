@@ -7,6 +7,7 @@ import models.CompressionMetric.Kind;
 import models.CompressionRollup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.DB;
 import play.jobs.Every;
 import play.jobs.OnApplicationStart;
 import play.test.Fixtures;
@@ -19,6 +20,7 @@ import services.ConfigService;
 import services.Tx;
 import utils.AppClock;
 
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -30,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 /**
  * The raw compression metrics' retention window (JF-908): which rows a delete takes, and that the rollup, the Chat
@@ -154,12 +157,12 @@ class CompressionMetricCleanupJobTest extends FunctionalTest {
 
     @Test
     void aConfiguredWindowKeepsItsLastDayAndDeletesTheDayBeyondIt() {
-        CompressionMetrics.record(compression("jf908-7", NOW.minus(7, ChronoUnit.DAYS)));
-        CompressionMetrics.record(compression("jf908-7", NOW.minus(8, ChronoUnit.DAYS)));
-        CompressionMetrics.record(retrieval("jf908-7", NOW.minus(30, ChronoUnit.DAYS)));
+        CompressionMetrics.record(compression("jf908-45", NOW.minus(45, ChronoUnit.DAYS)));
+        CompressionMetrics.record(compression("jf908-45", NOW.minus(46, ChronoUnit.DAYS)));
+        CompressionMetrics.record(retrieval("jf908-45", NOW.minus(60, ChronoUnit.DAYS)));
 
-        withWindow("7", () -> assertEquals(2, deleteExpiredAt(NOW)));
-        assertEquals(List.of(NOW.minus(7, ChronoUnit.DAYS)), rawTimes());
+        withWindow("45", () -> assertEquals(2, deleteExpiredAt(NOW)));
+        assertEquals(List.of(NOW.minus(45, ChronoUnit.DAYS)), rawTimes());
     }
 
     @Test
@@ -303,6 +306,157 @@ class CompressionMetricCleanupJobTest extends FunctionalTest {
         assertEquals(List.of(
                 before + " COMPRESSION jf908-race web 1 100 10",
                 after + " COMPRESSION jf908-race web 1 100 10"), rollup());
+    }
+
+    // ─── how the delete reads the table (JF-910) ───
+
+    private static final String KIND_INDEX = "IX_CM_KIND_CREATED";
+    private static final Pattern READS_METRICS = Pattern.compile("(?i)\\bfrom compression_metrics\\b");
+    private static final Pattern DELETES_METRICS = Pattern.compile("(?i)^delete from compression_metrics\\b");
+    private static final Pattern PLAN_INDEX = Pattern.compile("/\\*\\s*PUBLIC\\.([A-Za-z0-9_.]+)");
+
+    /** A statement that read {@code compression_metrics}: its runs, the rows they returned or deleted, and H2's plan. */
+    private record Sent(String sql, long runs, long rows, String reads, String plan) {}
+
+    /** Each statement reading {@code compression_metrics} that {@code action} sent, from H2's query statistics. */
+    private static List<Sent> metricsStatementsOf(Runnable action) throws SQLException {
+        var sent = new ArrayList<Sent>();
+        try (var conn = DB.getDataSource().getConnection(); var st = conn.createStatement()) {
+            st.execute("SET QUERY_STATISTICS TRUE");
+            var stats = new ArrayList<Object[]>();
+            try {
+                action.run();
+                try (var rows = st.executeQuery("SELECT SQL_STATEMENT, EXECUTION_COUNT, CUMULATIVE_ROW_COUNT"
+                        + " FROM INFORMATION_SCHEMA.QUERY_STATISTICS")) {
+                    while (rows.next()) stats.add(new Object[]{rows.getString(1), rows.getLong(2), rows.getLong(3)});
+                }
+            } finally {
+                st.execute("SET QUERY_STATISTICS FALSE");
+            }
+            for (var stat : stats) {
+                var sql = (String) stat[0];
+                if (!READS_METRICS.matcher(sql).find()) continue;
+                try (var explain = conn.prepareStatement("EXPLAIN " + sql); var plan = explain.executeQuery()) {
+                    plan.next();
+                    var text = plan.getString(1);
+                    var index = PLAN_INDEX.matcher(text);
+                    sent.add(new Sent(sql, (long) stat[1], (long) stat[2], index.find() ? index.group(1) : text, text));
+                }
+            }
+        }
+        return sent;
+    }
+
+    private static List<Sent> deletes(List<Sent> sent) {
+        return sent.stream().filter(s -> DELETES_METRICS.matcher(s.sql()).find()).toList();
+    }
+
+    private static long runs(List<Sent> sent) {
+        return sent.stream().mapToLong(Sent::runs).sum();
+    }
+
+    private static CompressionMetric of(Kind kind, String agentId, Instant at) {
+        return switch (kind) {
+            case COMPRESSION -> compression(agentId, at);
+            case INFLATION_GUARD -> guard(agentId, at);
+            case CCR_RETRIEVAL -> retrieval(agentId, at);
+        };
+    }
+
+    private static List<Kind> rawKinds() {
+        return Tx.run(() -> CompressionMetric.<CompressionMetric>findAll().stream().map(m -> m.kind).sorted().toList());
+    }
+
+    @Test
+    void withNothingOldEnoughNoDeleteRunsAndOnlyEachKindsOldestRowIsRead() throws SQLException {
+        var empty = metricsStatementsOf(() -> assertEquals(0, deleteExpiredAt(NOW)));
+        assertEquals(List.of(), deletes(empty), empty.toString());
+
+        CompressionMetrics.record(compression("jf910-none", CUTOFF));
+        CompressionMetrics.record(guard("jf910-none", CUTOFF.plus(1, ChronoUnit.DAYS)));
+        CompressionMetrics.record(retrieval("jf910-none", NOW.minus(1, ChronoUnit.DAYS)));
+        var built = rollup();
+
+        var sent = metricsStatementsOf(() -> assertEquals(0, deleteExpiredAt(NOW)));
+
+        assertEquals(List.of(), deletes(sent), sent.toString());
+        assertEquals(List.of(KIND_INDEX), sent.stream().map(Sent::reads).distinct().toList(), sent.toString());
+        // In the index's order, so each seek stops at the kind's first entry rather than sorting all of them.
+        assertTrue(sent.stream().allMatch(s -> s.plan().contains("/* index sorted */")), sent.toString());
+        assertEquals(Kind.values().length, runs(sent), sent.toString());
+        assertEquals(Kind.values().length, sent.stream().mapToLong(Sent::rows).sum(), sent.toString());
+        assertEquals(List.of(CUTOFF, CUTOFF.plus(1, ChronoUnit.DAYS), NOW.minus(1, ChronoUnit.DAYS)), rawTimes());
+        assertEquals(built, rollup());
+    }
+
+    @Test
+    void eachDeleteReadsTheKindIndexForOneKindOfOneDayAndThePanelAndRollupStay() throws SQLException {
+        login();
+        var dayBefore = CUTOFF.truncatedTo(ChronoUnit.DAYS).minus(1, ChronoUnit.DAYS);
+        // The day before the cutoff's day holds two kinds, the cutoff's own day all three.
+        CompressionMetrics.record(compression("jf910-plan", dayBefore.plus(3, ChronoUnit.HOURS)));
+        CompressionMetrics.record(retrieval("jf910-plan", dayBefore.plus(5, ChronoUnit.HOURS)));
+        CompressionMetrics.record(guard("jf910-plan", CUTOFF.minus(2, ChronoUnit.HOURS)));
+        CompressionMetrics.record(compression("jf910-plan", CUTOFF.minus(1, ChronoUnit.HOURS)));
+        CompressionMetrics.record(retrieval("jf910-plan", CUTOFF.minusNanos(1_000)));
+        CompressionMetrics.record(compression("jf910-plan", CUTOFF));
+        CompressionMetrics.record(guard("jf910-plan", CUTOFF.plus(1, ChronoUnit.HOURS)));
+        CompressionMetrics.record(retrieval("jf910-plan", NOW.minus(1, ChronoUnit.DAYS)));
+        var all = "/api/metrics/compression?since=" + Instant.EPOCH;
+        var panelAll = read(all);
+        var built = rollup();
+
+        var sent = metricsStatementsOf(() -> assertEquals(5, deleteExpiredAt(NOW)));
+
+        var deletes = deletes(sent);
+        assertEquals(List.of(KIND_INDEX), deletes.stream().map(Sent::reads).distinct().toList(), sent.toString());
+        assertEquals(2 + 3, runs(deletes), sent.toString());
+        assertEquals(5, deletes.stream().mapToLong(Sent::rows).sum(), sent.toString());
+        assertEquals(List.of(CUTOFF, CUTOFF.plus(1, ChronoUnit.HOURS), NOW.minus(1, ChronoUnit.DAYS)), rawTimes());
+        assertEquals(panelAll, read(all));
+        assertEquals(built, rollup());
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(Rebuilt.NONE, CompressionMetrics.callWithRebuildProbeForTest(reads::add,
+                CompressionMetrics::reconcileRollup));
+        assertEquals(List.of(), reads);
+    }
+
+    @Test
+    void everyKindKeepsItsRowAtTheCutoffHourAndLosesItsRowAnHourOlder() {
+        for (var kind : Kind.values()) {
+            CompressionMetrics.record(of(kind, "jf910-edge", CUTOFF));
+            CompressionMetrics.record(of(kind, "jf910-edge", CUTOFF.minus(1, ChronoUnit.HOURS)));
+        }
+        var built = rollup();
+
+        assertEquals(Kind.values().length, deleteExpiredAt(NOW));
+
+        assertEquals(List.of(CUTOFF, CUTOFF, CUTOFF), rawTimes());
+        assertEquals(List.of(Kind.values()), rawKinds());
+        assertEquals(built, rollup());
+        assertEquals(Rebuilt.NONE, CompressionMetrics.reconcileRollup());
+    }
+
+    @Test
+    void oneUtcDayIsOneBatchAndARowAtTheNextMidnightStartsAnother() throws SQLException {
+        var day = Instant.parse("2100-02-01T00:00:00Z");
+        CompressionMetrics.record(compression("jf910-batch", day));
+        CompressionMetrics.record(compression("jf910-batch", day.plus(1, ChronoUnit.DAYS).minusNanos(1_000)));
+
+        var oneDay = metricsStatementsOf(() -> assertEquals(2, deleteExpiredAt(NOW)));
+        assertEquals(1, runs(deletes(oneDay)), oneDay.toString());
+        assertEquals(List.of(), rawTimes());
+
+        var later = Instant.parse("2100-02-04T00:00:00Z");
+        CompressionMetrics.record(compression("jf910-batch", later));
+        CompressionMetrics.record(compression("jf910-batch", later.plus(1, ChronoUnit.DAYS).minusNanos(1_000)));
+        CompressionMetrics.record(compression("jf910-batch", later.plus(1, ChronoUnit.DAYS)));
+        var built = rollup();
+
+        var twoDays = metricsStatementsOf(() -> assertEquals(3, deleteExpiredAt(NOW)));
+        assertEquals(2, runs(deletes(twoDays)), twoDays.toString());
+        assertEquals(List.of(), rawTimes());
+        assertEquals(built, rollup());
     }
 
     // ─── when it runs ───

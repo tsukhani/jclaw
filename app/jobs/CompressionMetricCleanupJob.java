@@ -31,6 +31,9 @@ public class CompressionMetricCleanupJob extends PeriodicJob {
     /** The panel's longest window is 30 days, and its partial first hour is read from the raw rows. */
     public static final int DEFAULT_RETENTION_DAYS = 30;
 
+    /** The shortest window Settings accepts, for the reason the default is 30 (JF-910); 0 turns the cleanup off. */
+    public static final int MIN_RETENTION_DAYS = 30;
+
     public static final int MAX_RETENTION_DAYS = 3650;
 
     @Override

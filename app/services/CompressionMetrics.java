@@ -14,6 +14,7 @@ import java.lang.ScopedValue.CallableOp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -85,6 +86,13 @@ public final class CompressionMetrics {
             + " AND " + ROLLUP_SINCE_FIRST_RAW_HOUR
             + ") t GROUP BY h, " + FIELDS + " HAVING SUM(raw_events) <> SUM(rolled_events)"
             + " OR SUM(raw_before) <> SUM(rolled_before) OR SUM(raw_after) <> SUM(rolled_after)";
+
+    // Plain JPQL, which H2 serves from ix_cm_kind_created (CompressionMetricCleanupJobTest reads the plans): no index
+    // leads with created_at. H2 2.5 reads the index in order only when the ORDER BY names its columns from the first.
+    private static final String OLDEST_OF_KIND = "SELECT m.createdAt FROM CompressionMetric m WHERE m.kind = :kind"
+            + " ORDER BY m.kind, m.createdAt";
+    private static final String DELETE_OF_KIND_BEFORE = "DELETE FROM CompressionMetric m WHERE m.kind = :kind"
+            + " AND m.createdAt < :before";
 
     private static final int FETCH_SIZE = 500;
 
@@ -217,19 +225,62 @@ public final class CompressionMetrics {
      * Whole hours, as {@link #reconcileRollup} requires, so the rollup keeps every deleted hour as it was and the next
      * reconcile reads none of them.
      *
-     * <p>The rollup is reconciled first, under the same lock, so a raw row it lacks is counted before the row goes: an
-     * install upgrading from a release without the rollup starts this delete beside {@code CompressionRollupJob}.
-     * Call it with no transaction open, as the reconcile requires.
+     * <p>With no row that old it reads each kind's oldest row and nothing else. Otherwise the rollup is reconciled
+     * first, under the same lock, so a raw row it lacks is counted before the row goes: an install upgrading from a
+     * release without the rollup starts this delete beside {@code CompressionRollupJob}. The rows then go a UTC day
+     * at a time, oldest first, each day in a transaction of its own and each kind by a range on
+     * {@code ix_cm_kind_created} (JF-910). A day's transaction takes every kind's rows of it, so each commit leaves a
+     * whole-hour cut: a commit between two kinds would leave one kind's deleted hours above another kind's oldest row,
+     * which the reconcile would read as differences and take out of the rollup.
+     *
+     * <p>Call it with no transaction open, as the reconcile requires.
      */
     public static int deleteRawBefore(Instant before) {
         var hour = before.truncatedTo(ChronoUnit.HOURS);
+        if (Tx.run(() -> oldestBefore(hour)).isEmpty()) return 0;
         RECONCILE.lock();
         try {
             reconcileRollup();
-            return Tx.run(() -> CompressionMetric.delete("createdAt < ?1", hour));
+            int deleted = 0;
+            while (true) {
+                int day = Tx.run(() -> deleteOldestDayBefore(hour));
+                if (day == 0) return deleted;
+                deleted += day;
+            }
         } finally {
             RECONCILE.unlock();
         }
+    }
+
+    /** Each kind's oldest raw row, for the kinds whose oldest row is older than {@code hour}. */
+    private static EnumMap<Kind, Instant> oldestBefore(Instant hour) {
+        var oldest = new EnumMap<Kind, Instant>(Kind.class);
+        for (var kind : Kind.values()) {
+            for (var first : JPA.em().createQuery(OLDEST_OF_KIND, Instant.class)
+                    .setParameter("kind", kind)
+                    .setMaxResults(1)
+                    .getResultList()) {
+                if (first.isBefore(hour)) oldest.put(kind, first);
+            }
+        }
+        return oldest;
+    }
+
+    /** Deletes every kind's raw rows of the UTC day the oldest falls in, up to {@code hour}; 0 once none is older. */
+    private static int deleteOldestDayBefore(Instant hour) {
+        var oldest = oldestBefore(hour);
+        if (oldest.isEmpty()) return 0;
+        var dayEnd = Collections.min(oldest.values()).truncatedTo(ChronoUnit.DAYS).plus(1, ChronoUnit.DAYS);
+        var end = dayEnd.isBefore(hour) ? dayEnd : hour;
+        int deleted = 0;
+        for (var first : oldest.entrySet()) {
+            if (!first.getValue().isBefore(end)) continue;
+            deleted += JPA.em().createQuery(DELETE_OF_KIND_BEFORE)
+                    .setParameter("kind", first.getKey())
+                    .setParameter("before", end)
+                    .executeUpdate();
+        }
+        return deleted;
     }
 
     /** What a reconcile did: the hours whose counts differed, and the raw events of the groups it set right. */

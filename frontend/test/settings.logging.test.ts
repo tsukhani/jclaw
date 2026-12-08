@@ -111,22 +111,29 @@ describe('Settings page — Compression Metrics Retention', () => {
     expect(row.find('[role="alert"]').exists()).toBe(false)
   })
 
-  it('shows why a window outside 0 to 3650 is refused', async () => {
+  it('says a window is 0 or 30 to 3650 days, and why', async () => {
+    const component = await mountSettingsSection('logging')
+    const help = component.findAll('p').find(p => p.text().startsWith('How long each compression event is kept'))
+
+    expect(help?.text().replace(/\s+/g, ' ')).toBe('How long each compression event is kept: 0 keeps every event,'
+      + ' and any other window is 30 to 3650 days, so the Dashboard\'s 30d window misses no event. A cleanup that'
+      + ' runs at startup and then daily deletes older events. The Chat Compression panel on the Dashboard keeps'
+      + ' its totals.')
+  })
+
+  it('shows why a window of 1 to 29 days is refused', async () => {
+    const reason = 'compression.metrics.retentionDays must be 0, which keeps every event, or a whole number of days'
+      + ' from 30 to 3650: below 30, the Dashboard\'s 30d compression window can miss events from its first hour.'
     registerEndpoint('/api/config', {
       method: 'POST',
       handler: (event) => {
         setResponseStatus(event, 403)
-        return {
-          type: 'error',
-          code: 'forbidden',
-          message: 'compression.metrics.retentionDays must be a whole number of days from 0 to 3650; 0 keeps every event.',
-        }
+        return { type: 'error', code: 'forbidden', message: reason }
       },
     })
-    const row = await editTo('3651')
+    const row = await editTo('29')
 
-    expect(row.find('[role="alert"]').text())
-      .toBe('compression.metrics.retentionDays must be a whole number of days from 0 to 3650; 0 keeps every event.')
+    expect(row.find('[role="alert"]').text()).toBe(reason)
   })
 })
 
