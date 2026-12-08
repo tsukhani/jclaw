@@ -57,18 +57,76 @@ function waiting(id: number, text: string, position: number, extra: Partial<Queu
 }
 const RUNNING: RunningRequestView = { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
 
-interface Line { pending: QueuedMessageView[], running?: RunningRequestView | null, channel?: string, clears?: number }
+interface Line {
+  pending: QueuedMessageView[]
+  running?: RunningRequestView | null
+  channel?: string
+  clears?: number
+  /** While set, each read waits for it, then answers what the line holds by then. */
+  hold?: Promise<void> | null
+}
 
 /**
  * GET /api/conversations/5/queue, answering whatever `line` holds when it is read. `clears` counts the requests a Cancel
  * dropped, as the server's read does: a read listing fewer with it unmoved is a turn taking the first.
  */
 function serveLine(line: Line) {
-  registerEndpoint('/api/conversations/5/queue', (): ConversationQueueStatus => ({
-    busy: line.running !== null, queueSize: line.pending.length, stoppable: line.running !== null, stopDropsQueue: false,
-    pending: line.pending, clears: line.clears ?? 0, running: line.running === undefined ? RUNNING : line.running, limit: 20,
-    channel: line.channel ?? 'web', timezone: 'Asia/Singapore',
-  }))
+  registerEndpoint('/api/conversations/5/queue', async (): Promise<ConversationQueueStatus> => {
+    if (line.hold) await line.hold
+    return {
+      busy: line.running !== null, queueSize: line.pending.length, stoppable: line.running !== null, stopDropsQueue: false,
+      pending: line.pending, clears: line.clears ?? 0, running: line.running === undefined ? RUNNING : line.running, limit: 20,
+      channel: line.channel ?? 'web', timezone: 'Asia/Singapore',
+    }
+  })
+}
+
+/** Holds every read of the line until the returned function is called. */
+function holdReads(line: Line): () => void {
+  let release!: () => void
+  line.hold = new Promise((resolve) => {
+    release = resolve
+  })
+  return () => {
+    line.hold = null
+    release()
+  }
+}
+
+/** As the server hands the conversation to the first request: it leaves the line and runs as turn 10. */
+function takeFirst(line: Line) {
+  const [first, ...rest] = line.pending
+  line.pending = rest.map((q, k) => ({ ...q, position: k + 1 }))
+  line.running = { turn: 10, text: first!.text, attachmentNames: first!.attachmentNames, startedAt: '2026-12-05T07:40:00Z' }
+}
+
+/** Frames run when the test says, and the transcript's box is set by hand: jsdom has neither. */
+function frames() {
+  let due: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => due.push(cb))
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  return () => {
+    const now = due
+    due = []
+    for (const cb of now) cb(0)
+  }
+}
+function layout(el: Element, box: Record<string, number>) {
+  for (const [key, value] of Object.entries(box)) {
+    Object.defineProperty(el, key, { configurable: true, writable: true, value })
+  }
+}
+/** The browser clamps a scroll past the end; jsdom keeps what was written. */
+function clampedScroll(list: HTMLElement) {
+  layout(list, { scrollTop: Math.max(0, Math.min(list.scrollTop, list.scrollHeight - list.clientHeight)) })
+  list.dispatchEvent(new Event('scroll'))
+}
+/** The reader's own wheel up the transcript (JF-229): only their input says they scrolled away. */
+async function readerScrollsUp(list: HTMLElement, top: number) {
+  list.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }))
+  layout(list, { scrollTop: top })
+  list.dispatchEvent(new Event('scroll'))
+  await flushPromises()
 }
 
 /** As the server drops a canceled request: out of the line, the rest renumbered, and `clears` moved. */
@@ -162,14 +220,13 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
       { timeout: 3000 })
   })
 
-  it('Send now is the Queue\'s Run now: it names the running turn, shows Sending… in place of its actions until answered, then says it runs', async () => {
+  it('Send now is the Queue\'s Run now: it names the running turn, and its bubble says Sending… in place of its actions until that turn starts', async () => {
     const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
     serveLine(line)
     let answer!: () => void
     const runs = serveWrite('/51/run', 'POST', () => new Promise((resolve) => {
       answer = () => {
-        line.pending = [waiting(52, 'Then open a ticket', 1)]
-        line.running = { turn: 10, text: 'Compare these two configs', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' }
+        takeFirst(line)
         resolve({ result: 'stopped' })
       }
     }))
@@ -185,16 +242,68 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     expect(bubbleButtons(page)[0]).toEqual([])
     expect(page.find('[data-item-id="51"] [data-testid="queue-item-sending"]').text()).toBe('Sending…')
 
+    // Answered before the line is read back: the line this page last read still lists it.
+    const release = holdReads(line)
     answer()
     await vi.waitFor(() => expect(announcer(page).text()).toBe('Running “Compare these two configs” now'), { timeout: 3000 })
+    await flushPromises()
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · 2nd'])
+    expect(bubbleButtons(page)).toEqual([[], ['Send now: Then open a ticket', 'Cancel: Then open a ticket']])
+
+    // Read back, the line no longer lists it, while its turn has yet to start: the Queue shows it answering, and the
+    // request behind it next, as its bubble does.
+    release()
     await vi.waitFor(() => expect(page.find('[data-testid="queue-running"] p').text()).toBe('Compare these two configs'),
       { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+    expect(bubbleButtons(page)).toEqual([[], ['Send now: Then open a ticket', 'Cancel: Then open a ticket']])
     expect(runs).toHaveLength(1)
 
-    // Its turn starts: the request leaves the end of the chat, and the one behind it is next.
+    // Its turn starts: the request leaves the end of the chat.
     stream.send({ type: 'init', conversationId: 5 })
     await vi.waitFor(() => expect(bubbleText(page)).toEqual(['Then open a ticket']), { timeout: 3000 })
     expect(statuses(page)).toEqual(['Queued · next'])
+  })
+
+  it('says a request the running turn handed the conversation to is being sent until its turn starts, and numbers the rest as the Queue does', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2),
+      waiting(53, 'Held back', 3, { paused: true }), waiting(54, 'And the timeline', 4)] }
+    serveLine(line)
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd', 'Paused', 'Queued · 3rd']),
+      { timeout: 3000 })
+
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…', 'Queued · next', 'Paused', 'Queued · 2nd']),
+      { timeout: 3000 })
+    expect(bubbleButtons(page)).toEqual([
+      [],
+      ['Send now: Then open a ticket', 'Cancel: Then open a ticket'],
+      ['Send now: Held back', 'Cancel: Held back'],
+      ['Send now: And the timeline', 'Cancel: And the timeline'],
+    ])
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbleText(page)).toEqual(['Then open a ticket', 'Held back', 'And the timeline']), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Queued · next', 'Paused', 'Queued · 2nd'])
+  })
+
+  it('names what Send now does in its tooltip, on keyboard focus as on hover (D13)', async () => {
+    serveLine({ pending: [waiting(51, 'Compare these two configs', 1)] })
+    const page = await openConversation()
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(1), { timeout: 3000 })
+    const described = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim()
+
+    const send = page.find<HTMLButtonElement>('[data-testid="queued-send-now"]').element
+    send.focus()
+    await vi.waitFor(() => expect(described(send)).toBe('Send now (stops the current reply)'), { timeout: 3000 })
+    const cancel = page.find<HTMLButtonElement>('[data-testid="queued-cancel"]').element
+    cancel.focus()
+    await vi.waitFor(() => expect(described(cancel)).toBe('Cancel'), { timeout: 3000 })
   })
 
   it('outlines a paused request\'s bubble with no fill, says Paused, and still offers Send now, which runs it', async () => {
@@ -280,6 +389,36 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     await vi.waitFor(() => expect(page.find('[data-testid="queued-note"] p').text())
       .toBe('Couldn’t cancel it: JClaw couldn’t save it. Nothing changed.'), { timeout: 3000 })
     expect(bubbleText(page)).toEqual(['Then open a ticket'])
+  })
+
+  it('keeps a transcript that sat at its end there as a failed Send now\'s line grows it, and leaves a reader above where they are', async () => {
+    const runFrames = frames()
+    serveLine({ pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] })
+    serveWrite('/51/run', 'POST', (_, event) => failed(event))
+    serveWrite('/52/run', 'POST', (_, event) => failed(event))
+    const page = await openConversation()
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+    runFrames()
+    const list = page.find('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    layout(list, { scrollTop: 800, scrollHeight: 1000, clientHeight: 200 })
+    list.dispatchEvent(new Event('scroll'))
+
+    await bubbleFor(page, 'Compare these two configs').find('[data-testid="queued-send-now"]').trigger('click')
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-note"]')).toHaveLength(1), { timeout: 3000 })
+    // The line's height lands under a view the browser leaves where it was.
+    layout(list, { scrollHeight: 1020 })
+    await flushPromises()
+    runFrames()
+    expect(list.scrollTop).toBe(1020)
+
+    clampedScroll(list)
+    await readerScrollsUp(list, 300)
+    await bubbleFor(page, 'Then open a ticket').find('[data-testid="queued-send-now"]').trigger('click')
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-note"]')).toHaveLength(2), { timeout: 3000 })
+    layout(list, { scrollHeight: 1040 })
+    await flushPromises()
+    runFrames()
+    expect(list.scrollTop).toBe(300)
   })
 
   it('puts no line under the bubble for a Pause the Queue failed to save, a control the bubble does not offer', async () => {
@@ -403,10 +542,36 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
       await vi.waitFor(() => expect(bubbles(page)).toHaveLength(1), { timeout: 3000 })
 
       clickWithPointer(page.find('[data-testid="queued-cancel"]').element)
+      expect(document.activeElement).toBe(page.find('[data-testid="queued-cancel"]').element)
 
       await vi.waitFor(() => expect(bubbles(page)).toHaveLength(0), { timeout: 3000 })
       await flushPromises()
-      expect(document.activeElement?.id).not.toBe('chat-message-input')
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('pulls no focus back into a bubble the operator has left when its turn later takes the request', async () => {
+      const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+      serveLine(line)
+      serveWrite('/51', 'DELETE', (_, event) => failed(event))
+      const page = await openConversation()
+      const stream = openStream()
+      stream.send({ type: 'init', conversationId: 5 })
+      await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+      const cancel = bubbleFor(page, 'Compare these two configs').find<HTMLButtonElement>('[data-testid="queued-cancel"]')
+      cancel.element.focus()
+      await cancel.trigger('click')
+      await vi.waitFor(() => expect(page.find('[data-testid="queued-note"]').exists()).toBe(true), { timeout: 3000 })
+      expect(document.activeElement).toBe(cancel.element)
+
+      // The operator clicks the transcript's text, which takes focus to the page.
+      cancel.element.blur()
+      expect(document.activeElement).toBe(document.body)
+      takeFirst(line)
+      stream.send({ type: 'complete', content: 'Done.' })
+
+      await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…', 'Queued · next']), { timeout: 3000 })
+      await flushPromises()
+      expect(document.activeElement).toBe(document.body)
     })
 
     it('goes back to Cancel when a Retry of a failed Cancel leaves with its note', async () => {
@@ -438,6 +603,68 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
   })
 
   describe('a send past the limit (M1-75)', () => {
+    /**
+     * Twenty wait, and a send's refusal is held until the test releases it, with the transcript at its end and frames
+     * run when the test says.
+     */
+    async function refusedOverTwenty() {
+      const runFrames = frames()
+      serveLine({ pending: Array.from({ length: 20 }, (_, k) => waiting(100 + k, `Waiting ${k + 1}`, k + 1)) })
+      let refuse: (() => void) | null = null
+      registerEndpoint('/api/chat/turn', {
+        method: 'POST',
+        handler: async (event: H3Event) => {
+          await new Promise<void>((resolve) => {
+            refuse = resolve
+          })
+          setResponseStatus(event, 409)
+          return { type: 'error', code: 'queue_full', message: 'Not queued: 20 messages are waiting. Cancel or run one first.' }
+        },
+      })
+      const page = await openConversation()
+      await vi.waitFor(() => expect(bubbles(page)).toHaveLength(20), { timeout: 3000 })
+      runFrames()
+      const list = page.find('[data-testid="chat-messages-scroll"]').element as HTMLElement
+      layout(list, { scrollTop: 800, scrollHeight: 1000, clientHeight: 200 })
+      list.dispatchEvent(new Event('scroll'))
+      const box = page.find<HTMLTextAreaElement>('textarea')
+      layout(box.element, { scrollHeight: 72 })
+      await box.setValue('Also check the Slack binding')
+      await page.find('form').trigger('submit.prevent')
+      await vi.waitFor(() => expect(refuse).not.toBeNull(), { timeout: 3000 })
+      // The send's own scroll to the end.
+      runFrames()
+      clampedScroll(list)
+      expect(box.element.style.height).toBe('auto')
+      const refused = async () => {
+        refuse!()
+        await vi.waitFor(() => expect(page.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(true), { timeout: 3000 })
+        // The notice's height comes out of the transcript's box, which the browser leaves scrolled where it was.
+        layout(list, { clientHeight: 130 })
+        await flushPromises()
+        runFrames()
+      }
+      return { page, list, box, refused }
+    }
+
+    it('keeps a transcript that sat at its end there as the notice takes its height, and fits the box to the message it holds again', async () => {
+      const { list, box, refused } = await refusedOverTwenty()
+
+      await refused()
+
+      expect(list.scrollTop).toBe(1000)
+      expect(box.element.style.height).toBe('72px')
+    })
+
+    it('leaves a reader who scrolled up before the refusal came where they are', async () => {
+      const { list, refused } = await refusedOverTwenty()
+      await readerScrollsUp(list, 300)
+
+      await refused()
+
+      expect(list.scrollTop).toBe(300)
+    })
+
     it('is refused above the message box, which keeps the text, until a Cancel on a bubble frees a place', async () => {
       const line: Line = { pending: Array.from({ length: 20 }, (_, k) => waiting(100 + k, `Waiting ${k + 1}`, k + 1)) }
       serveLine(line)

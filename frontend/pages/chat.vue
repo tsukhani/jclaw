@@ -417,25 +417,36 @@ const stopDrops = computed(() => (stopDropsQueue.value ? queueSize.value : 0))
 const stopLabel = computed(() => stopDrops.value
   ? `Stop and drop ${stopDrops.value} queued`
   : 'Stop generating')
-// Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give. On a Telegram,
-// Slack or WhatsApp conversation only the operator's own show (M1-31): its senders' wait in the Queue alone. A send
-// shown before a read lists it carries no id, and is the operator's. `label` is what the live region says of a send
-// that queued.
+// Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give. A request its turn
+// took has left the server's line but is held here until that turn's init brings its saved row: it is being sent, and
+// the rest are numbered as the line now holds them, as the Queue shows them meanwhile. On a Telegram, Slack or WhatsApp
+// conversation only the operator's own show (M1-31): its senders' wait in the Queue alone. A send shown before a read
+// lists it carries no id, and is the operator's. `label` is what the live region says of a send that queued.
 const queuedRows = computed(() => {
   const waiting = queuedMessages.value
+  const listed = new Map(queueLine.value.flatMap(q => (q.id == null ? [] : [[q.id, q] as const])))
+  const rows = waiting.map(q => ({ q, now: q.id == null ? q : listed.get(q.id) ?? null }))
   if (isChannelQueue(queueChannel.value)) {
-    return waiting.flatMap((q, k) => {
+    return rows.flatMap(({ q, now }, k) => {
       if (!q.fromChat && q.id != null) return []
+      if (!now) return [{ ...q, taken: true, label: '', status: '' }]
       const label = ownQueuedLabel(waiting, k)
-      return [{ ...q, label, status: label }]
+      return [{ ...q, taken: false, label, status: label }]
     })
   }
-  const places = runPlaces(waiting)
-  return waiting.map((q, k) => ({
-    ...q,
-    label: q.paused ? 'Paused' : `Queued, position ${places[k]}`,
-    status: q.paused ? 'Paused' : queuedStatus(places[k]!),
-  }))
+  const places = runPlaces(rows.flatMap(r => (r.now ? [r.now] : [])))
+  let k = 0
+  return rows.map(({ q, now }) => {
+    if (!now) return { ...q, taken: true, label: '', status: '' }
+    const place = places[k++]!
+    return {
+      ...q,
+      paused: now.paused,
+      taken: false,
+      label: now.paused ? 'Paused' : `Queued, position ${place}`,
+      status: now.paused ? 'Paused' : queuedStatus(place),
+    }
+  })
 })
 // The bubble is outside the live region, so the region says where a send went; the next turn's start replaces it.
 const queuedAnnouncement = ref('')
@@ -559,7 +570,7 @@ const queueActions = useChatQueueActions({
 })
 const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
 // The bubbles act on the Queue's own line and share its "Sending…" and notes, so Send now on a bubble is Run now on its
-// item (D13). A request the line no longer lists, taken by its turn ahead of that turn's init, has nothing to act on.
+// item (D13). A request its turn took has nothing left to act on.
 const BUBBLE_VERBS = new Set(['run', 'cancel'])
 const queuedBubbles = computed(() => {
   const listed = new Map<number, QueueLineItem>(queueIsOperators.value ? queueActions.items.value.map(i => [i.id, i]) : [])
@@ -570,7 +581,7 @@ const queuedBubbles = computed(() => {
       ...q,
       key: q.id == null ? `queued-${q.position}-${q.text}` : `queued-${q.id}`,
       item,
-      sending: q.id != null && queueActions.sending.value.has(q.id),
+      sending: q.taken || (q.id != null && queueActions.sending.value.has(q.id)),
       note: note && BUBBLE_VERBS.has(note.verb) ? note : null,
     }
   })
@@ -1192,6 +1203,11 @@ watch(queueFull, (refused) => {
 })
 watch(queueWaiting, (now, was) => {
   if (now < was) queueFull.value = false
+})
+// Outside a turn the transcript follows no growth by itself, so a line under a bubble (F23) would push the bubbles below
+// it out of view for a reader at the end.
+watch(() => queuedBubbles.value.flatMap(b => (b.note ? [`${b.key} ${b.note.text}`] : [])).join('\n'), () => {
+  nextTick(followToBottom)
 })
 
 // A view's ui/message fills the composer and never sends; a draft already typed stays above a blank line.

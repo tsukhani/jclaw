@@ -57,7 +57,7 @@ export interface UseChatQueueActions {
   notes: Ref<Record<number, QueueItemNote>>
   /** A failed Pause all, Resume all or Clear all, or a write on a request that has left the line; the next write clears it. */
   bulkNote: Ref<QueueItemNote | null>
-  /** Requests whose Run now the server has not answered yet (M1-77, F24). */
+  /** Requests whose Run now the server has not answered yet, or whose line it took has not been read back (M1-77, F24). */
   sending: Ref<Set<number>>
   runNow: (item: QueueLineItem) => Promise<void>
   setPaused: (item: QueueLineItem, paused: boolean) => Promise<void>
@@ -302,15 +302,18 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return write<{ result?: string }>(`/${item.id}${path}`, method, body)
   }
 
-  /** @returns the server's answer, or null when the write failed or the operator switched conversations meanwhile */
+  /**
+   * @returns the server's answer, or null when the write failed or the operator switched conversations meanwhile, and
+   * the read of the line it started
+   */
   async function itemWrite(item: QueueLineItem, verb: QueueVerb, path: string, method: 'POST' | 'DELETE',
     again: () => void, body?: Record<string, unknown>) {
     const result = await itemSend(item, path, method, body)
-    if (result.stale) return null
-    void reread()
-    if (result.ok) return result.answer
+    if (result.stale) return { answer: null, read: null }
+    const read = reread()
+    if (result.ok) return { answer: result.answer, read }
     fail(item, verb, result.details, again)
-    return null
+    return { answer: null, read }
   }
 
   async function runNow(item: QueueLineItem) {
@@ -319,9 +322,12 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     try {
       // The turn the page shows running: a turn that ended meanwhile is never the one Run now stops (D7).
       const turn = deps.running.value?.turn
-      const answer = await itemWrite(item, 'run', '/run', 'POST', () => void runNow(item), turn != null ? { turn } : {})
+      const { answer, read } = await itemWrite(item, 'run', '/run', 'POST', () => void runNow(item), turn != null ? { turn } : {})
+      if (!answer) return
       // A turn that ended meanwhile was not stopped, and another may have started: this one runs after it (D7).
-      if (answer) announce(answer.result === 'promoted' ? `“${subjectOf(item)}” runs next` : `Running “${subjectOf(item)}” now`)
+      announce(answer.result === 'promoted' ? `“${subjectOf(item)}” runs next` : `Running “${subjectOf(item)}” now`)
+      // Sent until the line read back shows where it went: the line it was sent from still offers its actions.
+      await read
     }
     finally {
       const next = new Set(sending.value)
@@ -331,14 +337,14 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
   }
 
   async function setPaused(item: QueueLineItem, paused: boolean) {
-    if (await itemWrite(item, paused ? 'pause' : 'resume', paused ? '/pause' : '/resume', 'POST',
-      () => void setPaused(item, paused))) {
+    if ((await itemWrite(item, paused ? 'pause' : 'resume', paused ? '/pause' : '/resume', 'POST',
+      () => void setPaused(item, paused))).answer) {
       announce(`${paused ? 'Paused' : 'Resumed'} “${subjectOf(item)}”`)
     }
   }
 
   async function cancel(item: QueueLineItem) {
-    if (await itemWrite(item, 'cancel', '', 'DELETE', () => void cancel(item))) {
+    if ((await itemWrite(item, 'cancel', '', 'DELETE', () => void cancel(item))).answer) {
       announce(`Canceled “${subjectOf(item)}”`)
     }
   }

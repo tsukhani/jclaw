@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // M1-59..M1-61: a request waiting in line, drawn as the operator's bubble at the end of the chat. Under it, always shown:
 // where it stands, then Send now (the Queue's Run now, D13) and Cancel. Pausing and reordering stay in the Queue (D12).
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onBeforeUpdate, onUpdated, ref } from 'vue'
 import { PaperAirplaneIcon, PaperClipIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { PauseCircleIcon } from '@heroicons/vue/16/solid'
 import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue'
@@ -35,22 +35,25 @@ const subject = computed(() => subjectOf(props))
 
 const root = ref<HTMLElement | null>(null)
 const statusEl = ref<HTMLElement | null>(null)
-/** The control focus was on, and the `data-action` of the one that stands for it once it leaves. */
-let focused: { el: HTMLElement, action: string | null } | null = null
-function onFocusIn(e: FocusEvent) {
-  const el = e.target as HTMLElement
-  focused = { el, action: el.dataset.then ?? el.dataset.action ?? null }
-}
 // Send now gives way to "Sending…" and comes back with the answer, and a Retry leaves with its note: focus on either
-// would fall to the page (WCAG 2.4.3), so it moves to what took its place.
-watch(() => [props.sending, props.note, props.actionable], () => {
-  const was = focused
-  if (!was || was.el.isConnected) return
+// would fall to the page (WCAG 2.4.3), so it moves to what took its place. Only focus the change itself took moves: once
+// the operator has moved on, a later change, such as its turn taking the request, pulls nothing back.
+let focusedBefore: HTMLElement | null = null
+onBeforeUpdate(() => {
   const active = document.activeElement
-  if (active && active !== document.body && active !== was.el && active.isConnected) return
-  const same = props.sending || !was.action ? null : root.value?.querySelector<HTMLElement>(`[data-action="${was.action}"]`)
+  // Kept until onUpdated: Chromium can render the bubble twice in one flush, the second time with focus already fallen.
+  if (active instanceof HTMLElement && root.value?.contains(active)) focusedBefore = active
+})
+onUpdated(() => {
+  const was = focusedBefore
+  focusedBefore = null
+  if (!was || was.isConnected) return
+  const active = document.activeElement
+  if (active && active !== document.body && active.isConnected) return
+  const action = props.sending ? null : was.dataset.then ?? was.dataset.action ?? null
+  const same = action ? root.value?.querySelector<HTMLElement>(`[data-action="${action}"]`) : null
   ;(same ?? statusEl.value)?.focus()
-}, { flush: 'post' })
+})
 
 function keyboardFocused(el: Element): boolean {
   try {
@@ -72,7 +75,6 @@ onBeforeUnmount(() => {
     ref="root"
     data-testid="queued-message"
     class="flex justify-end"
-    @focusin="onFocusIn"
   >
     <div class="max-w-[80%] min-w-0 flex flex-col items-end gap-1">
       <div
@@ -121,7 +123,7 @@ onBeforeUnmount(() => {
           ref="statusEl"
           tabindex="-1"
           data-testid="queued-label"
-          class="inline-flex items-center text-xs rounded-md focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
+          class="inline-flex items-center text-xs rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
           :class="sending ? 'gap-1.5 font-medium text-fg-primary whitespace-nowrap' : ['gap-1 text-fg-muted', actionable ? 'mr-1' : '']"
         >
           <template v-if="sending">
