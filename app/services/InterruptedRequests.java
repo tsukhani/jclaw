@@ -55,7 +55,18 @@ public final class InterruptedRequests {
         /** {@link ConversationQueue#MAX_QUEUE_SIZE} requests already wait (D6). Nothing changed. */
         FULL,
         /** It is no longer listed: queued again or dismissed already. Nothing changed. */
-        GONE
+        GONE,
+        /** A file it was sent with can no longer be found as a file of its own, so none went. Nothing changed. */
+        FILE_MISSING,
+        /** Copying its files back failed. Nothing changed. */
+        FILES_NOT_COPIED
+    }
+
+    /** What Queue again did; for {@link Requeue#FILE_MISSING}, the name of that file. */
+    public record Requeued(Requeue result, @Nullable String missingFile) {
+        Requeued(Requeue result) {
+            this(result, null);
+        }
     }
 
     /** Newest first, as the panel lists them. */
@@ -121,7 +132,6 @@ public final class InterruptedRequests {
                 .setParameter("marker", markerId).setParameter("id", id).executeUpdate());
     }
 
-    /** Dismiss: it is never run, and the files it was sent with that no turn took are deleted. */
     /**
      * Dismiss: it is never run, and the files it was sent with that no turn took are deleted.
      *
@@ -171,30 +181,33 @@ public final class InterruptedRequests {
 
     /**
      * Queue again (D1): the request goes to the end of the line, unpaused, and runs at once when nothing runs. Its files
-     * go with it, copied back from the conversation's folder where its turn took them. Refused at the limit, when the
-     * line keeps it listed here.
+     * go with it, copied back from the conversation's folder where its turn took them. Refused at the limit, and when
+     * any of its files cannot go with it, since the agent would answer it without that file; either way it stays listed
+     * here.
      */
-    public static Requeue requeue(Long conversationId, long id) {
-        if (!CLAIMED.add(id)) return Requeue.GONE;
+    public static Requeued requeue(Long conversationId, long id) {
+        if (!CLAIMED.add(id)) return new Requeued(Requeue.GONE);
         try {
             InterruptedRequest row = Tx.run(() -> InterruptedRequest.find(
                     "id = ?1 AND conversation.id = ?2", id, conversationId).first());
-            if (row == null) return Requeue.GONE;
-            List<AttachmentService.Input> files;
+            if (row == null) return new Requeued(Requeue.GONE);
+            AttachmentService.Restaged restaged;
             try {
-                files = AttachmentService.restage(row.agent.name, conversationId, attachmentsOf(row));
+                restaged = AttachmentService.restage(row.agent.name, conversationId, attachmentsOf(row));
             } catch (IOException | RuntimeException e) {
                 EventLogger.warn(QUEUE, row.agent.name, row.channelType,
                         "Could not stage the files of an interrupted request again: " + e.getMessage());
-                files = List.of();
+                return new Requeued(Requeue.FILES_NOT_COPIED);
             }
+            if (restaged.missing() != null) return new Requeued(Requeue.FILE_MISSING, restaged.missing());
+            var files = restaged.files();
             var message = new ConversationQueue.QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false,
                     files, null, false, null);
             var result = ConversationQueue.queueAgain(conversationId, message,
                     () -> Tx.run(() -> JPA.em().createQuery("DELETE FROM InterruptedRequest r WHERE r.id = :id")
                             .setParameter("id", id).executeUpdate()));
             if (result == Requeue.FULL) discardCopies(row, files);
-            return result;
+            return new Requeued(result);
         } finally {
             CLAIMED.remove(id);
         }

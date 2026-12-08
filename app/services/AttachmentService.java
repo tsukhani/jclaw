@@ -452,41 +452,69 @@ public final class AttachmentService {
     }
 
     /**
+     * What {@link #restage} staged: every file of the request, or, once one could not go, none and that one's name.
+     *
+     * @param missing the name of the file found in neither place, or found as a link; null when every file was staged
+     */
+    public record Restaged(List<Input> files, @Nullable String missing) {}
+
+    /**
      * The files of a stopped request, staged for it to be sent again (JF-689). One still staged is kept as it is; one its
      * turn already moved into the conversation's folder is copied back under a fresh id, since the stopped request's row
-     * keeps its own; one found in neither place, or found as a link, is left out.
+     * keeps its own. All or none: once one is found in neither place, or as a link, the copies made for the others are
+     * deleted, so the request never runs without a file it was sent with.
+     *
+     * @throws IOException when a copy fails, once the copies made before it, that one's included, are deleted
      */
-    public static List<Input> restage(String agentName, long conversationId, List<Input> inputs) throws IOException {
-        if (inputs.isEmpty()) return List.of();
+    public static Restaged restage(String agentName, long conversationId, List<Input> inputs) throws IOException {
+        if (inputs.isEmpty()) return new Restaged(List.of(), null);
         var stagingDir = AgentService.acquireWorkspacePath(agentName, STAGING_DIR);
         var conversationDir = AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + conversationId);
         var out = new ArrayList<Input>();
-        for (var input : inputs) {
-            var id = input.attachmentId();
-            if (id == null || id.isBlank()) continue;
-            if (findStagedFile(stagingDir, id).isPresent()) {
-                out.add(input);
-                continue;
+        var made = new ArrayList<Input>();
+        try {
+            for (var input : inputs) {
+                var id = input.attachmentId();
+                var name = input.originalFilename() != null ? input.originalFilename() : input.kind();
+                if (id == null || id.isBlank()) return dropCopies(agentName, made, name);
+                if (findStagedFile(stagingDir, id).isPresent()) {
+                    out.add(input);
+                    continue;
+                }
+                var moved = findStagedFile(conversationDir, id);
+                if (moved.isEmpty()) return dropCopies(agentName, made, name);
+                var leaf = moved.get().getFileName().toString();
+                var source = ownFile(conversationDir, leaf);
+                if (source == null) {
+                    EventLogger.warn("queue", agentName, null,
+                            "Did not queue a request again: its file %s is a link, not a file of its own".formatted(leaf));
+                    return dropCopies(agentName, made, name);
+                }
+                var fresh = new Input(UUID.randomUUID().toString(), input.originalFilename(), input.mimeType(),
+                        input.sizeBytes(), input.kind());
+                made.add(fresh);
+                Files.createDirectories(stagingDir);
+                var copy = WorkspacePathGuard.acquireContained(stagingDir, fresh.attachmentId() + leaf.substring(id.length()));
+                // O_NOFOLLOW: a link put at the name since ownFile looked is refused rather than followed.
+                try (var in = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.copy(in, copy);
+                }
+                out.add(fresh);
             }
-            var moved = findStagedFile(conversationDir, id);
-            if (moved.isEmpty()) continue;
-            var leaf = moved.get().getFileName().toString();
-            var source = ownFile(conversationDir, leaf);
-            if (source == null) {
-                EventLogger.warn("queue", agentName, null,
-                        "Left out %s of a request queued again: it is a link, not a file of its own".formatted(leaf));
-                continue;
+        } catch (IOException | RuntimeException e) {
+            try {
+                discardStaged(agentName, made);
+            } catch (IOException left) {
+                e.addSuppressed(left);
             }
-            var fresh = UUID.randomUUID().toString();
-            Files.createDirectories(stagingDir);
-            var copy = WorkspacePathGuard.acquireContained(stagingDir, fresh + leaf.substring(id.length()));
-            // O_NOFOLLOW: a link put at the name since ownFile looked is refused rather than followed.
-            try (var in = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
-                Files.copy(in, copy);
-            }
-            out.add(new Input(fresh, input.originalFilename(), input.mimeType(), input.sizeBytes(), input.kind()));
+            throw e;
         }
-        return out;
+        return new Restaged(out, null);
+    }
+
+    private static Restaged dropCopies(String agentName, List<Input> made, String missing) throws IOException {
+        discardStaged(agentName, made);
+        return new Restaged(List.of(), missing);
     }
 
     /**

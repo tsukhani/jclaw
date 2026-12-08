@@ -14,6 +14,7 @@ import {
   TrashIcon,
   UsersIcon,
 } from '@heroicons/vue/24/outline'
+import { StopCircleIcon } from '@heroicons/vue/16/solid'
 import { averageSpeed, formatTokensPerSec, renderMarkdown, writingSpeed } from '~/utils/chat-markdown'
 import { vEquationRegions } from '~/utils/equation-regions'
 import { vStructureViewers } from '~/utils/structure/directive'
@@ -90,8 +91,11 @@ const props = defineProps<{
   mcpApps?: boolean
   /** The JF-339 records of the self-edit requests this row's calls raised, drawn between the calls and the reply. */
   selfEditRecords?: readonly Message[]
-  /** A stop marker whose line below says where its request went (M1-70): that line stands in for the stored stop note (F10). */
-  stopNotedBelow?: boolean
+  /**
+   * On a stop marker whose request is listed under Interrupted, the line that says where it went (M1-70). It stands in
+   * for the stored stop note, directly under the partial reply (F10).
+   */
+  stopLine?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -137,7 +141,7 @@ function quotedParts(msg: Message): QuotedReplyParts | null {
  */
 function replyShown(msg: Message): string {
   let content = msg.content ?? ''
-  if (props.stopNotedBelow && msg.messageKind === 'stop_marker' && content.endsWith(STOPPED_REPLY_NOTE)) {
+  if (props.stopLine && msg.messageKind === 'stop_marker' && content.endsWith(STOPPED_REPLY_NOTE)) {
     content = content.slice(0, -STOPPED_REPLY_NOTE.length).trimEnd()
   }
   if (props.agentId == null || props.runSlice || !msg.toolCalls?.length) return content
@@ -546,6 +550,17 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         >
           (empty response)
         </div>
+        <p
+          v-if="stopLine && msg.messageKind === 'stop_marker'"
+          data-testid="chat-interrupted-marker"
+          class="mt-2 flex items-start gap-1.5 text-xs text-fg-muted"
+        >
+          <StopCircleIcon
+            class="mt-px w-4 h-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span>{{ stopLine }}</span>
+        </p>
         <!-- JCLAW-683: local image-gen progress, scoped to the turn
              that invoked generate_image (keyed by _key, mirroring the
              generated-video card's generationJobId keying). Polled via

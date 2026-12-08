@@ -133,6 +133,8 @@ const bulkAction = (verb: QueueVerb) => {
   if (verb === 'clear') return 'clear-all'
   return verb === 'remove-answered' || verb === 'always-interrupt' ? verb : 'pause-all'
 }
+// Remove answered's note stands under its button while the answered requests it concerns are listed (M1-27).
+const answeredNote = computed(() => (bulkNote.value?.verb === 'remove-answered' && props.answered.length ? bulkNote.value : null))
 const bulkLabel = (verb: QueueVerb) => {
   if (verb === 'clear') return 'Clear all'
   if (verb === 'remove-answered') return 'Remove answered'
@@ -434,7 +436,7 @@ const draggedRank = computed(() => {
       />
     </template>
     <template
-      v-if="bulkNote"
+      v-if="bulkNote && !answeredNote"
       #notice
     >
       <ChatQueueNote
@@ -777,6 +779,18 @@ const draggedRank = computed(() => {
             >
               Remove answered
             </button>
+          </li>
+          <li
+            v-if="answeredNote"
+            class="pl-2 pr-1 pt-1"
+          >
+            <ChatQueueNote
+              data-testid="queue-bulk-note"
+              :note="answeredNote"
+              retry-label="Retry: Remove answered"
+              retry-testid="queue-bulk-retry"
+              then="remove-answered"
+            />
           </li>
           <!-- M1-17 -->
           <li

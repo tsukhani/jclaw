@@ -259,6 +259,49 @@ describe('Queue section — answered requests (M1-17, M1-18)', () => {
     expect(w.find('[data-testid="queue-empty"]').exists()).toBe(true)
     expect(live()).toBe('Removed 2 answered requests.')
   })
+
+  /** The note's place in the panel: under the Answered group's label, or in the header's notice. */
+  const notePlace = (w: Wrapper) => {
+    const note = w.find('[data-testid="queue-bulk-note"]').element
+    return note.closest('ol') ? note.closest('li')!.previousElementSibling!.textContent!.trim() : 'header'
+  }
+
+  it('says a failed Remove answered under its button and offers Retry', async () => {
+    answered = [done(39, 'Summarize'), done(38, 'Which guests')]
+    override[`DELETE ${BASE}/answered`] = event => refuse(event, 500, 'internal_error', 'Down.')
+    const w = await mountQueue()
+
+    await w.find('[data-testid="queue-remove-answered"]').trigger('click')
+    await settle()
+
+    expect(w.find('[data-testid="queue-bulk-note"]').text())
+      .toBe('Couldn’t remove them: JClaw couldn’t save them. Nothing changed. Retry')
+    expect(notePlace(w)).toBe('Answered · 2 Remove answered')
+    expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(2)
+    expect(live()).toBe('Couldn’t remove them: JClaw couldn’t save them. Nothing changed.')
+    override = {}
+    await w.find('[data-testid="queue-bulk-retry"]').trigger('click')
+    await settle()
+    expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(0)
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+  })
+
+  it('says a failed Remove answered in the header once the requests it concerns have gone', async () => {
+    answered = [done(39, 'Summarize')]
+    override[`DELETE ${BASE}/answered`] = (event) => {
+      answered = []
+      return refuse(event, 500, 'internal_error', 'Down.')
+    }
+    const w = await mountQueue()
+
+    await w.find('[data-testid="queue-remove-answered"]').trigger('click')
+    await settle()
+
+    expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(0)
+    expect(notePlace(w)).toBe('header')
+    expect(w.find('[data-testid="queue-bulk-note"]').text())
+      .toBe('Couldn’t remove them: JClaw couldn’t save them. Nothing changed. Retry')
+  })
 })
 
 describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
@@ -307,6 +350,23 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     expect(w.find('[data-testid="queue-interrupted-item-retry"]').exists()).toBe(false)
     expect(listed(w)).toEqual(['Rewrite the note | Stopped'])
     expect(live()).toBe('Couldn’t queue “Rewrite the note” again: 20 messages are waiting. Cancel or run one first')
+  })
+
+  it('says on the item which file kept a Queue again from going, offers no Retry, and keeps it listed', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[`POST ${BASE}/interrupted/41/requeue`] = event =>
+      refuse(event, 422, 'queue_file_missing', 'Its file “notes.txt” can no longer be found.')
+    const w = await mountQueue()
+
+    await button(w, 'Queue again: Rewrite the note').trigger('click')
+    await settle()
+
+    expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
+      .toBe('Couldn’t queue it again: its file “notes.txt” can no longer be found. Nothing changed.')
+    expect(w.find('[data-testid="queue-interrupted-item-retry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-interrupted-note"]').exists()).toBe(false)
+    expect(listed(w)).toEqual(['Rewrite the note | Stopped'])
+    expect(live()).toBe('Couldn’t queue “Rewrite the note” again: its file “notes.txt” can no longer be found')
   })
 
   it('offers Retry on a Queue again JClaw never answered', async () => {

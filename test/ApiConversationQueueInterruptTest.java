@@ -24,6 +24,7 @@ import utils.AppClock;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -245,7 +246,8 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void aChannelConversationIsOfferedNoAlwaysInterruptAndListsNoInterrupted() {
         var convo = seed("jf689-ai-channel", "telegram");
 
-        assertStatus(400, POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
+        assertError(400, "invalid_request", "A telegram conversation's waiting messages are its senders'.",
+                POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
         ConversationService.setAlwaysInterrupt(convo.id, true);
         busyWith(convo, "from telegram");
         ConversationQueue.stopOperatorTurn(convo.id, "telegram", false);
@@ -254,6 +256,35 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertFalse(read.get("alwaysInterrupt").getAsBoolean());
         assertEquals(0, read.getAsJsonArray("interrupted").size());
         assertEquals(0L, (long) Tx.run(() -> InterruptedRequest.count("conversation.id = ?1", convo.id)));
+    }
+
+    @Test
+    void aVoiceConversationIsOfferedNoAlwaysInterruptAndItsStopListsNothing() {
+        var convo = seed("jf689-ai-voice", "voice");
+
+        assertError(400, "invalid_request", "A voice conversation's waiting messages are its senders'.",
+                POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
+        busyWith(convo, "spoken");
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "voice", false));
+
+        var read = read(convo);
+        assertFalse(read.get("alwaysInterrupt").getAsBoolean());
+        assertEquals(0, read.getAsJsonArray("interrupted").size());
+        assertEquals(0L, (long) Tx.run(() -> InterruptedRequest.count("conversation.id = ?1", convo.id)));
+    }
+
+    @Test
+    void aSendIntoATelegramConversationWaitsEvenWithAlwaysInterruptStoredOn() {
+        var convo = seed("jf689-ai-channel-send", "telegram");
+        var running = busyWith(convo, "from telegram");
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
+
+        assertIsOk(POST("/api/chat/send", "application/json", body));
+
+        assertFalse(running.get(), "the running reply goes on");
+        assertEquals(List.of("C"), line(convo));
+        assertEquals(List.of(), interrupted(convo));
     }
 
     @Test
@@ -532,7 +563,9 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
 
         assertFalse(Files.exists(staged.file()));
-        assertFalse(interrupted(convo).contains("R1, stopped"));
+        var kept = new ArrayList<String>();
+        for (int i = 21; i >= 2; i--) kept.add("R" + i + ", stopped");
+        assertEquals(kept, interrupted(convo), "R1 went, and only R1");
     }
 
     @Test
@@ -664,7 +697,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void queueAgainStagesNothingForALinkInTheConversationFolder() throws IOException {
+    void queueAgainIsRefusedForALinkInTheConversationFolderAndStagesNothing() throws IOException {
         var convo = seed("jf689-requeue-link", "web");
         noUploads(convo.agent.name);
         Path secret = Files.createTempFile("jf689-secret", ".txt");
@@ -674,18 +707,21 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
             var link = conversationFolder(convo).resolve(id + ".txt");
             Files.createDirectories(link.getParent());
             Files.createSymbolicLink(link, secret);
+            stopWithItsFiles(convo, new AttachmentService.Input(id, "notes.txt", "text/plain", 8, "file"));
 
-            queueAgainWithItsFile(convo, id);
+            assertError(422, "queue_file_missing", "Its file \u201cnotes.txt\u201d can no longer be found.",
+                    POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
 
             assertEquals(List.of(), stagedFiles(convo.agent.name), "the file the link names is not copied in");
-            assertEquals(List.of(), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
+            assertEquals(List.of("with files, stopped"), interrupted(convo));
+            assertEquals(List.of(), line(convo));
         } finally {
             Files.deleteIfExists(secret);
         }
     }
 
     @Test
-    void queueAgainStagesNothingForAHardLinkInTheConversationFolder() throws IOException {
+    void queueAgainIsRefusedForAHardLinkInTheConversationFolderAndStagesNothing() throws IOException {
         var convo = seed("jf689-requeue-hard-link", "web");
         noUploads(convo.agent.name);
         var elsewhere = AgentService.acquireWorkspacePath(convo.agent.name, "jf689-elsewhere.txt");
@@ -696,23 +732,71 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
             var link = conversationFolder(convo).resolve(id + ".txt");
             Files.createDirectories(link.getParent());
             Files.createLink(link, elsewhere);
+            stopWithItsFiles(convo, new AttachmentService.Input(id, "notes.txt", "text/plain", 8, "file"));
 
-            queueAgainWithItsFile(convo, id);
+            assertError(422, "queue_file_missing", "Its file \u201cnotes.txt\u201d can no longer be found.",
+                    POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
 
             assertEquals(List.of(), stagedFiles(convo.agent.name), "a file that shares its inode is not copied in");
-            assertEquals(List.of(), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
+            assertEquals(List.of("with files, stopped"), interrupted(convo));
         } finally {
             Files.deleteIfExists(elsewhere);
         }
     }
 
-    /** Stops a request sent with the file {@code id}, then queues it again behind a running reply. */
-    private static void queueAgainWithItsFile(Conversation convo, String id) {
-        busyWith(convo, "with a file", List.of(new AttachmentService.Input(id, "notes.txt", "text/plain", 8, "file")));
+    @Test
+    void queueAgainWithOneFileGoneIsRefusedAndDeletesTheCopiesItMadeOfTheOthers() throws IOException {
+        var convo = seed("jf689-requeue-file-gone", "web");
+        noUploads(convo.agent.name);
+        var takenId = "18181818-1111-2222-3333-444444444444";
+        var taken = conversationFolder(convo).resolve(takenId + ".txt");
+        Files.createDirectories(taken.getParent());
+        Files.writeString(taken, "the file");
+        stopWithItsFiles(convo, new AttachmentService.Input(takenId, "notes.txt", "text/plain", 8, "file"),
+                new AttachmentService.Input("19191919-1111-2222-3333-444444444444", "gone.pdf", "application/pdf", 5,
+                        "file"));
+
+        assertError(422, "queue_file_missing", "Its file \u201cgone.pdf\u201d can no longer be found.",
+                POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
+
+        assertEquals(List.of(), stagedFiles(convo.agent.name), "the copy of notes.txt is deleted");
+        assertEquals("the file", Files.readString(taken));
+        assertEquals(List.of("with files, stopped"), interrupted(convo));
+        assertEquals(List.of(), line(convo), "it never runs without a file it was sent with");
+    }
+
+    @Test
+    void queueAgainWhoseCopyFailsPartwayIs500AndDeletesTheCopiesItMade() throws IOException {
+        var convo = seed("jf689-requeue-copy-fails", "web");
+        noUploads(convo.agent.name);
+        var firstId = "20202020-1111-2222-3333-444444444444";
+        var lockedId = "21212121-1111-2222-3333-444444444444";
+        var first = conversationFolder(convo).resolve(firstId + ".txt");
+        var locked = conversationFolder(convo).resolve(lockedId + ".txt");
+        Files.createDirectories(first.getParent());
+        Files.writeString(first, "the file");
+        Files.writeString(locked, "unreadable");
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
+        try {
+            stopWithItsFiles(convo, new AttachmentService.Input(firstId, "notes.txt", "text/plain", 8, "file"),
+                    new AttachmentService.Input(lockedId, "locked.txt", "text/plain", 10, "file"));
+
+            assertError(500, "internal_error", "Its files could not be copied to send it again.",
+                    POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
+
+            assertEquals(List.of(), stagedFiles(convo.agent.name), "the copy of notes.txt is deleted");
+            assertEquals(List.of("with files, stopped"), interrupted(convo));
+            assertEquals(List.of(), line(convo));
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rw-------"));
+        }
+    }
+
+    /** Stops a request sent with {@code files}, as "with files", and starts another, so a Queue again waits. */
+    private static void stopWithItsFiles(Conversation convo, AttachmentService.Input... files) {
+        busyWith(convo, "with files", List.of(files));
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         busyWith(convo, "running");
-        assertBody("{\"result\":\"queued\"}",
-                POST(interruptedPath(convo, "with a file") + "/requeue", "application/json", "{}"));
     }
 
     private static Path conversationFolder(Conversation convo) {
@@ -792,6 +876,46 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var after = at(T0.plusSeconds(1860 + 600), () -> ConversationQueue.snapshot(convo.id, "web"));
         assertEquals(List.of(), after.answered());
         assertNull(after.answeredClearsInMs());
+    }
+
+    @Test
+    void aTurnStartingTenMinutesAfterTheLineEmptiedListsNoneAnsweredBeforeThem() {
+        var convo = seed("jf689-answered-late-turn", "web");
+        at(T0, () -> busyWith(convo, "A"));
+        at(T0.plusSeconds(60), () -> {
+            answer(convo);
+            return null;
+        });
+
+        at(T0.plusSeconds(60 + 600), () -> busyWith(convo, "B"));
+
+        var during = at(T0.plusSeconds(60 + 610), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(List.of(), during.answered(), "no read came in the ten minutes, yet A's time had run out");
+        assertNull(during.answeredClearsInMs());
+    }
+
+    @Test
+    void aTurnStartingInsideTheTenMinutesKeepsThemUntilTheLineEmptiesAgain() {
+        var convo = seed("jf689-answered-early-turn", "web");
+        at(T0, () -> busyWith(convo, "A"));
+        at(T0.plusSeconds(60), () -> {
+            answer(convo);
+            return null;
+        });
+
+        at(T0.plusSeconds(60 + 599), () -> busyWith(convo, "B"));
+
+        var during = at(T0.plusSeconds(60 + 1800), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(List.of("A"), during.answered().stream().map(ConversationQueue.AnsweredView::text).toList(),
+                "B runs, so A stays however long it takes");
+        assertNull(during.answeredClearsInMs());
+        at(T0.plusSeconds(60 + 1800), () -> {
+            answer(convo);
+            return null;
+        });
+        var emptied = at(T0.plusSeconds(60 + 1800 + 599), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(List.of("B", "A"), emptied.answered().stream().map(ConversationQueue.AnsweredView::text).toList());
+        assertEquals(1_000L, emptied.answeredClearsInMs(), "the ten minutes start again when B's turn empties the line");
     }
 
     @Test

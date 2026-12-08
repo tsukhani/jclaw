@@ -264,6 +264,9 @@ public final class ApiErrorTemplates {
             e(ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages are no longer in the order the move named.",
                     "The list now shows the current order.",
                     "Move the message again in the current order."),
+            e(ApiResponses.QUEUE_FILE_MISSING, "The message was not queued again: a file it was sent with is gone.",
+                    "It would run without that file, so it stays under Interrupted.",
+                    "Dismiss it, then send it again with the file attached."),
 
             // --- upstream and capacity ---
             e(ApiResponses.RATE_LIMITED, "An upstream service is rate-limiting these requests.",

@@ -111,6 +111,8 @@ public final class ApiResponses {
     public static final String QUEUE_ITEM_GONE = "queue_item_gone";
     /** 409 — a move named another line than the one waiting now: a turn took a request, or another write changed it. */
     public static final String QUEUE_LINE_CHANGED = "queue_line_changed";
+    /** 422 — Queue again found a file the interrupted request was sent with gone, so it was not queued (JF-689). */
+    public static final String QUEUE_FILE_MISSING = "queue_file_missing";
 
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";

@@ -210,7 +210,8 @@ public class ApiConversationQueueController extends Controller {
 
     /**
      * POST /api/conversations/{id}/queue/interrupted/{entryId}/requeue — Queue again (D1): the interrupted request goes
-     * to the end of the line, unpaused, and runs at once when nothing runs. 409 {@code queue_full} at the limit (D6).
+     * to the end of the line, unpaused, and runs at once when nothing runs. 409 {@code queue_full} at the limit (D6),
+     * and 422 {@code queue_file_missing} when a file it was sent with is gone, since it would run without it.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
     @Operation(summary = "Queue an interrupted request again")
@@ -218,12 +219,17 @@ public class ApiConversationQueueController extends Controller {
     @NoTransaction
     public static void requeueInterrupted(Long id, @Nullable Long entryId) {
         requireWebConversation(id);
-        var result = InterruptedRequests.requeue(id, requireItemId(entryId));
-        switch (result) {
+        var requeued = InterruptedRequests.requeue(id, requireItemId(entryId));
+        switch (requeued.result()) {
             case GONE -> interruptedGone();
             case FULL -> ApiResponses.error(409, ApiResponses.QUEUE_FULL,
                     "%d messages are waiting.".formatted(ConversationQueue.MAX_QUEUE_SIZE));
-            default -> renderJSON(GSON.toJson(new ResultResponse(result.name().toLowerCase(Locale.ROOT))));
+            case FILE_MISSING -> ApiResponses.error(422, ApiResponses.QUEUE_FILE_MISSING,
+                    "Its file \u201c%s\u201d can no longer be found.".formatted(requeued.missingFile()));
+            case FILES_NOT_COPIED -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
+                    "Its files could not be copied to send it again.");
+            case QUEUED, STARTED -> renderJSON(GSON.toJson(
+                    new ResultResponse(requeued.result().name().toLowerCase(Locale.ROOT))));
         }
     }
 

@@ -402,6 +402,11 @@ describe('Chat page — the Queue section', () => {
     const reply = (id: number) => page.find(`[data-message-id="${id}"] .prose-chat`).text()
     expect(reply(2)).toBe('Half a note')
     expect(reply(6)).toBe('Half a summary\n(Stopped by the user before finishing this reply.)')
+    // Above the reply's action row, which would otherwise stand between the two.
+    const above = (id: number) => page.find(`[data-message-id="${id}"] [data-testid="chat-interrupted-marker"]`)
+      .element.previousElementSibling
+    expect(above(2)?.classList.contains('prose-chat')).toBe(true)
+    expect(above(4)?.getAttribute('data-testid')).toBe('stop-marker')
   })
 
   it('never docks the rail for interrupted or answered requests alone (D10)', async () => {

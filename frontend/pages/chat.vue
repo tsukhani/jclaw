@@ -23,7 +23,6 @@ import {
   MicrophoneIcon as MicrophoneIconSolid,
   StopIcon as StopIconSolid,
 } from '@heroicons/vue/24/solid'
-import { StopCircleIcon } from '@heroicons/vue/16/solid'
 import { formatSize } from '~/utils/format'
 // Filter out tool messages and empty assistant messages (tool call records) from display.
 // The predicate lives in ~/utils/display-message-filter for unit-testability; see
@@ -1618,7 +1617,7 @@ function exportConversation() {
                 :show-model-switch="shouldShowModelSwitchIndicator(msgIdx)"
                 :mcp-apps="!subagentTranscript"
                 :self-edit-records="groupedRows.attached.get(msg)"
-                :stop-noted-below="msg.messageKind === 'stop_marker' && interruptedLine(msg.id) != null"
+                :stop-line="msg.messageKind === 'stop_marker' ? interruptedLine(msg.id) : null"
                 @toggle-subagent-run="toggleSubagentRun"
                 @delete-attachment="deleteAttachment"
                 @toggle-tool-calls="toggleToolCalls"
@@ -1632,17 +1631,6 @@ function exportConversation() {
                 @reply-message="replyToMessage"
                 @set-tok-stats-hover-key="tokStatsHoverKey = $event"
               />
-              <p
-                v-if="msg.messageKind === 'stop_marker' && interruptedLine(msg.id)"
-                data-testid="chat-interrupted-marker"
-                class="-mt-3 flex items-start gap-1.5 text-xs text-fg-muted"
-              >
-                <StopCircleIcon
-                  class="mt-px w-4 h-4 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>{{ interruptedLine(msg.id) }}</span>
-              </p>
               <ChatSummaryDivider
                 v-for="marker in summaryDividers.get(msgIdx) ?? []"
                 :key="`summary-${marker.compaction.id}`"

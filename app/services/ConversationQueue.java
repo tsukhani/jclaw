@@ -381,7 +381,24 @@ public class ConversationQueue {
 
     /** Under the state lock, once the line may have emptied: the answered requests' {@link #ANSWERED_KEPT} starts. */
     private static void noteIfEmpty(QueueState state) {
-        if (!state.processing && state.pending.isEmpty()) state.emptySince = AppClock.now();
+        if (state.processing || !state.pending.isEmpty()) return;
+        expireAnswered(state);
+        state.emptySince = AppClock.now();
+    }
+
+    /**
+     * Under the state lock, as a turn takes the conversation or a request starts to wait: the answered requests stay
+     * until the line empties again, unless it already stood empty {@link #ANSWERED_KEPT} with no read to clear them.
+     */
+    private static void noteBusy(QueueState state) {
+        expireAnswered(state);
+        state.emptySince = null;
+    }
+
+    /** Under the state lock: the answered requests go once the line has stood empty {@link #ANSWERED_KEPT}. */
+    private static void expireAnswered(QueueState state) {
+        var since = state.emptySince;
+        if (since != null && !AppClock.now().isBefore(since.plus(ANSWERED_KEPT))) state.answered.clear();
     }
 
     /** Whether the Queue panel follows {@code message} from the line into Answered or Interrupted: an operator's Chat request. */
@@ -490,6 +507,7 @@ public class ConversationQueue {
                 storeFailure = addWaiting(state, conversationId, message);
                 handed = handOver(state);
             } else if (!state.processing) {
+                noteBusy(state);
                 state.processing = true;
                 state.ownerCancel = ownerCancel != null ? ownerCancel : new AtomicBoolean(false);
                 state.ownerTurn = TURNS.incrementAndGet();
@@ -577,6 +595,7 @@ public class ConversationQueue {
      * null.
      */
     private static @Nullable RuntimeException addWaiting(QueueState state, Long conversationId, QueuedMessage message) {
+        noteBusy(state);
         var queued = message;
         @Nullable RuntimeException failure = null;
         if (isStored(message)) {
@@ -618,6 +637,7 @@ public class ConversationQueue {
         var dropped = new ArrayList<Waiting>();
         boolean busy;
         synchronized (state) {
+            noteBusy(state);
             var queued = new ArrayList<Waiting>();
             for (var r : restored) {
                 if (started == null && !state.processing && !r.paused()) {
@@ -1006,6 +1026,7 @@ public class ConversationQueue {
         long held;
         synchronized (state) {
             if (state.processing) return NOT_ACQUIRED;
+            noteBusy(state);
             // Unstamped: evictIdle never takes a processing state, and the drain that ends the hold stamps it.
             state.processing = true;
             state.holds = 1;
@@ -1654,12 +1675,11 @@ public class ConversationQueue {
                 running = new RunningView(state.ownerTurn, owner.skipUserAppend() ? null : owner.text(),
                         owner.attachmentNames(), state.ownerStartedAt.toString());
             }
+            expireAnswered(state);
             @Nullable Long answeredClearsInMs = null;
             var emptySince = state.emptySince;
             if (!state.processing && state.pending.isEmpty() && emptySince != null) {
-                var left = Duration.between(AppClock.now(), emptySince.plus(ANSWERED_KEPT));
-                if (left.isPositive()) answeredClearsInMs = left.toMillis();
-                else state.answered.clear();
+                answeredClearsInMs = Duration.between(AppClock.now(), emptySince.plus(ANSWERED_KEPT)).toMillis();
             }
             var answered = state.answered.reversed().stream()
                     .map(a -> new AnsweredView(a.id(), a.text(), a.attachmentNames(), a.answeredAt().toString()))
@@ -1915,6 +1935,7 @@ public class ConversationQueue {
     /** Under the state lock, with no turn owning the conversation: hand it to the first unpaused request, if any. */
     private static Handed startIdle(QueueState state) {
         if (state.processing || !state.hasRunnable()) return Handed.NONE;
+        noteBusy(state);
         // No lastActivityMs stamp: evictIdle never takes a processing state, and the drain that ends this turn stamps it.
         state.processing = true;
         state.generation = GENERATIONS.incrementAndGet();
