@@ -2,10 +2,6 @@ package services.search;
 
 import com.google.errorprone.annotations.MustBeClosed;
 import memory.MemoryReembedService;
-import models.Memory;
-import models.Message;
-import models.SubagentRun;
-import models.Task;
 import models.TaskRunMessage;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
@@ -28,12 +24,14 @@ import services.EventLogger;
 import services.Tx;
 
 import java.io.IOException;
+import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.ObjIntConsumer;
 
 /**
  * Lucene 10 backed implementation of {@link MessageSearchRepository}.
@@ -65,45 +63,51 @@ import java.util.function.Function;
 public final class DirectLuceneMessageSearchRepository implements MessageSearchRepository {
 
     /**
-     * Per-scope backfill descriptor: the JPQL that loads the rows, the row's
-     * id accessor (null id → skip), and the indexed-content extractor. One
-     * entry per {@link LuceneIndexer.Scope}; {@link #init()} drives them all
-     * through {@link #backfill(Backfiller)}.
+     * Per-scope backfill descriptor: {@code pageJpql} selects a row's id first, then the
+     * fields it indexes, for the ids after {@code :after} in id order; {@code content} and
+     * {@code agent} turn one such row into the indexed text and the owner key. One entry per
+     * {@link LuceneIndexer.Scope}; {@link #init()} drives them all through
+     * {@link #backfill(Backfiller)}.
      */
-    private record Backfiller(LuceneIndexer.Scope scope, String jpql, String countJpql,
-                              Function<Object, Long> id,
-                              Function<Object, String> content,
-                              @Nullable Function<Object, String> agent) {
+    private record Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
+                              Function<Object[], String> content,
+                              @Nullable Function<Object[], String> agent) {
         /** Most scopes carry no per-owner filter field. */
-        Backfiller(LuceneIndexer.Scope scope, String jpql, String countJpql,
-                   Function<Object, Long> id,
-                   Function<Object, String> content) {
-            this(scope, jpql, countJpql, id, content, null);
+        Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
+                   Function<Object[], String> content) {
+            this(scope, pageJpql, countJpql, content, null);
         }
     }
 
     private static final List<Backfiller> BACKFILLERS = List.of(
-            new Backfiller(LuceneIndexer.Scope.TASK_RUN_MESSAGE, "SELECT m FROM TaskRunMessage m",
+            new Backfiller(LuceneIndexer.Scope.TASK_RUN_MESSAGE,
+                    "SELECT m.id, m.content FROM TaskRunMessage m WHERE m.id > :after ORDER BY m.id",
                     "SELECT COUNT(m) FROM TaskRunMessage m",
-                    row -> ((TaskRunMessage) row).id, row -> ((TaskRunMessage) row).content),
-            new Backfiller(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "SELECT m FROM Message m",
+                    row -> (String) row[1]),
+            new Backfiller(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
+                    "SELECT m.id, m.content FROM Message m WHERE m.id > :after ORDER BY m.id",
                     "SELECT COUNT(m) FROM Message m",
-                    row -> ((Message) row).id, row -> ((Message) row).content),
-            new Backfiller(LuceneIndexer.Scope.TASK, "SELECT t FROM Task t",
+                    row -> (String) row[1]),
+            new Backfiller(LuceneIndexer.Scope.TASK,
+                    "SELECT t.id, t.name, t.description FROM Task t WHERE t.id > :after ORDER BY t.id",
                     "SELECT COUNT(t) FROM Task t",
-                    row -> ((Task) row).id, row -> taskContent((Task) row)),
-            new Backfiller(LuceneIndexer.Scope.SUBAGENT_RUN, "SELECT r FROM SubagentRun r",
+                    row -> taskContent((String) row[1], (String) row[2])),
+            new Backfiller(LuceneIndexer.Scope.SUBAGENT_RUN,
+                    "SELECT r.id, r.label, r.outcome FROM SubagentRun r WHERE r.id > :after ORDER BY r.id",
                     "SELECT COUNT(r) FROM SubagentRun r",
-                    row -> ((SubagentRun) row).id, row -> subagentRunContent((SubagentRun) row)),
+                    row -> subagentRunContent((String) row[1], (String) row[2])),
             // JCLAW-966: superseded rows are deliberately absent from the index —
             // Memory.onIndexUpsert removes their document — so re-adding them here would
             // spend FTS/KNN top-k slots on facts a newer version has already replaced,
             // crowding the live version out of the k window entirely.
             new Backfiller(LuceneIndexer.Scope.MEMORY,
-                    "SELECT m FROM Memory m WHERE m.supersededAt IS NULL",
+                    "SELECT m.id, m.text, m.agent.id FROM Memory m"
+                            + " WHERE m.supersededAt IS NULL AND m.id > :after ORDER BY m.id",
                     "SELECT COUNT(m) FROM Memory m WHERE m.supersededAt IS NULL",
-                    row -> ((Memory) row).id, row -> ((Memory) row).text,
-                    row -> String.valueOf(((Memory) row).agent.id)));
+                    row -> (String) row[1], row -> String.valueOf(row[2])));
+
+    /** About 4 MB of text a page, and 200 pages, at the 2 KB a message averaged on a 400,000-message install (JF-899). */
+    private static final int BACKFILL_PAGE_SIZE = 2_000;
 
     /** {@inheritDoc} */
     @Override
@@ -154,10 +158,15 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     }
 
     /**
-     * Bulk indexing helper for one {@link Backfiller} descriptor. Runs the
-     * descriptor's JPQL inside a single Tx, upserts each row whose id is
-     * non-null, and logs the count when it's positive. Empty JPA tables
-     * produce zero log lines so fresh installs stay quiet.
+     * Bulk indexing helper for one {@link Backfiller} descriptor. Reads the
+     * scope's rows a page at a time by id, one Tx per page, upserts each row,
+     * and logs the count when it's positive. Empty JPA tables produce zero log
+     * lines so fresh installs stay quiet.
+     *
+     * <p>Pages of columns, never entities (JF-899): the whole table read as
+     * entities ran a 2 GB heap out of memory at start, and each Tx here joins the
+     * start job's transaction, so a managed row would stay in the heap until the
+     * start ends.
      *
      * <p>The per-row {@link LuceneIndexer#upsert} no longer fsyncs, so the
      * whole loop is committed ONCE per scope at the end via
@@ -165,25 +174,49 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * thousands of rows pays one fsync instead of one per row.
      */
     private static void backfill(Backfiller b) {
-        Tx.run(() -> {
-            @SuppressWarnings("unchecked")
-            var rows = JPA.em().createQuery(b.jpql()).getResultList();
-            int n = 0;
-            for (var row : rows) {
-                n++;
-                var id = b.id().apply(row);
-                if (id == null) continue;
-                LuceneIndexer.upsert(b.scope(), id, b.content().apply(row),
+        var probe = BACKFILL_PROBE.isBound() ? BACKFILL_PROBE.get() : null;
+        int pageSize = probe != null ? probe.pageSize() : BACKFILL_PAGE_SIZE;
+        long after = Long.MIN_VALUE;
+        long total = 0;
+        List<Object[]> page;
+        do {
+            page = readPage(b, after, pageSize);
+            if (probe != null) probe.onPage().accept(b.scope(), page.size());
+            for (var row : page) {
+                after = (Long) row[0];
+                LuceneIndexer.upsert(b.scope(), after, b.content().apply(row),
                         b.agent() != null ? b.agent().apply(row) : null);
             }
-            if (n > 0) {
-                LuceneIndexer.commit(b.scope());
-                EventLogger.info("search", null, null,
-                        "Lucene index backfilled: scope=%s rows=%d"
-                                .formatted(b.scope().name(), n));
-            }
-            return null;
-        });
+            total += page.size();
+        } while (page.size() == pageSize);
+        if (total > 0) {
+            LuceneIndexer.commit(b.scope());
+            EventLogger.info("search", null, null,
+                    "Lucene index backfilled: scope=%s rows=%d"
+                            .formatted(b.scope().name(), total));
+        }
+    }
+
+    private static List<Object[]> readPage(Backfiller b, long after, int pageSize) {
+        return Tx.run(() -> JPA.em().createQuery(b.pageJpql(), Object[].class)
+                .setParameter("after", after)
+                .setMaxResults(pageSize)
+                .getResultList());
+    }
+
+    private record BackfillProbe(int pageSize, ObjIntConsumer<LuceneIndexer.Scope> onPage) {}
+
+    private static final ScopedValue<BackfillProbe> BACKFILL_PROBE = ScopedValue.newInstance();
+
+    /**
+     * Test seam: a rebuild on this thread inside {@code body} reads {@code pageSize} rows a query
+     * and hands {@code onPage} each query's scope and row count. {@code CapabilityRulesTest} fails
+     * the build if anything in {@code app/} calls it.
+     */
+    public static <T, X extends Throwable> T callWithBackfillPagesForTest(
+            int pageSize, ObjIntConsumer<LuceneIndexer.Scope> onPage, CallableOp<T, X> body) throws X {
+        if (pageSize <= 0) throw new IllegalArgumentException("pageSize must be positive: " + pageSize);
+        return ScopedValue.where(BACKFILL_PROBE, new BackfillProbe(pageSize, onPage)).call(body);
     }
 
     /**
@@ -193,10 +226,8 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * space so adjacent words from different fields don't accidentally
      * fuse into one stemmed token.
      */
-    static String taskContent(Task t) {
-        var name = t.name != null ? t.name : "";
-        var desc = t.description != null ? t.description : "";
-        return name + " " + desc;
+    static String taskContent(@Nullable String name, @Nullable String description) {
+        return (name != null ? name : "") + " " + (description != null ? description : "");
     }
 
     /**
@@ -206,10 +237,8 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * which is fine — it gets indexed once when the announce-VT writes
      * the terminal outcome and the entity's @PostUpdate hook fires.
      */
-    static String subagentRunContent(SubagentRun r) {
-        var label = r.label != null ? r.label : "";
-        var outcome = r.outcome != null ? r.outcome : "";
-        return label + " " + outcome;
+    static String subagentRunContent(@Nullable String label, @Nullable String outcome) {
+        return (label != null ? label : "") + " " + (outcome != null ? outcome : "");
     }
 
     /** {@inheritDoc} */

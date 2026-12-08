@@ -5,18 +5,25 @@ import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
 import models.TaskRunMessage;
+import org.hibernate.Session;
+import org.hibernate.engine.spi.EntityKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchTestHooks;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -665,6 +672,194 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
         assertFalse(memory.MemoryReembedService.upToDate(),
                 "a rebuilt MEMORY index must retire the marker so the operator is prompted");
+    }
+
+    // ─── JF-899: a rebuild reads its table a page at a time, by id ───
+
+    private static final int PAGE = 3;
+
+    /** What one {@code init()} did to a scope: the rows each of its page queries returned, and its backfill lines. */
+    private record Rebuild(List<Integer> pages, List<String> logged) {}
+
+    private Rebuild initInPagesOf(int pageSize, LuceneIndexer.Scope scope) {
+        var pages = new ArrayList<Integer>();
+        var events = EventLogger.captureForTest(() -> {
+            try {
+                DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest(pageSize, (s, rows) -> {
+                    if (s == scope) pages.add(rows);
+                }, () -> {
+                    repo.init();
+                    return null;
+                });
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        var prefix = "Lucene index backfilled: scope=" + scope.name() + " ";
+        return new Rebuild(List.copyOf(pages), events.stream().map(EventLogger.Captured::message)
+                .filter(m -> m.startsWith(prefix)).toList());
+    }
+
+    /** The ids {@code scope}'s index holds, in id order, given that every seeded row's text carries {@code token}. */
+    private List<Long> indexedIds(LuceneIndexer.Scope scope, String token) throws IOException {
+        var ids = new ArrayList<>(repo.searchIds(scope, token, 1000));
+        ids.sort(null);
+        assertEquals(ids.size(), LuceneIndexer.docCount(scope),
+                "every doc in " + scope + " must be one matching " + token + ", or the ids below are not all it holds");
+        return ids;
+    }
+
+    private static List<Long> seedConversationMessages(int n, String token) {
+        return Tx.run(() -> {
+            var a = new Agent();
+            a.name = "paged-agent-" + System.nanoTime();
+            a.modelProvider = "test-provider";
+            a.modelId = "test-model";
+            a.enabled = true;
+            a.save();
+            var conv = ConversationService.create(a, "web", "u-" + System.nanoTime());
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < n; i++) {
+                var m = new Message();
+                m.conversation = conv;
+                m.role = MessageRole.USER.value;
+                m.content = token + " row" + i;
+                m.save();
+                ids.add(m.id);
+            }
+            return ids;
+        });
+    }
+
+    @Test
+    void rebuildingAnEmptyTableIndexesNothingAndLogsNothing() throws Exception {
+        // A doc no row owns is the one trigger an empty table can pull (the JCLAW-1064 surplus).
+        LuceneIndexer.upsert(LuceneIndexer.Scope.CONVERSATION_MESSAGE, 999_000_002L, "pagedorphantoken");
+        LuceneIndexer.commit(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        assertEquals(1, LuceneIndexer.docCount(LuceneIndexer.Scope.CONVERSATION_MESSAGE));
+
+        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        assertEquals(List.of(0), rebuild.pages());
+        assertEquals(List.of(), rebuild.logged());
+        assertEquals(0, LuceneIndexer.docCount(LuceneIndexer.Scope.CONVERSATION_MESSAGE));
+    }
+
+    @Test
+    void aTableOfExactlyOnePageIsReadAsThatPageThenAnEmptyOne() throws Exception {
+        var ids = seedConversationMessages(PAGE, "pagedonetoken");
+        LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        assertEquals(List.of(3, 0), rebuild.pages());
+        assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=3"), rebuild.logged());
+        assertEquals(ids, indexedIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "pagedonetoken"));
+    }
+
+    @Test
+    void oneRowPastAFullPageIsReadInASecondPage() throws Exception {
+        var ids = seedConversationMessages(PAGE + 1, "pagedplusonetoken");
+        LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        assertEquals(List.of(3, 1), rebuild.pages());
+        assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=4"), rebuild.logged());
+        assertEquals(ids, indexedIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "pagedplusonetoken"));
+    }
+
+    @Test
+    void aTableWithGapsInItsIdsIsReadWholeAcrossSeveralPages() throws Exception {
+        var seeded = seedConversationMessages(11, "pagedgaptoken");
+        var deleted = List.of(seeded.get(1), seeded.get(2), seeded.get(5), seeded.get(9));
+        Tx.run(() -> {
+            for (var id : deleted) Message.<Message>findById(id).delete();
+        });
+        var kept = seeded.stream().filter(id -> !deleted.contains(id)).toList();
+        LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        assertEquals(List.of(3, 3, 1), rebuild.pages());
+        assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=7"), rebuild.logged());
+        assertEquals(kept, indexedIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "pagedgaptoken"));
+    }
+
+    @Test
+    void aPagedMemoryRebuildLeavesSupersededRowsOutAndKeysEachRowToItsAgent() throws Exception {
+        record Seeded(long agentA, long agentB, List<Long> liveA, List<Long> liveB, List<Long> superseded) {}
+        var s = Tx.run(() -> {
+            var a = seedAgent("paged-memory-a-" + System.nanoTime());
+            var b = seedAgent("paged-memory-b-" + System.nanoTime());
+            var a1 = seedMemory(a, "pagedmemorytoken one");
+            var b1 = seedMemory(b, "pagedmemorytoken two");
+            var a2 = seedMemory(a, "pagedmemorytoken three");
+            var b2 = seedMemory(b, "pagedmemorytoken four");
+            var a3 = seedMemory(a, "pagedmemorytoken five");
+            var b3 = seedMemory(b, "pagedmemorytoken six");
+            var a4 = seedMemory(a, "pagedmemorytoken seven");
+            return new Seeded(a.id, b.id, List.of(a1, a3, a4), List.of(b1, b2), List.of(a2, b3));
+        });
+        Tx.run(() -> {
+            for (var id : s.superseded()) models.Memory.<models.Memory>findById(id).supersede(999L);
+        });
+        LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
+
+        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.MEMORY);
+
+        assertEquals(List.of(3, 2), rebuild.pages());
+        assertEquals(List.of("Lucene index backfilled: scope=MEMORY rows=5"), rebuild.logged());
+        var live = new ArrayList<>(s.liveA());
+        live.addAll(s.liveB());
+        live.sort(null);
+        assertEquals(live, indexedIds(LuceneIndexer.Scope.MEMORY, "pagedmemorytoken"));
+        assertEquals(s.liveA(), memoryIdsOf(s.agentA(), "pagedmemorytoken"));
+        assertEquals(s.liveB(), memoryIdsOf(s.agentB(), "pagedmemorytoken"));
+    }
+
+    private List<Long> memoryIdsOf(long agentId, String token) throws IOException {
+        var ids = new ArrayList<>(repo.searchMemoryIds(String.valueOf(agentId), token, 100)
+                .stream().map(h -> h.id()).toList());
+        ids.sort(null);
+        return ids;
+    }
+
+    @Test
+    void aRebuildInsideTheCallersTransactionLeavesNoRowManagedThere() throws Exception {
+        // The start job runs init() inside a transaction of its own, which each Tx.run in the
+        // rebuild joins: a row read as an entity would stay in its persistence context until the
+        // start ends, so the whole table would sit in the heap however it was paged.
+        var ids = seedConversationMessages(PAGE + 1, "pagedmanagedtoken");
+        LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+
+        long managed = Tx.run(() -> {
+            repo.init();
+            return JPA.em().unwrap(Session.class).getStatistics().getEntityKeys().stream()
+                    .filter(k -> Message.class.getName().equals(((EntityKey) k).getEntityName()))
+                    .count();
+        });
+
+        assertEquals(0L, managed);
+        assertEquals(ids, indexedIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "pagedmanagedtoken"));
+    }
+
+    @Test
+    void aRebuildIndexesATaskOrRunWhoseOtherTextFieldIsNullWithoutTheWordNull() throws Exception {
+        var taskId = seedTaskRow("nodesctasktoken", null);
+        var noOutcome = seedSubagentRunRow("nooutcomeruntoken", null);
+        var noLabel = seedSubagentRunRow(null, "nolabelruntoken");
+        LuceneIndexer.clear(LuceneIndexer.Scope.TASK);
+        LuceneIndexer.clear(LuceneIndexer.Scope.SUBAGENT_RUN);
+
+        repo.init();
+
+        assertEquals(List.of(taskId), indexedIds(LuceneIndexer.Scope.TASK, "nodesctasktoken"));
+        assertEquals(List.of(noOutcome), repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, "nooutcomeruntoken", 10));
+        assertEquals(List.of(noLabel), repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, "nolabelruntoken", 10));
+        assertEquals(2, LuceneIndexer.docCount(LuceneIndexer.Scope.SUBAGENT_RUN));
+        assertEquals(List.of(), repo.searchIds(LuceneIndexer.Scope.TASK, "null", 10));
+        assertEquals(List.of(), repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, "null", 10));
     }
 
     // ─── JCLAW-1052: the analyzer stems, so inflections match either way round ───
