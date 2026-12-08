@@ -27,6 +27,7 @@ import static utils.GsonHolder.GSON;
 public class ApiJclawEditsController extends Controller {
 
     private static final String KEY_FIELD = "field";
+    private static final String KEY_ACTION = "action";
 
     /** The operator's answer to a request: {@code approve} or {@code decline}. */
     public record EditAnswer(String action) {}
@@ -61,13 +62,13 @@ public class ApiJclawEditsController extends Controller {
             badRequest();
             throw ApiResponses.unreachable();
         }
-        var action = body.get("action") instanceof JsonPrimitive p && p.isString() ? p.getAsString() : null;
+        var action = body.get(KEY_ACTION) instanceof JsonPrimitive p && p.isString() ? p.getAsString() : null;
         switch (JclawEditApprovals.resolve(id, action)) {
-            case JclawEditApprovals.Outcome.Answered(var taken) -> ApiResponses.ok("action", taken);
+            case JclawEditApprovals.Outcome.Answered(var taken) -> ApiResponses.ok(KEY_ACTION, taken);
             case JclawEditApprovals.Outcome.NotPending _ ->
                     ApiResponses.error(404, ApiResponses.NOT_FOUND, "This request is no longer waiting for an answer.");
             case JclawEditApprovals.Outcome.Refused(var message) ->
-                    ApiResponses.error(400, ApiResponses.INVALID_REQUEST, message, KEY_FIELD, "action");
+                    ApiResponses.error(400, ApiResponses.INVALID_REQUEST, message, KEY_FIELD, KEY_ACTION);
             case JclawEditApprovals.Outcome.Tainted(var message) ->
                     ApiResponses.error(409, ApiResponses.CONFLICT, message);
         }
