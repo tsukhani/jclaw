@@ -75,7 +75,7 @@ A paused task does not run, so the agent is told that straight away instead of w
 Two ways to stop a task. They are not the same:
 
 - **Cancel** keeps the row around. The task stops firing, but you can revive it later with `runNow` (it pops back to `PENDING` or `ACTIVE`) or by editing the schedule. Use this when you might want it back.
-- **Delete** is permanent. It removes the `Task` row and every `TaskRun` underneath it. The subagent and coding runs that those fires started go with it. If the task is running when you delete it, that run stops at its next step. Use this when you are done with it for good.
+- **Delete** is permanent. It removes the `Task` row and every `TaskRun` underneath it. The subagent and coding runs that those fires started go with it. If the task is running when it is deleted, that run stops at its next step. A run that deletes its own task with `deleteTask` goes on to the end. Use this when you are done with it for good.
 
 ## The Tasks page
 

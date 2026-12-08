@@ -277,7 +277,8 @@ public final class ToolImages {
      * a link, and the file is made through the folder's handle: a command in the workspace that swaps a link in at the
      * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced. A file
      * named for a task run that is gone by the time it is written is deleted again: a fire keeps running until its next
-     * check after its task is deleted, and the deletion's sweep has already passed.
+     * check after its task is deleted, and the deletion's sweep has already passed. Call it with no transaction open:
+     * that check's read joins an open one, and a read failing there would mark the caller's transaction rollback-only.
      *
      * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
      *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; when the
@@ -307,22 +308,20 @@ public final class ToolImages {
             // Read after the write: a deletion that commits before the read leaves no run to find, and one that
             // commits after it sweeps the folder once committed, finding the file.
             var taskRunId = TakenIn.TASK_RUN.idOf(name);
-            if (taskRunId != null && taskRunGone(taskRunId)) {
-                try {
-                    folder.deleteFile(path);
-                } catch (NoSuchFileException _) {
-                    // The deletion's sweep took it first.
-                }
+            if (taskRunId != null && taskRunGone(agentName, file, taskRunId)) {
+                deleteRegularFile(folder, path);
                 throw new IOException("its task run was deleted");
             }
         }
     }
 
-    /** Whether task run {@code id} no longer exists; a read that fails keeps the image, whose run most likely does. */
-    private static boolean taskRunGone(long id) {
+    /** Whether task run {@code id} no longer exists; a read that fails keeps {@code file}, whose run most likely does. */
+    private static boolean taskRunGone(String agentName, String file, long id) {
         try {
             return Tx.run(() -> TaskRun.count("id = ?1", id)) == 0;
-        } catch (RuntimeException _) {
+        } catch (RuntimeException e) {
+            EventLogger.warn("tool", agentName, null, "Could not read whether task run %d still exists, so %s is kept: %s"
+                    .formatted(id, file, e.getMessage()));
             return false;
         }
     }

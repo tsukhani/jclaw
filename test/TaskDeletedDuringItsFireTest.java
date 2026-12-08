@@ -1,5 +1,7 @@
 import agents.ToolImages;
 import agents.ToolRegistry;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
@@ -15,6 +17,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.EventLogger;
 import services.TaskExecutor;
 import services.TaskWriteService;
 import services.Tx;
@@ -37,21 +40,28 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 
 /**
  * JF-862: deleting a task while one of its fires is going stops that fire at its next check once the delete commits,
- * and no picture the fire saves after the delete stays in the agent's workspace, even one its tool was already taking.
+ * unless the fire deleted its own task, and no picture the fire saves after the delete stays in the agent's workspace,
+ * even one its tool was already taking.
  */
 class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     private static final String MODEL = "jf862-model";
     private static final String SNAP = "jf862_snap";
+    private static final String SEND = "jf862_send";
     private static final String CLOSING = "Took two pictures.";
     private static final String NOT_SAVED = "[Tool image could not be read: it could not be saved in your workspace]";
     private static final long WAIT_SECONDS = 30;
 
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    /** The stub model's answer to its {@code n}th request, counting from 1. */
+    private volatile IntFunction<String> script = n -> n <= 2 ? toolCall(n, SNAP, "{}") : reply(CLOSING);
+    /** What the fire sent through {@link #SEND}, in order. */
+    private final List<String> sent = new CopyOnWriteArrayList<>();
     /** What the tool was told of each picture it saved, in the order it saved them. */
     private final List<String> toolHeard = new CopyOnWriteArrayList<>();
     private final AtomicInteger snaps = new AtomicInteger();
@@ -74,7 +84,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            LlmReplyFixture.send(exchange, requests.size() <= 2 ? snapCall(requests.size()) : reply(CLOSING));
+            LlmReplyFixture.send(exchange, script.apply(requests.size()));
         });
         llmServer.start();
         provider = "jf862-" + suffix();
@@ -84,7 +94,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
                 + "\"contextWindow\":100000,\"maxTokens\":4096,\"supportsVision\":true}]");
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
-        ToolRegistryFixture.publishForTest(List.of(snapTool()));
+        ToolRegistryFixture.publishForTest(List.of(snapTool(), sendTool(), new TaskTool()));
         agent = Tx.run(() -> AgentService.create("jf862-" + suffix(), provider, MODEL));
     }
 
@@ -122,14 +132,69 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     void theApiDeleteStopsTheFireAtItsNextCheckSoTheModelIsAskedNothingMore() throws Exception {
         var task = task();
         var fire = fire(task);
-        runOnceTheToolIsTakingAPicture(task);
+        var run = new AtomicReference<@Nullable Long>();
 
-        assertIsOk(DELETE("/api/tasks/" + task));
-        released.countDown();
-        fire.finish();
+        var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith(cancelLine(run.get())), _ -> {
+            try {
+                run.set(runOnceTheToolIsTakingAPicture(task));
+                assertIsOk(DELETE("/api/tasks/" + task));
+                released.countDown();
+                fire.finish();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
 
         assertEquals(1, requests.size(), "a request after the delete");
         assertEquals(1, snaps.get(), "a picture taken after the delete");
+        assertEquals(List.of(cancelLine(run.get()) + "canceled: its task was deleted"),
+                logged.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void anOperatorsCancelOfTheRunIsLoggedAsTheOperatorsNotAsADelete() throws Exception {
+        var task = task();
+        var fire = fire(task);
+        var run = new AtomicReference<@Nullable Long>();
+
+        var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith(cancelLine(run.get())), _ -> {
+            try {
+                run.set(runOnceTheToolIsTakingAPicture(task));
+                assertIsOk(POST("/api/task-runs/" + run.get() + "/cancel"));
+                released.countDown();
+                fire.finish();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(1, requests.size(), "a request after the cancel");
+        assertEquals(List.of(cancelLine(run.get()) + "canceled by operator"),
+                logged.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void aFireThatDeletesItsOwnTaskGoesOnToItsNextStepsAndKeepsNoPictureItTakesAfter() throws Exception {
+        released.countDown();
+        var task = task();
+        var name = Tx.run(() -> Task.<Task>findById(task).name);
+        script = n -> switch (n) {
+            case 1 -> toolCall(n, "task_manager", "{\"action\": \"deleteTask\", \"name\": \"" + name + "\"}");
+            case 2 -> toolCall(n, SNAP, "{}");
+            case 3 -> toolCall(n, SEND, "{\"text\": \"I deleted my task.\"}");
+            default -> reply(CLOSING);
+        };
+
+        fire(task).finish();
+
+        assertEquals(4, requests.size());
+        assertEquals("Task '" + name + "' deleted.", lastMessage(requests.get(1)));
+        assertEquals(List.of("I deleted my task."), sent);
+        assertEquals(List.of(), filesIn(agent));
+        assertEquals(List.of(NOT_SAVED, "screenshot not saved: its task run was deleted"), toolHeard);
+        assertEquals(0L, (long) Tx.run(() -> Task.count("id = ?1", task)));
     }
 
     @Test
@@ -219,6 +284,22 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         };
     }
 
+    /** Records the text it is given, as a tool that sends a message would send it. */
+    private ToolRegistry.Tool sendTool() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return SEND; }
+            @Override public String description() { return "Sends a message."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of("text", Map.of("type", "string")),
+                        "required", List.of("text"));
+            }
+            @Override public String execute(String argsJson, Agent caller) {
+                sent.add(JsonParser.parseString(argsJson).getAsJsonObject().get("text").getAsString());
+                return "Sent.";
+            }
+        };
+    }
+
     private void awaitRelease() {
         try {
             if (!released.await(WAIT_SECONDS, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
@@ -270,12 +351,24 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         return Tx.run(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
     }
 
-    private static String snapCall(int call) {
+    private static String toolCall(int call, String tool, String argsJson) {
         return """
                 {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
-                {"id":"call_snap_%d","type":"function","function":{"name":"%s","arguments":"{}"}}]},
+                {"id":"call_%d","type":"function","function":{"name":"%s","arguments":%s}}]},
                 "finish_reason":"tool_calls"}],
-                "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(call, SNAP);
+                "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}"""
+                .formatted(call, tool, new JsonPrimitive(argsJson));
+    }
+
+    /** The content of the last message in chat completion request {@code body}. */
+    private static String lastMessage(String body) {
+        var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
+        return messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString();
+    }
+
+    /** How the fire's log line on its cancel begins. */
+    private static String cancelLine(@Nullable Long run) {
+        return "TaskExecutor.runTask: task run " + run + " ";
     }
 
     private static String reply(String content) {

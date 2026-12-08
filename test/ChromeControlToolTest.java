@@ -456,6 +456,29 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aScreenshotTakenForATaskRunThatIsGoneIsNotKeptAndTheModelIsToldItWasNotSaved() throws Exception {
+        var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
+        try {
+            allow(agent, "example.com");
+            var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
+                    + java.util.Base64.getEncoder().encodeToString(png(4, 3)) + "\"}");
+            ChromeBridgeFixture.with(fake, () -> {
+                var result = agents.ToolContext.withScope(null, Long.MAX_VALUE,
+                        () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
+
+                assertEquals("Error: the screenshot could not be saved.", result.text());
+                assertEquals(List.of(), result.modelImages());
+                try (var left = java.nio.file.Files.list(
+                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER))) {
+                    assertEquals(List.of(), left.toList());
+                }
+            });
+        } finally {
+            AgentService.delete(agent);
+        }
+    }
+
+    @Test
     void anActionOtherThanAScreenshotReturnsNoImage() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("navigate", ok("{\"tabId\":7,\"url\":\"https://example.com/\"}")));

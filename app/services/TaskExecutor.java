@@ -380,9 +380,10 @@ public final class TaskExecutor {
             return true;
         } catch (RunCancelledException _) {
             // JCLAW-414: this fire's cooperative-cancel flag was flipped mid-run.
-            // A shutdown, an operator (POST /task-runs/{id}/cancel)
-            // and JCLAW-803's TaskFireDeadline watchdog (fire blew its max
-            // duration) flip it. The last two stamp the run CANCELLED here (idempotent —
+            // A shutdown, an operator (POST /task-runs/{id}/cancel), a delete of
+            // its task and JCLAW-803's TaskFireDeadline watchdog (fire blew its max
+            // duration) flip it. An operator's or the watchdog's cancel stamps the
+            // run CANCELLED here (idempotent —
             // onCancelled only acts on a still-RUNNING row) so the run is terminal
             // even if the endpoint's write lagged. Do NOT rethrow — a clean
             // cancellation, not a failure for JClawFailureHandler to classify.
@@ -396,10 +397,8 @@ public final class TaskExecutor {
             // isn't stranded showing RUNNING. Only this fire was canceled — the
             // recurring schedule / next-run time are untouched. Guarded.
             leaveRunning(task.id, Task.initialStatusFor(task.type));
-            EventLogger.info("task", null, null,
-                    "TaskExecutor.runTask: task run %d %s".formatted(sink.taskRunId(),
-                            timedOut ? "canceled by its deadline: " + timeoutNote
-                                    : "canceled by operator"));
+            EventLogger.info("task", null, null, "TaskExecutor.runTask: task run %d %s"
+                    .formatted(sink.taskRunId(), cancelCause(timeoutNote, sink.taskRunId())));
             return false;
         } catch (RuntimeException e) {
             // An interrupted model or tool call reads as transient, so rethrowing would retry the whole fire.
@@ -413,6 +412,14 @@ public final class TaskExecutor {
             // handler emits TASK_FAILED only when its Decision is Fail.
             throw e;
         }
+    }
+
+    /** What canceled the fire of run {@code taskRunId}, for its log line; {@code timeoutNote} is its deadline's note. */
+    private static String cancelCause(@Nullable String timeoutNote, Long taskRunId) {
+        if (timeoutNote != null) return "canceled by its deadline: " + timeoutNote;
+        // A task's delete cancels its fires once it commits, so a run gone by now went with its task.
+        if (Tx.run(() -> TaskRun.count("id = ?1", taskRunId)) == 0) return "canceled: its task was deleted";
+        return "canceled by operator";
     }
 
     /**

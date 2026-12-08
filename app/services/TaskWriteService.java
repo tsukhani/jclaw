@@ -241,7 +241,7 @@ public final class TaskWriteService {
         final String taskIdParam = "taskId";
 
         var em = JPA.em();
-        cancelFiresAfterCommit(taskId);
+        cancelFiresAfterCommit(taskId, null);
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
@@ -274,11 +274,13 @@ public final class TaskWriteService {
      * at its next check rather than running on, and saving images, for a run that is gone. Once it commits, not before:
      * a delete that rolls back leaves its fire running, and the fire's cancellation finds its run gone and writes
      * nothing, rather than racing the delete to write to its row. Call it before the runs go: they are found through
-     * the task.
+     * the task. {@code callerRunId}, the run of a fire deleting its own task, is spared, so the fire's later steps,
+     * such as telling someone it deleted the task, still run.
      */
-    public static void cancelFiresAfterCommit(Long taskId) {
+    public static void cancelFiresAfterCommit(Long taskId, @Nullable Long callerRunId) {
         var runIds = JPA.em().createQuery("SELECT r.id FROM TaskRun r WHERE r.task.id = :taskId", Long.class)
-                .setParameter("taskId", taskId).getResultList();
+                .setParameter("taskId", taskId).getResultList().stream()
+                .filter(id -> !id.equals(callerRunId)).toList();
         if (!runIds.isEmpty()) Tx.afterCommit(() -> runIds.forEach(TaskRunRegistry::requestCancel));
     }
 }
