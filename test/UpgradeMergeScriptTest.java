@@ -13,17 +13,20 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+
 /**
- * Runs jclaw.sh's upgrade swap, merge and first-start cleanup against real trees on disk (JF-522), so what an
+ * Runs jclaw.sh's upgrade refusal, swap, merge and first-start cleanup against real trees on disk (JF-522), so what an
  * upgrade replaces, leaves behind, carries and names is tested as jclaw.sh writes it rather than restated.
  */
 class UpgradeMergeScriptTest extends UnitTest {
 
     private static final List<String> FUNCTIONS = List.of("sha256_file", "release_path_is_yours", "listed_sha",
             "listed_under", "merge_absent", "_merge_absent", "retire_unlisted_release_files", "upgrade_current_version",
-            "is_developer_clone", "is_container", "move_entries", "upgrade_swap_in", "upgrade_unswap");
+            "is_developer_clone", "is_container", "move_entries", "upgrade_swap_in", "upgrade_unswap",
+            "upgrade_unavailable_reason");
     private static final List<String> SETTINGS = List.of("UPGRADE_NO_MERGE", "RELEASE_FILES", "RETIRED_RELEASE_FILES",
-            "MERGE_SHIPPED", "MERGE_KEPT", "MERGE_LEFT");
+            "MERGE_SHIPPED", "MERGE_KEPT", "MERGE_LEFT", "UPGRADE_REPO");
 
     // What a shell in the install folder sees there: three files, the listing and the folder itself.
     private static final String LOOK = "cat jclaw.sh; printf '|'; cat .play-version; printf '|'; cat data/jclaw.mv.db; "
@@ -31,6 +34,25 @@ class UpgradeMergeScriptTest extends UnitTest {
 
     @TempDir
     Path tmp;
+
+    @Test
+    void aContainerIsRefusedAndToldToRunTheDockerInstallerAgainOnTheHost() throws Exception {
+        var home = installed();
+
+        assertEquals("this instance runs in a container; upgrade it by running install-docker.sh again on the host, "
+                + "in the folder that holds docker-compose.yml: curl -fsSL "
+                + "https://github.com/tsukhani/jclaw/releases/latest/download/install-docker.sh | sh\n",
+                run(home, "JCLAW_CONTAINER=1 upgrade_unavailable_reason"));
+    }
+
+    @Test
+    void anInstallOutsideAContainerIsNotRefused() throws Exception {
+        assumeFalse(Files.exists(Path.of("/.dockerenv")), "is_container reads /.dockerenv, which this host has");
+        var home = installed();
+        write(home, "conf/application.conf", "application.version=1.0.25");
+
+        assertEquals("", run(home, "upgrade_unavailable_reason"));
+    }
 
     @Test
     void anUpgradeLeavesAShellInTheInstallFolderLookingAtTheNewRelease() throws Exception {

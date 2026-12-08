@@ -127,12 +127,22 @@ public final class UpgradeService {
      * button the helper would reject.
      */
     public static @Nullable String unavailableReason() {
-        if (isDeveloperClone()) {
+        return unavailableReason(isDeveloperClone(), isContainer());
+    }
+
+    /**
+     * {@link #unavailableReason()} with its two environment probes passed in,
+     * so a test running from a source checkout can reach the container branch.
+     */
+    public static @Nullable String unavailableReason(boolean developerClone, boolean container) {
+        if (developerClone) {
             return "This is a source checkout — update it with 'git pull'.";
         }
-        if (isContainer()) {
-            return "This instance runs in a container — upgrade the image instead "
-                    + "(docker compose pull && docker compose up -d).";
+        if (container) {
+            // install-docker.sh pins the image's digest in .env, so a bare docker compose pull re-fetches the same one.
+            return "This instance runs in a container — upgrade it by running install-docker.sh again on the host, "
+                    + "in the folder that holds docker-compose.yml: curl -fsSL https://github.com/" + repo()
+                    + "/releases/latest/download/install-docker.sh | sh";
         }
         if (HandoffShell.locate() == null) {
             return "No shell was found to run jclaw.sh — " + HandoffShell.MISSING_SHELL_HINT;

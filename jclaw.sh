@@ -881,8 +881,9 @@ Usage: ${INVOKE} upgrade [--check] [--version <tag>] [--yes]
 
 Install the newest JClaw release over this one and restart. Only for
 installs made by the one-line installer or an unzipped release archive —
-a git clone is refused (use 'git pull'), as is a container (upgrade the
-image with 'docker compose pull && docker compose up -d').
+a git clone is refused (use 'git pull'), as is a container (run
+install-docker.sh again on the host, in the folder that holds
+docker-compose.yml).
 
 The release is downloaded, verified against its signature and checksum,
 and unpacked while JClaw is still serving, so a network or disk failure
@@ -6478,7 +6479,8 @@ upgrade_unavailable_reason() {
         return
     fi
     if is_container; then
-        echo "this instance runs in a container; upgrade the image instead (docker compose pull && docker compose up -d)."
+        # install-docker.sh pins the image's digest in .env, so a bare `docker compose pull` re-fetches the same one.
+        echo "this instance runs in a container; upgrade it by running install-docker.sh again on the host, in the folder that holds docker-compose.yml: curl -fsSL https://github.com/${UPGRADE_REPO}/releases/latest/download/install-docker.sh | sh"
         return
     fi
     if [[ ! -f "$SCRIPT_DIR/conf/application.conf" ]]; then

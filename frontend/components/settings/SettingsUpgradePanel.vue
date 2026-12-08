@@ -297,7 +297,10 @@ const summaryLine = computed(() => {
             data-testid="upgrade-current"
             class="text-sm font-medium text-fg-strong"
           >{{ appStatus?.productName }} {{ preflight?.currentVersion ?? '' }}</span>
-          <div class="text-xs text-fg-muted mt-0.5">
+          <div
+            data-testid="upgrade-summary"
+            class="text-xs text-fg-muted mt-0.5 break-words"
+          >
             {{ summaryLine }}
           </div>
           <div

@@ -121,6 +121,33 @@ class UpgradeServiceTest extends UnitTest {
     }
 
     @Test
+    void aContainerIsToldToRunTheDockerInstallerAgainOnTheHost() {
+        assertEquals("This instance runs in a container — upgrade it by running install-docker.sh again on the "
+                + "host, in the folder that holds docker-compose.yml: curl -fsSL "
+                + "https://github.com/tsukhani/jclaw/releases/latest/download/install-docker.sh | sh",
+                UpgradeService.unavailableReason(false, true));
+    }
+
+    @Test
+    void aForksContainerIsPointedAtTheForksInstaller() {
+        Play.configuration.setProperty("jclaw.upgrade.repo", "someone/jclaw-fork");
+        try {
+            assertEquals("This instance runs in a container — upgrade it by running install-docker.sh again on the "
+                    + "host, in the folder that holds docker-compose.yml: curl -fsSL "
+                    + "https://github.com/someone/jclaw-fork/releases/latest/download/install-docker.sh | sh",
+                    UpgradeService.unavailableReason(false, true));
+        } finally {
+            Play.configuration.remove("jclaw.upgrade.repo");
+        }
+    }
+
+    @Test
+    void aSourceCheckoutInsideAContainerIsStillToldToPull() {
+        assertEquals("This is a source checkout — update it with 'git pull'.",
+                UpgradeService.unavailableReason(true, true));
+    }
+
+    @Test
     void requestUpgradeRefusesBeforeSpawningAnything() {
         var spawned = new ArrayList<UpgradeService.Plan>();
         UpgradeService.spawnerForTest = spawned::add;

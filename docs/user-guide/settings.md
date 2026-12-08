@@ -295,7 +295,7 @@ If the new version does not answer within four minutes of starting, the upgrade 
 Upgrade only applies to installs made by the one-line installer or from an unzipped release archive. In these cases the panel explains itself instead of offering a button:
 
 - **A source checkout**: update it with `git pull`.
-- **A container**: the image is the upgrade unit; use `docker compose pull && docker compose up -d`. A tree swap inside the container would be thrown away on the next start.
+- **A container**: run `install-docker.sh` again on the host, in the folder that holds `docker-compose.yml`. The panel shows the command. The script pulls the newest signed image, pins it in `.env`, and asks before it restarts JClaw on that image. `docker compose pull` alone does not upgrade, because it pulls the image that is already pinned. A tree swap inside the container would be thrown away on the next start.
 - **No shell to run `jclaw.sh`**: on Windows, install Git for Windows (which provides Git Bash), or run JClaw under WSL.
 - **`jclaw.sh` missing or not executable** in the install directory: the installation is not managed by `jclaw.sh`.
 - **The install directory, or the directory above it, is not writable**: the upgrade moves the old files into a folder next to the install directory and puts the new ones in their place.

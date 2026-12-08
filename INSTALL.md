@@ -222,7 +222,8 @@ Other kinds of install update in other ways:
 - With Docker, run `install-docker.sh` again (see [Verifying the image](#verifying-the-image)). A new
   image does not change your `seccomp-bwrap.json` or the AppArmor line in `docker-compose.yml`, and a
   release can need both; the command updates them. `docker compose pull && docker compose up -d`
-  updates the image only.
+  does not upgrade an install this command set up: the command pins the image by digest in `.env`, so
+  a pull fetches the same image again.
 - With a git clone, use `git pull`.
 
 The [Releases page](https://github.com/tsukhani/jclaw/releases) has the release notes for every

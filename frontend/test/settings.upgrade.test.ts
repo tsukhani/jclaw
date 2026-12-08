@@ -141,16 +141,17 @@ describe('SettingsUpgradePanel — availability', () => {
     expect(c.findAll('button')).toHaveLength(0)
   })
 
-  it('explains why a container cannot upgrade in place', async () => {
-    preflight = available({
-      available: false,
-      unavailableReason: 'This instance runs in a container — upgrade the image instead '
-        + '(docker compose pull && docker compose up -d).',
-    })
+  it('offers a container no button and shows the command that upgrades it', async () => {
+    const reason = 'This instance runs in a container — upgrade it by running install-docker.sh again on the host, '
+      + 'in the folder that holds docker-compose.yml: curl -fsSL '
+      + 'https://github.com/tsukhani/jclaw/releases/latest/download/install-docker.sh | sh'
+    preflight = available({ available: false, unavailableReason: reason })
     const c = await mountSuspended(Harness)
     await flushPromises()
 
-    expect(c.text()).toContain('docker compose pull')
+    expect(c.find('[data-testid="upgrade-summary"]').text())
+      .toBe(`Version 0.17.49 — 0.17.50 is available. ${reason}`)
+    expect(c.findAll('button')).toHaveLength(0)
   })
 
   it('offers only a re-check when already on the newest release', async () => {
