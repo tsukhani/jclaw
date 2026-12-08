@@ -182,8 +182,9 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
         assertEquals("the agent's own", Files.readString(credentials));
     }
 
+    /** Pins openOldCopy's by-path check, which refuses a FIFO left in place before the handle-level read in openFolder runs. */
     @Test
-    void anOldCopyThatIsAFifoCarriesNothingAtOnce() throws Exception {
+    void anOldCopyLeftAsAFifoCarriesNothing() throws Exception {
         deleteTree(oldCopy);
         FifoFixture.make(oldCopy);
 

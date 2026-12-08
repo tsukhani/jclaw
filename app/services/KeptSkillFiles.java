@@ -161,6 +161,8 @@ public final class KeptSkillFiles {
      * {@code oldCopy} opened as a folder handle, never through a link at it; null when it is no longer a real folder.
      * The folders above it are the workspace's, which JClaw made. A platform that cannot open a folder relative to a
      * handle refuses, so the caller refuses the update rather than read the copy through paths an agent can redirect.
+     * The parent is opened by path with no type read first, so a FIFO swapped in at it after the {@code isDirectory}
+     * check resolved through it holds that open, the same residual race {@link #openFolder} records.
      */
     private static @Nullable SecureDirectoryStream<Path> openOldCopy(Path oldCopy) throws IOException {
         var name = oldCopy.getFileName();
