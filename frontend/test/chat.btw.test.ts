@@ -36,9 +36,14 @@ function emitBus(type: string, data: unknown) {
 
 // A request to one of these paths gets no response at all, as when JClaw is down.
 const unreachable = vi.hoisted(() => new Set<string>())
-mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) => (unreachable.has(url)
-  ? Promise.reject(createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never))
-  : (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)))
+// A request to one of these paths is still in flight when the test ends.
+const unanswered = vi.hoisted(() => new Set<string>())
+mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) => {
+  if (unanswered.has(url)) return new Promise(() => {})
+  return unreachable.has(url)
+    ? Promise.reject(createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never))
+    : (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)
+})
 
 enableAutoUnmount(afterEach)
 afterAll(() => {
@@ -76,6 +81,7 @@ beforeEach(() => {
   fakeConversationStreams()
   bus.handlers.length = 0
   unreachable.clear()
+  unanswered.clear()
   localStorage.clear()
   clearNuxtData()
   thread = { limit: 20, exchanges: [] }
@@ -131,12 +137,17 @@ afterEach(() => {
   localStorage.clear()
 })
 
-/** The chat page on CONVO, laid out as a 1440 px window measures it, so a rail with content docks. */
-async function openChat(): Promise<VueWrapper> {
+const frame = (c: VueWrapper) => (c.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+
+/**
+ * The chat page on CONVO, laid out as a 1440 px window measures it, so a rail with content docks, unless `width` gives
+ * the page's own width.
+ */
+async function openChat(width = 1200): Promise<VueWrapper> {
   const component = await mountSuspended(Chat, { attachTo: document.body })
   await flushPromises()
-  const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
-  shell.width.value = 1200
+  const shell = frame(component)
+  shell.width.value = width
   shell.hostHeight.value = 600
   await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(CONVO)
   await flushPromises()
@@ -674,6 +685,20 @@ describe('By the way (JF-213)', () => {
     ]))
     expect(bodies.map(b => b.message)).toEqual(['/btw'])
     expect(section(component).exists()).toBe(false)
+  })
+})
+
+describe('the rail\'s word to the frame while a chat opens (JF-818)', () => {
+  it('holds an outline for the rail while By the way, the Queue and Background have not read the conversation', async () => {
+    for (const part of ['btw', 'queue', 'background-work']) unanswered.add(`/api/conversations/${CONVO}/${part}`)
+    const component = await openChat(784)
+
+    frame(component).setAvailable('outline', true, 'outline')
+    await flushPromises()
+
+    expect(frame(component).outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+    expect(component.find('#chat-outline-panel').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
   })
 })
 

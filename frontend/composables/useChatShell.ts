@@ -449,6 +449,27 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   }
 }
 
+/**
+ * Reports a rail section's content for the open conversation, and its lack only to take back content it reported
+ * there: the frame counts a report of none as the whole rail's, which would dock an outline it holds for the rail
+ * before the sections still reading could say they have content. Reported again for each conversation, since the frame
+ * forgets every report when another opens.
+ */
+export function reportRailContent(
+  shell: Pick<ChatShellApi, 'setAvailable'>,
+  source: string,
+  conversationId: Readonly<Ref<number | null>>,
+  has: () => boolean,
+) {
+  let said = false
+  watch([conversationId, has], ([id, on], [idBefore]) => {
+    if (id !== idBefore) said = false
+    if (id == null || on === said) return
+    shell.setAvailable('rail', on, source)
+    said = on
+  }, { immediate: true })
+}
+
 /** Creates the frame's state for this component and its descendants; the chat page calls it so its own composables can report. */
 export function provideChatShell(shell: ChatShellFrame = createChatShell()): ChatShellFrame {
   provide(CHAT_SHELL, shell)

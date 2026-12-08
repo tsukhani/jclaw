@@ -219,6 +219,24 @@ describe('useChatChecklist', () => {
     expect(t.shell.rail.value.reachable).toBe(true)
   })
 
+  it('says nothing for a conversation opened again before its list is read, though it reported a list there before', async () => {
+    const t = setup({ stored: list('in_progress'), width: 784 })
+    await nextTick()
+    t.shell.reset()
+    t.ids.value = 2
+    t.stored.value = null
+    await nextTick()
+
+    t.shell.reset()
+    t.ids.value = 1
+    await nextTick()
+    t.shell.setAvailable('outline', true, 'outline')
+    await nextTick()
+
+    expect(t.shell.rail.value.reachable).toBe(false)
+    expect(t.shell.outline.value.shown).toBe(false)
+  })
+
   it('keeps a list the turn finished, as All done with the time it was first seen done, and announces it', async () => {
     const t = setup({ stored: list('completed', 'in_progress') })
     t.streaming.value = true

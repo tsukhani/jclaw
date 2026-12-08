@@ -3,7 +3,9 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setResponseStatus, type H3Event } from 'h3'
 import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import type { ChatShellFrame } from '~/composables/useChatShell'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams } from './conversation-stream'
 
@@ -416,5 +418,48 @@ describe('Chat page — a Telegram, Slack or WhatsApp conversation\'s Queue (JF-
 
     expect(railToggle(page).exists()).toBe(false)
     expect(queueSection(page).exists()).toBe(false)
+  })
+
+  it('docks the rail for a request its first read lists inside the load window, ahead of an outline held for it (JF-818)', async () => {
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    registerEndpoint('/api/conversations/5/queue', async () => {
+      await answered
+      return { busy: false, queueSize: 1, stoppable: false, stopDropsQueue: false, pending: [waiting(51, 'Compare these two configs')],
+        clears: 0, running: null, limit: 20, channel: 'web' }
+    })
+    // Background still reading, so the Queue alone decides the rail.
+    registerEndpoint('/api/conversations/5/background-work', () => new Promise(() => {}))
+    const page = await openConversation(5, 784)
+    const frame = (page.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+
+    frame.setAvailable('outline', true, 'outline')
+    await flushPromises()
+    expect(frame.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+    expect(railToggle(page).exists()).toBe(false)
+
+    answer()
+
+    await vi.waitFor(() => expect(frame.rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true }))
+    expect(frame.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+    expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['51'])
+  })
+
+  it('says nothing to the frame when its read fails, so an outline held for the rail waits on (JF-818)', async () => {
+    registerEndpoint('/api/conversations/5/queue', (event: H3Event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'An unexpected error occurred.', template: null }
+    })
+    registerEndpoint('/api/conversations/5/background-work', () => new Promise(() => {}))
+    const page = await openConversation(5, 784)
+    const frame = (page.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+
+    frame.setAvailable('outline', true, 'outline')
+    await flushPromises()
+
+    expect(frame.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+    expect(railToggle(page).exists()).toBe(false)
   })
 })

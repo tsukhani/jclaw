@@ -399,6 +399,7 @@ const {
   limit: queueLimit,
   channel: queueChannel,
   timezone: queueTimezone,
+  loadedFor: queueLoadedFor,
   readQueue,
   showQueued,
   clearStoppable,
@@ -525,10 +526,11 @@ watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.val
   chatShell.setBadge('background', n, parts.length > 1 ? `${n} in the background (${parts.join(', ')})` : parts[0] ?? '')
 })
 
-// The Queue section's reports to the frame, made here since the rail slot renders only while the rail shows: the rail
-// docks by itself only once a request waits, while its toggle stays on every web conversation so the empty Queue is
-// reachable (M1 D10). A Telegram, Slack or WhatsApp conversation's line is its senders', which the read-only view lists
-// while one waits; a voice or app conversation has no Queue (D51).
+// The Queue section's reports to the frame, made here since the rail slot renders only while the rail shows, and, as
+// Background's, once a read has answered for the open conversation: the rail docks by itself only once a request waits,
+// while its toggle stays on every web conversation so the empty Queue is reachable (M1 D10). A Telegram, Slack or
+// WhatsApp conversation's line is its senders', which the read-only view lists while one waits; a voice or app
+// conversation has no Queue (D51).
 const queueIsOperators = computed(() => queueChannel.value === 'web')
 const queueIsReadOnly = computed(() => isChannelQueue(queueChannel.value))
 const queueShown = computed(() => queueIsOperators.value || queueIsReadOnly.value)
@@ -550,7 +552,8 @@ watch(queueLine, () => {
 })
 // Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering.
 const queueHasContent = computed(() => queueWaiting.value > 0 || (queueRunning.value != null && chatShell.rail.value.shown))
-watch([selectedConvoId, queueIsOperators, queueShown, queueHasContent, queueWaiting], () => {
+watch([selectedConvoId, queueLoadedFor, queueIsOperators, queueShown, queueHasContent, queueWaiting], () => {
+  if (queueLoadedFor.value == null || queueLoadedFor.value !== selectedConvoId.value) return
   chatShell.setReachable('rail', queueIsOperators.value, 'queue')
   chatShell.setAvailable('rail', queueShown.value && queueHasContent.value, 'queue')
   chatShell.setBadge('queue', queueShown.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)

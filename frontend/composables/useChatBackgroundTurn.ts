@@ -84,6 +84,8 @@ export interface UseChatBackgroundTurn {
   channel: Ref<string | null>
   /** The zone Settings shows times in, from the last read; null, the browser's, until one lands. */
   timezone: Ref<string | null>
+  /** The open conversation once a read of its queue has answered; null until one has. */
+  loadedFor: Readonly<Ref<number | null>>
   /**
    * Read the queue now: the server's answer, applied unless a newer read overtook it; null when the read failed or the
    * operator switched conversations meanwhile. `init` marks the read a turn's `init` makes once its rows are in, which
@@ -117,6 +119,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   const limit = ref(20)
   const channel = ref<string | null>(null)
   const timezone = ref<string | null>(null)
+  const loadedFor = ref<number | null>(null)
   const reads = useLatestRequest()
   /** The `clears` of the last read applied to this conversation; null until one is. */
   let appliedClears: number | null = null
@@ -164,6 +167,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       limit.value = status.limit ?? 20
       channel.value = status.channel ?? null
       timezone.value = status.timezone ?? null
+      loadedFor.value = convoId
     }
     if (unseenRows && busy === false) void fetchNewRows()
     return status
@@ -173,6 +177,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     line.value = []
     running.value = null
     channel.value = null
+    loadedFor.value = null
   }
 
   function reread() {
@@ -222,6 +227,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     limit,
     channel,
     timezone,
+    loadedFor,
     readQueue: opts => refresh(false, opts?.init === true),
     showQueued,
     clearStoppable: () => {

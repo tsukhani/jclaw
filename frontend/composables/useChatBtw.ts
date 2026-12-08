@@ -2,7 +2,7 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 
 import { useApiMutation } from '~/composables/useApiMutation'
 import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
-import type { ChatShellApi } from '~/composables/useChatShell'
+import { reportRailContent, type ChatShellApi } from '~/composables/useChatShell'
 import type { ApiErrorDetails } from '~/types/api'
 import { fetchSideAnswerUsage, type SideAnswerUsageRow } from '~/utils/conversation-messages'
 import type { MessageUsage } from '~/utils/usage-cost'
@@ -247,10 +247,7 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     void loadUsage()
   }, { immediate: true })
 
-  // Reported with the conversation too, since the frame forgets every report when another one opens.
-  watch([selectedConvoId, () => entries.value.length > 0], ([, has]) => {
-    shell.setAvailable('rail', has, 'btw')
-  }, { immediate: true })
+  reportRailContent(shell, 'btw', selectedConvoId, () => entries.value.length > 0)
 
   const { onEvent, onOpen } = useEventBus()
   onEvent('conversation.btw', (data) => {

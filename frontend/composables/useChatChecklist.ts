@@ -2,7 +2,7 @@
 // while it is in view, so what must outlive it lives here: the finished list held until it is seen, the changes made
 // while the rail was hidden, and the rail's report to the frame.
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
-import type { ChatShellApi } from '~/composables/useChatShell'
+import { reportRailContent, type ChatShellApi } from '~/composables/useChatShell'
 import type { ChecklistItem } from '~/types/api'
 import { hasOpenItem } from '~/utils/checklist'
 
@@ -118,21 +118,7 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
     if (shown) changedWhileHidden.value = false
   }, { flush: 'post' })
 
-  // Reported again for each conversation, since the frame forgets every report when another opens. No list is said only
-  // to take back a list: the frame counts a report of none as the whole rail's, which would dock an outline it holds for
-  // the rail before the Queue or Background, still reading, could say they have content.
-  let reportedIn: number | null = null
-  watch([o.conversationId, () => items.value !== null], ([id, has]) => {
-    if (id == null) return
-    if (has) {
-      o.shell.setAvailable('rail', true, 'checklist')
-      reportedIn = id
-    }
-    else if (reportedIn === id) {
-      o.shell.setAvailable('rail', false, 'checklist')
-      reportedIn = null
-    }
-  }, { immediate: true })
+  reportRailContent(o.shell, 'checklist', o.conversationId, () => items.value !== null)
 
   return {
     items,
