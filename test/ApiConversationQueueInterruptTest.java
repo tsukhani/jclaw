@@ -30,8 +30,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -184,6 +186,21 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertFalse(ConversationQueue.isBusy(convId), "the requests the stop handed on never finished");
     }
 
+    /** Ends the running turn as one that saved its reply ends. */
+    private static void answer(Conversation convo) {
+        assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, ConversationQueue.currentGeneration(convo.id), null,
+                () -> {}));
+        ConversationQueue.drain(convo.id);
+    }
+
+    /** The {@code conversation.busy} payloads every open tab rereads its queue on, heard while {@code write} runs. */
+    private static List<Map<String, Object>> cuedBy(Conversation convo, Supplier<Http.Response> write) {
+        var response = new AtomicReference<Http.Response>();
+        var heard = BusyAnnouncements.heardWhile(convo.id, () -> response.set(write.get()));
+        assertIsOk(response.get());
+        return heard;
+    }
+
     private static final String LISTED_NO_MORE = "It's no longer listed: it was queued again or dismissed.";
 
     // ── Always interrupt (D9) ──
@@ -214,6 +231,17 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
+    void turningAlwaysInterruptOnOrOffHasEveryOpenTabReadTheQueueAgain() {
+        var convo = seed("jf689-ai-cue", "web");
+
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), cuedBy(convo,
+                () -> POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}")));
+        busyWith(convo, "A");
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, true)), cuedBy(convo,
+                () -> POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":false}")));
+    }
+
+    @Test
     void aChannelConversationIsOfferedNoAlwaysInterruptAndListsNoInterrupted() {
         var convo = seed("jf689-ai-channel", "telegram");
 
@@ -238,6 +266,23 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var response = POST("/api/chat/turn", "application/json", body);
 
         assertIsOk(response);
+        assertTrue(running.get(), "A was stopped as Send now stops it");
+        assertEquals(List.of("A, for C"), interrupted(convo));
+        awaitIdle(convo.id);
+        assertEquals(List.of("C", "B"), userRows(convo.id), "C ran first, then B in its place");
+        assertEquals(List.of(), answered(read(convo).getAsJsonArray("answered")),
+                "the agent has no provider, so each turn failed before it saved a reply");
+    }
+
+    @Test
+    void withAlwaysInterruptOnASendThroughTheApiStopsTheRunningReplyToo() throws InterruptedException {
+        var convo = seed("jf689-ai-send-api", "web");
+        var running = busyWith(convo, "A", "B");
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
+
+        assertIsOk(POST("/api/chat/send", "application/json", body));
+
         assertTrue(running.get(), "A was stopped as Send now stops it");
         assertEquals(List.of("A, for C"), interrupted(convo));
         awaitIdle(convo.id);
@@ -342,9 +387,15 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         busyWith(convo, "D");
 
-        assertBody("{\"result\":\"queued\"}",
-                POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
+        var path = interruptedPath(convo, "A") + "/requeue";
 
+        var heard = cuedBy(convo, () -> {
+            var response = POST(path, "application/json", "{}");
+            assertBody("{\"result\":\"queued\"}", response);
+            return response;
+        });
+
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, true)), heard, "every open tab reads the queue again");
         assertEquals(List.of("B (paused)", "C (paused)", "A"), line(convo));
         assertEquals(List.of(), interrupted(convo));
     }
@@ -413,7 +464,13 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         var path = interruptedPath(convo, "A");
 
-        assertBody("{\"result\":\"done\"}", DELETE(path));
+        var heard = cuedBy(convo, () -> {
+            var response = DELETE(path);
+            assertBody("{\"result\":\"done\"}", response);
+            return response;
+        });
+
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), heard, "every open tab reads the queue again");
         assertEquals(List.of(), interrupted(convo));
         assertError(409, "queue_item_gone", LISTED_NO_MORE, DELETE(path));
     }
@@ -426,10 +483,56 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         busyWith(convo, "B");
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         assertEquals(List.of("B, stopped", "A, stopped"), interrupted(convo));
+        var path = queuePath(convo) + "/interrupted";
 
-        assertBody("{\"changed\":2}", DELETE(queuePath(convo) + "/interrupted"));
+        var heard = cuedBy(convo, () -> {
+            var response = DELETE(path);
+            assertBody("{\"changed\":2}", response);
+            return response;
+        });
+
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), heard, "every open tab reads the queue again");
         assertEquals(List.of(), interrupted(convo));
-        assertBody("{\"changed\":0}", DELETE(queuePath(convo) + "/interrupted"));
+        var none = cuedBy(convo, () -> {
+            var response = DELETE(path);
+            assertBody("{\"changed\":0}", response);
+            return response;
+        });
+        assertEquals(List.of(), none, "nothing changed, so no tab is cued");
+    }
+
+    @Test
+    void clearDeletesTheFilesNoTurnTook() throws IOException {
+        var convo = seed("jf689-clear-files", "web");
+        noUploads(convo.agent.name);
+        var staged = stage(convo.agent.name, "12121212-1111-2222-3333-444444444444", "report.pdf");
+        busyWith(convo, "with a file", List.of(staged.input()));
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        assertTrue(Files.exists(staged.file()), "listed, so its upload stays for Queue again");
+
+        assertBody("{\"changed\":1}", DELETE(queuePath(convo) + "/interrupted"));
+
+        assertFalse(Files.exists(staged.file()));
+    }
+
+    @Test
+    void theStopPastTwentyDeletesTheFilesOfTheOneItDrops() throws IOException {
+        var convo = seed("jf689-twenty-files", "web");
+        noUploads(convo.agent.name);
+        var staged = stage(convo.agent.name, "13131313-1111-2222-3333-444444444444", "first.pdf");
+        busyWith(convo, "R1", List.of(staged.input()));
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        for (int i = 2; i <= 20; i++) {
+            busyWith(convo, "R" + i);
+            ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        }
+        assertTrue(Files.exists(staged.file()), "R1 is still one of the last twenty");
+
+        busyWith(convo, "R21");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+
+        assertFalse(Files.exists(staged.file()));
+        assertFalse(interrupted(convo).contains("R1, stopped"));
     }
 
     @Test
@@ -450,7 +553,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void aRestartKeepsTheInterruptedAndLosesTheAnswered() {
         var convo = seed("jf689-restart", "web");
         busyWith(convo, "A");
-        ConversationQueue.drain(convo.id);
+        answer(convo);
         busyWith(convo, "B");
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
         assertEquals(List.of("A"), answered(read(convo).getAsJsonArray("answered")));
@@ -536,6 +639,94 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertEquals(List.of("notes.txt"), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
     }
 
+    @Test
+    void aRefusedQueueAgainDeletesTheCopiesItMadeAndKeepsTheFilesItWasSentWith() throws IOException {
+        var convo = seed("jf689-requeue-full-files", "web");
+        noUploads(convo.agent.name);
+        var takenId = "14141414-1111-2222-3333-444444444444";
+        var taken = conversationFolder(convo).resolve(takenId + ".txt");
+        Files.createDirectories(taken.getParent());
+        Files.writeString(taken, "the file");
+        var staged = stage(convo.agent.name, "15151515-1111-2222-3333-444444444444", "still-staged.pdf");
+        busyWith(convo, "with files",
+                List.of(new AttachmentService.Input(takenId, "notes.txt", "text/plain", 8, "file"), staged.input()));
+        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        ConversationQueue.setAllPaused(convo.id, true);
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+
+        assertError(409, "queue_full", "20 messages are waiting.",
+                POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
+
+        assertEquals(List.of("15151515-1111-2222-3333-444444444444.pdf"), stagedFiles(convo.agent.name),
+                "the copy of notes.txt is deleted, and the upload still staged stays for the next Queue again");
+        assertEquals("the file", Files.readString(taken));
+        assertEquals(List.of("with files, stopped"), interrupted(convo));
+    }
+
+    @Test
+    void queueAgainStagesNothingForALinkInTheConversationFolder() throws IOException {
+        var convo = seed("jf689-requeue-link", "web");
+        noUploads(convo.agent.name);
+        Path secret = Files.createTempFile("jf689-secret", ".txt");
+        try {
+            Files.writeString(secret, "outside the workspace");
+            var id = "16161616-1111-2222-3333-444444444444";
+            var link = conversationFolder(convo).resolve(id + ".txt");
+            Files.createDirectories(link.getParent());
+            Files.createSymbolicLink(link, secret);
+
+            queueAgainWithItsFile(convo, id);
+
+            assertEquals(List.of(), stagedFiles(convo.agent.name), "the file the link names is not copied in");
+            assertEquals(List.of(), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
+        } finally {
+            Files.deleteIfExists(secret);
+        }
+    }
+
+    @Test
+    void queueAgainStagesNothingForAHardLinkInTheConversationFolder() throws IOException {
+        var convo = seed("jf689-requeue-hard-link", "web");
+        noUploads(convo.agent.name);
+        var elsewhere = AgentService.acquireWorkspacePath(convo.agent.name, "jf689-elsewhere.txt");
+        Files.createDirectories(elsewhere.getParent());
+        Files.writeString(elsewhere, "another file");
+        try {
+            var id = "17171717-1111-2222-3333-444444444444";
+            var link = conversationFolder(convo).resolve(id + ".txt");
+            Files.createDirectories(link.getParent());
+            Files.createLink(link, elsewhere);
+
+            queueAgainWithItsFile(convo, id);
+
+            assertEquals(List.of(), stagedFiles(convo.agent.name), "a file that shares its inode is not copied in");
+            assertEquals(List.of(), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
+        } finally {
+            Files.deleteIfExists(elsewhere);
+        }
+    }
+
+    /** Stops a request sent with the file {@code id}, then queues it again behind a running reply. */
+    private static void queueAgainWithItsFile(Conversation convo, String id) {
+        busyWith(convo, "with a file", List.of(new AttachmentService.Input(id, "notes.txt", "text/plain", 8, "file")));
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        busyWith(convo, "running");
+        assertBody("{\"result\":\"queued\"}",
+                POST(interruptedPath(convo, "with a file") + "/requeue", "application/json", "{}"));
+    }
+
+    private static Path conversationFolder(Conversation convo) {
+        return AgentService.acquireWorkspacePath(convo.agent.name, "attachments/" + convo.id);
+    }
+
+    private static List<String> stagedFiles(String agentName) throws IOException {
+        var dir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        if (!Files.isDirectory(dir)) return List.of();
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.map(p -> p.getFileName().toString()).sorted().toList();
+        }
+    }
+
     private static List<String> names(JsonObject item) {
         var out = new ArrayList<String>();
         for (var name : item.getAsJsonArray("attachmentNames")) out.add(name.getAsString());
@@ -580,34 +771,63 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var convo = seed("jf689-answered", "web");
         at(T0, () -> busyWith(convo, "A", "B"));
         at(T0, () -> ConversationQueue.setPaused(convo.id, id(convo, "B"), true));
-        at(T0.plusSeconds(60), () -> ConversationQueue.drain(convo.id));
+        at(T0.plusSeconds(60), () -> {
+            answer(convo);
+            return null;
+        });
 
         var during = at(T0.plusSeconds(1800), () -> ConversationQueue.snapshot(convo.id, "web"));
         assertEquals(1, during.answered().size());
         assertEquals("A", during.answered().getFirst().text());
         assertEquals("2026-12-05T07:01:00Z", during.answered().getFirst().answeredAt());
-        assertNull(during.answeredUntil(), "something still waits, so they stay");
+        assertNull(during.answeredClearsInMs(), "something still waits, so they stay");
 
         at(T0.plusSeconds(1860), () -> ConversationQueue.cancel(convo.id, id(convo, "B")));
 
+        var emptied = at(T0.plusSeconds(1860), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(600_000L, emptied.answeredClearsInMs());
         var before = at(T0.plusSeconds(1860 + 599), () -> ConversationQueue.snapshot(convo.id, "web"));
         assertEquals(1, before.answered().size());
-        assertEquals("2026-12-05T07:41:00Z", before.answeredUntil());
+        assertEquals(1_000L, before.answeredClearsInMs());
         var after = at(T0.plusSeconds(1860 + 600), () -> ConversationQueue.snapshot(convo.id, "web"));
         assertEquals(List.of(), after.answered());
-        assertNull(after.answeredUntil());
+        assertNull(after.answeredClearsInMs());
+    }
+
+    @Test
+    void aTurnThatEndsWithNoReplySavedIsNotListedAsAnswered() {
+        var convo = seed("jf689-no-reply", "web");
+        busyWith(convo, "A");
+        ConversationQueue.drain(convo.id);
+        assertEquals(List.of(), answered(read(convo).getAsJsonArray("answered")), "A's turn ended before any reply");
+
+        busyWith(convo, "B");
+        answer(convo);
+        assertEquals(List.of("B"), answered(read(convo).getAsJsonArray("answered")));
     }
 
     @Test
     void removeAnsweredClearsThemAtOnce() {
         var convo = seed("jf689-remove-answered", "web");
         busyWith(convo, "A");
-        ConversationQueue.drain(convo.id);
+        answer(convo);
         assertEquals(List.of("A"), answered(read(convo).getAsJsonArray("answered")));
+        var path = queuePath(convo) + "/answered";
 
-        assertBody("{\"changed\":1}", DELETE(queuePath(convo) + "/answered"));
+        var heard = cuedBy(convo, () -> {
+            var response = DELETE(path);
+            assertBody("{\"changed\":1}", response);
+            return response;
+        });
+
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), heard, "every open tab reads the queue again");
         assertEquals(0, read(convo).getAsJsonArray("answered").size());
-        assertBody("{\"changed\":0}", DELETE(queuePath(convo) + "/answered"));
+        var none = cuedBy(convo, () -> {
+            var response = DELETE(path);
+            assertBody("{\"changed\":0}", response);
+            return response;
+        });
+        assertEquals(List.of(), none, "nothing changed, so no tab is cued");
     }
 
     @Test
@@ -616,7 +836,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var expected = new ArrayList<String>();
         for (int i = 1; i <= 21; i++) {
             busyWith(convo, "R" + i);
-            ConversationQueue.drain(convo.id);
+            answer(convo);
             if (i == 20) assertEquals(20, read(convo).getAsJsonArray("answered").size());
             expected.addFirst("R" + i);
         }

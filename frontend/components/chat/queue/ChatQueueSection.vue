@@ -459,7 +459,8 @@ const draggedRank = computed(() => {
           data-testid="queue-always-interrupt"
           data-action="always-interrupt"
           :checked="alwaysInterrupt"
-          class="w-4 h-4 rounded accent-emerald-700 dark:accent-emerald-500"
+          class="w-4 h-4 rounded accent-emerald-700 dark:accent-emerald-500
+                 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
           @change="actions.setAlwaysInterrupt(($event.target as HTMLInputElement).checked)"
         >
         Always interrupt
@@ -467,9 +468,9 @@ const draggedRank = computed(() => {
       <InfoTip
         label="About Always interrupt"
         content-class="w-64"
-        trigger-class="p-1.5"
+        trigger-class="p-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >
-        Each new message stops the reply and runs at once, as Send now does. This conversation only.
+        Each new message stops the reply and runs at once, as Run now does. This conversation only.
       </InfoTip>
       <!-- M1-68 the limit (D6), shown before it bites. -->
       <span
@@ -808,48 +809,53 @@ const draggedRank = computed(() => {
     </div>
 
     <!-- ── Interrupted subpanel (M1-19) ── -->
-    <template v-if="interrupted.length">
-      <div :class="subHead">
-        <h4 class="flex-1 min-w-0 flex">
-          <button
-            type="button"
-            data-testid="queue-interrupted-toggle"
-            data-action="interrupted"
-            :class="subBtn"
-            :aria-expanded="interruptedOpen"
-            aria-controls="chat-rail-interrupted-list"
-            @click="interruptedOpen = !interruptedOpen"
-          >
-            <ChevronDownIcon
-              class="w-3 h-3 shrink-0"
-              :class="interruptedOpen ? '' : '-rotate-90'"
-              aria-hidden="true"
-            />
-            Interrupted
-            <span class="tabular-nums normal-case tracking-normal">{{ interrupted.length }}</span>
-          </button>
-        </h4>
+    <div
+      v-if="interrupted.length"
+      :class="subHead"
+    >
+      <h4 class="flex-1 min-w-0 flex">
         <button
           type="button"
-          data-testid="queue-interrupted-clear"
-          data-action="clear-interrupted"
-          class="h-6 px-1.5 rounded-md text-xs font-medium text-fg-muted hover:text-fg-strong hover:bg-muted
-                 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
-          aria-label="Clear interrupted requests"
-          @click="actions.clearInterrupted()"
+          data-testid="queue-interrupted-toggle"
+          data-action="interrupted"
+          :class="subBtn"
+          :aria-expanded="interruptedOpen"
+          aria-controls="chat-rail-interrupted-list"
+          @click="interruptedOpen = !interruptedOpen"
         >
-          Clear
+          <ChevronDownIcon
+            class="w-3 h-3 shrink-0"
+            :class="interruptedOpen ? '' : '-rotate-90'"
+            aria-hidden="true"
+          />
+          Interrupted
+          <span class="tabular-nums normal-case tracking-normal">{{ interrupted.length }}</span>
         </button>
-      </div>
-      <ChatQueueNote
-        v-if="interruptedNote"
-        data-testid="queue-interrupted-note"
-        class="mx-3 mb-1"
-        :note="interruptedNote"
-        retry-label="Retry: Clear interrupted"
-        retry-testid="queue-interrupted-retry"
-        then="clear-interrupted"
-      />
+      </h4>
+      <button
+        type="button"
+        data-testid="queue-interrupted-clear"
+        data-action="clear-interrupted"
+        class="h-6 px-1.5 rounded-md text-xs font-medium text-fg-muted hover:text-fg-strong hover:bg-muted
+               focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
+        aria-label="Clear interrupted requests"
+        @click="actions.clearInterrupted()"
+      >
+        Clear
+      </button>
+    </div>
+    <!-- Outside the list's v-if: a Queue again or Dismiss refused because another tab took the last entry is said here
+         once the subpanel has gone with it (M1-27). -->
+    <ChatQueueNote
+      v-if="interruptedNote"
+      data-testid="queue-interrupted-note"
+      class="mx-3 mb-1"
+      :note="interruptedNote"
+      retry-label="Retry: Clear interrupted"
+      retry-testid="queue-interrupted-retry"
+      then="clear-interrupted"
+    />
+    <template v-if="interrupted.length">
       <TooltipProvider :delay-duration="100">
         <ul
           v-show="interruptedOpen"
@@ -863,7 +869,7 @@ const draggedRank = computed(() => {
             :key="entry.id"
             :data-entry-id="entry.id"
             :data-testid="`queue-interrupted-${entry.id}`"
-            :class="[itemRow, 'hover:bg-muted/70 focus-within:bg-muted/70']"
+            :class="itemRow"
           >
             <span class="w-6 shrink-0" />
             <span class="w-5 h-6 shrink-0 inline-flex items-center justify-center">

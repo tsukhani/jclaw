@@ -84,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 type ChatVm = { loadConversation: (id: number) => Promise<void>, backgroundBusy: boolean }
@@ -517,10 +518,10 @@ describe('the queue read\'s hold on a message its turn took', () => {
 })
 
 describe('the answered requests a read lists (JF-689)', () => {
-  it('reads the queue again once their time is up, which nothing else cues, and drops them as that read says', async () => {
-    const answered = [{ id: 81, text: 'Summarize', attachmentNames: [], answeredAt: '2026-12-05T07:31:10Z' }]
-    let status: Record<string, unknown> = { busy: false, queueSize: 0, pending: [], answered,
-      answeredUntil: new Date(Date.now() + 200).toISOString(), alwaysInterrupt: true }
+  const answered = [{ id: 81, text: 'Summarize', attachmentNames: [], answeredAt: '2026-12-05T07:31:10Z' }]
+  let status: Record<string, unknown>
+
+  async function mountReader() {
     serveQueue(5, async () => structuredClone(status) as { busy: boolean, queueSize: number })
     let api!: UseChatBackgroundTurn
     await mountSuspended(defineComponent({
@@ -530,12 +531,35 @@ describe('the answered requests a read lists (JF-689)', () => {
       },
     }))
     await vi.waitFor(() => expect(api.answered.value).toEqual(answered))
+    return api
+  }
+
+  it('reads the queue again once their time is up, which nothing else cues, and drops them as that read says', async () => {
+    status = { busy: false, queueSize: 0, pending: [], answered, answeredClearsInMs: 200, alwaysInterrupt: true }
+    const api = await mountReader()
     expect(api.alwaysInterrupt.value).toBe(true)
     const reads = queueReads[5]
-    status = { ...status, answered: [], answeredUntil: null }
+    status = { ...status, answered: [], answeredClearsInMs: null }
 
     await vi.waitFor(() => expect(api.answered.value).toEqual([]), { timeout: 3000 })
     expect(queueReads[5]).toBe(reads! + 1)
+  })
+
+  it('waits out the time the server says is left, whatever the browser clock reads, rather than polling', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    // An hour ahead of the server's clock, whose answeredAt above is 07:31.
+    vi.setSystemTime(new Date('2026-12-05T08:40:00Z'))
+    status = { busy: false, queueSize: 0, pending: [], answered, answeredClearsInMs: 600_000 }
+    const api = await mountReader()
+    const reads = queueReads[5]!
+
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(queueReads[5]).toBe(reads)
+    status = { ...status, answered: [], answeredClearsInMs: null }
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await vi.waitFor(() => expect(api.answered.value).toEqual([]))
+    expect(queueReads[5]).toBe(reads + 1)
   })
 })
 

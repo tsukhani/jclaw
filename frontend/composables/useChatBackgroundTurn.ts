@@ -74,8 +74,8 @@ export interface ConversationQueueStatus {
   alwaysInterrupt?: boolean
   /** Newest first. */
   answered?: AnsweredRequestView[]
-  /** When the answered requests clear, once nothing runs or waits; null while something does. */
-  answeredUntil?: string | null
+  /** How long until the answered requests clear, as the server counts it, once nothing runs or waits; null while something does. */
+  answeredClearsInMs?: number | null
   /** Newest first. */
   interrupted?: InterruptedRequestView[]
 }
@@ -155,14 +155,15 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   const answered = ref<AnsweredRequestView[]>([])
   const interrupted = ref<InterruptedRequestView[]>([])
   const reads = useLatestRequest()
-  // The server clears the answered requests on the first read past answeredUntil, and nothing cues one then. At least a
-  // second apart, so a browser clock ahead of the server's rereads no faster while the server still keeps them.
+  // The server clears the answered requests on the first read once their time is up, and nothing cues one then. Timed by
+  // the span the server measured, not an instant read against this browser's clock, which may run ahead of the server's
+  // and would reread every second until the server's caught up; the second past it covers the read's own trip.
   let answeredTimer: ReturnType<typeof setTimeout> | undefined
-  function readWhenAnsweredClear(until: string | null | undefined) {
+  function readWhenAnsweredClear(inMs: number | null | undefined) {
     clearTimeout(answeredTimer)
     answeredTimer = undefined
-    if (!until) return
-    answeredTimer = setTimeout(() => void refresh(), Math.max(1_000, Date.parse(until) - Date.now() + 1_000))
+    if (inMs == null) return
+    answeredTimer = setTimeout(() => void refresh(), inMs + 1_000)
   }
   onScopeDispose(() => clearTimeout(answeredTimer))
   /** The `clears` of the last read applied to this conversation; null until one is. */
@@ -214,7 +215,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       alwaysInterrupt.value = status.alwaysInterrupt === true
       answered.value = status.answered ?? []
       interrupted.value = status.interrupted ?? []
-      readWhenAnsweredClear(status.answeredUntil)
+      readWhenAnsweredClear(status.answeredClearsInMs)
       loadedFor.value = convoId
     }
     if (unseenRows && busy === false) void fetchNewRows()

@@ -374,12 +374,12 @@ describe('Chat page — the Queue section', () => {
   })
 
   it('says under a stop marker where its request went while it is listed under Interrupted', async () => {
-    const stoppedRow = { id: 2, role: 'assistant', content: 'Half a note\n\n(Stopped)', messageKind: 'stop_marker',
-      createdAt: '2026-12-05T07:38:50Z' }
+    const stoppedRow = { id: 2, role: 'assistant', content: 'Half a note\n\n(Stopped by the user before finishing this reply.)',
+      messageKind: 'stop_marker', createdAt: '2026-12-05T07:38:50Z' }
     const plainStop = { id: 4, role: 'assistant', content: '(Stopped by the user before replying.)', messageKind: 'stop_marker',
       createdAt: '2026-12-05T07:40:00Z' }
-    const unlisted = { id: 6, role: 'assistant', content: '(Stopped by the user before replying.)', messageKind: 'stop_marker',
-      createdAt: '2026-12-05T07:41:00Z' }
+    const unlisted = { id: 6, role: 'assistant', content: 'Half a summary\n\n(Stopped by the user before finishing this reply.)',
+      messageKind: 'stop_marker', createdAt: '2026-12-05T07:41:00Z' }
     serveQueue(5, { interrupted: [
       { id: 92, text: 'Check the hook', attachmentNames: [], interruptedFor: null, interruptedAt: '2026-12-05T07:40:00Z',
         markerMessageId: 4 },
@@ -398,12 +398,16 @@ describe('Chat page — the Queue section', () => {
       'Stopped to answer “Add the timeline as a table” first. It’s in Queue › Interrupted.',
       'Stopped. It’s in Queue › Interrupted.',
     ])
+    // F10: the line stands directly under the partial reply, in place of the note stored with it.
+    const reply = (id: number) => page.find(`[data-message-id="${id}"] .prose-chat`).text()
+    expect(reply(2)).toBe('Half a note')
+    expect(reply(6)).toBe('Half a summary\n(Stopped by the user before finishing this reply.)')
   })
 
   it('never docks the rail for interrupted or answered requests alone (D10)', async () => {
     serveQueue(5, {
       answered: [{ id: 81, text: 'Summarize', attachmentNames: [], answeredAt: '2026-12-05T07:31:10Z' }],
-      answeredUntil: '2026-12-05T07:41:10Z',
+      answeredClearsInMs: 600_000,
       interrupted: [{ id: 91, text: 'Rewrite the note', attachmentNames: [], interruptedFor: null,
         interruptedAt: '2026-12-05T07:38:50Z', markerMessageId: null }],
     })

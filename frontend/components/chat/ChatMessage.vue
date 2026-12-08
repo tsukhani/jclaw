@@ -90,6 +90,8 @@ const props = defineProps<{
   mcpApps?: boolean
   /** The JF-339 records of the self-edit requests this row's calls raised, drawn between the calls and the reply. */
   selfEditRecords?: readonly Message[]
+  /** A stop marker whose line below says where its request went (M1-70): that line stands in for the stored stop note (F10). */
+  stopNotedBelow?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -120,6 +122,8 @@ onUpdated(() => {
 const STOP_MARKER_CONTENT = '(Stopped by the user before replying.)'
 // A marker that kept the text a web turn streamed renders as the reply it began (JF-217).
 const bareStopMarker = computed(() => props.msg.messageKind === 'stop_marker' && props.msg.content === STOP_MARKER_CONTENT)
+/** ConversationService.STOPPED_REPLY_NOTE, which ends a marker that kept streamed text. */
+const STOPPED_REPLY_NOTE = '(Stopped by the user before finishing this reply.)'
 
 /** A reply's quoted block: stored in its text, or held client-side on an optimistic row (JCLAW-1299). */
 function quotedParts(msg: Message): QuotedReplyParts | null {
@@ -132,7 +136,10 @@ function quotedParts(msg: Message): QuotedReplyParts | null {
  * agent's workspace, which `agentId` does not name.
  */
 function replyShown(msg: Message): string {
-  const content = msg.content ?? ''
+  let content = msg.content ?? ''
+  if (props.stopNotedBelow && msg.messageKind === 'stop_marker' && content.endsWith(STOPPED_REPLY_NOTE)) {
+    content = content.slice(0, -STOPPED_REPLY_NOTE.length).trimEnd()
+  }
   if (props.agentId == null || props.runSlice || !msg.toolCalls?.length) return content
   return withToolImages(content, mcpImageFiles(msg.toolCalls), props.agentId)
 }

@@ -31,8 +31,11 @@ public final class InterruptedRequests {
 
     private static final Type ATTACHMENT_LIST = new TypeToken<List<AttachmentService.Input>>() {}.getType();
 
-    /** Requests whose Queue again is under way, so a second click, or a second tab's, cannot queue one twice. */
-    private static final Set<Long> REQUEUING = ConcurrentHashMap.newKeySet();
+    /**
+     * Entries a Queue again, Dismiss, Clear or the limit is acting on, each claimed first: a second tab's Queue again
+     * cannot queue one twice, and its Dismiss cannot delete the row and staged files of one being queued with them.
+     */
+    private static final Set<Long> CLAIMED = ConcurrentHashMap.newKeySet();
 
     /**
      * An interrupted request as the Queue panel lists it.
@@ -99,14 +102,17 @@ public final class InterruptedRequests {
 
     /** Dismisses the oldest past the last {@link #MAX} of the conversation (D3). */
     static void dropOverLimit(Long conversationId) {
-        List<InterruptedRequest> over = Tx.run(() -> {
-            List<InterruptedRequest> rows = InterruptedRequest.find(
-                    "conversation.id = ?1 ORDER BY interruptedAt DESC, id DESC", conversationId).fetch();
-            var dropped = List.copyOf(rows.subList(Math.min(MAX, rows.size()), rows.size()));
-            dropped.forEach(InterruptedRequest::delete);
-            return dropped;
-        });
-        over.forEach(InterruptedRequests::discardStaged);
+        var claimed = new ArrayList<Long>();
+        try {
+            List<InterruptedRequest> over = Tx.run(() -> {
+                List<InterruptedRequest> rows = InterruptedRequest.find(
+                        "conversation.id = ?1 ORDER BY interruptedAt DESC, id DESC", conversationId).fetch();
+                return claimAndDelete(rows.subList(Math.min(MAX, rows.size()), rows.size()), claimed);
+            });
+            over.forEach(InterruptedRequests::discardStaged);
+        } finally {
+            claimed.forEach(CLAIMED::remove);
+        }
     }
 
     /** The stop marker a stop owed {@code id}'s request, written once that request's row committed. */
@@ -116,26 +122,51 @@ public final class InterruptedRequests {
     }
 
     /** Dismiss: it is never run, and the files it was sent with that no turn took are deleted. */
+    /**
+     * Dismiss: it is never run, and the files it was sent with that no turn took are deleted.
+     *
+     * @return false when it is not listed, or another action holds it: a Queue again then takes it off the list
+     */
     public static boolean dismiss(Long conversationId, long id) {
-        InterruptedRequest row = Tx.run(() -> {
-            InterruptedRequest found = InterruptedRequest.find("id = ?1 AND conversation.id = ?2", id, conversationId).first();
-            if (found != null) found.delete();
-            return found;
-        });
-        if (row == null) return false;
-        discardStaged(row);
-        return true;
+        if (!CLAIMED.add(id)) return false;
+        try {
+            InterruptedRequest row = Tx.run(() -> {
+                InterruptedRequest found = InterruptedRequest.find("id = ?1 AND conversation.id = ?2", id, conversationId)
+                        .first();
+                if (found != null) found.delete();
+                return found;
+            });
+            if (row == null) return false;
+            discardStaged(row);
+            return true;
+        } finally {
+            CLAIMED.remove(id);
+        }
     }
 
-    /** Clear: every one is dismissed. @return how many */
+    /** Clear: every one no other action holds is dismissed. @return how many */
     public static int clear(Long conversationId) {
-        List<InterruptedRequest> rows = Tx.run(() -> {
-            List<InterruptedRequest> found = InterruptedRequest.find("conversation.id = ?1", conversationId).fetch();
-            found.forEach(InterruptedRequest::delete);
-            return found;
-        });
-        rows.forEach(InterruptedRequests::discardStaged);
-        return rows.size();
+        var claimed = new ArrayList<Long>();
+        try {
+            List<InterruptedRequest> rows = Tx.run(() -> claimAndDelete(
+                    InterruptedRequest.find("conversation.id = ?1", conversationId).fetch(), claimed));
+            rows.forEach(InterruptedRequests::discardStaged);
+            return rows.size();
+        } finally {
+            claimed.forEach(CLAIMED::remove);
+        }
+    }
+
+    /** In the caller's transaction, deletes each of {@code rows} it can claim, adding its id to {@code claimed}. */
+    private static List<InterruptedRequest> claimAndDelete(List<InterruptedRequest> rows, List<Long> claimed) {
+        var taken = new ArrayList<InterruptedRequest>();
+        for (var row : rows) {
+            if (!CLAIMED.add(row.id)) continue;
+            claimed.add(row.id);
+            row.delete();
+            taken.add(row);
+        }
+        return taken;
     }
 
     /**
@@ -144,12 +175,11 @@ public final class InterruptedRequests {
      * line keeps it listed here.
      */
     public static Requeue requeue(Long conversationId, long id) {
-        if (!REQUEUING.add(id)) return Requeue.GONE;
+        if (!CLAIMED.add(id)) return Requeue.GONE;
         try {
             InterruptedRequest row = Tx.run(() -> InterruptedRequest.find(
                     "id = ?1 AND conversation.id = ?2", id, conversationId).first());
             if (row == null) return Requeue.GONE;
-            if (ConversationQueue.waitingCount(conversationId) >= ConversationQueue.MAX_QUEUE_SIZE) return Requeue.FULL;
             List<AttachmentService.Input> files;
             try {
                 files = AttachmentService.restage(row.agent.name, conversationId, attachmentsOf(row));
@@ -166,7 +196,7 @@ public final class InterruptedRequests {
             if (result == Requeue.FULL) discardCopies(row, files);
             return result;
         } finally {
-            REQUEUING.remove(id);
+            CLAIMED.remove(id);
         }
     }
 

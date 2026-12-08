@@ -575,6 +575,12 @@ watch([selectedConvoId, queueLoadedFor, queueIsOperators, queueShown, queueHasCo
 
 // M1-63: Always interrupt is on, which a closed rail would hide. The chip opens the rail on it.
 const interruptsChip = computed(() => queueIsOperators.value && queueActions.alwaysInterrupt.value)
+// Beside a capability pill, the chip leaves the footer's even side tracks too narrow below 30rem: they squeeze the attach
+// and record buttons into a column (390 px with Think). There each side track takes its buttons' width, and below
+// 28.5rem, where the chip's word no longer fits beside Stop and Send, the chip keeps only its icon.
+const interruptsChipCrowded = computed(() => interruptsChip.value
+  && (thinkingSupported.value || visionSupported.value || audioSupported.value || videoSupported.value))
+const composerForm = ref<HTMLFormElement | null>(null)
 const queueRevealInterrupt = ref(false)
 function showAlwaysInterrupt() {
   if (!chatShell.rail.value.shown) chatShell.toggle('rail', 'chat-interrupts-chip')
@@ -1612,6 +1618,7 @@ function exportConversation() {
                 :show-model-switch="shouldShowModelSwitchIndicator(msgIdx)"
                 :mcp-apps="!subagentTranscript"
                 :self-edit-records="groupedRows.attached.get(msg)"
+                :stop-noted-below="msg.messageKind === 'stop_marker' && interruptedLine(msg.id) != null"
                 @toggle-subagent-run="toggleSubagentRun"
                 @delete-attachment="deleteAttachment"
                 @toggle-tool-calls="toggleToolCalls"
@@ -1899,8 +1906,9 @@ function exportConversation() {
           />
           <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
           <form
+            ref="composerForm"
             data-tour="chat-composer"
-            class="bg-surface-elevated border border-neutral-200 dark:border-neutral-700/50 rounded-[22px]
+            class="@container/composer bg-surface-elevated border border-neutral-200 dark:border-neutral-700/50 rounded-[22px]
                  shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_14px_rgba(0,0,0,0.05),0_18px_40px_rgba(0,0,0,0.05)]
                  dark:shadow-[0_4px_16px_#0000004d]
                  overflow-hidden"
@@ -2057,7 +2065,10 @@ function exportConversation() {
               class="hidden"
               @change="handleFileUpload"
             >
-            <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-2 pb-2">
+            <div
+              class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-2 pb-2"
+              :class="interruptsChipCrowded ? '@max-[30rem]/composer:grid-cols-[auto_1fr_auto]' : ''"
+            >
               <div class="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
@@ -2214,21 +2225,23 @@ function exportConversation() {
                   v-if="interruptsChip"
                   text="Always interrupt is on: each message you send stops the reply and runs at once. Click to change it."
                   content-class="w-60"
+                  :clear-of="composerForm"
                 >
                   <button
                     id="chat-interrupts-chip"
                     type="button"
                     data-testid="chat-interrupts-chip"
                     aria-label="Interrupts: Always interrupt is on. Show the queue."
-                    class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full border border-amber-600/60 dark:border-amber-400/40 bg-amber-500/10
+                    class="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-full border border-amber-600/60 dark:border-amber-400/40 bg-amber-500/10
                            text-xs font-medium text-warning hover:bg-amber-500/20 hover:text-amber-800 dark:hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
+                    :class="interruptsChipCrowded ? '@max-[28.5rem]/composer:w-7 @max-[28.5rem]/composer:px-0' : ''"
                     @click="showAlwaysInterrupt"
                   >
                     <BoltIcon
                       class="w-3.5 h-3.5"
                       aria-hidden="true"
                     />
-                    Interrupts
+                    <span :class="interruptsChipCrowded ? '@max-[28.5rem]/composer:hidden' : ''">Interrupts</span>
                   </button>
                 </ChatShellTip>
               </div>

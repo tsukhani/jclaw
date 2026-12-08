@@ -1291,8 +1291,9 @@ public class ConversationQueue {
             // A fresh flag, not a reset: a stopped channel turn still holds the old one and must stay canceled.
             if (state.cancelled.get()) state.cancelled = new AtomicBoolean(false);
             state.lastActivityMs = System.currentTimeMillis();
-            // Its turn ended unstopped: a stop makes the generation stale, and a hold owns no message.
-            recordAnswered(state);
+            // Its turn ended unstopped (a stop makes the generation stale, and a hold owns no message), but drain also
+            // ends a turn that failed: only one that saved its reply, or the error it answered with, was answered.
+            if (state.ownerReplySaved) recordAnswered(state);
 
             if (state.hasRunnable()) return handOver(state);
             // Nothing to do, or only paused requests — release ownership. The next inbound message will re-acquire via tryAcquire.
@@ -1616,11 +1617,12 @@ public class ConversationQueue {
      * @param running        the request the running turn answers; null while no turn runs
      * @param limit          how many requests may wait ({@link #MAX_QUEUE_SIZE})
      * @param answered       the requests answered here, newest first (JF-689 D4)
-     * @param answeredUntil  when they clear, ISO-8601, once nothing runs or waits; null while something does
+     * @param answeredClearsInMs how long until they clear, once nothing runs or waits; null while something does. A
+     *                       span rather than an instant, so a reader whose clock runs ahead still waits it out.
      */
     public record Snapshot(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                            List<PendingView> pending, int clears, @Nullable RunningView running, int limit,
-                           List<AnsweredView> answered, @Nullable String answeredUntil) {}
+                           List<AnsweredView> answered, @Nullable Long answeredClearsInMs) {}
 
     /** A request answered in this conversation, as its Queue panel shows it grayed out (JF-689). */
     public record AnsweredView(long id, String text, List<String> attachmentNames, String answeredAt) {}
@@ -1652,19 +1654,20 @@ public class ConversationQueue {
                 running = new RunningView(state.ownerTurn, owner.skipUserAppend() ? null : owner.text(),
                         owner.attachmentNames(), state.ownerStartedAt.toString());
             }
-            @Nullable String answeredUntil = null;
+            @Nullable Long answeredClearsInMs = null;
             var emptySince = state.emptySince;
             if (!state.processing && state.pending.isEmpty() && emptySince != null) {
-                var until = emptySince.plus(ANSWERED_KEPT);
-                if (AppClock.now().isBefore(until)) answeredUntil = until.toString();
+                var left = Duration.between(AppClock.now(), emptySince.plus(ANSWERED_KEPT));
+                if (left.isPositive()) answeredClearsInMs = left.toMillis();
                 else state.answered.clear();
             }
             var answered = state.answered.reversed().stream()
                     .map(a -> new AnsweredView(a.id(), a.text(), a.attachmentNames(), a.answeredAt().toString()))
                     .toList();
-            if (answered.isEmpty()) answeredUntil = null;
+            if (answered.isEmpty()) answeredClearsInMs = null;
             return new Snapshot(state.processing, state.pending.size(), operatorStoppable(state, channelType),
-                    stopDropsQueue(channelType), views, state.clears, running, MAX_QUEUE_SIZE, answered, answeredUntil);
+                    stopDropsQueue(channelType), views, state.clears, running, MAX_QUEUE_SIZE, answered,
+                    answeredClearsInMs);
         }
     }
 
@@ -1690,15 +1693,6 @@ public class ConversationQueue {
     /** Has every tab open on the conversation read its queue again, for a change kept outside the line (JF-689). */
     public static void cueReread(Long conversationId) {
         announceBusy(conversationId, isBusy(conversationId));
-    }
-
-    /** How many requests wait in the line, paused ones included, as the limit counts them (D6). */
-    public static int waitingCount(Long conversationId) {
-        var state = queues.get(conversationId);
-        if (state == null) return 0;
-        synchronized (state) {
-            return state.listedCount();
-        }
     }
 
     /**

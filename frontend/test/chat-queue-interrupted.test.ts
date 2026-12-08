@@ -46,7 +46,7 @@ function waiting(id: number, text: string): QueuedMessageView {
 
 function status(): ConversationQueueStatus {
   return { busy: false, queueSize: line.length, stoppable: false, stopDropsQueue: false, pending: line, clears: 0,
-    running: null, limit: 20, channel: 'web', alwaysInterrupt, answered, answeredUntil: null, interrupted }
+    running: null, limit: 20, channel: 'web', alwaysInterrupt, answered, answeredClearsInMs: null, interrupted }
 }
 
 function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown) => unknown) {
@@ -136,9 +136,9 @@ async function settle() {
   for (let i = 0; i < 20; i++) await flushPromises()
 }
 
-async function mountQueue() {
+async function mountQueue(attach = false) {
   serveQueue()
-  const wrapper = await mountSuspended(Host)
+  const wrapper = await mountSuspended(Host, attach ? { attachTo: document.body } : {})
   await settle()
   return wrapper
 }
@@ -325,22 +325,45 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     expect(listed(w)).toEqual([])
   })
 
-  it('Dismiss takes it off, and one already gone is said under the header', async () => {
-    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
-    override[`DELETE ${BASE}/interrupted/40`] = event => refuse(event, 409, 'queue_item_gone',
-      'It\'s no longer listed: it was queued again or dismissed.')
+  /** The server's answer once another tab has queued {@code id} again or dismissed it: gone from its list too. */
+  function takenByAnotherTab(id: number) {
+    return (event: H3Event) => {
+      interrupted = interrupted.filter(e => e.id !== id)
+      return refuse(event, 409, 'queue_item_gone', 'It\'s no longer listed: it was queued again or dismissed.')
+    }
+  }
+
+  it('Dismiss takes it off, and one another tab already took is said under the header', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook'), stopped(39, 'Count the retries')]
+    override[`DELETE ${BASE}/interrupted/40`] = takenByAnotherTab(40)
     const w = await mountQueue()
 
     await button(w, 'Dismiss: Rewrite the note').trigger('click')
     await settle()
     expect(requests.at(-1)).toEqual({ method: 'DELETE', path: `${BASE}/interrupted/41`, body: undefined })
-    expect(listed(w)).toEqual(['Check the hook | Stopped'])
+    expect(listed(w)).toEqual(['Check the hook | Stopped', 'Count the retries | Stopped'])
     expect(live()).toBe('Dismissed “Rewrite the note”')
 
     await button(w, 'Dismiss: Check the hook').trigger('click')
     await settle()
+    expect(listed(w)).toEqual(['Count the retries | Stopped'])
     expect(w.find('[data-testid="queue-interrupted-note"]').text()).toBe(
       'Couldn’t dismiss “Check the hook”: it’s no longer listed: it was queued again or dismissed. Nothing changed.')
+  })
+
+  it('a Queue again on the last one, which another tab took, still says why once the subpanel has gone', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[`POST ${BASE}/interrupted/41/requeue`] = takenByAnotherTab(41)
+    const w = await mountQueue()
+
+    await button(w, 'Queue again: Rewrite the note').trigger('click')
+    await settle()
+
+    expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-interrupted-note"]').text()).toBe(
+      'Couldn’t queue “Rewrite the note” again: it’s no longer listed: it was queued again or dismissed. Nothing changed.')
+    expect(live()).toBe(
+      'Couldn’t queue “Rewrite the note” again: it’s no longer listed: it was queued again or dismissed')
   })
 
   it('Clear dismisses one listed without asking', async () => {
@@ -383,5 +406,56 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
 
     expect(requests).toEqual([])
     expect(listed(w)).toEqual(['Rewrite the note | Stopped', 'Check the hook | Stopped'])
+  })
+})
+
+describe('Queue section — where focus goes after an Interrupted write (WCAG 2.4.3)', () => {
+  const action = (w: Wrapper, id: number, name: string) =>
+    w.find(`[data-entry-id="${id}"] [data-action="${name}"]`).element
+  async function pressFocused(w: Wrapper, name: string) {
+    const el = button(w, name)
+    ;(el.element as HTMLElement).focus()
+    await el.trigger('click')
+    await settle()
+  }
+
+  it('a dismissed request hands focus to the next one\'s Queue again', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook'), stopped(39, 'Count the retries')]
+    const w = await mountQueue(true)
+
+    await pressFocused(w, 'Dismiss: Check the hook')
+
+    expect(listed(w)).toEqual(['Rewrite the note | Stopped', 'Count the retries | Stopped'])
+    expect(document.activeElement).toBe(action(w, 39, 'requeue'))
+  })
+
+  it('a request queued again from the end of the list hands focus to the one before it', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
+    const w = await mountQueue(true)
+
+    await pressFocused(w, 'Queue again: Check the hook')
+
+    expect(listed(w)).toEqual(['Rewrite the note | Stopped'])
+    expect(document.activeElement).toBe(action(w, 41, 'requeue'))
+  })
+
+  it('the only one dismissed hands focus to the Queued toggle, the Interrupted one having gone with it', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    const w = await mountQueue(true)
+
+    await pressFocused(w, 'Dismiss: Rewrite the note')
+
+    expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
+  })
+
+  it('a refused Queue again keeps focus on the button pressed', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
+    override[`POST ${BASE}/interrupted/41/requeue`] = event => refuse(event, 409, 'queue_full', '20 messages are waiting.')
+    const w = await mountQueue(true)
+
+    await pressFocused(w, 'Queue again: Rewrite the note')
+
+    expect(document.activeElement).toBe(action(w, 41, 'requeue'))
   })
 })

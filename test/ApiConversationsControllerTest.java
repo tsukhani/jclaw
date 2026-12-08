@@ -679,7 +679,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // With no zone set in Settings, times show in the server's.
         assertEquals(JsonParser.parseString(("{\"busy\":false,\"queueSize\":0,\"stoppable\":false,"
                         + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0,\"running\":null,\"limit\":20,\"channel\":\"web\","
-                        + "\"timezone\":\"%s\",\"alwaysInterrupt\":false,\"answered\":[],\"answeredUntil\":null,"
+                        + "\"timezone\":\"%s\",\"alwaysInterrupt\":false,\"answered\":[],\"answeredClearsInMs\":null,"
                         + "\"interrupted\":[]}").formatted(ZoneId.systemDefault().getId())),
                 JsonParser.parseString(getContent(response)));
     }
@@ -706,7 +706,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 body.remove("channel").getAsString());
         body.remove("running");
         body.remove("timezone");
-        List.of("alwaysInterrupt", "answered", "answeredUntil", "interrupted").forEach(body::remove);
+        List.of("alwaysInterrupt", "answered", "answeredClearsInMs", "interrupted").forEach(body::remove);
         for (var item : body.getAsJsonArray("pending")) {
             var request = item.getAsJsonObject();
             request.remove("id");

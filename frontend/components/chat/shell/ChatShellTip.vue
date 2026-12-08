@@ -15,6 +15,11 @@ const props = withDefaults(defineProps<{
   within?: 'slot' | 'host'
   /** The trigger has no action of its own (a chip, a time): a tap toggles the tip, since a touch neither hovers nor focuses. */
   info?: boolean
+  /**
+   * A box around the trigger the tip must not cover, as the composer around its Interrupts chip: the tip opens above
+   * the box's top edge, over the trigger, since no slot or host boundary can keep a tip off a box its trigger is in.
+   */
+  clearOf?: HTMLElement | null
 }>(), {
   text: '',
   side: 'top',
@@ -22,12 +27,24 @@ const props = withDefaults(defineProps<{
   contentClass: 'max-w-64',
   within: 'slot',
   info: false,
+  clearOf: null,
 })
 const shell = inject(CHAT_SHELL, null)
 const trigger = ref<{ $el?: Element } | null>(null)
 const triggerEl = ref<Element | null>(null)
 onMounted(() => {
   triggerEl.value = trigger.value?.$el ?? null
+})
+const reference = computed(() => {
+  const box = props.clearOf
+  if (!box) return undefined
+  return {
+    contextElement: box,
+    getBoundingClientRect: () => {
+      const over = (triggerEl.value ?? box).getBoundingClientRect()
+      return new DOMRect(over.left, box.getBoundingClientRect().top, over.width, 0)
+    },
+  }
 })
 const boundary = computed(() => {
   if (!shell) return undefined
@@ -64,6 +81,7 @@ function onOpenChange(open: boolean) {
     <TooltipTrigger
       ref="trigger"
       as-child
+      :reference="reference"
       @click="onTap"
     >
       <slot />

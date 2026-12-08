@@ -212,18 +212,18 @@ public class ApiConversationsController extends Controller {
      *                       to run, pause, move or cancel from the Queue panel
      * @param timezone       the zone Settings shows times in ({@link TimezoneResolver#appZone}), which the Queue panel
      *                       shows each request's sent time in (M1 D39)
-     */
-    /**
-     * @param alwaysInterrupt the Queue panel's Always interrupt for this conversation (JF-689)
-     * @param answered        requests answered here, newest first, which the panel shows grayed out
-     * @param answeredUntil   when they clear, once nothing runs or waits; null while something does
-     * @param interrupted     requests whose reply a stop cut short, newest first, kept until queued again or dismissed
+     * @param alwaysInterrupt    the Queue panel's Always interrupt for this conversation (JF-689)
+     * @param answered           requests answered here, newest first, which the panel shows grayed out
+     * @param answeredClearsInMs how long until they clear, as the server's clock counts it, once nothing runs or waits;
+     *                           null while something does
+     * @param interrupted        requests whose reply a stop cut short, newest first, kept until queued again or
+     *                           dismissed
      */
     public record QueueStatusResponse(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                                       List<ConversationQueue.PendingView> pending, int clears,
                                       ConversationQueue.@Nullable RunningView running, int limit, String channel,
                                       String timezone, boolean alwaysInterrupt,
-                                      List<ConversationQueue.AnsweredView> answered, @Nullable String answeredUntil,
+                                      List<ConversationQueue.AnsweredView> answered, @Nullable Long answeredClearsInMs,
                                       List<InterruptedRequests.View> interrupted) {}
 
     /** @param turn the id the turn's {@code init} carried; omitted, the stop stops whatever runs */
@@ -921,7 +921,7 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new QueueStatusResponse(queue.busy(), queue.queueSize(), queue.stoppable(),
                 queue.stopDropsQueue(), queue.pending(), queue.clears(), queue.running(), queue.limit(),
                 conversation.channelType, TimezoneResolver.appZone().getId(), web && conversation.alwaysInterrupt,
-                web ? queue.answered() : List.of(), web ? queue.answeredUntil() : null,
+                web ? queue.answered() : List.of(), web ? queue.answeredClearsInMs() : null,
                 web ? InterruptedRequests.list(id) : List.of())));
     }
 

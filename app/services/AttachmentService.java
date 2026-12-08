@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.ZoneId;
@@ -453,7 +454,7 @@ public final class AttachmentService {
     /**
      * The files of a stopped request, staged for it to be sent again (JF-689). One still staged is kept as it is; one its
      * turn already moved into the conversation's folder is copied back under a fresh id, since the stopped request's row
-     * keeps its own; one found in neither place is left out.
+     * keeps its own; one found in neither place, or found as a link, is left out.
      */
     public static List<Input> restage(String agentName, long conversationId, List<Input> inputs) throws IOException {
         if (inputs.isEmpty()) return List.of();
@@ -469,13 +470,36 @@ public final class AttachmentService {
             }
             var moved = findStagedFile(conversationDir, id);
             if (moved.isEmpty()) continue;
-            var fresh = UUID.randomUUID().toString();
             var leaf = moved.get().getFileName().toString();
+            var source = ownFile(conversationDir, leaf);
+            if (source == null) {
+                EventLogger.warn("queue", agentName, null,
+                        "Left out %s of a request queued again: it is a link, not a file of its own".formatted(leaf));
+                continue;
+            }
+            var fresh = UUID.randomUUID().toString();
             Files.createDirectories(stagingDir);
-            Files.copy(moved.get(), WorkspacePathGuard.acquireContained(stagingDir, fresh + leaf.substring(id.length())));
+            var copy = WorkspacePathGuard.acquireContained(stagingDir, fresh + leaf.substring(id.length()));
+            // O_NOFOLLOW: a link put at the name since ownFile looked is refused rather than followed.
+            try (var in = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
+                Files.copy(in, copy);
+            }
             out.add(new Input(fresh, input.originalFilename(), input.mimeType(), input.sizeBytes(), input.kind()));
         }
         return out;
+    }
+
+    /**
+     * {@code leaf} of {@code folder} when it is a file of its own; null for a link, whose target may lie outside the
+     * workspace, and for a hard link, which shares another file's bytes: either would carry that file into the request.
+     */
+    private static @Nullable Path ownFile(Path folder, String leaf) {
+        if (!Files.isRegularFile(folder.resolve(leaf), LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            return WorkspacePathGuard.acquireContained(folder, leaf);
+        } catch (SecurityException _) {
+            return null;
+        }
     }
 
     public static boolean anyImage(List<Input> inputs) {
