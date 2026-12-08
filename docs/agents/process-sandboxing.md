@@ -857,7 +857,11 @@ folder does not (measured in the dev image on overlayfs, ext4 and tmpfs). Per th
 new whatever its name, so a project file or folder deleted and made again, by the operator or a runner, or replaced by
 a rename, refuses the start once, until the server is saved again. Where the file system keeps no birth time, the JDK
 reports the modified time instead (`UnixFileAttributes.creationTime`), so there a write to a recorded file, or a new
-entry in a recorded folder such as an install into `node_modules`, refuses the start until the next save too. A record
+entry in a recorded folder such as an install into `node_modules`, refuses the start until the next save too. A fenced
+command can set a modified time, so there an entry deleted outside the fence and made again by a fenced command, on the
+old inode and with the old modified time, would pass: accepted on 2026-12-08 under the operator's rule of gating only
+what is cheap to reach, since ext4, overlayfs and tmpfs all keep a birth time (measured in the dev image) and the route
+needs a deletion outside the fence first. A record
 not of this shape counts as none. Where JClaw runs as root, which can write the system folders, a link there refuses as well, such as the
 `/usr/bin/npx` and `/usr/bin/python3` Debian and Ubuntu packages install (read from the code and the dev image's
 layout, not run as root). macOS records nothing and asks nothing, as Seatbelt holds these paths there. In the dev image append, replace, remove, renaming the folder and the pinned one above

@@ -390,7 +390,8 @@ public final class LoosenedServerPrograms {
      * birth time. Deleting it and making another there changes the birth time even where the new one gets the old inode,
      * as ext4 and overlayfs gave it, while a write to a file or a new entry in a folder changes neither (measured in the
      * dev image, 2026-12-08). Where the file system keeps no birth time the JDK gives the modified time instead, so there
-     * such a write counts as a new entry too.
+     * such a write counts as a new entry too, and an entry remade on the old inode with the old modified time, which a
+     * fenced command can set, passes: an accepted residual, as the process-sandboxing guide records.
      */
     private static @Nullable String identity(Path path) {
         try {
