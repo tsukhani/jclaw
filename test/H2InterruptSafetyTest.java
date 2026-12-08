@@ -1,7 +1,6 @@
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import play.Play;
 import play.test.UnitTest;
 
 import java.nio.file.Files;
@@ -9,7 +8,6 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.regex.Pattern;
 
 /**
  * JF-15: a thread interrupted during a cold read must not close the file database for every other
@@ -84,16 +82,13 @@ class H2InterruptSafetyTest extends UnitTest {
         return c;
     }
 
+    /** The shipped URL on a file under {@code dir}, its cache cut to 1 MB: H2 refuses a URL naming a setting twice. */
     private static String urlFor(Path dir, String shipped) throws Exception {
         Files.createDirectories(dir);
-        assertTrue(shipped.contains("./data/jclaw;"), shipped);
-        return shipped.replace("./data/jclaw", dir.toAbsolutePath().resolve("jclaw").toString()) + ";CACHE_SIZE=1024";
+        return ShippedDbUrl.withoutCacheSize(ShippedDbUrl.under(dir, shipped)) + ";CACHE_SIZE=1024";
     }
 
-    private static String shippedUrl() throws Exception {
-        var conf = Files.readString(Path.of(Play.applicationPath.getAbsolutePath(), "conf", "application.conf"));
-        var m = Pattern.compile("(?m)^db\\.url=(.+)$").matcher(conf);
-        assertTrue(m.find(), "conf/application.conf no longer declares db.url");
-        return m.group(1).strip();
+    private static String shippedUrl() {
+        return ShippedDbUrl.forProfile(ShippedDbUrl.PROD);
     }
 }
