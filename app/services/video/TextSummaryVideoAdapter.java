@@ -45,14 +45,17 @@ public final class TextSummaryVideoAdapter {
     static final int DEFAULT_MAX_FRAMES = 8;
     static final String CAPTION_UNAVAILABLE = "(frame caption unavailable)";
 
-    /** Build (or reuse) the temporal-summary text content part for a text-only model. */
-    public static List<Map<String, Object>> contentParts(MessageAttachment video, Agent agent) {
+    /**
+     * Build (or reuse) the temporal-summary text content part for a text-only model; a summary built with no
+     * {@code agent} has no overview line.
+     */
+    public static List<Map<String, Object>> contentParts(MessageAttachment video, @Nullable Agent agent) {
         if (video == null) throw new VideoAdapterException("attachment is null");
         return List.of(Map.of("type", "text", "text", ensureSummary(video, agent)));
     }
 
     /** Reuse the persisted summary if present (cache hit), else build it and persist for next time. */
-    static String ensureSummary(MessageAttachment video, Agent agent) {
+    static String ensureSummary(MessageAttachment video, @Nullable Agent agent) {
         final Long attId = video.id;
         String cached = Tx.run(() -> {
             var att = (MessageAttachment) MessageAttachment.findById(attId);
@@ -85,7 +88,7 @@ public final class TextSummaryVideoAdapter {
     }
 
     /** Sample (capped), caption each frame, assemble the [hh:mm:ss] timeline + a one-sentence overview. */
-    static String buildSummary(MessageAttachment video, Agent agent) {
+    static String buildSummary(MessageAttachment video, @Nullable Agent agent) {
         var sampled = FrameSampler.sample(video, maxFrames()); // effective N = min(frameCountFor, cap)
         var frames = sampled.frames();
 
@@ -119,8 +122,8 @@ public final class TextSummaryVideoAdapter {
         return overview == null ? body : body + "\n\nOverview: " + overview;
     }
 
-    /** One-shot single-sentence overview via the agent's current chat model; null on any failure. */
-    static @Nullable String overviewLine(List<String> captions, Agent agent) {
+    /** One-shot single-sentence overview via the agent's current chat model; null on any failure or with no agent. */
+    static @Nullable String overviewLine(List<String> captions, @Nullable Agent agent) {
         if (captions.isEmpty() || agent == null || agent.modelProvider == null) return null;
         try {
             var target = ModelRouter.concrete(agent.modelProvider, agent.modelId);

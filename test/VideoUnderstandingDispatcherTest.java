@@ -10,8 +10,10 @@ import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
 import services.video.VideoAdapterException;
@@ -287,33 +289,84 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     @Test
     void aVideoAsTextIsTheDedicatedModelsInterpretationWhenOneIsSetEvenForAModelWithVision() throws Exception {
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
-        try (var server = new mockwebserver3.MockWebServer()) {
-            server.start();
-            ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
-            ConfigService.set("provider.openrouter.apiKey", "sk-test");
-            ConfigService.set("video.provider", "openrouter");
-            ConfigService.set("video.model", "google/gemini-2.5-flash");
-            ConfigService.clearCache();
-            server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
-                    .addHeader("Content-Type", "application/json")
-                    .body(new okio.Buffer().writeUtf8(
-                            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"A waterfall cascades into a green pool.\"}}]}"))
-                    .build());
+        interpreting(server -> {
             var agent = agent("vis");
             var att = summarized(videoAttachmentWithFile(agent, "web", 4));
 
-            assertEquals(List.of(Map.of("type", "text", "text", "[Video description (auto-generated): you cannot "
-                            + "watch video directly, so a vision model analyzed the video the user attached and produced the "
-                            + "description below. Treat it as your own observation of the video and answer the user from it "
-                            + "— do not tell the user you cannot see or process videos.]\n\n"
-                            + "A waterfall cascades into a green pool.")),
-                    VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
+                    VideoUnderstandingDispatcher.dispatchAsText(att));
             assertEquals(1, server.getRequestCount());
-        } finally {
-            ConfigService.set("video.provider", "");
-            ConfigService.set("video.model", "");
-            ConfigService.clearCache();
-        }
+        });
+    }
+
+    @Test
+    void aWholeClipIsInterpretedOnceHoweverOftenItsTurnFailsOver() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("gemini-pro");
+            var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+            assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+            var expected = withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED));
+
+            assertEquals(expected, VisionAudioAssembler.withCaptions(request));
+            assertEquals(expected, VisionAudioAssembler.withCaptions(request));
+            assertEquals(1, server.getRequestCount(), "the second failover reuses the first one's interpretation");
+        });
+    }
+
+    @Test
+    void aVideoThePrimaryWasSentAsTheDedicatedModelsTextReachesAFallbackAsThatTextUnasked() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("vis");
+            var video = videoAttachmentWithFile(agent, "web", 4);
+            var image = imageBeside(video);
+            var request = assembled(video, agent, true);
+            assertEquals(1, pixelParts(request, "image_url"), "the primary got the picture's pixels and the video as text");
+            assertEquals(1, server.getRequestCount());
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + captionBlock(image) + "\n\n" + INTERPRETED)),
+                    VisionAudioAssembler.withCaptions(request));
+            assertEquals(1, server.getRequestCount(), "the text the primary got is the text the fallback gets");
+        });
+    }
+
+    @Test
+    void framesWhoseRowIsGoneLeaveAVideoNoteAndTheImageBesideThemAnImageNote() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("vis");
+        var video = videoAttachmentWithFile(agent, "web", 4);
+        var image = imageBeside(video);
+        var request = assembled(video, agent, true);
+        assertEquals(3, pixelParts(request, "image_url"), "the fixture sends the picture and two frames");
+        deleteRows(video.message);
+
+        assertEquals(withQuestion(request, userParts(
+                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
+                        Map.of("type", "text", "text", "The following 2 images are evenly-spaced frames sampled from a "
+                                + "single video of duration 00:00:04. They are in chronological order at timestamps "
+                                + "[00:00:01, 00:00:03]. Treat them as a temporal sequence and describe what happens "
+                                + "across the video, not each image in isolation."),
+                        Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
+                VisionAudioAssembler.withCaptions(request));
+    }
+
+    @Test
+    void aWholeClipWhoseRowIsGoneLeavesAVideoNoteAfterTheImageNote() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var video = videoAttachmentWithFile(agent, "web", 4);
+        var image = imageBeside(video);
+        var request = assembled(video, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip after the picture");
+        deleteRows(video.message);
+
+        assertEquals(withQuestion(request, userParts(
+                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
+                        Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
+                VisionAudioAssembler.withCaptions(request));
     }
 
     @Test
@@ -323,14 +376,14 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var att = summarized(videoAttachmentWithFile(agent, "web", 4));
 
         assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
-                VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+                VideoUnderstandingDispatcher.dispatchAsText(att));
     }
 
     @Test
     void aVideoAsTextRejectsAnAttachmentThatIsNoVideo() {
         var agent = agent("vis");
         var att = imageAttachment(agent);
-        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsText(att, agent));
+        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsText(att));
     }
 
     /** The request built for {@code att}'s conversation, its video spliced in as {@code agent}'s model takes it. */
@@ -365,6 +418,86 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         att.videoSummary = SUMMARY;
         att.save();
         return att;
+    }
+
+    private static final String INTERPRETED = "[Video description (auto-generated): you cannot watch video directly, so a "
+            + "vision model analyzed the video the user attached and produced the description below. Treat it as your "
+            + "own observation of the video and answer the user from it — do not tell the user you cannot see or "
+            + "process videos.]\n\nA waterfall cascades into a green pool.";
+    private static final String IMAGE_UNAVAILABLE =
+            "[Image: auto-description unavailable — you cannot read the image contents directly]";
+    private static final String VIDEO_UNAVAILABLE =
+            "[Video: description unavailable — you cannot watch the video directly]";
+    private static final String CAPTION = "A red bicycle leaning on a brick wall";
+
+    private interface WithServer {
+        void run(mockwebserver3.MockWebServer server) throws Exception;
+    }
+
+    /** {@code body} with a dedicated video model set, on a server answering each request with {@link #INTERPRETED}. */
+    private static void interpreting(WithServer body) throws Exception {
+        try (var server = new mockwebserver3.MockWebServer()) {
+            server.start();
+            ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+            ConfigService.set("provider.openrouter.apiKey", "sk-test");
+            ConfigService.set("video.provider", "openrouter");
+            ConfigService.set("video.model", "google/gemini-2.5-flash");
+            ConfigService.clearCache();
+            for (var i = 0; i < 3; i++) {
+                server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+                        .addHeader("Content-Type", "application/json")
+                        .body(new okio.Buffer().writeUtf8("{\"choices\":[{\"message\":{\"role\":\"assistant\","
+                                + "\"content\":\"A waterfall cascades into a green pool.\"}}]}"))
+                        .build());
+            }
+            body.run(server);
+        } finally {
+            ConfigService.set("video.provider", "");
+            ConfigService.set("video.model", "");
+            ConfigService.clearCache();
+        }
+    }
+
+    /** A captioned picture, with its file, attached to {@code video}'s message after the video. */
+    private static MessageAttachment imageBeside(MessageAttachment video) throws Exception {
+        var conv = video.message.conversation;
+        var att = new MessageAttachment();
+        att.message = video.message;
+        att.uuid = UUID.randomUUID().toString();
+        var relative = "attachments/" + conv.id + "/" + att.uuid + ".png";
+        Files.write(AgentService.acquireWorkspacePath(conv.agent.name, relative), new byte[] {1, 2, 3});
+        att.originalFilename = "photo.png";
+        att.storagePath = conv.agent.name + "/" + relative;
+        att.mimeType = "image/png";
+        att.sizeBytes = 3L;
+        att.kind = MessageAttachment.KIND_IMAGE;
+        att.caption = CAPTION;
+        att.save();
+        return att;
+    }
+
+    private static String pathNote(MessageAttachment image) {
+        return "\n[The image above is in your workspace at \"" + AttachmentService.workspaceRelativePath(image)
+                + "\" — use that path with the printer, documents or filesystem tools]";
+    }
+
+    private static String captionBlock(MessageAttachment image) {
+        return "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image contents directly, "
+                + "so treat this description as your own observation of the image and answer from it; do not tell the "
+                + "user you cannot see images. The file is in your workspace at \""
+                + AttachmentService.workspaceRelativePath(image) + "\", which you can move/copy/send with the documents "
+                + "or filesystem tools)]";
+    }
+
+    private static void deleteRows(Message message) {
+        MessageAttachment.delete("message.id = ?1", message.id);
+        Message.delete("id = ?1", message.id);
+        JPA.em().clear();
+    }
+
+    @SafeVarargs
+    private static ChatMessage userParts(Map<String, ?>... parts) {
+        return new ChatMessage(MessageRole.USER.value, List.of(parts), null, null, null);
     }
 
     // --- helpers ---

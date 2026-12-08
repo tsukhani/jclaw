@@ -1185,11 +1185,12 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                             primary.config().name(), fallback.describe(), failure.getMessage()));
                     accumulator.forgetUnseenAttempt();
+                    // Unsettled, the call would hold its turn until the turn is stopped, so every way out settles it.
                     Runnable failOver = () -> {
                         try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
                             var request = fallback.request(messages);
-                            if (request == null) {
-                                // Unsettled, the call would hold its turn until the turn is stopped.
+                            // A turn stopped while its request was reshaped would spend the fallback's admission.
+                            if (request == null || accumulator.canceled()) {
                                 settle.accept(failure);
                                 return;
                             }
@@ -1197,6 +1198,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             fallbackProvider.streamInto(accumulator,
                                     LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
                                     request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel, settle);
+                        } catch (RuntimeException e) {
+                            EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
+                            if (!accumulator.complete) settle.accept(failure);
                         }
                     };
                     // A reshape can wait on a model, such as a caption's, and a stalled stream's failure arrives on the

@@ -779,23 +779,12 @@ class ToolImageTurnTest extends UnitTest {
 
     @Test
     void aFallbackWithoutVisionHasEachImageThatHadNoCaptionCaptionedFirst() {
-        var captionRequests = new CopyOnWriteArrayList<String>();
-        llmServer.createContext("/caption/chat/completions", exchange -> {
-            captionRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            var reply = ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + CAPTION + "\"}}]}")
-                    .getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, reply.length);
-            exchange.getResponseBody().write(reply);
-            exchange.close();
-        });
+        var captionRequests = captionServer();
         script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both described."))));
         var convo = seedConversation(provider, blindProvider);
         var picture = seedPicture(convo, png, null);
-        var captionBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/caption";
 
-        var outcome = withConfig("caption.provider", "openai", () -> withConfig("provider.openai.baseUrl", captionBase,
-                () -> withConfig("provider.openai.apiKey", "sk-test", () -> streamed(convo))));
+        var outcome = withCaptionProvider(() -> streamed(convo));
 
         assertEquals(replied(convo, "Both described."), outcome);
         assertEquals(3, bodies.size());
@@ -822,7 +811,7 @@ class ToolImageTurnTest extends UnitTest {
         script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
         var convo = seedConversation(provider, blindProvider);
         var picture = seedPicture(convo);
-        addClip(convo);
+        addClip(convo, CLIP_SUMMARY);
 
         var outcome = streamed(convo);
 
@@ -842,6 +831,80 @@ class ToolImageTurnTest extends UnitTest {
         expected.set(pictureIndex(expected), question);
         assertEquals(expected, messages(bodies.get(1)));
         assertFalse(bodies.get(1).contains("image_url") || bodies.get(1).contains("video_url"), bodies.get(1));
+    }
+
+    @Test
+    void aClipWithNoSummaryReachesAFallbackWithoutVisionAsItsFrameCaptionsAndThePrimaryThatFailedIsNotAskedAgain()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var captionRequests = captionServer();
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo);
+        var clip = addClip(convo, null);
+
+        var outcome = withCaptionProvider(() -> streamed(convo));
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertEquals(2, bodies.size(), "the primary, then the fallback: " + bodies);
+        assertEquals(3, imageParts(bodies.get(0)), "the primary got the picture and the clip's two frames");
+        var summary = "Video summary (duration 00:00:04, 2 frames sampled):\n[00:00:01] " + CAPTION + "\n[00:00:03] "
+                + CAPTION;
+        var expected = messages(bodies.get(0)).deepCopy();
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
+                .get("text").getAsString() + "\n\n" + summary);
+        expected.set(pictureIndex(expected), question);
+        assertEquals(expected, messages(bodies.get(1)));
+        assertEquals(2, captionRequests.size(), "one caption for each of the clip's frames");
+        assertEquals(summary, Tx.run(() -> ((MessageAttachment) MessageAttachment.findById(clip)).videoSummary),
+                "kept for the turns after, as a summary whose overview could not be written is");
+    }
+
+    @Test
+    void aSyncSynthesisRetryWhoseFallbackRequestCannotBeBuiltAsksNoFallbackAndEndsInTheDiagnostic() {
+        var captionRequests = captionServer();
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo, png, null);
+        script.addAll(List.of(json(snapCall()), json(reply("")), removing(convo, picture, json(reply("")))));
+
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        var events = EventLogger.captureForTest(
+                () -> result.set(withCaptionProvider(() -> AgentRunner.run(convo.agent, convo, ASK))));
+
+        assertEquals("*[The model returned no synthesis after tool calls. Tool results are in the conversation history "
+                + "above — try rephrasing your request or switching to a larger model.]*", result.get().response());
+        assertUnbuiltFallbackAskedNobody(convo, picture, events, captionRequests);
+    }
+
+    @Test
+    void aStreamedSynthesisRetryWhoseFallbackRequestCannotBeBuiltAsksNoFallbackAndEndsInTheDiagnostic() {
+        var captionRequests = captionServer();
+        var convo = seedConversation(provider, blindProvider);
+        var picture = seedPicture(convo, png, null);
+        script.addAll(List.of(json(snapCall()), json(reply("")), removing(convo, picture, json(reply("")))));
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> withCaptionProvider(() -> streamed(convo)));
+
+        assertEquals(replied(convo, "*[The model returned no synthesis after tool calls. Tool results are in the "
+                + "conversation history above — try rephrasing your request or switching to a larger model.]*"), outcome);
+        assertUnbuiltFallbackAskedNobody(convo, picture, events, captionRequests);
+    }
+
+    /**
+     * The turn asked the primary three times and the fallback never, as its request needed the caption of an upload whose
+     * file was gone, and said why.
+     */
+    private void assertUnbuiltFallbackAskedNobody(Conversation convo, String picture, List<EventLogger.Captured> events,
+                                                  List<String> captionRequests) {
+        assertEquals(3, bodies.size(), "the round, its empty continuation and the primary's retry: " + bodies.size());
+        assertEquals(List.of(), captionRequests);
+        assertEquals(List.of("The request for " + blindProvider + " / " + MODEL + " could not be built, so it is not "
+                        + "asked: Failed to read attachment bytes: "
+                        + AgentService.workspacePath(convo.agent.name).resolve(picture)),
+                messagesStartingWith(events, "The request for "));
     }
 
     @Test
@@ -1016,6 +1079,36 @@ class ToolImageTurnTest extends UnitTest {
         }
     }
 
+    /** A caption backend on {@link #llmServer} answering {@link #CAPTION}; the requests it took, in order. */
+    private List<String> captionServer() {
+        var captionRequests = new CopyOnWriteArrayList<String>();
+        llmServer.createContext("/caption/chat/completions", exchange -> {
+            captionRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var reply = ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + CAPTION + "\"}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, reply.length);
+            exchange.getResponseBody().write(reply);
+            exchange.close();
+        });
+        return captionRequests;
+    }
+
+    /** {@code body} with {@link #captionServer} as the caption backend. */
+    private <T> T withCaptionProvider(Supplier<T> body) {
+        var captionBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/caption";
+        return withConfig("caption.provider", "openai", () -> withConfig("provider.openai.baseUrl", captionBase,
+                () -> withConfig("provider.openai.apiKey", "sk-test", body)));
+    }
+
+    /** {@code then}, once the upload at {@code picture} is gone from the workspace. */
+    private static Responder removing(Conversation convo, String picture, Responder then) {
+        return exchange -> {
+            Files.delete(AgentService.workspacePath(convo.agent.name).resolve(picture));
+            then.respond(exchange);
+        };
+    }
+
     private static TurnOutcome captured(List<EventLogger.Captured> sink, Supplier<TurnOutcome> turn) {
         var outcome = new AtomicReference<TurnOutcome>();
         sink.addAll(EventLogger.captureForTest(() -> outcome.set(turn.get())));
@@ -1126,8 +1219,8 @@ class ToolImageTurnTest extends UnitTest {
         });
     }
 
-    /** A 4 s clip with a stored summary, attached to the picture's question beside the picture. */
-    private static void addClip(Conversation convo) throws Exception {
+    /** A 4 s clip with this stored summary or none, attached to the picture's question beside the picture; its id. */
+    private static Long addClip(Conversation convo, @Nullable String summary) throws Exception {
         var agentName = Tx.run(() -> ((Conversation) Conversation.findById(convo.id)).agent.name);
         var uuid = UUID.randomUUID().toString();
         var relative = "attachments/" + convo.id + "/" + uuid + ".mp4";
@@ -1141,7 +1234,7 @@ class ToolImageTurnTest extends UnitTest {
         }
         assertTrue(ffmpeg.waitFor(60, TimeUnit.SECONDS) && ffmpeg.exitValue() == 0, "test precondition: the clip");
         var size = Files.size(file);
-        Tx.run(() -> {
+        return Tx.run(() -> {
             Message question = Message.find("conversation.id = ?1 and content = ?2", convo.id, PICTURE_QUESTION).first();
             var att = new MessageAttachment();
             att.message = question;
@@ -1151,8 +1244,9 @@ class ToolImageTurnTest extends UnitTest {
             att.originalFilename = "clip.mp4";
             att.storagePath = agentName + "/" + relative;
             att.sizeBytes = size;
-            att.videoSummary = CLIP_SUMMARY;
+            att.videoSummary = summary;
             att.save();
+            return att.id;
         });
     }
 

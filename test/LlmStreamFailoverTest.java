@@ -19,8 +19,10 @@ import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -303,7 +305,64 @@ class LlmStreamFailoverTest extends UnitTest {
                         + "no captions", null)), events);
     }
 
+    @Test
+    void aStreamStoppedWhileItsFallbackRequestIsBuiltEndsInThePrimarysErrorAndAsksNoSecondary() throws Exception {
+        var primary = provider("jf838-stopped-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf838-stopped-secondary", "from-secondary");
+        var reshaping = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            reshaping.countDown();
+            awaitOrFail(stopped);
+            return messages;
+        });
+
+        var accumulator = LlmProvider.chatStreamAccumulateWithFailover(primary, fallback, "x",
+                List.of(ChatMessage.user("hi")), null, _ -> { }, _ -> { }, null, null, null);
+        assertTrue(reshaping.await(10, TimeUnit.SECONDS), "the primary failed and the reshape began");
+        accumulator.cancel();
+        stopped.countDown();
+
+        assertTrue(accumulator.awaitCompletion(10_000));
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
+        assertEquals(0, server(secondary).getRequestCount(), "a turn stopped during the reshape asks nobody else");
+    }
+
+    @Test
+    void aFailoverThatBreaksBeforeItsStreamStartsEndsInThePrimarysErrorRatherThanHoldingTheCall() throws Exception {
+        var primary = provider("jf838-broken-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf838-broken-secondary", "from-secondary");
+        // Costing a request with a missing message throws on the failover's own thread, before any stream exists.
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
+                .sending(_ -> Collections.singletonList((ChatMessage) null));
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("Failing over to jf838-broken-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.get().error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(1, events.size(), "the break is logged: " + events);
+        assertTrue(events.getFirst().message().startsWith(
+                "Failing over to jf838-broken-secondary / x-fallback broke off: java.lang.NullPointerException"),
+                events.getFirst().message());
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────
+
+    private static void awaitOrFail(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
 
     private LlmProvider.StreamAccumulator stream(LlmProvider primary, @Nullable LlmProvider secondary)
             throws InterruptedException {

@@ -92,15 +92,16 @@ public final class VideoUnderstandingDispatcher {
     }
 
     /**
-     * The parts {@link #dispatch} gives a chat model with neither video nor vision, whatever {@code agent}'s own model
-     * takes: the dedicated model's interpretation, else the captioned text summary, whose overview line {@code agent}'s
-     * model still writes. A fallback without vision is sent these in place of the frames or clip its primary got
+     * The parts {@link #dispatch} gives a chat model with neither video nor vision: the dedicated model's
+     * interpretation, else the stored text summary, else a new summary of captioned frames, stored without the overview
+     * line as one whose overview failed is: the overview is asked of the agent's own model, and a fallback is asked when
+     * that model failed. A fallback without vision is sent these in place of the frames or clip its primary got
      * (JF-838).
      */
-    public static List<Map<String, Object>> dispatchAsText(MessageAttachment video, Agent agent) {
+    public static List<Map<String, Object>> dispatchAsText(MessageAttachment video) {
         if (!video.isVideo()) throw new VideoAdapterException("not a video attachment");
         var interpreted = dedicatedInterpretationOrNull(video);
-        return interpreted != null ? interpreted : textSummary(video, agent);
+        return interpreted != null ? interpreted : textSummary(video, null);
     }
 
     /**
@@ -167,7 +168,7 @@ public final class VideoUnderstandingDispatcher {
         }
     }
 
-    private static List<Map<String, Object>> textSummary(MessageAttachment video, Agent agent) {
+    private static List<Map<String, Object>> textSummary(MessageAttachment video, @Nullable Agent agent) {
         EventLogger.info(EVENT_CATEGORY, "text-summary: attachment=" + video.uuid);
         return TextSummaryVideoAdapter.contentParts(video, agent);
     }
