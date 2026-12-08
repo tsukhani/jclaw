@@ -190,17 +190,37 @@ describe('useChatBtw: what the frame hears (JF-818)', () => {
     expect(t.shell.rail.value.reachable).toBe(false)
   })
 
-  it('reports again for the next conversation once its read lists a thread, and nothing before', async () => {
-    const t = setup({ width: 1200 })
+  it('says nothing for the next conversation before its read, though it reported a thread in the last, then reports what its read lists', async () => {
+    const t = setup({ others: [] })
     await answer(1, listing(1))
+    expect(t.shell.rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
 
     t.conversationId.value = 2
     await nextTick()
+    t.shell.setAvailable('outline', true, 'outline')
+    await nextTick()
     expect(t.shell.rail.value.reachable).toBe(false)
+    expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
 
     await answer(2, listing(5))
     expect(t.btw.entries.value.map(e => e.key)).toEqual(['x5'])
     expect(t.shell.rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
+    expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+  })
+
+  it('says nothing for a conversation opened again while the one between never answered its read', async () => {
+    const t = setup({ others: [] })
+    await answer(1, listing(1))
+    t.conversationId.value = 2
+    await nextTick()
+
+    t.conversationId.value = 1
+    await nextTick()
+    t.shell.setAvailable('outline', true, 'outline')
+    await nextTick()
+
+    expect(t.shell.rail.value.reachable).toBe(false)
+    expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
   })
 
   it('says nothing for a conversation opened again before its read answers, though it reported a thread there before', async () => {

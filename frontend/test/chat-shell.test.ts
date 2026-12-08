@@ -311,6 +311,32 @@ describe('createChatShell: the load order', () => {
       expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
     })
 
+    it('docks the outline once one section takes back its content in the window, though the others have not reported', async () => {
+      const shell = shellExpecting(784, 'queue', 'btw')
+      shell.setAvailable('outline', true)
+      shell.setAvailable('rail', true, 'btw')
+      await nextTick()
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+
+      shell.setAvailable('rail', false, 'btw')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
+    it('docks an outline reported after one section took back its content in the window, as it docks one reported before', async () => {
+      const shell = shellExpecting(784, 'queue', 'btw')
+      shell.setAvailable('rail', true, 'btw')
+      await nextTick()
+      shell.setAvailable('rail', false, 'btw')
+      await nextTick()
+
+      shell.setAvailable('outline', true)
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
     it('holds the outline past a report of nothing from a section the frame does not wait for', async () => {
       const shell = shellExpecting(784, 'queue')
       shell.setAvailable('outline', true)
@@ -338,6 +364,18 @@ describe('createChatShell: the load order', () => {
     it('opens the load window at one section\'s report of nothing, so an outline reported once it closed docks at once', async () => {
       const shell = shellExpecting(784, 'queue', 'background')
       shell.setAvailable('rail', false, 'queue')
+      await nextTick()
+      vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+      shell.setAvailable('outline', true)
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
+    it('opens the load window at one section\'s report of its toggle alone, so an outline reported once it closed docks at once', async () => {
+      const shell = shellExpecting(784, 'queue', 'background')
+      shell.setReachable('rail', true, 'queue')
       await nextTick()
       vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
 

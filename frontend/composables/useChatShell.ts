@@ -196,7 +196,8 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const heard = reactive(new Set<string>())
   /**
    * Slots whose word is in since the load began: content from any source, or a report, content or none, from each
-   * expected source, or from any source where none is expected.
+   * expected source, or from any source where none is expected. Content counts for good, so a slot behind docks the
+   * same whether it reported before or after a section took its content back inside the window.
    */
   const reported = reactive(new Set<ChatShellSlot>())
 
