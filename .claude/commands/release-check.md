@@ -47,6 +47,11 @@ Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out
 
 6. **Compose the message:**
     - Title line: `Release vNEW_VERSION` (e.g. `Release v0.7.6`).
+    - **The body opens with this Docker block, word for word, above the first `### Section`, in every release's notes, a version-bump-only release included, until the operator says to drop it** (JF-890). A release made before JF-890's fix tells a Docker install to run `docker compose pull && docker compose up -d`, which re-pulls the image `install-docker.sh` pinned and upgrades nothing. The only newer text such an install reads is the newest Release's notes, which its Upgrade panel fetches live, so a release that leaves the block out removes it from every stuck panel the day it ships.
+
+      ```markdown
+      > **Docker installs:** to upgrade, run `install-docker.sh` again on the host, in the folder that holds `docker-compose.yml`: `curl -fsSL https://github.com/tsukhani/jclaw/releases/latest/download/install-docker.sh | sh`. If the Upgrade panel tells you to run `docker compose pull && docker compose up -d`, that only pulls the version you already run, because `install-docker.sh` pins the image.
+      ```
     - Body: **reader-facing release notes covering the whole range from step 5**, in the shape the play1 fork uses (see `/opt/play1/.claude/commands/deploy.md` and any recent `gh release view --repo tsukhani/play1`):
       - `### Section` headings grouping the work by what a reader cares about — the feature area, `Fixes`, `Dependencies`. Not one heading per commit.
       - Under each, `- **Bold lead clause naming the change.**` followed by prose: what it does for the user, and the why or consequence where that isn't obvious. Name the ticket in parentheses when there is one.
