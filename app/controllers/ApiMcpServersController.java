@@ -118,6 +118,7 @@ public class ApiMcpServersController extends Controller {
     private static final String KEY_MAY_OPEN_APPS = "mayOpenApps";
     /** The extra key on a 400 that names the form field it is about. */
     private static final String KEY_FIELD = "field";
+    private static final String KEY_PATHS = "paths";
 
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = McpServerService.Summary.class))))
     @Operation(summary = "List MCP servers with status and tool count; a server's tools come from GET /api/mcp-servers/{id}")
@@ -559,7 +560,7 @@ public class ApiMcpServersController extends Controller {
             row.savedProjectFiles = record;
         } else if (row.enabled) {
             ApiResponses.error(409, ApiResponses.CONFLICT, LoosenedServerPrograms.unconfirmedRefusal(row.name, unconfirmed),
-                    "paths", unconfirmed);
+                    KEY_PATHS, unconfirmed);
         }
     }
 
