@@ -68,6 +68,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     private static final String NEXT = "And after that?";
     private static final String ANNOUNCE = "[subagent result] the report is ready";
     private static final String THOUGHT = "The tool ran, so I can answer.";
+    private static final String STREAM_CANCELED = "Stream canceled by client disconnect";
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** Before any row another class writes or backdates, so the boot sweep below restores this class's rows alone. */
@@ -400,17 +401,29 @@ class DrainedTurnStreamingTest extends UnitTest {
             throws Exception {
         var release = new CountDownLatch(1);
         var reached = new CountDownLatch(1);
-        script.addAll(List.of(heldThen(reached, release, reply("Never saved.")), json(reply("Next answered."))));
+        // A tool call, so a stopped turn that went on would ask the model for another round.
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("Next answered."))));
         var convo = seedConversation("web");
         try {
             long held = hold(convo);
             queue(convo, ASK);
             queue(convo, NEXT);
 
-            QueueDrainOrchestrator.runOwned(convo.id, held, ConversationQueue.drain(convo.id, held));
-            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the drained turn reached the model");
-            assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
-            release.countDown();
+            EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), seen -> {
+                QueueDrainOrchestrator.runOwned(convo.id, held, ConversationQueue.drain(convo.id, held));
+                try {
+                    assertTrue(reached.await(30, TimeUnit.SECONDS),
+                            "test precondition: the drained turn reached the model");
+                    assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                            ConversationQueue.stopOperatorTurn(convo.id, "web"));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                } finally {
+                    release.countDown();
+                }
+                // The stop hands the conversation to the next message before the stopped turn has ended.
+                awaitLogged(seen, STREAM_CANCELED);
+            });
             awaitIdle(convo, 4);
 
             assertEquals(List.of("user: " + ASK, "assistant: " + ConversationService.STOP_MARKER_CONTENT,
@@ -627,6 +640,14 @@ class DrainedTurnStreamingTest extends UnitTest {
             List<PendingInbound> pending = PendingInbound.find("conversation.id = ?1 ORDER BY id", convo.id).fetch();
             return pending.stream().map(p -> p.text).toList();
         });
+    }
+
+    private static void awaitLogged(List<EventLogger.Captured> seen, String message) {
+        try {
+            await(() -> seen.stream().anyMatch(e -> e.message().equals(message)), "logged: " + message);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static void await(BooleanSupplier done, String what) throws InterruptedException {

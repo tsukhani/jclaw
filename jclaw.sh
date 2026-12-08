@@ -4863,7 +4863,8 @@ if segs:
 for run in (data, data.get("baseline") or {}):
     if run.get("queuedCount"):
         print()
-        print("%s run: %d turn(s) queued behind the turn before them: their durations include the wait, and TTFT leaves them out."
+        print("%s run: %d turn(s) queued behind the turn before them: their durations include the wait, and the client"
+              " TTFT leaves them out; the server TTFT and segments count them from their own prologue."
               % (run["path"], run["queuedCount"]))
 costs = data.get("subscriberCost") or []
 if costs:

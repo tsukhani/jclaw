@@ -473,11 +473,10 @@ public class AgentRunner {
     }
 
     /**
-     * {@link #run} on the sync engine for a caller that already holds the conversation's queue (JCLAW-117), at its
-     * current generation: it skips {@code tryAcquire}, and the shared body's {@code finally} calls {@link
+     * For tests: {@link #run} on the sync engine for a caller that already holds the conversation's queue (JCLAW-117),
+     * at its current generation. It skips {@code tryAcquire}, and the shared body's {@code finally} calls {@link
      * QueueDrainOrchestrator#processQueueDrain}, which hands the conversation to the next waiting message or releases
-     * it. No drain comes here since drained turns stream (JF-679): only tests call it, to run a held conversation's
-     * turn to its end.
+     * it.
      *
      * @param agent        the executing agent
      * @param conversation the conversation the caller already owns

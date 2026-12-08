@@ -71,6 +71,7 @@ import java.util.stream.IntStream;
 class InboundRecoverySweepTest extends TransactionalUnitTest {
 
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
+    private static final String STREAM_CANCELED = "Stream canceled by client disconnect";
     private static final String REPLY = """
             {"choices":[{"index":0,"message":{"role":"assistant","content":"noted"},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""";
@@ -981,16 +982,23 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         storeBeforeRestart(agent, convo, List.of("kept across the restart", "also kept"));
         modelHeld = new CountDownLatch(1);
 
-        try {
-            assertEquals(2, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
-            assertTrue(modelReached.await(30, TimeUnit.SECONDS), "test precondition: the restored message ran");
-            assertTrue(ConversationQueue.stop(convo.id), "the restored message's turn holds a flag of its own");
-            // The marker is written in this thread's transaction; until it commits, the run the stop handed the
-            // conversation to waits on its lock.
-            commit();
-        } finally {
-            modelHeld.countDown();
-        }
+        EventLogger.captureMatchingForTest(e -> agent.name.equals(e.agentId()), seen -> {
+            try {
+                assertEquals(2, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
+                assertTrue(modelReached.await(30, TimeUnit.SECONDS), "test precondition: the restored message ran");
+                assertTrue(ConversationQueue.stop(convo.id), "the restored message's turn holds a flag of its own");
+                // The marker is written in this thread's transaction; until it commits, the run the stop handed the
+                // conversation to waits on its lock.
+                commit();
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            } finally {
+                modelHeld.countDown();
+            }
+            // The stop frees the conversation before the stopped turn ends, so a call it made after the stop would
+            // otherwise land after the count below.
+            awaitLogged(seen, STREAM_CANCELED);
+        });
 
         awaitIdle(convo);
         assertEquals(List.of(new Row("user", "kept across the restart"),

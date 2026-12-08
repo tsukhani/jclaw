@@ -212,7 +212,13 @@ public final class LoadTestRunner {
      *                           Computed from the {@code web} channel {@code ttft}
      *                           histogram delta. For reasoning models, TTFT includes
      *                           the time the model spent thinking before emitting
-     *                           the first visible token.
+     *                           the first visible token. Unlike {@code clientTtftMeanMs},
+     *                           it counts a queued turn, timed from the end of its own
+     *                           prologue, so its wait in line is not in it; queued turns
+     *                           added no {@code ttft} before JF-679, so a run with any does
+     *                           not compare with an earlier one on this figure or on the
+     *                           {@code ttft}, {@code stream_body} and {@code persist}
+     *                           segments.
      * @param clientTtftMeanMs   Mean client-measured TTFT, in ms, over the successful turns that
      *                           started at once and showed a {@code token} frame.
      * @param clientDurationMeanMs Mean client-measured duration of the successful turns, in ms, from
@@ -221,7 +227,8 @@ public final class LoadTestRunner {
      * @param queuedCount        Turns whose start was answered {@code queued}: each ran when it drained,
      *                           with no reader attached, and is timed from a start that waited in line,
      *                           so a run with any is not measuring the chat page's turn alone. Their
-     *                           durations count; their TTFTs do not.
+     *                           durations count, and so do their server-side TTFTs and segments;
+     *                           only the client TTFT leaves them out.
      * @param avgResponseTokens  Mean visible response tokens (provider-reported
      *                           {@code completion} minus {@code reasoning}) per
      *                           assistant message persisted by the loadtest

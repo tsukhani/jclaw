@@ -768,8 +768,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     @Test
     void aSyncTurnOnAHandedOverQueueStoppedMidRoundEndsAndTheNextMessageRunsToItsReply() throws Exception {
-        // The sync engine's owned-queue entry, which no drain takes since JF-679: DrainedTurnStreamingTest stops a
-        // drained turn.
+        // The sync engine's owned-queue entry; DrainedTurnStreamingTest stops a drained turn.
         var convo = seedConversation("web", "web-handed-stopped-" + UUID.randomUUID());
         var reached = new CountDownLatch(1);
         var release = new CountDownLatch(1);
