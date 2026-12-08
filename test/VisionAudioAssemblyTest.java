@@ -393,6 +393,32 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anEarlierShortenedMessageAModelWithVisionButNoAudioWasSentReachesAModelWithNeitherAsTextShortenedAlike()
+            throws Exception {
+        message.content = "Describe this. " + "x".repeat(4_000);
+        message.save();
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
+        var clip = transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO,
+                new byte[] {4, 5}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(VisionAudioAssembler.userMessageFor(fresh, true, true), ChatMessage.assistant("seen"),
+                ChatMessage.user("and now?"));
+        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
+        assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
+        var promoted = VisionAudioAssembler.forModel(shortened, model(true, false, false));
+        assertEquals(List.of("text", "image_url"), partTypes(promoted.getFirst()),
+                "the model with vision but no audio keeps the picture and gets the transcript");
+
+        var sent = VisionAudioAssembler.forModel(promoted, TEXT_ONLY);
+
+        var text = ToolResultPruner.preview(message.content + transcriptBlock(clip) + captionBlock(shot),
+                message.content.length(), 1_000);
+        assertNotNull(text, "the text version's stored text is as long as the one shortened");
+        assertEquals(List.of(userParts(Map.of("type", "text", "text", text)), request.get(1), request.get(2)), sent);
+    }
+
+    @Test
     void aMessageBuiltWithItsTranscriptIsLeftAsItIsForAModelWithoutAudio() throws Exception {
         transcribed(persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {1, 2, 3}));
         var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true));
@@ -483,6 +509,10 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
     private String workspacePath(MessageAttachment att) {
         return "attachments/" + conversation.id + "/" + att.uuid
                 + att.originalFilename.substring(att.originalFilename.lastIndexOf('.'));
+    }
+
+    private static List<String> partTypes(ChatMessage message) {
+        return ((List<?>) message.content()).stream().map(p -> String.valueOf(((Map<?, ?>) p).get("type"))).toList();
     }
 
     @SafeVarargs

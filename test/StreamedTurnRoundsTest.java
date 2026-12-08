@@ -518,6 +518,59 @@ class StreamedTurnRoundsTest extends UnitTest {
     }
 
     @Test
+    void aPictureTheRoutersNextModelWithoutAudioRefusesIsResentToItWithItsCaptionAndTheTranscriptNotTheAudio() {
+        routeEveryTaskClassToTheModelThenTheFallback();
+        register(fallbackProvider, FALLBACK_MODEL, ",\"supportsVision\":true");
+        ProviderRegistry.refresh();
+        script.addAll(List.of(status(400, "refused"), status(400, IMAGE_REFUSAL), json(reply("Both understood."))));
+        var convo = seedConversation(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        var both = seedPictureAndVoiceNote(convo);
+
+        var outcome = runOnCallerThread(convo, false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
+                false), outcome);
+        assertEquals(3, bodies.size());
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model takes no audio");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(both) + "\n[The image above is in your workspace at \""
+                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\" — use that path with the printer, documents "
+                + "or filesystem tools]", mediaText(bodies.get(1)));
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the caption did not bring the audio back");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(2)));
+    }
+
+    @Test
+    void theAgentsFallbackWithNeitherAudioNorVisionGetsWhatTheRoutersNextModelWithVisionGotAsText() {
+        routeEveryTaskClassToTheModelThenTheFallback();
+        register(fallbackProvider, FALLBACK_MODEL, ",\"supportsVision\":true");
+        var textOnly = provider + "-text";
+        register(textOnly, MODEL, "");
+        ProviderRegistry.refresh();
+        script.addAll(List.of(status(400, "refused"), status(400, "refused"), json(reply("Both understood."))));
+        var convo = seedConversation(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        convo.agent.fallbackProvider = textOnly;
+        convo.agent.fallbackModelId = MODEL;
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.fallbackProvider = textOnly;
+            agent.fallbackModelId = MODEL;
+            agent.save();
+        });
+        var both = seedPictureAndVoiceNote(convo);
+
+        var outcome = runOnCallerThread(convo, false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
+                false), outcome);
+        assertEquals(3, bodies.size());
+        assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model takes no audio");
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the agent's fallback takes neither");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(2)));
+    }
+
+    @Test
     void anImageTheRoutersNextModelCannotSeeIsSentToItAsItsCaption() {
         routeEveryTaskClassToTheModelThenTheFallback();
         script.addAll(List.of(status(400, "refused"), json(reply("A red bicycle."))));

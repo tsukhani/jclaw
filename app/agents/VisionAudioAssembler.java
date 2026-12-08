@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -139,39 +140,58 @@ public final class VisionAudioAssembler {
             return new WithMedia(msgId, imageAttachmentIds, imagesAsPixels, audioAttachmentIds, audioAsAudio, videos,
                     chars);
         }
+
+        /** This message's media as {@link #forModel} rebuilt it for {@code model}, its videos as {@code videoParts}. */
+        WithMedia sentTo(Takes model, @Nullable Map<Long, List<Map<String, Object>>> videoParts) {
+            return new WithMedia(msgId, imageAttachmentIds, imagesAsPixels && model.vision(), audioAttachmentIds,
+                    audioAsAudio && model.audio(), videos == null || videoParts == null ? null : videos.sentAs(videoParts),
+                    previewChars);
+        }
     }
 
     /**
      * A message's videos, the parts its model was sent for each by attachment id, and those a model that does not take
-     * them is sent in their place, each made at the turn's first failover that needs it and kept for the rest: a
-     * dedicated video model's interpretation is a whole-clip call each time it is asked.
+     * them is sent in their place, each made at the turn's first failover that needs it and kept for the rest, by every
+     * rebuild of the message too: a dedicated video model's interpretation is a whole-clip call each time it is asked.
      */
     private static final class Videos {
         private final Map<Long, List<Map<String, Object>>> sent;
-        private final Map<Long, List<Map<String, Object>>> asText = new ConcurrentHashMap<>();
-        private final Map<Long, List<Map<String, Object>>> asFrames = new ConcurrentHashMap<>();
+        private final Map<Long, List<Map<String, Object>>> asText;
+        private final Map<Long, List<Map<String, Object>>> asFrames;
 
         Videos(Map<Long, List<Map<String, Object>>> sent) {
+            this(sent, new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+        }
+
+        private Videos(Map<Long, List<Map<String, Object>>> sent, Map<Long, List<Map<String, Object>>> asText,
+                       Map<Long, List<Map<String, Object>>> asFrames) {
             this.sent = sent;
+            this.asText = asText;
+            this.asFrames = asFrames;
+        }
+
+        /** These videos as a rebuilt message sent them, {@code sent} by attachment id, sharing what was made. */
+        Videos sentAs(Map<Long, List<Map<String, Object>>> sent) {
+            return new Videos(sent, asText, asFrames);
         }
 
         /**
-         * Outside a Tx: each video as {@code model} takes it. One sent as parts it takes is sent the same, a whole clip
-         * goes to one with vision as {@link VideoUnderstandingDispatcher#dispatchAsFrames} gives it, and any other as
-         * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it.
+         * Outside a Tx: each video's parts as {@code model} takes them, by attachment id. One sent as parts it takes is
+         * sent the same, a whole clip goes to one with vision as {@link VideoUnderstandingDispatcher#dispatchAsFrames}
+         * gives it, and any other as {@link VideoUnderstandingDispatcher#dispatchAsText} gives it.
          */
-        List<Map<String, Object>> partsFor(Takes model) {
-            var parts = new ArrayList<Map<String, Object>>();
+        Map<Long, List<Map<String, Object>>> partsFor(Takes model) {
+            var parts = new LinkedHashMap<Long, List<Map<String, Object>>>();
             sent.forEach((attId, sentParts) -> {
                 if (sentParts.stream().allMatch(model::part)) {
-                    parts.addAll(sentParts);
+                    parts.put(attId, sentParts);
                 } else if (model.vision()) {
-                    parts.addAll(made(asFrames, attId, VideoUnderstandingDispatcher::dispatchAsFrames));
+                    parts.put(attId, made(asFrames, attId, VideoUnderstandingDispatcher::dispatchAsFrames));
                 } else {
-                    parts.addAll(made(asText, attId, VideoUnderstandingDispatcher::dispatchAsText));
+                    parts.put(attId, made(asText, attId, VideoUnderstandingDispatcher::dispatchAsText));
                 }
             });
-            return List.copyOf(parts);
+            return parts;
         }
 
         private static List<Map<String, Object>> made(Map<Long, List<Map<String, Object>>> made, Long attId,
@@ -398,7 +418,7 @@ public final class VisionAudioAssembler {
                     .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
                     .toList());
         }
-        var videoParts = new HashMap<Integer, List<Map<String, Object>>>();
+        var videoParts = new HashMap<Integer, Map<Long, List<Map<String, Object>>>>();
         found.forEach((index, withMedia) -> {
             var videos = withMedia.videos();
             if (videos != null) videoParts.put(index, videos.partsFor(takes));
@@ -411,14 +431,23 @@ public final class VisionAudioAssembler {
         });
     }
 
-    /** {@link #forModel}'s version of {@code sent}, which {@code withMedia} describes; inside a Tx. */
+    /**
+     * {@link #forModel}'s version of {@code sent}, which {@code withMedia} describes; inside a Tx. It is rebuilt again
+     * for a later model that takes less, as a routed turn's promoted model's fallback is sent the promoted request.
+     */
     private static ChatMessage rebuiltFor(Takes model, ChatMessage sent, WithMedia withMedia,
-                                          @Nullable List<Map<String, Object>> videoParts) {
+                                          @Nullable Map<Long, List<Map<String, Object>>> videoParts) {
         var msg = (Message) Message.findById(withMedia.msgId());
-        if (msg == null) return withMediaUnavailable(model, sent, withMedia);
-        var rebuilt = spliceVideoParts(userMessageFor(msg, withMedia.audioAsAudio() && model.audio(),
-                withMedia.imagesAsPixels() && model.vision()), videoParts);
-        return withMedia.previewChars() > 0 ? ToolResultPruner.previewed(rebuilt, withMedia.previewChars()) : rebuilt;
+        ChatMessage rebuilt;
+        if (msg == null) {
+            rebuilt = withMediaUnavailable(model, sent, withMedia);
+        } else {
+            rebuilt = spliceVideoParts(userMessageFor(msg, withMedia.audioAsAudio() && model.audio(),
+                    withMedia.imagesAsPixels() && model.vision()), videoParts == null ? null : flatten(videoParts));
+            if (withMedia.previewChars() > 0) rebuilt = ToolResultPruner.previewed(rebuilt, withMedia.previewChars());
+        }
+        if (carriesMedia(rebuilt)) WITH_MEDIA.put(rebuilt, withMedia.sentTo(model, videoParts));
+        return rebuilt;
     }
 
     /**
@@ -917,21 +946,25 @@ public final class VisionAudioAssembler {
             // contract, so evict the entry to bound heap growth
             // (JCLAW-405). Timeout leaves the still-unresolved future in
             // the map; interrupt bails before consuming.
-            future.get().get(TRANSCRIPT_AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // orTimeout's delay runs on the JDK's scheduler, so this thread parks untimed (JDK-8373224); the copy
+            // keeps the timeout off the future the dispatcher completes.
+            future.get().copy().orTimeout(TRANSCRIPT_AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS).get();
             PendingTranscripts.consume(attId);
-        } catch (TimeoutException _) {
-            EventLogger.warn("transcription",
-                    "Transcript await timeout for attachment %d after %ds"
-                            .formatted(attId, TRANSCRIPT_AWAIT_TIMEOUT_SECONDS));
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
-        } catch (Exception _) {
-            // ExecutionException — the dispatcher's silent-failure
-            // contract means this shouldn't fire, but treat any
-            // surprise as "use the fallback note." The future resolved
-            // exceptionally, so it is safe to evict here too.
-            PendingTranscripts.consume(attId);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                EventLogger.warn("transcription",
+                        "Transcript await timeout for attachment %d after %ds"
+                                .formatted(attId, TRANSCRIPT_AWAIT_TIMEOUT_SECONDS));
+            } else {
+                // The dispatcher's silent-failure contract means this
+                // shouldn't fire, but treat any surprise as "use the
+                // fallback note." The future resolved exceptionally, so
+                // it is safe to evict here too.
+                PendingTranscripts.consume(attId);
+            }
         }
         return true;
     }

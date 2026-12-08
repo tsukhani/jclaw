@@ -456,6 +456,57 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
                 VisionAudioAssembler.forModel(request, VISION_ONLY));
     }
 
+    // --- a model reshaped for once, reshaped again for a model that takes less, such as a promoted model's fallback ---
+
+    @Test
+    void aWholeClipAModelWithVisionButNoVideoGotAsFramesReachesAModelWithoutVisionAsItsSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var request = assembled(summarized(videoAttachmentWithFile(agent, "web", 4)), agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+        var promoted = VisionAudioAssembler.forModel(request, VISION_ONLY);
+        assertEquals(2, pixelParts(promoted, "image_url"), "the model with vision but no video gets the frames");
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+                VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
+    }
+
+    @Test
+    void aWholeClipTheDedicatedModelInterpretedForAModelWithVisionButNoVideoIsThatTextForAModelWithoutVision()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("gemini-pro");
+            var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent, true);
+            assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+            var promoted = VisionAudioAssembler.forModel(request, VISION_ONLY);
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED)),
+                    VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
+            assertEquals(1, server.getRequestCount(), "the clip is interpreted once");
+        });
+    }
+
+    @Test
+    void aWholeClipWhoseRowIsGoneLeavesAModelWithoutVisionAfterOneWithVisionButNoVideoTheImageNoteAndTheVideoNote()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var video = videoAttachmentWithFile(agent, "web", 4);
+        var image = imageBeside(video);
+        var request = assembled(video, agent, true);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip after the picture");
+        deleteRows(video.message);
+        var promoted = VisionAudioAssembler.forModel(request, VISION_ONLY);
+        assertEquals(1, pixelParts(promoted, "image_url"), "the model with vision keeps the picture");
+
+        assertEquals(withQuestion(request, userParts(
+                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
+                        Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
+                VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
+    }
+
     @Test
     void aVideoAsFramesRejectsAnAttachmentThatIsNoVideo() {
         var agent = agent("vis");

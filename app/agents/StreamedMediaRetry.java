@@ -2,6 +2,7 @@ package agents;
 
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
@@ -15,7 +16,8 @@ import java.util.List;
  * captions, once each per turn, in whichever round the refusal comes. Only media the model was sent natively is
  * downgraded, as the prologue already sent a model without audio or vision support the text, and a call that streamed
  * anything is never sent again. The images the turn's tools returned ({@link ToolImages}) go to captions with the
- * uploaded ones. One instance serves a whole turn, on the turn's thread.
+ * uploaded ones. One instance serves a whole turn, on the turn's thread, or a routed turn until its promotion
+ * ({@link #promotedTo}).
  */
 public final class StreamedMediaRetry {
 
@@ -51,6 +53,17 @@ public final class StreamedMediaRetry {
     /** A turn with no uploaded media to downgrade. */
     static StreamedMediaRetry none() {
         return new StreamedMediaRetry(List.of(), List.of(), false, false);
+    }
+
+    /**
+     * This turn's uploads as a routed turn's promoted call sends them to {@code model}, which the request was rebuilt for
+     * ({@link VisionAudioAssembler#forModel}): natively only what this call sent natively and {@code model} takes, so a
+     * downgrade never puts back a medium the promoted model does not take.
+     */
+    StreamedMediaRetry promotedTo(@Nullable ModelInfo model) {
+        return new StreamedMediaRetry(audioBearers, imageBearers,
+                audioNative && !audioDowngraded && model != null && model.supportsAudio(),
+                imagesNative && !imagesDowngraded && model != null && model.supportsVision());
     }
 
     /** The images this turn's tools returned for the model. */
