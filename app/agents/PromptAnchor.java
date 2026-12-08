@@ -36,6 +36,10 @@ public record PromptAnchor(String providerName, String modelId, int promptTokens
     /** {@link #ESTIMATE_FIELD}'s field holding what its images cost; absent when they cost nothing. */
     public static final String IMAGES_FIELD = "images";
 
+    private static final String REPLIES = "conversation = ?1 AND role = ?2 AND usageJson IS NOT NULL"
+            + " AND subagentRunId IS NULL";
+    private static final String NEWEST_FIRST = " ORDER BY createdAt DESC, id DESC";
+
     /**
      * The anchor {@code conversation}'s newest top-level reply gives a request on {@code providerName}/{@code modelId}.
      * Null, leaving the trigger to the adjusted estimate of the whole request, when the provider did not count that
@@ -45,17 +49,30 @@ public record PromptAnchor(String providerName, String modelId, int promptTokens
     public static @Nullable PromptAnchor find(Conversation conversation, @Nullable String providerName,
                                               @Nullable String modelId) {
         if (conversation.id == null || providerName == null || modelId == null) return null;
-        List<Message> replies = Message.find("conversation = ?1 AND role = ?2 AND usageJson IS NOT NULL"
-                        + " AND subagentRunId IS NULL ORDER BY createdAt DESC, id DESC",
-                conversation, MessageRole.ASSISTANT.value).fetch(2);
+        var floor = floor(conversation);
+        var replies = newestReplies(conversation, floor);
         if (replies.isEmpty()) return null;
         var reply = replies.getFirst();
-        var floor = floor(conversation);
         if (floor != null && reply.createdAt.isBefore(floor)) return null;
         var previous = replies.size() > 1 ? replies.get(1).createdAt : null;
         long summaries = previous == null ? SessionCompaction.count("conversation = ?1", conversation)
                 : SessionCompaction.count("conversation = ?1 AND createdAt >= ?2", conversation, previous);
         return summaries == 0 ? fromUsage(reply, providerName, modelId) : null;
+    }
+
+    /**
+     * The conversation's two newest top-level replies that carry usage. Two at or after {@code floor} are those two,
+     * since every earlier reply sorts after them, and reading them scans the rows since the floor rather than sorting
+     * the whole conversation (JF-904). With fewer, the reply before the floor still bounds which summaries count, so
+     * the whole conversation is read.
+     */
+    private static List<Message> newestReplies(Conversation conversation, @Nullable Instant floor) {
+        if (floor != null) {
+            List<Message> sinceFloor = Message.find(REPLIES + " AND createdAt >= ?3" + NEWEST_FIRST, conversation,
+                    MessageRole.ASSISTANT.value, floor).fetch(2);
+            if (sinceFloor.size() == 2) return sinceFloor;
+        }
+        return Message.find(REPLIES + NEWEST_FIRST, conversation, MessageRole.ASSISTANT.value).fetch(2);
     }
 
     private static @Nullable PromptAnchor fromUsage(Message reply, String providerName, String modelId) {

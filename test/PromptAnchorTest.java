@@ -13,9 +13,11 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.SessionCompaction;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
@@ -289,6 +291,129 @@ class PromptAnchorTest extends TransactionalUnitTest {
         }
     }
 
+    // ─── the history floor ──────────────────────────────────────────────
+    // Each result is the one the read of the whole conversation gave before the floor bounded it (JF-904).
+
+    @Test
+    void withNoFloorTheNewestReplyIsTheAnchor() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Day one.", providerCall(700, 20, estimate(MATCHED, history())), T0.minusSeconds(20));
+        reply(convo, MATCHED, "Day two.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(10));
+        reply(convo, MATCHED, "Day three.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertEquals(anchorOf(MATCHED, "Day three.", 900, 40), PromptAnchor.find(convo, provider, MATCHED));
+    }
+
+    @Test
+    void aFloorPastEveryReplyLeavesNoAnchor() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+        resetAt(convo, T0.minusSeconds(100));
+        compactedSince(convo, T0.plusSeconds(5));
+
+        assertNull(PromptAnchor.find(convo, provider, MATCHED), "the later of the reset and the compaction is the floor");
+    }
+
+    @Test
+    void aLoneReplyPastTheFloorIsTheAnchorUntilAnySummaryIsStored() {
+        var convo = conversation(MATCHED);
+        resetAt(convo, T0.minusSeconds(5));
+        reply(convo, MATCHED, "Day one.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertEquals(anchorOf(MATCHED, "Day one.", 900, 40), PromptAnchor.find(convo, provider, MATCHED));
+
+        summary(convo, T0.minusSeconds(60));
+        assertNull(PromptAnchor.find(convo, provider, MATCHED),
+                "with no earlier reply, every summary counts, one stored before the floor too");
+    }
+
+    @Test
+    void ofTwoRepliesPastTheFloorTheNewestIsTheAnchorAndASummaryBeforeTheOlderDoesNotCount() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Old reply.", providerCall(500, 10, estimate(MATCHED, history())), T0.minusSeconds(60));
+        summary(convo, T0.minusSeconds(45));
+        compactedSince(convo, T0.minusSeconds(40));
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertEquals(anchorOf(MATCHED, "Day two.", 900, 40), PromptAnchor.find(convo, provider, MATCHED));
+    }
+
+    @Test
+    void aSummaryStoredBetweenTwoRepliesPastTheFloorLeavesNoAnchor() {
+        var convo = conversation(MATCHED);
+        resetAt(convo, T0.minusSeconds(30));
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        summary(convo, T0.minusSeconds(10));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertNull(PromptAnchor.find(convo, provider, MATCHED));
+    }
+
+    @Test
+    void theFirstReplyAfterAResetCountsOnlyTheSummariesSinceTheReplyBeforeTheReset() {
+        // Counting every summary, as a lone reply does, would drop this anchor for the turn after a /reset.
+        var convo = conversation(MATCHED);
+        summary(convo, T0.minusSeconds(90));
+        reply(convo, MATCHED, "Day one.", providerCall(700, 20, estimate(MATCHED, history())), T0.minusSeconds(60));
+        reply(convo, MATCHED, "Day two.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        resetAt(convo, T0.minusSeconds(10));
+        reply(convo, MATCHED, "Day three.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertEquals(anchorOf(MATCHED, "Day three.", 900, 40), PromptAnchor.find(convo, provider, MATCHED));
+    }
+
+    @Test
+    void aSummaryStoredBetweenTheReplyBeforeTheFloorAndTheOnePastItLeavesNoAnchor() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        summary(convo, T0.minusSeconds(10));
+        compactedSince(convo, T0.minusSeconds(5));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        assertNull(PromptAnchor.find(convo, provider, MATCHED));
+    }
+
+    @Test
+    void twoRepliesPastTheFloorAreReadWithoutReadingTheWholeConversation() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Old reply.", providerCall(500, 10, estimate(MATCHED, history())), T0.minusSeconds(60));
+        resetAt(convo, T0.minusSeconds(30));
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        var reads = replyReads(() -> assertEquals(anchorOf(MATCHED, "Day two.", 900, 40),
+                PromptAnchor.find(convo, provider, MATCHED)));
+
+        assertEquals(new ReplyReads(1, 0), reads);
+    }
+
+    @Test
+    void oneReplyPastTheFloorIsReadAgainWithoutTheFloor() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        resetAt(convo, T0.minusSeconds(10));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        var reads = replyReads(() -> assertEquals(anchorOf(MATCHED, "Day two.", 900, 40),
+                PromptAnchor.find(convo, provider, MATCHED)));
+
+        assertEquals(new ReplyReads(1, 1), reads);
+    }
+
+    @Test
+    void withNoFloorOnlyTheWholeConversationIsRead() {
+        var convo = conversation(MATCHED);
+        reply(convo, MATCHED, "Day one.", providerCall(800, 30, estimate(MATCHED, history())), T0.minusSeconds(20));
+        reply(convo, MATCHED, "Day two.", providerCall(900, 40, estimate(MATCHED, history())), T0);
+
+        var reads = replyReads(() -> assertEquals(anchorOf(MATCHED, "Day two.", 900, 40),
+                PromptAnchor.find(convo, provider, MATCHED)));
+
+        assertEquals(new ReplyReads(0, 1), reads);
+    }
+
     // ─── the meter's point ──────────────────────────────────────────────
 
     @Test
@@ -528,6 +653,47 @@ class PromptAnchorTest extends TransactionalUnitTest {
             row.summary = "Earlier: the trip starts Monday.";
             row.save();
         });
+    }
+
+    /** The anchor a reply of {@code content} gives when the provider counted {@link #history()} as {@code prompt}. */
+    private PromptAnchor anchorOf(String model, String content, int prompt, int completion) {
+        var call = estimate(model, history());
+        return new PromptAnchor(provider, model, prompt, completion, call.promptTokens(), 0,
+                rowTokens(model, ChatMessage.assistant(content)), call.modelMatched());
+    }
+
+    private static void resetAt(Conversation convo, Instant at) {
+        convo.contextSince = at;
+        convo.save();
+    }
+
+    private static void compactedSince(Conversation convo, Instant at) {
+        convo.compactionSince = at;
+        convo.save();
+    }
+
+    /** How many times {@link PromptAnchor#find} read the replies bounded by the history floor, and unbounded. */
+    private record ReplyReads(long bounded, long unbounded) {}
+
+    private static ReplyReads replyReads(Runnable run) {
+        var before = replyReadsSoFar();
+        run.run();
+        var after = replyReadsSoFar();
+        return new ReplyReads(after.bounded() - before.bounded(), after.unbounded() - before.unbounded());
+    }
+
+    private static ReplyReads replyReadsSoFar() {
+        var stats = JPA.em().getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        assertTrue(stats.isStatisticsEnabled(), "precondition: hibernate.generate_statistics counts each query");
+        long bounded = 0;
+        long unbounded = 0;
+        for (var query : stats.getQueries()) {
+            if (!query.contains("usageJson IS NOT NULL AND subagentRunId IS NULL")) continue;
+            long runs = stats.getQueryStatistics(query).getExecutionCount();
+            if (query.contains("createdAt >=")) bounded += runs;
+            else unbounded += runs;
+        }
+        return new ReplyReads(bounded, unbounded);
     }
 
     private static com.google.gson.JsonObject usageOf(Conversation convo) {
