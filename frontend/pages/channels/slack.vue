@@ -87,6 +87,14 @@ const selectedAgentIsMain = computed(() =>
 const ownerRequired = computed(() =>
   selectedAgentIsMain.value && form.value.ownerUserId.trim().length === 0)
 
+// Slack picks HTTP or Socket Mode from a switch in the Slack app's own settings, which saving
+// a binding never touches, so a saved binding switched here needs that app changed by hand.
+const transportSwitchedTo = computed(() => {
+  if (!editing.value) return null
+  const saved = editing.value.transport ?? 'HTTP'
+  return form.value.transport === saved ? null : form.value.transport
+})
+
 // JCLAW-351: Socket Mode drops the public-URL + signing-secret requirement and instead
 // authenticates the WebSocket with an app-level token.
 const isSocket = computed(() => form.value.transport === 'SOCKET')
@@ -583,7 +591,8 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
           </li>
           <li>
             Event Subscriptions: turn On, paste that Request URL, subscribe to every
-            bot event below, and Save Changes. App Home: enable the Messages tab and
+            bot event below, and Save Changes. Leave Settings → Socket Mode off: while it
+            is on, Slack sends nothing to the Request URL. App Home: enable the Messages tab and
             allow message sending. Agents &amp; AI Apps: enable the Assistant feature
             for the native "is typing…" indicator + streaming replies.
           </li>
@@ -677,11 +686,52 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
             <option value="HTTP">Events API (public URL)</option>
             <option value="SOCKET">Socket Mode (no public URL)</option>
           </select>
-          <span class="mt-1 block text-xs text-fg-muted">
-            Socket Mode connects out over a WebSocket using an app-level token, so it
+          <span
+            v-if="isSocket"
+            data-testid="transport-hint"
+            class="mt-1 block text-xs text-fg-muted"
+          >
+            JClaw connects out to Slack over a WebSocket with the app-level token, so this
             needs no public Request URL or signing secret — good for a laptop / dev box.
+            Turn Socket Mode on in the Slack app (Settings → Socket Mode): while it is off,
+            Slack sends events to the Request URLs and none reach JClaw.
+          </span>
+          <span
+            v-else
+            data-testid="transport-hint"
+            class="mt-1 block text-xs text-fg-muted"
+          >
+            Slack sends each event to this binding's Request URLs, so this needs the signing
+            secret and a public HTTPS URL. Turn Socket Mode off in the Slack app (Settings →
+            Socket Mode): while it is on, Slack sends events only over Socket Mode and none
+            reach these URLs.
           </span>
         </label>
+
+        <div
+          v-if="transportSwitchedTo"
+          data-testid="transport-switch-notice"
+          class="border border-amber-500/60 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 space-y-1"
+        >
+          <p class="font-medium">
+            Changing the transport here changes nothing in the Slack app. Change it there to match:
+          </p>
+          <ol
+            v-if="transportSwitchedTo === 'HTTP'"
+            class="list-decimal pl-5 space-y-1"
+          >
+            <li>Settings → Socket Mode: turn Enable Socket Mode off.</li>
+            <li>Event Subscriptions and Interactivity &amp; Shortcuts: paste the Request URLs shown below.</li>
+            <li>Basic Information → App Credentials: the Signing Secret there must match signingSecret above.</li>
+          </ol>
+          <ol
+            v-else
+            class="list-decimal pl-5 space-y-1"
+          >
+            <li>Settings → Socket Mode: turn Enable Socket Mode on.</li>
+            <li>Basic Information → App-Level Tokens: appToken above needs the connections:write scope.</li>
+          </ol>
+        </div>
 
         <div
           class="block"

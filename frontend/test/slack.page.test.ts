@@ -192,6 +192,108 @@ describe('slack bindings page — Request URL + setup (JCLAW-441)', () => {
   })
 })
 
+describe('slack bindings page — the Slack app\'s Socket Mode switch matches the transport (JF-855)', () => {
+  const EVENTS_HINT = 'Slack sends each event to this binding\'s Request URLs, so this needs the signing secret '
+    + 'and a public HTTPS URL. Turn Socket Mode off in the Slack app (Settings → Socket Mode): while it is on, '
+    + 'Slack sends events only over Socket Mode and none reach these URLs.'
+  const SOCKET_HINT = 'JClaw connects out to Slack over a WebSocket with the app-level token, so this needs no '
+    + 'public Request URL or signing secret — good for a laptop / dev box. Turn Socket Mode on in the Slack app '
+    + '(Settings → Socket Mode): while it is off, Slack sends events to the Request URLs and none reach JClaw.'
+  const NOTICE_HEADING = 'Changing the transport here changes nothing in the Slack app. Change it there to match:'
+  const NOTICE = '[data-testid="transport-switch-notice"]'
+
+  async function openNew() {
+    const c = await mountSuspended(Slack)
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    return c
+  }
+
+  async function openEditOf(transport: string) {
+    bindingsResponse = [binding({ id: 7, transport, webhookBaseUrl: 'https://jclaw.tnet.ts.net' })]
+    const c = await mountSuspended(Slack)
+    await c.find('[aria-label="Edit binding"]').trigger('click')
+    await nextTick()
+    return c
+  }
+
+  async function chooseTransport(c: Awaited<ReturnType<typeof openNew>>, transport: string) {
+    await c.find('#binding-transport').setValue(transport)
+    await nextTick()
+  }
+
+  it('the transport note names the Socket Mode setting each transport needs in the Slack app', async () => {
+    const c = await openNew()
+    expect(c.find('[data-testid="transport-hint"]').text()).toBe(EVENTS_HINT)
+    await chooseTransport(c, 'SOCKET')
+    expect(c.find('[data-testid="transport-hint"]').text()).toBe(SOCKET_HINT)
+    await chooseTransport(c, 'HTTP')
+    expect(c.find('[data-testid="transport-hint"]').text()).toBe(EVENTS_HINT)
+  })
+
+  it('the new-binding setup steps say to leave Socket Mode off for the Events API', async () => {
+    const c = await openNew()
+    const step = c.findAll('li').find(li => li.text().startsWith('Event Subscriptions: turn On'))
+    expect(step!.text()).toBe('Event Subscriptions: turn On, paste that Request URL, subscribe to every bot event '
+      + 'below, and Save Changes. Leave Settings → Socket Mode off: while it is on, Slack sends nothing to the '
+      + 'Request URL. App Home: enable the Messages tab and allow message sending. Agents & AI Apps: enable the '
+      + 'Assistant feature for the native "is typing…" indicator + streaming replies.')
+  })
+
+  it('a new binding shows no switch notice whichever transport is chosen', async () => {
+    const c = await openNew()
+    expect(c.find(NOTICE).exists()).toBe(false)
+    await chooseTransport(c, 'SOCKET')
+    expect(c.find(NOTICE).exists()).toBe(false)
+  })
+
+  it('a saved binding shows no switch notice while its transport is unchanged', async () => {
+    const http = await openEditOf('HTTP')
+    expect(http.find(NOTICE).exists()).toBe(false)
+    const socket = await openEditOf('SOCKET')
+    expect(socket.find(NOTICE).exists()).toBe(false)
+  })
+
+  it('switching a saved Events API binding to Socket Mode lists what to change in the Slack app', async () => {
+    const c = await openEditOf('HTTP')
+    await chooseTransport(c, 'SOCKET')
+    const notice = c.find(NOTICE)
+    expect(notice.find('p').text()).toBe(NOTICE_HEADING)
+    expect(notice.findAll('li').map(li => li.text())).toEqual([
+      'Settings → Socket Mode: turn Enable Socket Mode on.',
+      'Basic Information → App-Level Tokens: appToken above needs the connections:write scope.',
+    ])
+  })
+
+  it('switching a saved Socket Mode binding to the Events API lists what to change in the Slack app', async () => {
+    const c = await openEditOf('SOCKET')
+    await chooseTransport(c, 'HTTP')
+    const notice = c.find(NOTICE)
+    expect(notice.find('p').text()).toBe(NOTICE_HEADING)
+    expect(notice.findAll('li').map(li => li.text())).toEqual([
+      'Settings → Socket Mode: turn Enable Socket Mode off.',
+      'Event Subscriptions and Interactivity & Shortcuts: paste the Request URLs shown below.',
+      'Basic Information → App Credentials: the Signing Secret there must match signingSecret above.',
+    ])
+    expect(c.text()).toContain('https://jclaw.tnet.ts.net/api/webhooks/slack/7/interactive')
+  })
+
+  it('switching back to the saved transport removes the notice', async () => {
+    const c = await openEditOf('SOCKET')
+    await chooseTransport(c, 'HTTP')
+    expect(c.find(NOTICE).exists()).toBe(true)
+    await chooseTransport(c, 'SOCKET')
+    expect(c.find(NOTICE).exists()).toBe(false)
+  })
+
+  it('a saved binding with no stored transport counts as the Events API', async () => {
+    const c = await openEditOf(null as unknown as string)
+    expect(c.find(NOTICE).exists()).toBe(false)
+    await chooseTransport(c, 'SOCKET')
+    expect(c.find(NOTICE).findAll('li')[0]!.text()).toBe('Settings → Socket Mode: turn Enable Socket Mode on.')
+  })
+})
+
 describe('slack bindings page — health probe (JCLAW-441)', () => {
   it('renders an ok probe result with the bot user + team after clicking Test', async () => {
     bindingsResponse = [binding({ id: 7 })]
