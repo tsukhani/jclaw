@@ -478,8 +478,8 @@ describe('Chat page — a Telegram, Slack or WhatsApp conversation\'s Queue (JF-
     const page = await openConversation(6, 1440)
 
     await vi.waitFor(() => expect(page.findAll('[data-testid="queued-message"]')).toHaveLength(1), { timeout: 3000 })
-    expect(page.find('[data-testid="queued-message"]').text())
-      .toBe('Tell Mei Lin the pool closes at 9 pm on SundaysQueued · runs as its own turn, after the guests’ replies')
+    expect(page.find('[data-testid="queued-bubble"]').text()).toBe('Tell Mei Lin the pool closes at 9 pm on Sundays')
+    expect(page.find('[data-testid="queued-label"]').text()).toBe('Queued · runs as its own turn, after the guests’ replies')
   })
 
   it('says only that the operator\'s message runs as its own turn when no guest\'s waits ahead of it', async () => {

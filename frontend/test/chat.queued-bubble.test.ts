@@ -64,6 +64,8 @@ interface Line {
   clears?: number
   /** While set, each read waits for it, then answers what the line holds by then. */
   hold?: Promise<void> | null
+  /** While set, each read adds its own release here, in the order the page made them, and waits for it. */
+  each?: Array<() => void> | null
 }
 
 /**
@@ -73,6 +75,8 @@ interface Line {
 function serveLine(line: Line) {
   registerEndpoint('/api/conversations/5/queue', async (): Promise<ConversationQueueStatus> => {
     if (line.hold) await line.hold
+    const each = line.each
+    if (each) await new Promise<void>(resolve => each.push(resolve))
     return {
       busy: line.running !== null, queueSize: line.pending.length, stoppable: line.running !== null, stopDropsQueue: false,
       pending: line.pending, clears: line.clears ?? 0, running: line.running === undefined ? RUNNING : line.running, limit: 20,
@@ -265,6 +269,41 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     expect(statuses(page)).toEqual(['Queued · next'])
   })
 
+  it('keeps Send now\'s "Sending…" until the line the page shows has read it back, when a newer read overtakes the one after its answer', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+    serveLine(line)
+    serveWrite('/51/run', 'POST', () => {
+      takeFirst(line)
+      return { result: 'stopped' }
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+    for (let i = 0; i < 5; i++) await flushPromises()
+    const reads: Array<() => void> = []
+    line.each = reads
+
+    await bubbleFor(page, 'Compare these two configs').find('[data-testid="queued-send-now"]').trigger('click')
+    await vi.waitFor(() => expect(reads).toHaveLength(1), { timeout: 3000 })
+    // The turn Run now stopped ends on the stream, whose end reads the line again.
+    stream.send({ type: 'stopped' })
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(1), { timeout: 3000 })
+
+    reads[0]!()
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · 2nd'])
+    expect(bubbleButtons(page)).toEqual([[], ['Send now: Then open a ticket', 'Cancel: Then open a ticket']])
+    expect(page.find('[data-item-id="51"] [data-testid="queue-item-sending"]').text()).toBe('Sending…')
+
+    line.each = null
+    for (const release of reads.slice(1)) release()
+    await vi.waitFor(() => expect(page.find('[data-testid="queue-running"] p').text()).toBe('Compare these two configs'),
+      { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+    expect(bubbleButtons(page)).toEqual([[], ['Send now: Then open a ticket', 'Cancel: Then open a ticket']])
+  })
+
   it('says a request the running turn handed the conversation to is being sent until its turn starts, and numbers the rest as the Queue does', async () => {
     const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2),
       waiting(53, 'Held back', 3, { paused: true }), waiting(54, 'And the timeline', 4)] }
@@ -306,22 +345,41 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     await vi.waitFor(() => expect(described(cancel)).toBe('Cancel'), { timeout: 3000 })
   })
 
-  it('outlines a paused request\'s bubble with no fill, says Paused, and still offers Send now, which runs it', async () => {
-    serveLine({ pending: [waiting(51, 'One', 1), waiting(52, 'Held back', 2, { paused: true }), waiting(53, 'Three', 3)] })
-    const runs = serveWrite('/52/run', 'POST', () => ({ result: 'stopped' }))
+  it('outlines a paused request\'s bubble with no fill, says Paused, and still offers Send now, which runs it filled as M1-61 is', async () => {
+    const line: Line = { pending: [waiting(51, 'One', 1), waiting(52, 'Held back', 2, { paused: true }), waiting(53, 'Three', 3)] }
+    serveLine(line)
+    let answer!: () => void
+    const runs = serveWrite('/52/run', 'POST', () => new Promise((resolve) => {
+      answer = () => {
+        // Run now clears its pause, and the turn it stopped hands the conversation to it.
+        line.pending = [waiting(51, 'One', 1), waiting(53, 'Three', 2)]
+        line.running = { turn: 10, text: 'Held back', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' }
+        resolve({ result: 'stopped' })
+      }
+    }))
     const page = await openConversation()
+    openStream()
     await vi.waitFor(() => expect(bubbles(page)).toHaveLength(3), { timeout: 3000 })
+    const drawn = (text: string) => bubbleFor(page, text).find('[data-testid="queued-bubble"]').classes()
+    const FILLED = ['inline-block', 'rounded-2xl', 'px-4', 'py-2', 'text-base', 'whitespace-pre-wrap', 'break-words', 'bg-muted', 'text-fg-strong']
 
     expect(statuses(page)).toEqual(['Queued · next', 'Paused', 'Queued · 2nd'])
-    const held = bubbleFor(page, 'Held back')
-    expect(held.find('[data-testid="queued-bubble"]').classes()).toEqual(expect.arrayContaining(['border', 'border-dashed', 'border-input', 'text-fg-primary']))
-    expect(held.find('[data-testid="queued-bubble"]').classes()).not.toContain('bg-muted')
-    expect(bubbleFor(page, 'One').find('[data-testid="queued-bubble"]').classes()).toEqual(expect.arrayContaining(['bg-muted', 'text-fg-strong']))
-    expect(held.findAll('button').map(b => b.attributes('aria-label'))).toEqual(['Send now: Held back', 'Cancel: Held back'])
+    expect(drawn('Held back')).toEqual(['inline-block', 'rounded-2xl', 'px-4', 'py-2', 'text-base', 'whitespace-pre-wrap', 'break-words',
+      'border', 'border-dashed', 'border-input', 'text-fg-primary'])
+    expect(drawn('One')).toEqual(FILLED)
+    expect(bubbleFor(page, 'Held back').findAll('button').map(b => b.attributes('aria-label'))).toEqual(['Send now: Held back', 'Cancel: Held back'])
 
-    await held.find('[data-testid="queued-send-now"]').trigger('click')
+    await bubbleFor(page, 'Held back').find('[data-testid="queued-send-now"]').trigger('click')
 
     await vi.waitFor(() => expect(runs).toEqual([{ turn: 9 }]), { timeout: 3000 })
+    await flushPromises()
+    expect(statuses(page)).toEqual(['Queued · next', 'Sending…', 'Queued · 2nd'])
+    expect(drawn('Held back')).toEqual(FILLED)
+
+    answer()
+    await vi.waitFor(() => expect(page.find('[data-testid="queue-running"] p').text()).toBe('Held back'), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Queued · next', 'Sending…', 'Queued · 2nd'])
+    expect(drawn('Held back')).toEqual(FILLED)
   })
 
   it('leaves a Send now the server failed to save under its bubble with Retry, which sends it again', async () => {
@@ -434,7 +492,7 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     expect(page.find('[data-testid="queued-note"]').exists()).toBe(false)
   })
 
-  it('shows only the operator\'s own waiting message on a channel conversation, whose line is its senders\', with nothing to act on', async () => {
+  it('shows only the operator\'s own waiting message on a channel conversation, its status alone, its Cancel the Queue\'s (M1-31, D11)', async () => {
     serveLine({ pending: [
       waiting(50, 'Hi, is the pool open on Sunday?', 1, { batch: 1, fromChat: false }),
       waiting(51, 'Tell Mei Lin the pool closes at 9 pm', 2, { batch: 2, fromChat: true }),
@@ -446,6 +504,32 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     expect(bubbleText(page)).toEqual(['Tell Mei Lin the pool closes at 9 pm'])
     expect(statuses(page)).toEqual(['Queued · runs as its own turn, after the guests’ replies'])
     expect(bubbleButtons(page)).toEqual([[]])
+    await vi.waitFor(() => expect(page.findAll('[data-item-id="51"] button').map(b => b.attributes('aria-label')))
+      .toEqual(['Cancel: Tell Mei Lin the pool closes…']), { timeout: 3000 })
+  })
+
+  it('says on a channel conversation that the operator\'s message no longer waits behind the guests\' reply once it runs, and is being sent once its own turn takes it', async () => {
+    const line: Line = { pending: [
+      waiting(50, 'Hi, is the pool open on Sunday?', 1, { batch: 1, fromChat: false }),
+      waiting(51, 'Tell Mei Lin the pool closes at 9 pm', 2, { batch: 2, fromChat: true }),
+    ], channel: 'telegram' }
+    serveLine(line)
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · runs as its own turn, after the guests’ replies']),
+      { timeout: 3000 })
+
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · runs as its own turn']), { timeout: 3000 })
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await flushPromises()
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Yes, until 9 pm.' })
+
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…']), { timeout: 3000 })
   })
 
   it('shows a send that queued at once, with nothing to act on until the Queue\'s read lists it, then Send now and Cancel', async () => {
@@ -484,6 +568,36 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     await vi.waitFor(() => expect(bubbleButtons(page)).toEqual([['Send now: Compare these two configs', 'Cancel: Compare these two configs']]),
       { timeout: 3000 })
     expect(bubbles(page)).toHaveLength(1)
+  })
+
+  it('numbers a send that queued as the turn handed over by the line read back, and offers its actions there', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+    serveLine(line)
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => {
+        line.pending = [...line.pending, waiting(53, 'Also check the Slack binding', 3)]
+        // The running turn ends as the send is answered, and hands the conversation to the first request.
+        takeFirst(line)
+        return { status: 'queued', conversationId: 5, position: 3 }
+      },
+    })
+    const page = await openConversation()
+    openStream()
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+
+    await page.find<HTMLTextAreaElement>('textarea').setValue('Also check the Slack binding')
+    await page.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…', 'Queued · next', 'Queued · 2nd']), { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'])
+    expect(bubbleButtons(page)).toEqual([
+      [],
+      ['Send now: Then open a ticket', 'Cancel: Then open a ticket'],
+      ['Send now: Also check the Slack binding', 'Cancel: Also check the Slack binding'],
+    ])
+    await vi.waitFor(() => expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['52', '53']),
+      { timeout: 3000 })
   })
 
   it('shows a Reply\'s quote above its words, and the files sent with it one chip each', async () => {

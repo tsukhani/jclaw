@@ -1030,11 +1030,11 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(times(component, 'Model set to kimi-k2.5.')).toBe(1)
   })
 
-  it('keeps a Queued row its turn took from the queue until that turn\'s init brings its saved row', async () => {
+  it('keeps a Queued row its turn took from the queue, saying it is being sent, until that turn\'s init brings its saved row', async () => {
     const rows = [row(1, 'user', 'long job')]
     serveConversation(5, rows)
     serveQueue(5, { busy: true, stoppable: true, queueSize: 1,
-      pending: [{ text: 'and then this', attachmentNames: [], position: 1 }] })
+      pending: [{ id: 61, text: 'and then this', attachmentNames: [], position: 1 }] })
     const { component, stream } = await openConversation(5)
     stream.send({ type: 'init', conversationId: 5 })
     await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued · next']))
@@ -1045,7 +1045,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     stream.send({ type: 'complete', content: 'Done with the long job.' })
     await vi.waitFor(() => expect(progressLine(component).exists()).toBe(false))
     for (let i = 0; i < 5; i++) await flushPromises()
-    expect(queuedRows(component)).toEqual(['and then this | Queued · next'])
+    expect(queuedRows(component)).toEqual(['and then this | Sending…'])
 
     rows.push(row(3, 'user', 'and then this'))
     stream.send({ type: 'init', conversationId: 5 })
@@ -1095,7 +1095,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     const rows = [row(1, 'user', 'long job')]
     serveConversation(5, rows)
     serveQueue(5, { busy: true, stoppable: true, stopDropsQueue: false, queueSize: 1,
-      pending: [{ text: 'second', attachmentNames: [], position: 1 }] })
+      pending: [{ id: 61, text: 'second', attachmentNames: [], position: 1 }] })
     serveTurnStart(() => {
       // The stop commits its marker, hands the conversation to the queued message, ends the turn on the stream, then answers.
       setQueue(5, { busy: true, stoppable: true, pending: [], queueSize: 0 })
@@ -1116,7 +1116,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(progressLine(component).exists()).toBe(false)
     // The stopped bubble takes the saved row's id; the command and its reply stay where they were sent, unpaired.
     await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id ?? m.content)).toEqual([1, 2, '/stop', 'Stopped.']))
-    expect(queuedRows(component)).toEqual(['second | Queued · next'])
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['second | Sending…']))
 
     rows.push(row(3, 'user', 'second'))
     stream.send({ type: 'init', conversationId: 5 })

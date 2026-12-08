@@ -118,9 +118,9 @@ export interface UseChatBackgroundTurn {
   answered: Ref<AnsweredRequestView[]>
   interrupted: Ref<InterruptedRequestView[]>
   /**
-   * Read the queue now: the server's answer, applied unless a newer read overtook it; null when the read failed or the
-   * operator switched conversations meanwhile. `init` marks the read a turn's `init` makes once its rows are in, which
-   * may drop the message that turn took from the queue.
+   * Read the queue now: the answer of the read the page shows, so a read a newer one overtook settles with that one;
+   * null when the read failed or the operator switched conversations meanwhile. `init` marks the read a turn's `init`
+   * makes once its rows are in, which may drop the message that turn took from the queue.
    */
   readQueue: (opts?: { init?: boolean }) => Promise<ConversationQueueStatus | null>
   /** Show a message the server just queued until the next read lists it. */
@@ -168,9 +168,15 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   onScopeDispose(() => clearTimeout(answeredTimer))
   /** The `clears` of the last read applied to this conversation; null until one is. */
   let appliedClears: number | null = null
+  let latestRead: Promise<ConversationQueueStatus | null> = Promise.resolve(null)
 
   /** @param cued a busy event or a bus reopen asked for this read, so a turn may have ended unseen */
-  async function refresh(cued = false, init = false): Promise<ConversationQueueStatus | null> {
+  function refresh(cued = false, init = false): Promise<ConversationQueueStatus | null> {
+    latestRead = readOnce(cued, init)
+    return latestRead
+  }
+
+  async function readOnce(cued: boolean, init: boolean): Promise<ConversationQueueStatus | null> {
     const token = reads.begin()
     const convoId = selectedConvoId.value
     if (convoId == null) {
@@ -190,7 +196,8 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       status = null
     }
     if (selectedConvoId.value !== convoId) return null
-    if (!reads.isCurrent(token)) return status
+    // Its answer is not what the page shows: a caller waiting to act on the line it read gets the one that is.
+    if (!reads.isCurrent(token)) return latestRead
     const busy = status ? status.busy === true : null
     // A turn the line was shown for, or one a cue reported, wrote rows this tab did not stream.
     const unseenRows = !streaming.value && (backgroundBusy.value || cued)

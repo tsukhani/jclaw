@@ -41,7 +41,7 @@ import { useChatScroll } from '~/composables/useChatScroll'
 import { useChatConversation, type ChatConversationLoadHooks } from '~/composables/useChatConversation'
 import { useAgentModel } from '~/composables/useAgentModel'
 import { useChatAnnouncePoller } from '~/composables/useChatAnnouncePoller'
-import { useChatBackgroundTurn } from '~/composables/useChatBackgroundTurn'
+import { useChatBackgroundTurn, type QueuedMessageView } from '~/composables/useChatBackgroundTurn'
 import { SCRAPE_JOB_REPLY_GRACE_MS, scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
 import { mcpAppHostKey } from '~/composables/useMcpAppBridge'
 import { useChatSubagents } from '~/composables/useChatSubagents'
@@ -419,19 +419,35 @@ const stopLabel = computed(() => stopDrops.value
   : 'Stop generating')
 // Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give. A request its turn
 // took has left the server's line but is held here until that turn's init brings its saved row: it is being sent, and
-// the rest are numbered as the line now holds them, as the Queue shows them meanwhile. On a Telegram, Slack or WhatsApp
-// conversation only the operator's own show (M1-31): its senders' wait in the Queue alone. A send shown before a read
-// lists it carries no id, and is the operator's. `label` is what the live region says of a send that queued.
+// the rest are numbered as the line now holds them, as the Queue shows them meanwhile. A send shown before a read lists
+// it carries no id, and is the operator's: while the list is held it is the line's entry with its words that no other
+// row claims, else it waits behind every row ahead of it. On a Telegram, Slack or WhatsApp conversation only the
+// operator's own show (M1-31): its senders' wait in the Queue alone. `label` is what the live region says of a send
+// that queued.
 const queuedRows = computed(() => {
-  const waiting = queuedMessages.value
-  const listed = new Map(queueLine.value.flatMap(q => (q.id == null ? [] : [[q.id, q] as const])))
-  const rows = waiting.map(q => ({ q, now: q.id == null ? q : listed.get(q.id) ?? null }))
-  if (isChannelQueue(queueChannel.value)) {
-    return rows.flatMap(({ q, now }, k) => {
-      if (!q.fromChat && q.id != null) return []
-      if (!now) return [{ ...q, taken: true, label: '', status: '' }]
-      const label = ownQueuedLabel(waiting, k)
-      return [{ ...q, taken: false, label, status: label }]
+  const line = queueLine.value
+  const channel = isChannelQueue(queueChannel.value)
+  const listed = new Map(line.flatMap(q => (q.id == null ? [] : [[q.id, q] as const])))
+  const claimed = new Set(queuedMessages.value.flatMap(q => (q.id == null ? [] : [q.id])))
+  let last = 0
+  const claim = (q: QueuedMessageView): QueuedMessageView => {
+    const match = line.find(l => l.id != null && !claimed.has(l.id) && l.fromChat !== false && sameWords(l.text, q.text))
+    if (match?.id == null) return { ...q, position: Math.max(q.position, last + 1) }
+    claimed.add(match.id)
+    return match
+  }
+  const rows = queuedMessages.value.flatMap((q) => {
+    const now = q.id == null ? claim(q) : listed.get(q.id) ?? null
+    if (now) last = Math.max(last, now.position)
+    if (channel && q.id != null && !q.fromChat) return []
+    return [{ q: now?.id == null ? q : { ...q, id: now.id }, now }]
+  })
+  if (channel) {
+    return rows.map(({ q, now }) => {
+      if (!now) return { ...q, taken: true, label: '', status: '' }
+      const at = line.indexOf(now)
+      const label = ownQueuedLabel(line, at < 0 ? line.length : at)
+      return { ...q, taken: false, label, status: label }
     })
   }
   const places = runPlaces(rows.flatMap(r => (r.now ? [r.now] : [])))
@@ -448,14 +464,17 @@ const queuedRows = computed(() => {
     }
   })
 })
+/** A send's words as its answer gave them, against the server's text, which folds a Reply's quote in ahead of them. */
+function sameWords(listed: string, sent: string) {
+  return (splitQuotedReply(listed)?.reply ?? listed) === sent
+}
 // The bubble is outside the live region, so the region says where a send went; the next turn's start replaces it.
 const queuedAnnouncement = ref('')
 function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
   showQueued(message)
   checklistAnnouncement.value = null
   // Said by the place its bubble shows: the server's place counts the paused requests ahead of it.
-  const row = queuedRows.value.findLast(r => r.position === message.position
-    && (splitQuotedReply(r.text)?.reply ?? r.text) === message.text)
+  const row = queuedRows.value.findLast(r => r.position === message.position && sameWords(r.text, message.text))
   queuedAnnouncement.value = row?.label ?? `Queued, position ${message.position}`
 }
 // The checklist's start and finish (M1C's C8). Each holds the region until the progress label moves during the turn,
@@ -570,18 +589,22 @@ const queueActions = useChatQueueActions({
 })
 const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
 // The bubbles act on the Queue's own line and share its "Sending…" and notes, so Send now on a bubble is Run now on its
-// item (D13). A request its turn took has nothing left to act on.
+// item (D13). A request its turn took has nothing left to act on. On a Telegram, Slack or WhatsApp conversation the
+// operator's own bubble shows its status alone (M1-31): its Cancel is the Queue group's (D11).
 const BUBBLE_VERBS = new Set(['run', 'cancel'])
 const queuedBubbles = computed(() => {
   const listed = new Map<number, QueueLineItem>(queueIsOperators.value ? queueActions.items.value.map(i => [i.id, i]) : [])
   return queuedRows.value.map((q) => {
     const item = q.id == null ? null : listed.get(q.id) ?? null
     const note = item ? queueActions.notes.value[item.id] : undefined
+    const sending = q.taken || (q.id != null && queueActions.sending.value.has(q.id))
     return {
       ...q,
       key: q.id == null ? `queued-${q.position}-${q.text}` : `queued-${q.id}`,
       item,
-      sending: q.taken || (q.id != null && queueActions.sending.value.has(q.id)),
+      // Sent, it runs whatever pause it held: the server clears it, and M1-61 is drawn as M1-59.
+      paused: q.paused === true && !sending,
+      sending,
       note: note && BUBBLE_VERBS.has(note.verb) ? note : null,
     }
   })
