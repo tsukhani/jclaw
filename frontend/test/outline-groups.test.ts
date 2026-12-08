@@ -10,7 +10,7 @@ const topic = (id: number, heading: string, from: number, to: number): OutlineTo
   id, heading, from, to, firstId: from + 100, lastId: to + 100,
 })
 const outline = (rows: number, prompts: number[], topics: OutlineTopic[] = []): ConversationOutline => ({
-  rows, timezone: 'UTC', prompts: prompts.map(prompt), topics, summarizing: false, unavailable: null,
+  rows, lastId: rows + 100, timezone: 'UTC', prompts: prompts.map(prompt), topics, summarizing: false, unavailable: null,
 })
 const shape = (o: ConversationOutline | null, running = false) =>
   outlineGroups(o, running).map(g => ({ key: g.key, heading: g.heading, from: g.from, to: g.to, rows: g.prompts.map(p => p.row) }))

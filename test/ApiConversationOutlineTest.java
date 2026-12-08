@@ -98,8 +98,9 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var outline = outline(seeded.conversationId());
 
         assertEquals(9, outline.get("rows").getAsInt());
-        assertEquals(Tx.run(() -> TimezoneResolver.appZone().getId()), outline.get("timezone").getAsString());
         var ids = seeded.messageIds();
+        assertEquals((long) ids.getLast(), outline.get("lastId").getAsLong());
+        assertEquals(Tx.run(() -> TimezoneResolver.appZone().getId()), outline.get("timezone").getAsString());
         assertEquals(List.of(
                 prompt(ids.get(0), 1, 0, "Why does the Telegram webhook 404?",
                         "Why does the Telegram webhook 404?\nIt started after the renewal.", List.of()),
@@ -179,6 +180,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var outline = outline(seeded.conversationId());
 
         assertEquals(0, outline.get("rows").getAsInt());
+        assertEquals(0L, outline.get("lastId").getAsLong());
         assertEquals(new JsonArray(), outline.getAsJsonArray("prompts"));
     }
 
@@ -276,6 +278,72 @@ class ApiConversationOutlineTest extends FunctionalTest {
             assertFalse(outline.get("summarizing").getAsBoolean());
             assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
             assertEquals(5, outline.getAsJsonArray("prompts").size());
+        }
+    }
+
+    @Test
+    void aReadNamingTheOutlinesTagIsAnsweredNotModifiedWithNoBody() {
+        var id = seed(user("Why does the webhook 404?"), assistant("It moved.")).conversationId();
+        login();
+        var first = GET("/api/conversations/" + id + "/outline");
+        assertIsOk(first);
+        var tag = first.getHeader("ETag");
+        assertEquals("no-store", first.getHeader("Cache-Control"));
+
+        for (var asked : List.of(tag, "W/" + tag, "\"elsewhere\", " + tag, "*")) {
+            var again = conditional(id, asked);
+            assertStatus(304, again);
+            assertEquals("", getContent(again));
+            assertEquals(tag, again.getHeader("ETag"));
+        }
+        var other = conditional(id, "\"elsewhere\"");
+        assertIsOk(other);
+        assertEquals(getContent(first), getContent(other));
+        assertEquals(tag, other.getHeader("ETag"));
+    }
+
+    @Test
+    void everyChangeTheOutlineShowsGivesItANewTag() {
+        var before = Tx.run(() -> ConfigService.get(TimezoneResolver.APP_CONFIG_KEY));
+        var seeded = seed(user("Why does the webhook 404?"), assistant("It moved."));
+        var id = seeded.conversationId();
+        var prompt = seeded.messageIds().getFirst();
+        login();
+        var tag = GET("/api/conversations/" + id + "/outline").getHeader("ETag");
+        try {
+            long added = Tx.run(() -> {
+                var m = new Message();
+                m.conversation = Conversation.findById(id);
+                user("And the token?").accept(m);
+                m.save();
+                return m.id;
+            });
+            var read = changed(id, tag);
+            assertEquals(3, read.outline().get("rows").getAsInt());
+            assertEquals(added, read.outline().get("lastId").getAsLong());
+
+            Tx.run(() -> attach(Message.findById(prompt), "trace.png"));
+            read = changed(id, read.tag());
+            assertEquals("[\"trace.png\"]", read.outline().getAsJsonArray("prompts").get(0).getAsJsonObject()
+                    .getAsJsonArray("attachments").toString());
+
+            long topic = addTopic(id, "Webhook 404s", seeded.messageIds().getLast());
+            read = changed(id, read.tag());
+            assertEquals(json(topic(topic, "Webhook 404s", 1, 2, prompt, seeded.messageIds().getLast())),
+                    read.outline().getAsJsonArray("topics"));
+
+            Tx.run(() -> Message.delete("id = ?1", added));
+            read = changed(id, read.tag());
+            assertEquals(2, read.outline().get("rows").getAsInt());
+
+            ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, "Pacific/Chatham");
+            read = changed(id, read.tag());
+            assertEquals("Pacific/Chatham", read.outline().get("timezone").getAsString());
+
+            assertStatus(304, conditional(id, read.tag()));
+        } finally {
+            if (before == null) ConfigService.delete(TimezoneResolver.APP_CONFIG_KEY);
+            else ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, before);
         }
     }
 
@@ -443,6 +511,23 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var response = GET("/api/conversations/" + conversationId + "/outline?shown=true");
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private record Read(String tag, JsonObject outline) {}
+
+    /** A read naming {@code tag}, which must find the outline changed: its new tag and its outline. */
+    private Read changed(long conversationId, String tag) {
+        var response = conditional(conversationId, tag);
+        assertIsOk(response);
+        var next = response.getHeader("ETag");
+        assertNotEquals(tag, next);
+        return new Read(next, JsonParser.parseString(getContent(response)).getAsJsonObject());
+    }
+
+    private Http.Response conditional(long conversationId, String ifNoneMatch) {
+        var request = newRequest();
+        request.headers.put("if-none-match", new Http.Header("if-none-match", ifNoneMatch));
+        return GET(request, "/api/conversations/" + conversationId + "/outline");
     }
 
     private JsonObject outline(long conversationId) {

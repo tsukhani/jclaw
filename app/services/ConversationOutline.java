@@ -6,11 +6,16 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -53,6 +58,8 @@ public final class ConversationOutline {
     // A lone * or _ only where it wraps words, so snake_case and 2*3 keep theirs.
     private static final Pattern EMPHASIS = Pattern.compile("(?<![\\w*])([*_])(?=\\S)(.+?)(?<=\\S)\\1(?![\\w*])");
     private static final Pattern SPACE = Pattern.compile("\\s+");
+    /** Ends every {@link #version} from before a restart: a commit H2 lost to a hard stop can reuse its ids. */
+    private static final String BOOT = UUID.randomUUID().toString();
 
     private ConversationOutline() {}
 
@@ -80,6 +87,8 @@ public final class ConversationOutline {
 
     /**
      * @param rows        every row of the conversation, the last row an End jump reaches
+     * @param lastId      its newest row's id, 0 for none: a row the chat holds past it is one this outline has not
+     *                    counted
      * @param timezone    the zone Settings shows times in (JCLAW-438), so the chat need not resolve it again
      * @param topics      its topics in order; every prompt after the last one's rows is under Latest
      * @param summarizing a summary model is reading its next part now (M1-50)
@@ -87,8 +96,8 @@ public final class ConversationOutline {
      *                    when its failover failed too, {@code router} or {@code agent}) or {@code none} when it has no
      *                    model to ask; null otherwise
      */
-    public record Outline(int rows, String timezone, List<Prompt> prompts, List<Topic> topics, boolean summarizing,
-                          @Nullable String unavailable) {}
+    public record Outline(int rows, long lastId, String timezone, List<Prompt> prompts, List<Topic> topics,
+                          boolean summarizing, @Nullable String unavailable) {}
 
     /** Whether a row of this role, kind and inline run is one of the operator's prompts. */
     static boolean isPrompt(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
@@ -135,16 +144,56 @@ public final class ConversationOutline {
                     receivedAt == null ? null : receivedAt.toString(), line(words), text, names));
         }
         var unavailable = ConversationTopics.unavailable(conversation.id);
-        return new Outline(all.size(), TimezoneResolver.appZone().getId(), prompts, topics(conversation, all),
-                ConversationTopics.isSummarizing(conversation.id), unavailable != null ? unavailable.wire() : null);
+        return new Outline(all.size(), all.isEmpty() ? 0L : (Long) all.getLast()[0], TimezoneResolver.appZone().getId(),
+                prompts, topics(storedTopics(conversation), all), ConversationTopics.isSummarizing(conversation.id),
+                unavailable != null ? unavailable.wire() : null);
     }
 
-    /** The topics with rows left in their stretch, each stretch running on from the topic before it (D37). */
-    private static List<Topic> topics(Conversation conversation, List<Object[]> all) {
-        List<Object[]> stored = JPA.em().createQuery("SELECT t.id, t.heading, t.throughMessageId FROM ConversationTopic t"
+    /**
+     * A tag of {@code conversation}'s outline that reads no row's text: its rows' and their files' counts and newest
+     * ids, its topics, and the summary state and zone the outline reports. Ids only grow and nothing the outline shows
+     * of a saved row is edited in place, so the counts and newest ids move with every row or file saved or deleted.
+     * Read it before {@link #of}: a row saved between the two then costs the next read its 304, never shows it a stale
+     * outline.
+     */
+    public static String version(Conversation conversation) {
+        var em = JPA.em();
+        var rows = em.createQuery("SELECT COUNT(m.id), MAX(m.id) FROM Message m WHERE m.conversation = :c",
+                        Object[].class)
+                .setParameter("c", conversation)
+                .getSingleResult();
+        var files = em.createQuery("SELECT COUNT(a.id), MAX(a.id) FROM MessageAttachment a"
+                        + " WHERE a.message.conversation = :c", Object[].class)
+                .setParameter("c", conversation)
+                .getSingleResult();
+        var state = new StringBuilder(BOOT);
+        for (var part : List.of(rows, files)) state.append('|').append(part[0]).append(',').append(part[1]);
+        for (var t : storedTopics(conversation)) {
+            var heading = (String) t[1];
+            state.append('|').append(t[0]).append(',').append(t[2]).append(',').append(heading.length()).append(':')
+                    .append(heading);
+        }
+        var unavailable = ConversationTopics.unavailable(conversation.id);
+        state.append('|').append(ConversationTopics.isSummarizing(conversation.id))
+                .append('|').append(unavailable != null ? unavailable.wire() : "")
+                .append('|').append(TimezoneResolver.appZone().getId());
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(state.toString().getBytes(StandardCharsets.UTF_8));
+            return '"' + HexFormat.of().formatHex(digest, 0, 16) + '"';
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static List<Object[]> storedTopics(Conversation conversation) {
+        return JPA.em().createQuery("SELECT t.id, t.heading, t.throughMessageId FROM ConversationTopic t"
                         + " WHERE t.conversation = :c ORDER BY t.throughMessageId, t.id", Object[].class)
                 .setParameter("c", conversation)
                 .getResultList();
+    }
+
+    /** The topics with rows left in their stretch, each stretch running on from the topic before it (D37). */
+    private static List<Topic> topics(List<Object[]> stored, List<Object[]> all) {
         var out = new ArrayList<Topic>(stored.size());
         int next = 0;
         for (var t : stored) {

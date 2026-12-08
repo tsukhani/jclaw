@@ -589,6 +589,8 @@ export type OutlineUnavailable = 'compaction' | 'compaction_and_agent' | 'router
 export interface ConversationOutline {
   /** Every row of the conversation. */
   rows: number
+  /** Its newest row's id, 0 for none: a row the page holds past it is one this outline has not counted. */
+  lastId: number
   /** The zone Settings shows times in. */
   timezone: string
   prompts: OutlinePrompt[]

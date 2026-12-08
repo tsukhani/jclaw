@@ -708,9 +708,11 @@ public class ApiConversationsController extends Controller {
     /**
      * GET /api/conversations/{id}/outline — the operator's prompts and the topics they fall under, for the chat's outline
      * beside the conversation. {@code shown} says the chat shows the outline, which starts summarizing any part due
-     * (JF-691), so the answer can already say a summary runs.
+     * (JF-691), so the answer can already say a summary runs. An {@code If-None-Match} naming the outline's current
+     * {@code ETag} is answered 304 without reading the rows.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConversationOutline.Outline.class)))
+    @ApiResponse(responseCode = "304", description = "The outline is unchanged since the ETag sent in If-None-Match")
     @Operation(summary = "Outline a conversation: how many rows it holds, each of the operator's prompts with its row, "
             + "when it was sent and its first line, and the topics a summary model named over them")
     @AgentAccess(value = OPERATOR_ONLY,
@@ -724,7 +726,22 @@ public class ApiConversationsController extends Controller {
             EventLogger.warn("outline", null, null, "Checking the outline of conversation %d failed: %s"
                     .formatted(conversation.id, e.getMessage()));
         }
+        var version = ConversationOutline.version(conversation);
+        response.setHeader("ETag", version);
+        // The chat sends its tag itself; a browser's stored copy would only keep the operator's prompts on disk.
+        response.setHeader("Cache-Control", "no-store");
+        var asked = request.headers.get("if-none-match");
+        if (asked != null && names(asked.value(), version)) notModified();
         renderJSON(gson.toJson(ConversationOutline.of(conversation)));
+    }
+
+    /** Whether an {@code If-None-Match} list names {@code tag}, compared weakly as RFC 9110 has it. */
+    private static boolean names(String ifNoneMatch, String tag) {
+        for (var listed : ifNoneMatch.split(",")) {
+            var t = listed.strip();
+            if (t.equals("*") || (t.startsWith("W/") ? t.substring(2) : t).equals(tag)) return true;
+        }
+        return false;
     }
 
     /**

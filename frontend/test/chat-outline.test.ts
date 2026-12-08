@@ -19,7 +19,7 @@ const PROMPTS: OutlinePrompt[] = [
   { id: 9, row: 9, createdAt: '2026-12-05T04:16:00Z', receivedAt: '2026-12-05T04:14:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
   { id: 11, row: 11, createdAt: '2026-12-05T04:32:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
 ]
-const OUTLINE: ConversationOutline = { rows: 161, timezone: ZONE, prompts: PROMPTS, topics: [], summarizing: false, unavailable: null }
+const OUTLINE: ConversationOutline = { rows: 161, lastId: 161, timezone: ZONE, prompts: PROMPTS, topics: [], summarizing: false, unavailable: null }
 
 const mounted: Array<{ unmount: () => void }> = []
 
@@ -709,6 +709,7 @@ const TOPIC_PROMPTS = [
 ]
 const TOPICS: ConversationOutline = {
   rows: 70,
+  lastId: 70,
   timezone: ZONE,
   prompts: TOPIC_PROMPTS,
   topics: [

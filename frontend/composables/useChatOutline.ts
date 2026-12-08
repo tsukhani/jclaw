@@ -100,6 +100,9 @@ function rememberFolded(id: number, keys: string[]) {
   }
 }
 
+/** One of the operator's prompts, as the server's ConversationOutline.isPrompt counts them. */
+const isPrompt = (m: Message) => m.role === 'user' && m.messageKind == null && m.subagentRunId == null
+
 const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
@@ -128,6 +131,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   const available = computed(() => shown.value && !(failed.value && outline.value == null))
   let seen: Set<number> | null = null
   let newest = 0
+  /** The server's tag for the outline held, so a read of one unchanged is answered without its rows. */
+  let tag: string | null = null
   let highlightTimer: ReturnType<typeof setTimeout> | undefined
   let jumps = 0
 
@@ -136,11 +141,21 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const id = conversationId.value
     const request = loads.begin()
     if (id == null) return
+    let answer = null as { status: number, tag: string | null } | null
     try {
-      // A shown outline asks for topic headings (JF-691): the server summarizes only what a chat shows.
-      const data = await $fetch<ConversationOutline>(`/api/conversations/${id}/outline`, shown.value ? { query: { shown: true } } : {})
+      const data = await $fetch<ConversationOutline>(`/api/conversations/${id}/outline`, {
+        // A shown outline asks for topic headings (JF-691): the server summarizes only what a chat shows.
+        query: shown.value ? { shown: true } : undefined,
+        headers: tag != null && outline.value != null ? { 'If-None-Match': tag } : undefined,
+        onResponse: ({ response }) => {
+          answer = { status: response.status, tag: response.headers.get('etag') }
+        },
+      })
       if (!loads.isCurrent(request) || id !== conversationId.value) return
-      outline.value = data
+      if (answer?.status !== 304) {
+        outline.value = data
+        tag = answer?.tag ?? null
+      }
       failed.value = false
     }
     catch (e) {
@@ -168,6 +183,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     folded.value = id == null ? [] : readFolded().find(([n]) => n === id)?.[1] ?? []
     seen = null
     newest = 0
+    tag = null
     remembered.value = id != null && readShown().includes(id)
     if (remembered.value) shell.setAvailable('outline', true, SOURCE)
     void load()
@@ -188,17 +204,29 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   // Every row saved after the newest the page held changes the outline, a prompt as its turn starts and the reply as it
   // ends, since Latest and End count every row (D44), and so does every row deleted, since each later prompt's row moves
   // up (D37). Older rows a page loads do not, and neither do the rows a conversation opens with, which its own load
-  // covers.
+  // covers. A running turn's other rows wait for its end, since each read goes over the whole conversation.
+  const counted = () => outline.value?.lastId ?? 0
+  const heldNewest = () => messages.value.reduce((max, m) => (typeof m.id === 'number' ? Math.max(max, m.id) : max), 0)
   watch(() => messages.value.flatMap(m => (typeof m.id === 'number' ? [m.id] : [])), (ids) => {
     if (!ownRows()) return
     const before = seen
+    const after = newest
     seen = new Set(ids)
     const top = ids.reduce((max, id) => Math.max(max, id), 0)
     const added = top > newest
     newest = Math.max(newest, top)
-    if (!before) return
-    const removed = [...before].some(id => !seen!.has(id))
-    if (loaded.value && (added || removed)) void load()
+    if (!before || !loaded.value) return
+    if ([...before].some(id => !seen!.has(id))) {
+      void load()
+      return
+    }
+    if (!added || top <= counted()) return
+    const prompted = messages.value.some(m => typeof m.id === 'number' && m.id > after && isPrompt(m))
+    if (deps.running?.value && !prompted) return
+    void load()
+  })
+  watch(() => deps.running?.value ?? false, (on) => {
+    if (!on && outline.value != null && ownRows() && heldNewest() > counted()) void load()
   })
   // A summary started or ended (JF-691): Latest's Summarizing mark, or the topic it wrote.
   const bus = useEventBus()

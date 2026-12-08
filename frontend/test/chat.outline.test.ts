@@ -55,6 +55,7 @@ const ZONE = 'America/New_York'
 function outlineOf(rows: Array<Message & { id: number }>): ConversationOutline {
   return {
     rows: rows.length,
+    lastId: rows.reduce((max, r) => Math.max(max, r.id), 0),
     timezone: ZONE,
     prompts: rows.filter(r => r.role === 'user').map(r => ({
       id: r.id, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,

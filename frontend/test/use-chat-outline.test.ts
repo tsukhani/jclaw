@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { getQuery, setResponseStatus } from 'h3'
+import { getHeader, getQuery, setResponseHeader, setResponseStatus } from 'h3'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useChatConversation, type UseChatConversation } from '~/composables/useChatConversation'
 import { useChatScroll, type UseChatScroll } from '~/composables/useChatScroll'
@@ -44,12 +44,19 @@ interface Server {
   /** Holds every older page back while set. */
   olderGate: Promise<void> | null
   topics: OutlineTopic[]
+  summarizing: boolean
   /** Whether each outline request said the outline shows. */
   asked: boolean[]
+  /** The tag each outline request asked about, null for one that asked for the outline whatever it holds. */
+  tags: Array<string | null>
+  /** How many outline requests were answered 304, the outline unchanged since the tag they sent. */
+  unchanged: number
 }
 let server: Server
 /** A conversation that shows its outline is fetched on opening, then again saying it shows, which asks for headings. */
 const OPENED = 2
+/** ofetch sends a GET answered 500 once more before it fails. */
+const FAILED_READ = 2
 /** SHORT's rows, and a hold on its first page of rows. */
 let short: { rows: Message[], rowsGate: Promise<void> | null }
 /** A reply streams or runs in the background, as the chat page tells the outline. */
@@ -68,6 +75,7 @@ function exchanges(prompts: number): Message[] {
 function outlineOf(rows: Message[]): ConversationOutline {
   return {
     rows: rows.length,
+    lastId: rows.reduce((max, r) => Math.max(max, r.id ?? 0), 0),
     timezone: 'UTC',
     prompts: rows.filter(r => r.role === 'user').map(r => ({
       id: r.id!, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!, attachments: [],
@@ -108,8 +116,19 @@ function flushRaf() {
   for (const cb of pending) cb(0)
 }
 
+/** The outline the server holds for ID now. */
+const served = (): ConversationOutline => ({ ...outlineOf(server.rows), topics: server.topics, summarizing: server.summarizing })
+/** The server's tag for each outline it has answered: the same outline, the same tag. */
+let versions: Map<string, string>
+function tagOf(outline: ConversationOutline) {
+  const body = JSON.stringify(outline)
+  if (!versions.has(body)) versions.set(body, `"v${versions.size + 1}"`)
+  return versions.get(body)!
+}
+
 beforeEach(() => {
-  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null, topics: [], asked: [] }
+  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null, topics: [], summarizing: false, asked: [], tags: [], unchanged: 0 }
+  versions = new Map()
   running.value = false
   bus.handlers.length = 0
   bus.openHandlers.length = 0
@@ -137,12 +156,22 @@ beforeEach(() => {
   registerEndpoint(`/api/conversations/${ID}/outline`, async (event) => {
     server.outlineCalls++
     server.asked.push(getQuery(event).shown === 'true')
+    const asked = getHeader(event, 'if-none-match') ?? null
+    server.tags.push(asked)
     if (server.gate) await server.gate
     if (server.outlineStatus !== 200) {
       setResponseStatus(event, server.outlineStatus)
       return { error: 'down' }
     }
-    return { ...outlineOf(server.rows), topics: server.topics }
+    const outline = served()
+    const tag = tagOf(outline)
+    setResponseHeader(event, 'etag', tag)
+    if (asked === tag) {
+      server.unchanged++
+      setResponseStatus(event, 304)
+      return null
+    }
+    return outline
   })
   localStorage.clear()
   rafQueue = []
@@ -161,7 +190,11 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
+// A harness left mounted would go on reading the outline when a later test moves the shared `running`.
+const mounted: Array<{ unmount: () => void }> = []
+
 afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount()
   scroller = null
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -177,7 +210,7 @@ async function mountChat(open = true) {
   let shell!: ChatShellFrame
   const announced: string[] = []
   const laid = new WeakSet<Element>()
-  await mountSuspended(defineComponent({
+  mounted.push(await mountSuspended(defineComponent({
     setup() {
       // As the chat page's followedConvoId: set once a conversation's rows have loaded, cleared before the next load.
       const rowsOf = ref<number | null>(null)
@@ -220,7 +253,7 @@ async function mountChat(open = true) {
           { 'key': m.id, 'data-message-id': m.id }, [h('div', m.content ?? '')]))),
       ])
     },
-  }))
+  })))
   if (open) await openConversation(conv)
   return { conv, scroll, outline, shell, announced }
 }
@@ -437,7 +470,204 @@ describe('useChatOutline: keeping the outline current', () => {
     expect(outline.prompts.value.map(p => p.id).slice(-2)).toEqual([395, 399])
     expect(outline.outline.value!.rows).toBe(398)
   })
+
+  it('fetches it twice for a turn, at its prompt and at its end, though its rounds land one at a time while it runs, then once per summary event', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+    expect(server.outlineCalls).toBe(OPENED)
+
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 1)
+    expect(outline.prompts.value.at(-1)!.id).toBe(401)
+
+    // As the poller brings a turn's rounds while the stream is away.
+    for (const row of turnRows.slice(1, -1)) {
+      land(conv, row)
+      await settle()
+    }
+    expect(server.outlineCalls).toBe(OPENED + 1)
+
+    // The reply is saved before the turn ends, and the page's last merge brings it after.
+    server.rows = [...server.rows, turnRows.at(-1)!]
+    running.value = false
+    await settle()
+    conv.messages.value = [...conv.messages.value, turnRows.at(-1)!]
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 2)
+    expect(outline.outline.value).toEqual(served())
+    expect(outline.outline.value!.rows).toBe(406)
+
+    server.summarizing = true
+    emitBus('conversation.outline', { conversationId: ID, summarizing: true })
+    await settle()
+    server.topics = [topic(9, 'Webhook 404s', 1, 406)]
+    emitBus('conversation.outline', { conversationId: ID, summarizing: true })
+    await settle()
+    server.summarizing = false
+    emitBus('conversation.outline', { conversationId: ID, summarizing: false })
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 5)
+    expect(outline.outline.value).toEqual(served())
+  })
+
+  it('fetches it twice for a turn whose rows all land after its end, as the conversation stream brings them', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    server.rows = [...server.rows, ...turnRows.slice(1)]
+    running.value = false
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 1)
+
+    conv.messages.value = [...conv.messages.value, ...turnRows.slice(1)]
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 2)
+    expect(outline.outline.value).toEqual(served())
+  })
+
+  it('fetches nothing at a turn\'s end when the last read already counted every row it wrote', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    land(conv, turnRows[1]!)
+    await settle()
+
+    // A summary's end read the outline after the reply was saved, and before the page merged it.
+    server.rows = [...server.rows, ...turnRows.slice(2)]
+    emitBus('conversation.outline', { conversationId: ID, summarizing: false })
+    await settle()
+    running.value = false
+    await settle()
+    conv.messages.value = [...conv.messages.value, ...turnRows.slice(2)]
+    await settle()
+
+    expect(server.outlineCalls).toBe(OPENED + 2)
+    expect(outline.outline.value).toEqual(served())
+  })
+
+  it('fetches an outline that failed to load at a turn\'s prompt and as its rows land, and not at its end besides', async () => {
+    localStorage.setItem(OUTLINE_SHOWN_KEY, JSON.stringify([ID]))
+    server.rows = exchanges(200)
+    server.outlineStatus = 500
+    const { conv, outline } = await mountChat()
+    expect(server.outlineCalls).toBe(FAILED_READ)
+
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    server.rows = [...server.rows, ...turnRows.slice(1)]
+    running.value = false
+    await settle()
+    expect(server.outlineCalls).toBe(2 * FAILED_READ)
+
+    server.outlineStatus = 200
+    conv.messages.value = [...conv.messages.value, ...turnRows.slice(1)]
+    await settle()
+    expect(server.outlineCalls).toBe(2 * FAILED_READ + 1)
+    expect(outline.outline.value).toEqual(served())
+    expect(outline.failed.value).toBe(false)
+  })
+
+  it('fetches it at a turn\'s end when the read its prompt made failed', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+    running.value = true
+    server.outlineStatus = 500
+    land(conv, turnRows[0]!)
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + FAILED_READ)
+    expect(outline.failed.value).toBe(true)
+
+    server.outlineStatus = 200
+    server.rows = [...server.rows, ...turnRows.slice(1)]
+    running.value = false
+    await settle()
+    conv.messages.value = [...conv.messages.value, ...turnRows.slice(1)]
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + FAILED_READ + 1)
+    expect(outline.outline.value).toEqual(served())
+    expect(outline.failed.value).toBe(false)
+  })
+
+  it('fetches it at once for a row deleted while a reply runs, which moves every later prompt up a row (D37)', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+    running.value = true
+    await settle()
+
+    server.rows = server.rows.filter(r => r.id !== 396)
+    conv.messages.value = conv.messages.value.filter(m => m.id !== 396)
+    await settle()
+
+    expect(server.outlineCalls).toBe(OPENED + 1)
+    expect(outline.prompts.value.find(p => p.id === 397)!.row).toBe(396)
+  })
+
+  it('asks whether the outline changed since its last read, and keeps the one it holds when it has not', async () => {
+    server.rows = exchanges(20)
+    const { outline } = await mountChat()
+    // Its first read did not say it shows; the second, which does, finds it unchanged.
+    expect(server.tags).toEqual([null, '"v1"'])
+    expect(server.unchanged).toBe(1)
+    const held = outline.outline.value
+
+    for (const handler of bus.openHandlers) handler()
+    await settle()
+    expect(server.tags.at(-1)).toBe('"v1"')
+    expect(server.unchanged).toBe(2)
+    expect(outline.outline.value).toBe(held)
+    expect(outline.failed.value).toBe(false)
+
+    server.topics = [topic(3, 'Webhook 404s', 1, 10)]
+    for (const handler of bus.openHandlers) handler()
+    await settle()
+    expect(server.tags.at(-1)).toBe('"v1"')
+    expect(server.unchanged).toBe(2)
+    expect(outline.outline.value).toEqual(served())
+
+    for (const handler of bus.openHandlers) handler()
+    await settle()
+    expect(server.tags.at(-1)).toBe('"v2"')
+    expect(server.unchanged).toBe(3)
+  })
+
+  it('asks a conversation opened next for its whole outline, never with the last one\'s tag', async () => {
+    server.rows = exchanges(20)
+    const { conv } = await mountChat()
+    let sent: string | null | undefined
+    registerEndpoint(`/api/conversations/${SHORT}/outline`, (event) => {
+      sent = getHeader(event, 'if-none-match') ?? null
+      return outlineOf(short.rows)
+    })
+
+    await openConversation(conv, SHORT)
+
+    expect(sent).toBeNull()
+  })
 })
+
+/** A turn's rows: its prompt, two rounds of a call and its result, and its reply. */
+const turnRows: Message[] = [
+  { id: 401, role: 'user', content: 'One more question', createdAt: '2024-12-05T08:00:00Z' },
+  { id: 402, role: 'assistant', content: 'Let me look', createdAt: '2024-12-05T08:00:05Z' },
+  { id: 403, role: 'tool', content: '{"status":404}', createdAt: '2024-12-05T08:00:06Z' },
+  { id: 404, role: 'assistant', content: 'And again', createdAt: '2024-12-05T08:00:10Z' },
+  { id: 405, role: 'tool', content: '{"status":200}', createdAt: '2024-12-05T08:00:11Z' },
+  { id: 406, role: 'assistant', content: 'It answers now', createdAt: '2024-12-05T08:00:20Z' },
+]
+
+/** Rows the server saved and a merge then brought to the page. */
+function land(conv: UseChatConversation, ...rows: Message[]) {
+  server.rows = [...server.rows, ...rows]
+  conv.messages.value = [...conv.messages.value, ...rows]
+}
 
 describe('useChatOutline: the prompt in view (scroll-spy)', () => {
   it('is the last prompt whose row starts above the reading line', async () => {
