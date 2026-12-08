@@ -28,7 +28,7 @@ public final class PlaywrightNode {
 
     private PlaywrightNode() {}
 
-    public static final String VERSION = "26.13.1";
+    public static final String VERSION = "26.14.0";
 
     /**
      * One official Node.js build: its archive URL, the SHA-256 that release publishes in
@@ -50,19 +50,19 @@ public final class PlaywrightNode {
                 dir + (windows ? "/node.exe" : "/bin/node"));
     }
 
-    // From https://nodejs.org/dist/v26.13.1/SHASUMS256.txt. Pinned here rather than fetched beside
+    // From https://nodejs.org/dist/v26.14.0/SHASUMS256.txt. Pinned here rather than fetched beside
     // the archive, so a compromised mirror cannot vouch for its own download.
     private static final Map<String, Build> BUILDS = Map.of(
             MAC_ARM64, official(MAC_ARM64, "darwin-arm64",
-                    "af6202f5370a3a5209e85dc543758dfd9f44c8726626a236730cd603a67a8559"),
+                    "57b68150e469154b550b3c7cc37311c53daeeb8517641d601e40c53e4c8ce26a"),
             MAC, official(MAC, "darwin-x64",
-                    "2693310b2820f9350d29524f21344e1c623875bab773457d55b2aceb9670716f"),
+                    "01aaf60d9c3b1c31f455775aa9d5412505b1de6298e50ce1d5d9adb3f2076b1a"),
             LINUX_ARM64, official(LINUX_ARM64, "linux-arm64",
-                    "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"),
+                    "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b"),
             LINUX, official(LINUX, "linux-x64",
-                    "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"),
+                    "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"),
             WIN32_X64, official(WIN32_X64, "win-x64",
-                    "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"));
+                    "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"));
 
     /** The archives are 26-36 MB; the hash is only known once the last byte arrives. */
     static final long MAX_ARCHIVE_BYTES = 200L * 1024 * 1024;
