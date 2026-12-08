@@ -96,7 +96,7 @@ class WebFetchToolTest extends UnitTest {
     }
 
     /** Lower the per-fetch body cap so the bounding logic is provable without
-     *  materialising a multi-MB body. Restored to its prior value in teardown. */
+     *  materializing a multi-MB body. Restored to its prior value in teardown. */
     private static void setMaxBodyBytes(long bytes) {
         Play.configuration.setProperty(CFG_MAX_BODY_BYTES, Long.toString(bytes));
     }

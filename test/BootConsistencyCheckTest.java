@@ -48,7 +48,7 @@ import java.util.Set;
  * <p>Stub pattern: dynamic Proxy with response shape configurable
  * per test (which "already-scheduled" rows to surface in
  * {@code getScheduledExecutionsForTask}). Same approach the
- * other Task-related tests use, generalised to also serve as the
+ * other Task-related tests use, generalized to also serve as the
  * "already-scheduled" data source.
  */
 class BootConsistencyCheckTest extends TransactionalUnitTest {

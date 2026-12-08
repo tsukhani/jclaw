@@ -77,7 +77,7 @@ class ChannelConfigCacheOrderingTest extends UnitTest {
         assertNull(writerFailure.get(), "the writer must not fail before the racing read");
 
         // This thread is on a different transaction, so it cannot see the uncommitted row and
-        // memoises the absence — the poisoned entry the commit has to clear.
+        // memoizes the absence — the poisoned entry the commit has to clear.
         assertNull(ChannelConfig.findByType(channelType),
                 "precondition: the racing read cannot see the uncommitted row, so it caches "
                         + "the absence");

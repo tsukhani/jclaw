@@ -316,7 +316,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     // The accepted-callback path spawns a virtual thread that calls
     // TelegramCallbackDispatcher.dispatch(), which routes through the live
     // OkHttp-backed TelegramChannel against api.telegram.org. That leaks
-    // socket activity into the shared test JVM and destabilises later
+    // socket activity into the shared test JVM and destabilizes later
     // suite-mates. We only cover the peer-mismatch branch here, which
     // returns 200 BEFORE the dispatcher is invoked. The accepted-callback
     // happy path is covered end-to-end by TelegramChannelTest with a

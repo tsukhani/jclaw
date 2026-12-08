@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JCLAW-774: guards the cross-file literals {@link HttpKeys} centralises. SonarQube's
+ * JCLAW-774: guards the cross-file literals {@link HttpKeys} centralizes. SonarQube's
  * java:S1192 counts repeats per file, so it never saw these — the same media type was
  * hand-written in a dozen files without a single flag.
  */

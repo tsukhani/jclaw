@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  * javac inlines a {@code static final String} constant into the <em>calling</em> class's
  * constant pool (JLS 13.1). After compilation {@code ApiResponses.NOT_FOUND} and the literal
  * {@code "not_found"} are byte-for-byte identical at the call site, so ArchUnit — or any other
- * bytecode rule — physically cannot tell a centralised code from a re-typed one. The source is
+ * bytecode rule — physically cannot tell a centralized code from a re-typed one. The source is
  * the only place the distinction still exists, which is why this test reads {@code .java} files.
  *
  * <h2>Why the scanner is paren-balanced and string-aware</h2>

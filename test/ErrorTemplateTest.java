@@ -54,7 +54,7 @@ class ErrorTemplateTest extends UnitTest {
         // Reflection rather than a hardcoded list so a code added to ApiResponses tomorrow
         // fails here until someone writes its remedy, instead of silently taking the fallback.
         assertTrue(missing.isEmpty(),
-                "every centralised error code needs a template; missing: " + missing);
+                "every centralized error code needs a template; missing: " + missing);
     }
 
     // ── rendering ─────────────────────────────────────────────────────────────

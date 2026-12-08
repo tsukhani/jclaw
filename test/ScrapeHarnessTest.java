@@ -662,7 +662,7 @@ class ScrapeHarnessTest extends UnitTest {
     void aCorpusThatDriftedOutOfEqualAllocationIsNoLongerScoredAsEqual() throws Exception {
         // build_corpus.py deliberately never moves the "allocation" label when
         // re-classification shifts entries between strata, so a check of the label alone
-        // could never fire. The counts the entries realise are what the gate is scored on.
+        // could never fire. The counts the entries realize are what the gate is scored on.
         var skewed = """
                 {"allocation":"equal","strata":["a","b"],"entries":[
                  {"url":"https://1.test","stratum":"a","vendor":"none","outcome":"served",
@@ -685,7 +685,7 @@ class ScrapeHarnessTest extends UnitTest {
         assertEquals(1, corpus.realizedCounts().get("b").intValue());
 
         assertTrue(fourStratumCorpus().isEqualAllocation(),
-                "and an evenly realised corpus still qualifies");
+                "and an evenly realized corpus still qualifies");
     }
 
     @Test

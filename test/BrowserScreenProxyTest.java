@@ -315,7 +315,7 @@ class BrowserScreenProxyTest extends UnitTest {
         return head.toString(StandardCharsets.ISO_8859_1);
     }
 
-    /** An HTTP proxy that records each request head and answers {@code status}, tunnelling on a 2xx. */
+    /** An HTTP proxy that records each request head and answers {@code status}, tunneling on a 2xx. */
     private static StubUpstream httpProxy(List<String> heads, String status) throws IOException {
         return new StubUpstream(socket -> {
             heads.add(head(socket.getInputStream()));

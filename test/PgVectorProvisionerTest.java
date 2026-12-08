@@ -21,7 +21,7 @@ class PgVectorProvisionerTest extends UnitTest {
         assertFalse(PgVectorProvisioner.ensureProvisioned(),
                 "on H2 the step must report not-ready without attempting DDL");
 
-        // And it really was a no-op: no embedding column materialised on the
+        // And it really was a no-op: no embedding column materialized on the
         // memory table (H2 upper-cases unquoted identifiers in its metadata).
         try (var conn = DB.getDataSource().getConnection();
              var cols = conn.getMetaData().getColumns(null, null, "MEMORY", "EMBEDDING")) {

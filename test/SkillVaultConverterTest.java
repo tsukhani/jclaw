@@ -955,7 +955,7 @@ class SkillVaultConverterTest extends UnitTest {
                 written.get("SKILL.md"));
     }
 
-    /** Only YAML and properties files take {@code NAME: value} lines, so a note of labelled lines is read as a note. */
+    /** Only YAML and properties files take {@code NAME: value} lines, so a note of labeled lines is read as a note. */
     @Test
     void aPropertiesFileOfColonLinesIsAValuesFile() throws Exception {
         var dir = skill("SKILL.md", HEAD, "service.properties", "db.password: correcthorsebatterystaple\n");

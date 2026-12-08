@@ -66,7 +66,7 @@ import java.util.regex.Pattern;
 
 /**
  * JF-203: the streaming engine's pieces the sync callers move onto. The caller-thread entry runs a turn on the calling
- * thread and returns its {@link TurnOutcome}; {@link TurnOwnership} parameterises how the turn holds its conversation;
+ * thread and returns its {@link TurnOutcome}; {@link TurnOwnership} parameterizes how the turn holds its conversation;
  * a turn no reader is attached to keeps the sync engine's retries, failover and saved error replies. Also the streaming
  * loop's error branch after a tool round's continuation.
  */
@@ -347,7 +347,7 @@ class StreamingTurnEngineTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(gone.id), "the turn never took the conversation's queue");
     }
 
-    // --- the parameterised prologue ---
+    // --- the parameterized prologue ---
 
     @Test
     void anOwnedTurnOnAConversationThatIsGoneEndsFailedAndHandsTheQueueOn() {

@@ -28,7 +28,7 @@ class WorkspacePathGuardTest extends UnitTest {
             var resolved = WorkspacePathGuard.resolveContained(root, "agent/AGENT.md");
 
             assertNotNull(resolved,
-                    "a contained relative path must resolve even when the root is not yet materialised");
+                    "a contained relative path must resolve even when the root is not yet materialized");
             assertTrue(resolved.endsWith(Path.of("agent", "AGENT.md")), resolved.toString());
 
             // The contract under test: a "resolve" probe must not touch the filesystem.

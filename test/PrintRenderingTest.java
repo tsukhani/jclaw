@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Set;
 
 /**
- * Rasterisation and format negotiation (JCLAW-911).
+ * Rasterization and format negotiation (JCLAW-911).
  *
  * <p>Both exist because of one measured failure: a Canon E3300 answered
  * {@code client-error-document-format-not-supported} for {@code text/plain},
@@ -126,7 +126,7 @@ class PrintRenderingTest extends UnitTest {
     void aProgressiveJpegIsReEncodedToBaselineRatherThanRasterized() throws Exception {
         // A Canon E3300 advertising image/jpeg accepted a progressive one with
         // successful-ok and printed a blank sheet; the same picture re-encoded
-        // baseline came out. Rasterising also fixes the blank page but makes a
+        // baseline came out. Rasterizing also fixes the blank page but makes a
         // multi-megabyte PWG page for a photo, which timed the IPP upload out at 60s
         // and fell back to RAW — so re-encode and keep the payload near source size.
         var canon = Set.of("application/octet-stream", "image/jpeg", "image/urf", "image/pwg-raster");
@@ -134,7 +134,7 @@ class PrintRenderingTest extends UnitTest {
         var progressive = PrintFormatNegotiator.prepare(
                 progressiveJpeg(120, 80), "image/jpeg", canon, JobAttributes.DEFAULTS);
         assertTrue(progressive.converted(), "a progressive JPEG must be re-encoded");
-        assertEquals("image/jpeg", progressive.format(), "still JPEG — not rasterised");
+        assertEquals("image/jpeg", progressive.format(), "still JPEG — not rasterized");
         assertFalse(PrintFormatNegotiator.isProgressiveJpeg(progressive.document()),
                 "the re-encoded document must itself be baseline, or nothing was fixed");
 

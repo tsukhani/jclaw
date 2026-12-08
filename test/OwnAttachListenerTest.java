@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * JF-345: HotSpot's attach listener on Linux, started the way jcmd starts it, so the Main Agent's fence can cover
- * JClaw's socket. Every JVM signalled here is a throwaway the test starts and stops.
+ * JClaw's socket. Every JVM signaled here is a throwaway the test starts and stops.
  */
 class OwnAttachListenerTest extends UnitTest {
 

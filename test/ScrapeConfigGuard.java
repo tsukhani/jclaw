@@ -7,7 +7,7 @@ import java.util.Map;
  * Capture-and-restore for the runtime config keys a test moves, first written for the scrape suites.
  *
  * <p>{@link ConfigService#set} persists, so an {@code @AfterEach} that writes a hardcoded
- * default leaves the key materialised at a value the test invented rather than at what
+ * default leaves the key materialized at a value the test invented rather than at what
  * the install had. A key absent reads its compiled-in default, so restoring a key that
  * was absent means deleting it, not writing today's default back.
  *

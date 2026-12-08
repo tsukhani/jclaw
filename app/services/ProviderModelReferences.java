@@ -42,7 +42,7 @@ public final class ProviderModelReferences {
             Map.entry("skillsPromotion.provider", "skillsPromotion.model"),
             Map.entry(DiarizeAudioTool.PROVIDER_KEY, DiarizeAudioTool.MODEL_KEY));
 
-    // A completed, cancelled or failed task fires again only once someone revives it.
+    // A completed, canceled or failed task fires again only once someone revives it.
     private static final EnumSet<Task.Status> LIVE =
             EnumSet.of(Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.RUNNING, Task.Status.LOST);
 

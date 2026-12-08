@@ -771,7 +771,7 @@ class ChannelReplyOrderTest extends UnitTest {
     /** A web client's callbacks: its terminal frame, the reply or the error, goes to {@code onEnd}. */
     private static AgentRunner.StreamingCallbacks callbacks(Consumer<String> onEnd) {
         return new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, onEnd,
-                e -> onEnd.accept("error " + e.getMessage()), () -> onEnd.accept("cancelled"));
+                e -> onEnd.accept("error " + e.getMessage()), () -> onEnd.accept("canceled"));
     }
 
     private static List<String> sentTexts(MockTelegramServer telegram) {

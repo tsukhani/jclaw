@@ -145,7 +145,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
     @Test
     void aParaphraseOfTheSourceIsGoldToo() {
         // Otherwise a correct retrieval scores as a miss whenever the corpus holds the fact
-        // twice, penalising exactly what dedup exists to allow.
+        // twice, penalizing exactly what dedup exists to allow.
         seed("The user keeps the NAS in the basement");
         seed("The user keeps the NAS in the basement.");
         var suite = MemoryEvalGenerator.generate(agent, "s1", 1, writerReturning("where?", new ArrayList<>()));
