@@ -1348,10 +1348,6 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-782: a name counts only where it is an absolute path to a file JClaw's uid owns, the only cookie a fenced
-     * command of that uid reads, so a process cannot have the fence cover another user's file or a system one.
-     */
-    /**
      * A process's names count only where its start time is the same before and after they are read: a pid freed during
      * the scan can pass to a fenced command's process, which runs as JClaw's uid with AT_SECURE clear. Each
      * {@code stat} here changes while the scan reads the process, as procfs would: one's CPU time grows, as any
@@ -1439,6 +1435,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         }
     }
 
+    /**
+     * JF-782: a name counts only where it is an absolute path to a file JClaw's uid owns, the only cookie a fenced
+     * command of that uid reads, so a process cannot have the fence cover another user's file or a system one.
+     */
     @Test
     void aNamedFileCountsOnlyWhereJclawsUidOwnsIt() throws IOException {
         var proc = Files.createTempDirectory("jf782-proc");
@@ -1481,10 +1481,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var limit = Duration.ofMillis(500);
             var scan = new SessionCookieScan(proc, limit, new CountedReaders());
             try (var _ = new UnansweredRead(proc.resolve("41/environ"))) {
-                var started = System.nanoTime();
+                var startedAt = System.nanoTime();
                 var refused = assertThrows(HarnessSandbox.FenceHeldUpException.class,
                         () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
-                var waited = Duration.ofNanos(System.nanoTime() - started);
+                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
 
                 assertEquals("the fence's read of process 41 (Xvfb) has not finished in 500 ms, and it starts nothing"
                         + " until it knows which display cookies the running processes name", refused.getMessage());
@@ -1520,10 +1520,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                         () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
                 assertEquals(refusal, first.getMessage());
 
-                var started = System.nanoTime();
+                var startedAt = System.nanoTime();
                 var second = assertThrows(HarnessSandbox.FenceHeldUpException.class,
                         () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
-                var waited = Duration.ofNanos(System.nanoTime() - started);
+                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
                 assertEquals(refusal, second.getMessage());
                 assertTrue(waited.compareTo(limit) < 0, "the second scan waited " + waited);
                 assertEquals(1, readers.started(), "readers started while the read waits");
@@ -1552,7 +1552,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var scan = new SessionCookieScan(proc, SessionCookieScan.READ_LIMIT, new CountedReaders());
             var slow = Duration.ofMillis(300);
             try (var read = new UnansweredRead(proc.resolve("41/environ"))) {
-                var started = System.nanoTime();
+                var startedAt = System.nanoTime();
                 var answerer = Thread.ofPlatform().daemon().start(() -> {
                     try {
                         Thread.sleep(slow);
@@ -1564,7 +1564,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
                 assertEquals(List.of(cookie, xauth),
                         within(SessionCookieScan.READ_LIMIT.plusSeconds(5), () -> scan.names(UID)));
-                var waited = Duration.ofNanos(System.nanoTime() - started);
+                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
                 assertTrue(waited.compareTo(slow) >= 0, "the read answered after " + waited);
                 answerer.join();
             }
@@ -1592,7 +1592,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var scan = new SessionCookieScan(proc, limit, new CountedReaders());
             try (var slower = new UnansweredRead(proc.resolve("41/environ"));
                  var slowest = new UnansweredRead(proc.resolve("42/environ"))) {
-                var started = System.nanoTime();
+                var startedAt = System.nanoTime();
                 var answerer = Thread.ofPlatform().daemon().start(() -> {
                     try {
                         Thread.sleep(1200);
@@ -1605,7 +1605,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 });
 
                 assertEquals(List.of(first, second), within(limit.plusSeconds(5), () -> scan.names(UID)));
-                var waited = Duration.ofNanos(System.nanoTime() - started);
+                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
                 assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
                 answerer.join();
             }

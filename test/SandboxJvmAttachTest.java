@@ -439,7 +439,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                     if (Files.readString(task.resolve("comm")).strip().equals("VM Thread")) {
                         return Long.parseLong(task.getFileName().toString());
                     }
-                } catch (IOException ended) {
+                } catch (IOException _) {
                     // A thread that ended after the listing, which fails the open or, once open, the read with ESRCH,
                     // is not the VM Thread: that lives as long as the JVM.
                 }

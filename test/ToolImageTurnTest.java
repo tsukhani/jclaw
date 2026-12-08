@@ -218,7 +218,7 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     @Test
-    void aSyncTurnSendsTheMcpImageTheSameWay() throws IOException {
+    void aSyncTurnSendsTheMcpImageTheSameWay() {
         script.addAll(List.of(json(snapCall()), json(reply("A blue square on red."))));
         var convo = seedConversation(provider);
 

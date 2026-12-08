@@ -783,9 +783,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
         render.addProperty("sourcePath", workspace.relativize(draft).toString());
         render.addProperty("format", "html");
         documents.executeRich(render.toString(), main);
-        try (var files = Files.list(folder)) {
+        try (var listed = Files.list(folder)) {
             assertEquals(List.of("draft.md", "server-1.html", "server.html", "server.js"),
-                    files.map(f -> f.getFileName().toString()).sorted().toList());
+                    listed.map(f -> f.getFileName().toString()).sorted().toList());
         }
         assertEquals(ORIGINAL, Files.readString(serverJs));
 

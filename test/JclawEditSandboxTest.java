@@ -529,12 +529,12 @@ class JclawEditSandboxTest extends UnitTest {
                 List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                         checkout.resolve("frontend/.nuxt")));
         var home = "/nonexistent-jf339/Users/op";
-        var sockets = List.of(Path.of("/nonexistent-jf339/tmp/agent.sock"));
+        var agentSockets = List.of(Path.of("/nonexistent-jf339/tmp/agent.sock"));
         var folders = new HarnessSandbox.MacUserFolders(Path.of("/nonexistent-jf339/var/folders/xy/abc/0"),
                 Path.of("/nonexistent-jf339/var/folders/xy/abc/T"), Path.of("/nonexistent-jf339/var/folders/xy/abc/C"));
         var attach = "jclaw-0123456789abcdef";
         var codingRun = HarnessSandbox.keyConfinedMacosProfile(checkout.toFile(), CLAUDE, home, fence.hidden(), false,
-                sockets, folders, attach, 4242);
+                agentSockets, folders, attach, 4242);
 
         assertEquals(codingRun
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n"
@@ -548,7 +548,7 @@ class JclawEditSandboxTest extends UnitTest {
                         + "(deny file-write-unlink (require-any (literal \"/nonexistent-jf339/srv/jclaw/bin\")"
                         + " (literal \"/nonexistent-jf339/srv/jclaw/frontend\")))\n"
                         + NO_DOT_GIT,
-                HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, sockets, folders, attach, 4242));
+                HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, agentSockets, folders, attach, 4242));
         assertTrue(codingRun.contains("(deny network-outbound (remote unix-socket))\n"
                 + "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n"
                 + "(allow network-outbound (remote unix-socket (regex #\"^/nonexistent-jf339/var/folders/xy/abc/T/"
@@ -561,7 +561,7 @@ class JclawEditSandboxTest extends UnitTest {
 
         var gitOnly = new HarnessSandbox.JclawEditFence(checkout, List.of(checkout.resolve(".git")), fence.hidden());
         assertEquals(codingRun + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n"
-                        + NO_DOT_GIT, HarnessSandbox.jclawEditMacosProfile(gitOnly, CLAUDE, home, sockets, folders, attach, 4242),
+                        + NO_DOT_GIT, HarnessSandbox.jclawEditMacosProfile(gitOnly, CLAUDE, home, agentSockets, folders, attach, 4242),
                 "no folder above an entry directly in the checkout is pinned");
     }
 

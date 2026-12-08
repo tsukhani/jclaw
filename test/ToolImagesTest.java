@@ -468,7 +468,9 @@ class ToolImagesTest extends UnitTest {
             var agent = agent();
             var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
 
-            var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, png(2, 2)));
+            var image = png(2, 2);
+
+            var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, image));
 
             assertEquals("\"" + file + "\" is not a file directly in " + ToolImages.FOLDER, refused.getMessage());
             try (var written = Files.list(workspace)) {
@@ -521,8 +523,10 @@ class ToolImagesTest extends UnitTest {
         var skills = Files.createDirectories(workspace.resolve("skills"));
         Files.createSymbolicLink(workspace.resolve(ToolImages.FOLDER), skills);
 
+        var image = png(2, 2);
+
         var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name,
-                ToolImages.FOLDER + "/screenshot-" + NOW + ".png", png(2, 2)));
+                ToolImages.FOLDER + "/screenshot-" + NOW + ".png", image));
 
         assertEquals("tool-images is a link, not a folder", refused.getMessage());
         try (var written = Files.list(skills)) {
