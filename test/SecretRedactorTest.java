@@ -5,10 +5,12 @@ import play.test.UnitTest;
 import services.EventLogger;
 import utils.SecretRedactor;
 
+import java.lang.management.ManagementFactory;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.function.UnaryOperator;
 
 /**
@@ -79,27 +81,40 @@ class SecretRedactorTest extends UnitTest {
             "sshpass -p", "://a:", " -u a:", " -u a:b", "\"key\":\"", "?key", "&key=a", "?key=a#", "sk-", "eyJaaaaaaaa-",
             "-----BEGIN PRIVATE KEY-----", "12345678:", "\\\\\\\\", "password=\"", "password: \"a ", "password=a\n", "password=''",
             "token: ", "\"x\":\"y\",", "'", "x'\\''", "X-Api-Key: a\\\"", "credentials=", "credentials\":"})
-    void aTextThatRepeatsATriggerIsScannedInLinearTime(String trigger) {
+    void aTextThatRepeatsATriggerIsScannedInLinearTime(String trigger) throws Exception {
         assertScannedInLinearTime(trigger);
     }
 
     @Test
-    void aNameFollowedByMoreBackslashesThanTheLimitIsScannedInLinearTime() {
+    void aNameFollowedByMoreBackslashesThanTheLimitIsScannedInLinearTime() throws Exception {
         // 33 is one past SecretRedactor.MAX_DEPTH, where the fail-closed rule takes over (JF-18).
         assertScannedInLinearTime("password" + "\\".repeat(33));
         assertScannedInLinearTime("token" + "\\".repeat(40) + "u003d");
     }
 
-    private static void assertScannedInLinearTime(String trigger) {
+    private static void assertScannedInLinearTime(String trigger) throws Exception {
         // The text is model-controlled. Bare, and again inside one long quoted string, where every match
         // shares one far closing quote: a scan that restarts from each match is quadratic, minutes at this size.
         for (var open : List.of("", "\"", "'", "{\"command\":\"curl \\\"")) {
             var text = open + trigger.repeat(400_000 / trigger.length()) + "A".repeat(100_000);
-            var started = System.nanoTime();
-            SecretRedactor.redact(text);
-            var millis = (System.nanoTime() - started) / 1_000_000;
-            assertTrue(millis < 3_000, () -> "500,000 characters of '" + trigger + "' after '" + open + "' took " + millis + " ms");
+            var cpuMillis = cpuMillisOf(() -> SecretRedactor.redact(text));
+            assertTrue(cpuMillis < 3_000, () -> "500,000 characters of '" + trigger + "' after '" + open + "' took " + cpuMillis + " ms of CPU");
         }
+    }
+
+    // CPU time, not wall time: a stalled host or JVM stretches a scan's wall time without it doing more work.
+    // ThreadMXBean gives no CPU time for a virtual thread, which runs the test body, so the scan gets a platform thread.
+    private static long cpuMillisOf(Runnable scan) throws Exception {
+        var threads = ManagementFactory.getThreadMXBean();
+        var cpu = new FutureTask<>(() -> {
+            long started = threads.getCurrentThreadCpuTime();
+            scan.run();
+            return started < 0 ? -1 : threads.getCurrentThreadCpuTime() - started;
+        });
+        Thread.ofPlatform().name("redactor-scan").start(cpu).join();
+        long nanos = cpu.get();
+        assertTrue(nanos >= 0, "this JVM measures no CPU time for a platform thread");
+        return nanos / 1_000_000;
     }
 
     // ---- a secret holding awkward characters, written the way each context escapes it ----
