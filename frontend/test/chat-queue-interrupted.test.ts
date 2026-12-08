@@ -1,0 +1,387 @@
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { readBody, setResponseStatus, type H3Event } from 'h3'
+import { computed, defineComponent, h, ref } from 'vue'
+import { TooltipProvider } from 'reka-ui'
+import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import { useConfirm } from '~/composables/useConfirm'
+import { useChatQueueActions } from '~/composables/useChatQueueActions'
+import type {
+  AnsweredRequestView,
+  ConversationQueueStatus,
+  InterruptedRequestView,
+  QueuedMessageView,
+} from '~/composables/useChatBackgroundTurn'
+
+/**
+ * The Queue section's Always interrupt, answered requests and Interrupted subpanel (JF-689) against a fake of the
+ * server: each write goes to the route the server serves, and the reread after it brings the queue back through GET.
+ */
+const CONVO = 7
+const BASE = `/api/conversations/${CONVO}/queue`
+
+interface Request { method: string, path: string, body: unknown }
+let requests: Request[]
+let announced: string[]
+let line: QueuedMessageView[]
+let interrupted: InterruptedRequestView[]
+let answered: AnsweredRequestView[]
+let alwaysInterrupt: boolean
+/** Per route, an answer that overrides the fake's own: a refusal. */
+let override: Record<string, (event: H3Event) => unknown>
+let unregister: Array<() => void> = []
+
+function stopped(id: number, text: string, interruptedFor: string | null = null): InterruptedRequestView {
+  return { id, text, attachmentNames: [], interruptedFor, interruptedAt: '2026-12-05T07:38:48Z', markerMessageId: null }
+}
+
+function done(id: number, text: string, answeredAt = '2026-12-05T07:31:10Z'): AnsweredRequestView {
+  return { id, text, attachmentNames: [], answeredAt }
+}
+
+function waiting(id: number, text: string): QueuedMessageView {
+  return { id, text, attachmentNames: [], position: line.length + 1, paused: false, queuedAt: '2026-12-05T07:39:05Z' }
+}
+
+function status(): ConversationQueueStatus {
+  return { busy: false, queueSize: line.length, stoppable: false, stopDropsQueue: false, pending: line, clears: 0,
+    running: null, limit: 20, channel: 'web', alwaysInterrupt, answered, answeredUntil: null, interrupted }
+}
+
+function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown) => unknown) {
+  unregister.push(registerEndpoint(path, {
+    method,
+    handler: async (event: H3Event) => {
+      const body = method === 'POST' ? await readBody(event) : undefined
+      requests.push({ method, path: event.path.replace(/^\/_/, ''), body })
+      const refused = override[`${method} ${path}`]
+      return refused ? refused(event) : act(body)
+    },
+  }))
+}
+
+function refuse(event: H3Event, status: number, code: string, message: string) {
+  setResponseStatus(event, status)
+  return { type: 'error', code, message }
+}
+
+function serveQueue() {
+  unregister.push(registerEndpoint(BASE, () => status()))
+  serve(`${BASE}/always-interrupt`, 'POST', (body) => {
+    alwaysInterrupt = (body as { on: boolean }).on
+    return { alwaysInterrupt }
+  })
+  serve(`${BASE}/answered`, 'DELETE', () => {
+    const changed = answered.length
+    answered = []
+    return { changed }
+  })
+  // One registration per URL: Clear's DELETE and nothing else lives on it.
+  serve(`${BASE}/interrupted`, 'DELETE', () => {
+    const changed = interrupted.length
+    interrupted = []
+    return { changed }
+  })
+  for (const entry of [...interrupted]) {
+    serve(`${BASE}/interrupted/${entry.id}/requeue`, 'POST', () => {
+      interrupted = interrupted.filter(e => e.id !== entry.id)
+      line = [...line, waiting(1000 + entry.id, entry.text)]
+      return { result: 'queued' }
+    })
+    serve(`${BASE}/interrupted/${entry.id}`, 'DELETE', () => {
+      interrupted = interrupted.filter(e => e.id !== entry.id)
+      return { result: 'done' }
+    })
+  }
+}
+
+/** Holds the section's actions as the chat page does, over the queue its reread brings back. */
+const Host = defineComponent({
+  setup() {
+    const shown = ref<ConversationQueueStatus>(status())
+    async function reread() {
+      try {
+        const read = await $fetch<ConversationQueueStatus>(BASE)
+        shown.value = read
+        return read
+      }
+      catch {
+        return null
+      }
+    }
+    const actions = useChatQueueActions({
+      conversationId: ref(CONVO),
+      line: computed(() => shown.value.pending ?? []),
+      running: computed(() => shown.value.running ?? null),
+      limit: computed(() => shown.value.limit ?? 20),
+      interrupted: computed(() => shown.value.interrupted ?? []),
+      answered: computed(() => shown.value.answered ?? []),
+      alwaysInterrupt: computed(() => shown.value.alwaysInterrupt === true),
+      reread,
+      announce: text => announced.push(text),
+    })
+    return () => h(TooltipProvider, null, () => h(ChatQueueSection, {
+      actions,
+      running: null,
+      limit: 20,
+      timezone: 'UTC',
+      answered: shown.value.answered ?? [],
+      interrupted: shown.value.interrupted ?? [],
+    }))
+  },
+})
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await flushPromises()
+}
+
+async function mountQueue() {
+  serveQueue()
+  const wrapper = await mountSuspended(Host)
+  await settle()
+  return wrapper
+}
+
+type Wrapper = Awaited<ReturnType<typeof mountQueue>>
+const button = (w: Wrapper, name: string) => {
+  const found = w.findAll('button').find(b => b.attributes('aria-label') === name || b.text() === name)
+  if (!found) throw new Error(`no button named ${name}`)
+  return found
+}
+const checkbox = (w: Wrapper) => w.find<HTMLInputElement>('[data-testid="queue-always-interrupt"]')
+const listed = (w: Wrapper) => w.findAll('[data-entry-id]').map(li =>
+  `${li.find('[data-testid="queue-interrupted-text"]').text()} | ${li.find('[data-testid="queue-interrupted-reason"]').text()}`)
+const live = () => announced.at(-1)
+
+enableAutoUnmount(afterEach)
+
+beforeEach(() => {
+  localStorage.clear()
+  requests = []
+  announced = []
+  line = []
+  interrupted = []
+  answered = []
+  alwaysInterrupt = false
+  override = {}
+})
+
+afterEach(() => {
+  unregister.forEach(off => off())
+  unregister = []
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+  const { _state, _resolve } = useConfirm()
+  if (_state.open) _resolve(false)
+})
+
+describe('Queue section — Always interrupt (M1-11)', () => {
+  it('shows the conversation\'s setting, and ticking it turns it on for every tab through the server', async () => {
+    const w = await mountQueue()
+    expect(checkbox(w).element.checked).toBe(false)
+
+    await checkbox(w).setValue(true)
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/always-interrupt`, body: { on: true } }])
+    expect(checkbox(w).element.checked).toBe(true)
+    expect(live()).toBe('Always interrupt is on: each message you send stops the reply and runs at once.')
+  })
+
+  it('unticking it turns it off', async () => {
+    alwaysInterrupt = true
+    const w = await mountQueue()
+    expect(checkbox(w).element.checked).toBe(true)
+
+    await checkbox(w).setValue(false)
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/always-interrupt`, body: { on: false } }])
+    expect(checkbox(w).element.checked).toBe(false)
+    expect(live()).toBe('Always interrupt is off: each message you send waits its turn.')
+  })
+
+  it('goes back to what the server holds when the write fails, says so and offers Retry', async () => {
+    const w = await mountQueue()
+    override[`POST ${BASE}/always-interrupt`] = event => refuse(event, 500, 'internal_error', 'Boom.')
+
+    await checkbox(w).setValue(true)
+    await settle()
+
+    expect(checkbox(w).element.checked).toBe(false)
+    expect(w.find('[data-testid="queue-bulk-note"]').text())
+      .toBe('Couldn’t turn Always interrupt on: JClaw couldn’t save it. Nothing changed. Retry')
+    expect(live()).toBe('Couldn’t turn Always interrupt on: JClaw couldn’t save it. Nothing changed.')
+
+    override = {}
+    await w.find('[data-testid="queue-bulk-retry"]').trigger('click')
+    await settle()
+    expect(checkbox(w).element.checked).toBe(true)
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+  })
+})
+
+describe('Queue section — answered requests (M1-17, M1-18)', () => {
+  it('lists them grayed out after the line, newest first, under their count', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00Z'))
+    line = [waiting(51, 'Then open a ticket')]
+    answered = [done(39, 'Summarize last night’s webhook failures'), done(38, 'Which guest messages arrived?', '2026-12-05T07:21:40Z')]
+    const w = await mountQueue()
+
+    const rows = w.findAll('[data-testid="queue-answered"]')
+    expect(rows.map(r => r.find('p').text())).toEqual(['Answered: Summarize last night’s webhook failures',
+      'Answered: Which guest messages arrived?'])
+    expect(rows.map(r => r.find('time').text())).toEqual(['7:31 am', '7:21 am'])
+    expect(rows[0]!.find('p').classes()).toContain('line-through')
+    expect(w.text()).toContain('Answered · 2')
+  })
+
+  it('takes the empty line\'s note away while any are shown', async () => {
+    answered = [done(39, 'Summarize')]
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-empty"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(1)
+  })
+
+  it('Remove answered clears them without asking (D8)', async () => {
+    answered = [done(39, 'Summarize'), done(38, 'Which guests')]
+    const w = await mountQueue()
+
+    await w.find('[data-testid="queue-remove-answered"]').trigger('click')
+    await settle()
+
+    expect(useConfirm()._state.open).toBe(false)
+    expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/answered`, body: undefined }])
+    expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(0)
+    expect(w.find('[data-testid="queue-empty"]').exists()).toBe(true)
+    expect(live()).toBe('Removed 2 answered requests.')
+  })
+})
+
+describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
+  it('lists each with what it was interrupted for, or Stopped for a plain Stop', async () => {
+    interrupted = [stopped(41, 'Rewrite the incident note in a less technical tone for the owners',
+      'Add the timeline as a table and keep it short'), stopped(40, 'Check the hook')]
+    const w = await mountQueue()
+
+    expect(listed(w)).toEqual([
+      'Rewrite the incident note in a less technical tone for the owners | Interrupted for “Add the timeline as a…”',
+      'Check the hook | Stopped',
+    ])
+    expect(w.find('[data-testid="queue-interrupted-toggle"]').text()).toBe('Interrupted 2')
+  })
+
+  it('shows no Interrupted subpanel while none is listed', async () => {
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
+  })
+
+  it('Queue again puts it back at the end of the line and takes it off the list', async () => {
+    line = [waiting(51, 'Compare these two configs')]
+    interrupted = [stopped(41, 'Rewrite the note', 'Add the timeline')]
+    const w = await mountQueue()
+
+    await button(w, 'Queue again: Rewrite the note').trigger('click')
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/interrupted/41/requeue`, body: undefined }])
+    expect(listed(w)).toEqual([])
+    expect(w.findAll('[data-item-id]').map(li => li.find('p').text())).toEqual(['Compare these two configs', 'Rewrite the note'])
+    expect(live()).toBe('Queued “Rewrite the note” again, at the end of the line')
+  })
+
+  it('says on the item why a Queue again was refused at the limit, offers no Retry, and keeps it listed (M1-69)', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[`POST ${BASE}/interrupted/41/requeue`] = event => refuse(event, 409, 'queue_full', '20 messages are waiting.')
+    const w = await mountQueue()
+
+    await button(w, 'Queue again: Rewrite the note').trigger('click')
+    await settle()
+
+    expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
+      .toBe('Couldn’t queue it again: 20 messages are waiting. Cancel or run one first.')
+    expect(w.find('[data-testid="queue-interrupted-item-retry"]').exists()).toBe(false)
+    expect(listed(w)).toEqual(['Rewrite the note | Stopped'])
+    expect(live()).toBe('Couldn’t queue “Rewrite the note” again: 20 messages are waiting. Cancel or run one first')
+  })
+
+  it('offers Retry on a Queue again JClaw never answered', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[`POST ${BASE}/interrupted/41/requeue`] = event => refuse(event, 503, 'unavailable', 'Down.')
+    const w = await mountQueue()
+
+    await button(w, 'Queue again: Rewrite the note').trigger('click')
+    await settle()
+
+    expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
+      .toBe('Couldn’t queue it again: JClaw couldn’t save it. Nothing changed. Retry')
+    override = {}
+    await w.find('[data-testid="queue-interrupted-item-retry"]').trigger('click')
+    await settle()
+    expect(listed(w)).toEqual([])
+  })
+
+  it('Dismiss takes it off, and one already gone is said under the header', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
+    override[`DELETE ${BASE}/interrupted/40`] = event => refuse(event, 409, 'queue_item_gone',
+      'It\'s no longer listed: it was queued again or dismissed.')
+    const w = await mountQueue()
+
+    await button(w, 'Dismiss: Rewrite the note').trigger('click')
+    await settle()
+    expect(requests.at(-1)).toEqual({ method: 'DELETE', path: `${BASE}/interrupted/41`, body: undefined })
+    expect(listed(w)).toEqual(['Check the hook | Stopped'])
+    expect(live()).toBe('Dismissed “Rewrite the note”')
+
+    await button(w, 'Dismiss: Check the hook').trigger('click')
+    await settle()
+    expect(w.find('[data-testid="queue-interrupted-note"]').text()).toBe(
+      'Couldn’t dismiss “Check the hook”: it’s no longer listed: it was queued again or dismissed. Nothing changed.')
+  })
+
+  it('Clear dismisses one listed without asking', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    const w = await mountQueue()
+
+    await button(w, 'Clear interrupted requests').trigger('click')
+    await settle()
+
+    expect(useConfirm()._state.open).toBe(false)
+    expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/interrupted`, body: undefined }])
+    expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
+    expect(live()).toBe('Dismissed 1 interrupted request.')
+  })
+
+  it('Clear asks first when two or more are listed, and dismisses them once confirmed', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
+    const w = await mountQueue()
+
+    await button(w, 'Clear interrupted requests').trigger('click')
+    await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+    expect([useConfirm()._state.title, useConfirm()._state.message, useConfirm()._state.confirmText])
+      .toEqual(['Clear interrupted', 'Dismiss 2 interrupted requests? They won’t run.', 'Clear'])
+    expect(requests).toEqual([])
+    useConfirm()._resolve(true)
+    await settle()
+
+    expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/interrupted`, body: undefined }])
+    expect(live()).toBe('Dismissed 2 interrupted requests.')
+  })
+
+  it('cancelling Clear\'s confirmation dismisses nothing', async () => {
+    interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
+    const w = await mountQueue()
+
+    await button(w, 'Clear interrupted requests').trigger('click')
+    await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+    useConfirm()._resolve(false)
+    await settle()
+
+    expect(requests).toEqual([])
+    expect(listed(w)).toEqual(['Rewrite the note | Stopped', 'Check the hook | Stopped'])
+  })
+})

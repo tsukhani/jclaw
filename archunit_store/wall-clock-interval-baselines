@@ -29,7 +29,7 @@ Method <services.AppInvokeLimits.tryAcquire(java.lang.String, int)> calls method
 Method <services.ConversationQueue.drain(java.lang.Long, long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:245)
 Method <services.ConversationQueue.evictIdle(long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:359)
 Method <services.ConversationQueue.releaseOwnership(java.lang.Long, long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:290)
-Method <services.ConversationQueue.tryAcquireOwnership(java.lang.Long, java.lang.String, services.ConversationQueue$QueuedMessage, java.util.concurrent.atomic.AtomicBoolean, java.util.function.Consumer)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:115)
+Method <services.ConversationQueue.tryAcquireOwnership(java.lang.Long, java.lang.String, services.ConversationQueue$QueuedMessage, java.util.concurrent.atomic.AtomicBoolean, java.util.function.Consumer, boolean)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:115)
 Method <services.LocalSidecarDaemon.spawn(java.lang.String, java.lang.String)> calls method <java.lang.System.currentTimeMillis()> in (LocalSidecarDaemon.java:237)
 Method <services.LocalSidecarDaemon.spawn(java.lang.String, java.lang.String)> calls method <java.lang.System.currentTimeMillis()> in (LocalSidecarDaemon.java:252)
 Method <tools.PlaywrightBrowserTool.cleanupIdleSessions()> calls method <java.lang.System.currentTimeMillis()> in (PlaywrightBrowserTool.java:514)

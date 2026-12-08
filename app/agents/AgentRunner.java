@@ -462,7 +462,7 @@ public class AgentRunner {
         var queueMsg = new ConversationQueue.QueuedMessage(
                 userMessage, conversation.channelType, conversation.peerId, agent, attachments);
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, conversation.channelType, queueMsg,
-                turnCancel, reply);
+                turnCancel, reply, conversation.alwaysInterrupt);
         if (generation < 0) {
             var answer = generation == ConversationQueue.QUEUE_FULL ? QUEUE_FULL_RESPONSE : QUEUED_MESSAGE_RESPONSE;
             if (reply != null) reply.accept(answer);

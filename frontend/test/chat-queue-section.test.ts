@@ -159,6 +159,10 @@ const Host = defineComponent({
       conversationId: ref(CONVO),
       line: computed(() => shown.value.pending ?? []),
       running: computed(() => shown.value.running ?? null),
+      limit: computed(() => shown.value.limit ?? 20),
+      interrupted: computed(() => shown.value.interrupted ?? []),
+      answered: computed(() => shown.value.answered ?? []),
+      alwaysInterrupt: computed(() => shown.value.alwaysInterrupt === true),
       reread,
       announce: text => announced.push(text),
     })

@@ -450,6 +450,34 @@ public final class AttachmentService {
         if (!failed.isEmpty()) throw new IOException(String.join(", ", failed));
     }
 
+    /**
+     * The files of a stopped request, staged for it to be sent again (JF-689). One still staged is kept as it is; one its
+     * turn already moved into the conversation's folder is copied back under a fresh id, since the stopped request's row
+     * keeps its own; one found in neither place is left out.
+     */
+    public static List<Input> restage(String agentName, long conversationId, List<Input> inputs) throws IOException {
+        if (inputs.isEmpty()) return List.of();
+        var stagingDir = AgentService.acquireWorkspacePath(agentName, STAGING_DIR);
+        var conversationDir = AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + conversationId);
+        var out = new ArrayList<Input>();
+        for (var input : inputs) {
+            var id = input.attachmentId();
+            if (id == null || id.isBlank()) continue;
+            if (findStagedFile(stagingDir, id).isPresent()) {
+                out.add(input);
+                continue;
+            }
+            var moved = findStagedFile(conversationDir, id);
+            if (moved.isEmpty()) continue;
+            var fresh = UUID.randomUUID().toString();
+            var leaf = moved.get().getFileName().toString();
+            Files.createDirectories(stagingDir);
+            Files.copy(moved.get(), WorkspacePathGuard.acquireContained(stagingDir, fresh + leaf.substring(id.length())));
+            out.add(new Input(fresh, input.originalFilename(), input.mimeType(), input.sizeBytes(), input.kind()));
+        }
+        return out;
+    }
+
     public static boolean anyImage(List<Input> inputs) {
         if (inputs == null) return false;
         return inputs.stream().anyMatch(i -> MessageAttachment.KIND_IMAGE.equalsIgnoreCase(i.kind()));

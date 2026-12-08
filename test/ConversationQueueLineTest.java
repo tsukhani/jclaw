@@ -1024,7 +1024,7 @@ class ConversationQueueLineTest extends UnitTest {
 
         Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id)));
 
-        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20),
+        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20, List.of(), null),
                 ConversationQueue.snapshot(convo.id, "web"), "the queue holds nothing for it");
     }
 
@@ -1098,11 +1098,11 @@ class ConversationQueueLineTest extends UnitTest {
 
         Tx.run(() -> AgentService.delete(Agent.findById(agent.id)));
 
-        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20),
+        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20, List.of(), null),
                 ConversationQueue.snapshot(idle.id, "web"), "the queue holds nothing for the idle one");
         assertEquals(List.of(), line(running.id), "nor anything waiting in the one whose turn runs");
         assertEquals(List.of(), ConversationQueue.drain(running.id, gen), "its turn ends with nothing after it");
-        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20),
+        assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0, null, 20, List.of(), null),
                 ConversationQueue.snapshot(running.id, "web"));
     }
 

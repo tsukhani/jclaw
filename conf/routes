@@ -314,6 +314,12 @@ GET     /api/conversations/{id}/background-work ApiConversationsController.getBa
 DELETE  /api/conversations/{id}/queue           ApiConversationQueueController.clearAll
 POST    /api/conversations/{id}/queue/pause     ApiConversationQueueController.pauseAll
 POST    /api/conversations/{id}/queue/resume    ApiConversationQueueController.resumeAll
+POST    /api/conversations/{id}/queue/always-interrupt  ApiConversationQueueController.alwaysInterrupt
+# Ahead of DELETE .../queue/{itemId}, which would take "answered" and "interrupted" as an item id.
+DELETE  /api/conversations/{id}/queue/answered  ApiConversationQueueController.removeAnswered
+DELETE  /api/conversations/{id}/queue/interrupted  ApiConversationQueueController.clearInterrupted
+POST    /api/conversations/{id}/queue/interrupted/{entryId}/requeue  ApiConversationQueueController.requeueInterrupted
+DELETE  /api/conversations/{id}/queue/interrupted/{entryId}  ApiConversationQueueController.dismissInterrupted
 POST    /api/conversations/{id}/queue/{itemId}/run    ApiConversationQueueController.runNow
 POST    /api/conversations/{id}/queue/{itemId}/pause  ApiConversationQueueController.pause
 POST    /api/conversations/{id}/queue/{itemId}/resume ApiConversationQueueController.resume

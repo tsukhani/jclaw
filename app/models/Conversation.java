@@ -84,6 +84,15 @@ public class Conversation extends TimestampedModel {
     public boolean readOutsideContent = false;
 
     /**
+     * JF-689: the Queue panel's Always interrupt, for this web conversation only: each Chat send stops the running
+     * reply and runs next, as Send now does. Not updatable: only {@code ConversationService.setAlwaysInterrupt} sets it,
+     * so saving a copy loaded before a change in another tab cannot undo it.
+     */
+    @Column(name = "always_interrupt", nullable = false, updatable = false)
+    @ColumnDefault("false")
+    public boolean alwaysInterrupt = false;
+
+    /**
      * Streaming checkpoint (JCLAW-95). Set when the Telegram streaming sink
      * sends a placeholder message for this conversation; cleared when the
      * stream seals or errors. Non-null on startup means the prior JVM crashed

@@ -1,0 +1,626 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import models.InterruptedRequest;
+import models.Message;
+import models.MessageRole;
+import models.PendingInbound;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.AttachmentService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
+import services.ConversationService;
+import services.Tx;
+import utils.AppClock;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+
+/**
+ * Chat's Queue panel past JF-228 (JF-689): Always interrupt, the Interrupted subpanel a stop fills and the answered
+ * requests the line keeps for a while, over HTTP and as the queue reads them.
+ */
+class ApiConversationQueueInterruptTest extends FunctionalTest {
+
+    private final List<Long> used = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void forget() {
+        used.forEach(ConversationQueue::forgetForTest);
+    }
+
+    /** {@code modelProvider} names no configured provider: a request handed on fails before reaching any model. */
+    private Conversation seed(String agentName, String channelType) {
+        var convo = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = agentName;
+            agent.modelProvider = "jf689-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var c = new Conversation();
+            c.agent = agent;
+            c.channelType = channelType;
+            c.peerId = "admin";
+            c.save();
+            return c;
+        });
+        used.add(convo.id);
+        return convo;
+    }
+
+    private static AtomicBoolean busyWith(Conversation convo, String first, String... waiting) {
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, first), flag) >= 0);
+        for (var text : waiting) ConversationQueue.tryAcquire(convo.id, queued(convo, text));
+        return flag;
+    }
+
+    private static QueuedMessage queued(Conversation convo, String text) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent);
+    }
+
+    private static QueuedMessage queued(Conversation convo, String text, List<AttachmentService.Input> files) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, files);
+    }
+
+    /** The running request's USER row, written as its turn writes it, so a stop leaves a marker under it. */
+    private static long writeRequestRow(Conversation convo, String text) {
+        long generation = ConversationQueue.currentGeneration(convo.id);
+        assertTrue(ConversationQueue.startRequestWrite(convo.id, generation));
+        long row = Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(convo.id), text).id);
+        ConversationQueue.endRequestWrite(convo.id, generation, true);
+        return row;
+    }
+
+    private static long id(Conversation convo, String text) {
+        return ConversationQueue.snapshot(convo.id, convo.channelType).pending().stream()
+                .filter(p -> p.text().equals(text)).findFirst().orElseThrow().id();
+    }
+
+    private static JsonObject read(Conversation convo) {
+        var response = GET("/api/conversations/" + convo.id + "/queue");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private static List<String> line(Conversation convo) {
+        var out = new ArrayList<String>();
+        for (var item : read(convo).getAsJsonArray("pending")) {
+            var o = item.getAsJsonObject();
+            out.add(o.get("text").getAsString() + (o.get("paused").getAsBoolean() ? " (paused)" : ""));
+        }
+        return out;
+    }
+
+    /** Each listed interrupted request as "text, for …" or "text, stopped", newest first. */
+    private static List<String> interrupted(Conversation convo) {
+        var out = new ArrayList<String>();
+        for (var item : read(convo).getAsJsonArray("interrupted")) {
+            var o = item.getAsJsonObject();
+            out.add(o.get("text").getAsString() + (o.get("interruptedFor").isJsonNull()
+                    ? ", stopped" : ", for " + o.get("interruptedFor").getAsString()));
+        }
+        return out;
+    }
+
+    private static List<String> answered(JsonArray answered) {
+        var out = new ArrayList<String>();
+        for (var item : answered) out.add(item.getAsJsonObject().get("text").getAsString());
+        return out;
+    }
+
+    private static long interruptedId(Conversation convo, String text) {
+        return Tx.run(() -> {
+            InterruptedRequest row = InterruptedRequest.find("conversation.id = ?1 AND text = ?2", convo.id, text).first();
+            return row.id;
+        });
+    }
+
+    private static String queuePath(Conversation convo) {
+        return "/api/conversations/" + convo.id + "/queue";
+    }
+
+    private static String interruptedPath(Conversation convo, String text) {
+        return queuePath(convo) + "/interrupted/" + interruptedId(convo, text);
+    }
+
+    private static void assertBody(String expected, Http.Response response) {
+        assertIsOk(response);
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(getContent(response)));
+    }
+
+    private static void assertError(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(code, body.get("code").getAsString());
+        assertEquals(message, body.get("message").getAsString());
+    }
+
+    private static List<String> userRows(Long convId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id", convId,
+                    MessageRole.USER.value).fetch();
+            return rows.stream().map(m -> m.content).toList();
+        });
+    }
+
+    private static long stopMarkerId(Long convId) {
+        return Tx.run(() -> {
+            Message marker = Message.find("conversation.id = ?1 AND messageKind = ?2", convId,
+                    ConversationService.MESSAGE_KIND_STOP_MARKER).first();
+            return marker.id;
+        });
+    }
+
+    private static void awaitIdle(Long convId) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(convId), "the requests the stop handed on never finished");
+    }
+
+    private static final String LISTED_NO_MORE = "It's no longer listed: it was queued again or dismissed.";
+
+    // ── Always interrupt (D9) ──
+
+    @Test
+    void alwaysInterruptIsKeptWithTheConversationAndEveryReadSaysSo() {
+        var convo = seed("jf689-ai-toggle", "web");
+        assertFalse(read(convo).get("alwaysInterrupt").getAsBoolean());
+
+        assertBody("{\"alwaysInterrupt\":true}",
+                POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
+        assertTrue(read(convo).get("alwaysInterrupt").getAsBoolean());
+        assertTrue(Tx.run(() -> Conversation.<Conversation>findById(convo.id).alwaysInterrupt));
+
+        assertBody("{\"alwaysInterrupt\":false}",
+                POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":false}"));
+        assertFalse(read(convo).get("alwaysInterrupt").getAsBoolean());
+    }
+
+    @Test
+    void alwaysInterruptWithoutOnIs400AndChangesNothing() {
+        var convo = seed("jf689-ai-no-on", "web");
+
+        assertError(400, "invalid_request", "on must be true or false.",
+                POST(queuePath(convo) + "/always-interrupt", "application/json", "{}"));
+
+        assertFalse(read(convo).get("alwaysInterrupt").getAsBoolean());
+    }
+
+    @Test
+    void aChannelConversationIsOfferedNoAlwaysInterruptAndListsNoInterrupted() {
+        var convo = seed("jf689-ai-channel", "telegram");
+
+        assertStatus(400, POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        busyWith(convo, "from telegram");
+        ConversationQueue.stopOperatorTurn(convo.id, "telegram", false);
+
+        var read = read(convo);
+        assertFalse(read.get("alwaysInterrupt").getAsBoolean());
+        assertEquals(0, read.getAsJsonArray("interrupted").size());
+        assertEquals(0L, (long) Tx.run(() -> InterruptedRequest.count("conversation.id = ?1", convo.id)));
+    }
+
+    @Test
+    void withAlwaysInterruptOnAChatSendStopsTheRunningReplyAndRunsNext() throws InterruptedException {
+        var convo = seed("jf689-ai-send", "web");
+        var running = busyWith(convo, "A", "B");
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
+
+        var response = POST("/api/chat/turn", "application/json", body);
+
+        assertIsOk(response);
+        assertTrue(running.get(), "A was stopped as Send now stops it");
+        assertEquals(List.of("A, for C"), interrupted(convo));
+        awaitIdle(convo.id);
+        assertEquals(List.of("C", "B"), userRows(convo.id), "C ran first, then B in its place");
+    }
+
+    @Test
+    void withAlwaysInterruptOffAChatSendWaitsBehindTheRunningReply() {
+        var convo = seed("jf689-ai-off", "web");
+        var running = busyWith(convo, "A", "B");
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
+
+        assertIsOk(POST("/api/chat/turn", "application/json", body));
+
+        assertFalse(running.get());
+        assertEquals(List.of("B", "C"), line(convo));
+        assertEquals(List.of(), interrupted(convo));
+    }
+
+    @Test
+    void withAlwaysInterruptOnASendWithTwentyWaitingIsNotRefusedSinceItNeverWaits() throws InterruptedException {
+        var convo = seed("jf689-ai-limit", "web");
+        var running = busyWith(convo, "A");
+        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        ConversationQueue.setAllPaused(convo.id, true);
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"now\"}".formatted(convo.agent.id, convo.id);
+
+        assertIsOk(POST("/api/chat/turn", "application/json", body));
+
+        assertTrue(running.get());
+        assertEquals(List.of("A, for now"), interrupted(convo));
+        awaitIdle(convo.id);
+    }
+
+    // ── Interrupted (D1, D2, D3) ──
+
+    @Test
+    void runNowListsTheStoppedRequestAsInterruptedForTheOneItRanWithItsStopMarker() throws InterruptedException {
+        var convo = seed("jf689-run-now", "web");
+        var running = busyWith(convo, "A", "B");
+        writeRequestRow(convo, "A");
+        var turn = ConversationQueue.ownerTurnOf(convo.id, running);
+
+        assertBody("{\"result\":\"stopped\"}", POST(queuePath(convo) + "/" + id(convo, "B") + "/run",
+                "application/json", "{\"turn\":" + turn + "}"));
+
+        InterruptedRequest row = Tx.run(() -> InterruptedRequest.find("conversation.id = ?1", convo.id).first());
+        assertEquals(JsonParser.parseString("""
+                [{"id":%d,"text":"A","attachmentNames":[],"interruptedFor":"B","interruptedAt":"%s","markerMessageId":%d}]
+                """.formatted(row.id, row.interruptedAt, stopMarkerId(convo.id))), read(convo).get("interrupted"));
+        awaitIdle(convo.id);
+    }
+
+    @Test
+    void aPlainStopListsItsRequestAsStoppedNamingNoOther() {
+        var convo = seed("jf689-stop", "web");
+        var running = busyWith(convo, "A");
+        writeRequestRow(convo, "A");
+        var turn = ConversationQueue.ownerTurnOf(convo.id, running);
+
+        assertBody("{\"stopped\":true}", POST("/api/conversations/" + convo.id + "/stop", "application/json",
+                "{\"turn\":" + turn + "}"));
+
+        var listed = read(convo).getAsJsonArray("interrupted").get(0).getAsJsonObject();
+        assertEquals("A", listed.get("text").getAsString());
+        assertTrue(listed.get("interruptedFor").isJsonNull());
+        assertEquals(stopMarkerId(convo.id), listed.get("markerMessageId").getAsLong());
+    }
+
+    @Test
+    void aRequestStoppedBeforeItsRowWasWrittenIsListedWithNoMarker() {
+        var convo = seed("jf689-stop-unwritten", "web");
+        busyWith(convo, "A");
+
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web", true));
+
+        var listed = read(convo).getAsJsonArray("interrupted").get(0).getAsJsonObject();
+        assertEquals("A", listed.get("text").getAsString());
+        assertTrue(listed.get("markerMessageId").isJsonNull());
+    }
+
+    @Test
+    void aStopThatLandsAfterTheReplyWasSavedListsTheRequestAsAnsweredNotInterrupted() {
+        var convo = seed("jf689-stop-answered", "web");
+        busyWith(convo, "A");
+        writeRequestRow(convo, "A");
+        Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(convo.id), "the reply", null));
+
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+
+        var read = read(convo);
+        assertEquals(0, read.getAsJsonArray("interrupted").size());
+        assertEquals(List.of("A"), answered(read.getAsJsonArray("answered")));
+    }
+
+    @Test
+    void queueAgainPutsItAtTheEndOfTheLineUnpaused() {
+        var convo = seed("jf689-requeue", "web");
+        busyWith(convo, "A", "B", "C");
+        ConversationQueue.setAllPaused(convo.id, true);
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        busyWith(convo, "D");
+
+        assertBody("{\"result\":\"queued\"}",
+                POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
+
+        assertEquals(List.of("B (paused)", "C (paused)", "A"), line(convo));
+        assertEquals(List.of(), interrupted(convo));
+    }
+
+    @Test
+    void queueAgainWithNothingRunningStartsItAtOnce() throws InterruptedException {
+        var convo = seed("jf689-requeue-start", "web");
+        busyWith(convo, "A");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+
+        assertBody("{\"result\":\"started\"}",
+                POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
+
+        awaitIdle(convo.id);
+        assertEquals(List.of("A"), userRows(convo.id));
+        assertEquals(List.of(), interrupted(convo));
+    }
+
+    @Test
+    void queueAgainWithTwentyWaitingIs409AndKeepsItListed() {
+        var convo = seed("jf689-requeue-full", "web");
+        busyWith(convo, "A");
+        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        ConversationQueue.setAllPaused(convo.id, true);
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+
+        assertError(409, "queue_full", "20 messages are waiting.",
+                POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
+
+        assertEquals(List.of("A, stopped"), interrupted(convo));
+        assertEquals(20, read(convo).getAsJsonArray("pending").size());
+    }
+
+    @Test
+    void queueAgainWithNineteenWaitingQueuesIt() {
+        var convo = seed("jf689-requeue-under", "web");
+        busyWith(convo, "A");
+        for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
+        ConversationQueue.setAllPaused(convo.id, true);
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        busyWith(convo, "running");
+
+        assertBody("{\"result\":\"queued\"}",
+                POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
+
+        var pending = read(convo).getAsJsonArray("pending");
+        assertEquals(20, pending.size());
+        assertEquals("A", pending.get(19).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    void queueAgainOnARequestNoLongerListedIs409() {
+        var convo = seed("jf689-requeue-gone", "web");
+        busyWith(convo, "A");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        var path = interruptedPath(convo, "A");
+        assertBody("{\"result\":\"done\"}", DELETE(path));
+
+        assertError(409, "queue_item_gone", LISTED_NO_MORE, POST(path + "/requeue", "application/json", "{}"));
+    }
+
+    @Test
+    void dismissTakesItOffAndASecondDismissIs409() {
+        var convo = seed("jf689-dismiss", "web");
+        busyWith(convo, "A");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        var path = interruptedPath(convo, "A");
+
+        assertBody("{\"result\":\"done\"}", DELETE(path));
+        assertEquals(List.of(), interrupted(convo));
+        assertError(409, "queue_item_gone", LISTED_NO_MORE, DELETE(path));
+    }
+
+    @Test
+    void clearDismissesEveryOneAndSaysHowMany() {
+        var convo = seed("jf689-clear", "web");
+        busyWith(convo, "A");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        busyWith(convo, "B");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        assertEquals(List.of("B, stopped", "A, stopped"), interrupted(convo));
+
+        assertBody("{\"changed\":2}", DELETE(queuePath(convo) + "/interrupted"));
+        assertEquals(List.of(), interrupted(convo));
+        assertBody("{\"changed\":0}", DELETE(queuePath(convo) + "/interrupted"));
+    }
+
+    @Test
+    void theLastTwentyAreKeptAndTheOldestGoesFirst() {
+        var convo = seed("jf689-twenty", "web");
+        var expected = new ArrayList<String>();
+        for (int i = 1; i <= 21; i++) {
+            busyWith(convo, "R" + i);
+            ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+            if (i == 20) assertEquals(20, interrupted(convo).size(), "twenty are all kept");
+            expected.addFirst("R" + i + ", stopped");
+        }
+
+        assertEquals(expected.subList(0, 20), interrupted(convo), "R1 went when R21 came");
+    }
+
+    @Test
+    void aRestartKeepsTheInterruptedAndLosesTheAnswered() {
+        var convo = seed("jf689-restart", "web");
+        busyWith(convo, "A");
+        ConversationQueue.drain(convo.id);
+        busyWith(convo, "B");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        assertEquals(List.of("A"), answered(read(convo).getAsJsonArray("answered")));
+
+        ConversationQueue.forgetForTest(convo.id);
+
+        var read = read(convo);
+        assertEquals(0, read.getAsJsonArray("answered").size());
+        assertEquals(List.of("B, stopped"), interrupted(convo));
+    }
+
+    @Test
+    void deletingTheConversationDeletesItsInterruptedRequestsAndTheFilesNoTurnTook() throws IOException, InterruptedException {
+        var convo = seed("jf689-delete", "web");
+        noUploads(convo.agent.name);
+        var staged = stage(convo.agent.name, "aaaaaaaa-1111-2222-3333-444444444444", "notes.txt");
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, queued(convo, "with a file", List.of(staged.input())));
+        ConversationQueue.drain(convo.id);
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        assertEquals(List.of("with a file, stopped"), interrupted(convo));
+
+        assertIsOk(DELETE("/api/conversations/" + convo.id));
+
+        assertEquals(0L, (long) Tx.run(() -> InterruptedRequest.count("conversation.id = ?1", convo.id)));
+        assertFalse(existsAfterTenSeconds(staged.file()), "the upload its turn never took went with it");
+    }
+
+    /** Whether {@code file} still exists once it is gone or ten seconds have passed, for files deleted off this thread. */
+    private static boolean existsAfterTenSeconds(Path file) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (Files.exists(file) && System.nanoTime() < deadline) Thread.sleep(20);
+        return Files.exists(file);
+    }
+
+    @Test
+    void dismissDeletesTheFilesNoTurnTook() throws IOException {
+        var convo = seed("jf689-dismiss-files", "web");
+        noUploads(convo.agent.name);
+        var staged = stage(convo.agent.name, "bbbbbbbb-1111-2222-3333-444444444444", "report.pdf");
+        var other = stage(convo.agent.name, "cccccccc-1111-2222-3333-444444444444", "keep.pdf");
+        busyWith(convo, "with a file", List.of(staged.input()));
+
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        assertTrue(Files.exists(staged.file()), "listed, so its upload stays for Queue again");
+        assertBody("{\"result\":\"done\"}", DELETE(interruptedPath(convo, "with a file")));
+
+        assertFalse(Files.exists(staged.file()));
+        assertTrue(Files.exists(other.file()), "another request's upload stays");
+    }
+
+    @Test
+    void queueAgainStagesAgainTheFilesItsTurnHadAlreadyTaken() throws IOException {
+        var convo = seed("jf689-requeue-files", "web");
+        noUploads(convo.agent.name);
+        var id = "dddddddd-1111-2222-3333-444444444444";
+        var taken = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/" + convo.id).resolve(id + ".txt");
+        Files.createDirectories(taken.getParent());
+        Files.writeString(taken, "the file");
+        var input = new AttachmentService.Input(id, "notes.txt", "text/plain", 8, "file");
+        busyWith(convo, "with a file", List.of(input));
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        busyWith(convo, "running");
+
+        assertBody("{\"result\":\"queued\"}",
+                POST(interruptedPath(convo, "with a file") + "/requeue", "application/json", "{}"));
+
+        assertTrue(Files.exists(taken), "the stopped request's own row keeps its file");
+        var stagedDir = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging");
+        List<Path> copies;
+        try (Stream<Path> files = Files.list(stagedDir)) {
+            copies = files.filter(p -> p.getFileName().toString().endsWith(".txt")).toList();
+        }
+        assertEquals(1, copies.size());
+        assertEquals("the file", Files.readString(copies.getFirst()));
+        var fresh = copies.getFirst().getFileName().toString().replace(".txt", "");
+        var stored = Tx.run(() -> {
+            PendingInbound row = PendingInbound.find("conversation.id = ?1", convo.id).first();
+            return row.attachments;
+        });
+        assertEquals("[{\"attachmentId\":\"" + fresh + "\",\"originalFilename\":\"notes.txt\",\"mimeType\":\"text/plain\","
+                + "\"sizeBytes\":8,\"kind\":\"file\"}]", stored);
+        assertEquals(List.of("notes.txt"), names(read(convo).getAsJsonArray("pending").get(0).getAsJsonObject()));
+    }
+
+    private static List<String> names(JsonObject item) {
+        var out = new ArrayList<String>();
+        for (var name : item.getAsJsonArray("attachmentNames")) out.add(name.getAsString());
+        return out;
+    }
+
+    private record Staged(AttachmentService.Input input, Path file) {}
+
+    /** The agent's uploads as a fresh agent has none: an earlier run of this class in the checkout left its own. */
+    private static void noUploads(String agentName) throws IOException {
+        var dir = AgentService.acquireWorkspacePath(agentName, "attachments");
+        if (!Files.exists(dir)) return;
+        try (Stream<Path> walk = Files.walk(dir)) {
+            for (var p : walk.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+    }
+
+    private static Staged stage(String agentName, String id, String name) throws IOException {
+        var dir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        Files.createDirectories(dir);
+        var ext = name.substring(name.lastIndexOf('.'));
+        var file = Files.writeString(dir.resolve(id + ext), "bytes");
+        return new Staged(new AttachmentService.Input(id, name, "application/octet-stream", 5, "file"), file);
+    }
+
+    private static AtomicBoolean busyWith(Conversation convo, String first, List<AttachmentService.Input> files) {
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, first, files), flag) >= 0);
+        return flag;
+    }
+
+    // ── Answered (D4, D8) ──
+
+    private static final Instant T0 = Instant.parse("2026-12-05T07:00:00Z");
+
+    private static <T> T at(Instant when, Supplier<T> body) {
+        return AppClock.callWith(Clock.fixed(when, ZoneOffset.UTC), body::get);
+    }
+
+    @Test
+    void answeredRequestsStayWhileAnythingWaitsAndClearTenMinutesAfterTheLineEmpties() {
+        var convo = seed("jf689-answered", "web");
+        at(T0, () -> busyWith(convo, "A", "B"));
+        at(T0, () -> ConversationQueue.setPaused(convo.id, id(convo, "B"), true));
+        at(T0.plusSeconds(60), () -> ConversationQueue.drain(convo.id));
+
+        var during = at(T0.plusSeconds(1800), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(1, during.answered().size());
+        assertEquals("A", during.answered().getFirst().text());
+        assertEquals("2026-12-05T07:01:00Z", during.answered().getFirst().answeredAt());
+        assertNull(during.answeredUntil(), "something still waits, so they stay");
+
+        at(T0.plusSeconds(1860), () -> ConversationQueue.cancel(convo.id, id(convo, "B")));
+
+        var before = at(T0.plusSeconds(1860 + 599), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(1, before.answered().size());
+        assertEquals("2026-12-05T07:41:00Z", before.answeredUntil());
+        var after = at(T0.plusSeconds(1860 + 600), () -> ConversationQueue.snapshot(convo.id, "web"));
+        assertEquals(List.of(), after.answered());
+        assertNull(after.answeredUntil());
+    }
+
+    @Test
+    void removeAnsweredClearsThemAtOnce() {
+        var convo = seed("jf689-remove-answered", "web");
+        busyWith(convo, "A");
+        ConversationQueue.drain(convo.id);
+        assertEquals(List.of("A"), answered(read(convo).getAsJsonArray("answered")));
+
+        assertBody("{\"changed\":1}", DELETE(queuePath(convo) + "/answered"));
+        assertEquals(0, read(convo).getAsJsonArray("answered").size());
+        assertBody("{\"changed\":0}", DELETE(queuePath(convo) + "/answered"));
+    }
+
+    @Test
+    void atMostTwentyAnsweredAreKeptNewestFirst() {
+        var convo = seed("jf689-answered-twenty", "web");
+        var expected = new ArrayList<String>();
+        for (int i = 1; i <= 21; i++) {
+            busyWith(convo, "R" + i);
+            ConversationQueue.drain(convo.id);
+            if (i == 20) assertEquals(20, read(convo).getAsJsonArray("answered").size());
+            expected.addFirst("R" + i);
+        }
+
+        assertEquals(expected.subList(0, 20), answered(read(convo).getAsJsonArray("answered")));
+    }
+}

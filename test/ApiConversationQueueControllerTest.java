@@ -136,7 +136,8 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                  "clears":0,
                  "running":{"turn":%d,"text":"Add the timeline as a table","attachmentNames":[],
                    "startedAt":"2026-12-05T07:38:48Z"},
-                 "limit":20,"channel":"web","timezone":"Asia/Kuala_Lumpur"}
+                 "limit":20,"channel":"web","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
+                 "answeredUntil":null,"interrupted":[]}
                 """.formatted(id(convo, "Compare these two configs"), id(convo, "Then open a ticket"),
                 ConversationQueue.ownerTurnOf(convo.id, running))), read(convo));
     }

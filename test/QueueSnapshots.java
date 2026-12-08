@@ -11,8 +11,9 @@ import java.util.List;
 /**
  * A queue read and restored as the tests that predate Chat's Queue panel pin it: busy, sizes, Stop, the waiting texts,
  * places and pauses, and clears. Each request's id and queued time and the running request are
- * ConversationQueueLineTest's (JF-228), and its batch and whether it came from Chat ConversationQueueBatchTest's
- * (JF-690), so here they read as zero, empty, none, null and false, and no restored message is paused.
+ * ConversationQueueLineTest's (JF-228), its batch and whether it came from Chat ConversationQueueBatchTest's (JF-690),
+ * and the answered requests ApiConversationQueueInterruptTest's (JF-689), so here they read as zero, empty, none, null
+ * and false, and no restored message is paused.
  */
 public final class QueueSnapshots {
 
@@ -21,7 +22,7 @@ public final class QueueSnapshots {
     public static Snapshot snapshot(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                                     List<PendingView> pending, int clears) {
         return new Snapshot(busy, queueSize, stoppable, stopDropsQueue, pending, clears, null,
-                ConversationQueue.MAX_QUEUE_SIZE);
+                ConversationQueue.MAX_QUEUE_SIZE, List.of(), null);
     }
 
     public static PendingView view(String text, List<String> attachmentNames, int position) {
@@ -54,6 +55,6 @@ public final class QueueSnapshots {
                         .map(p -> new PendingView(0, p.text(), p.attachmentNames(), p.position(), p.paused(), "",
                                 null, false))
                         .toList(),
-                s.clears(), null, s.limit());
+                s.clears(), null, s.limit(), List.of(), null);
     }
 }

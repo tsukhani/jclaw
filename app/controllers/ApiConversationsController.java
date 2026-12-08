@@ -14,6 +14,7 @@ import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
+import models.ChannelType;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -34,6 +35,7 @@ import services.ConversationService;
 import services.ConversationTopics;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.InterruptedRequests;
 import services.ModelOverrideResolver;
 import services.SideThreads;
 import services.TimezoneResolver;
@@ -211,10 +213,18 @@ public class ApiConversationsController extends Controller {
      * @param timezone       the zone Settings shows times in ({@link TimezoneResolver#appZone}), which the Queue panel
      *                       shows each request's sent time in (M1 D39)
      */
+    /**
+     * @param alwaysInterrupt the Queue panel's Always interrupt for this conversation (JF-689)
+     * @param answered        requests answered here, newest first, which the panel shows grayed out
+     * @param answeredUntil   when they clear, once nothing runs or waits; null while something does
+     * @param interrupted     requests whose reply a stop cut short, newest first, kept until queued again or dismissed
+     */
     public record QueueStatusResponse(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                                       List<ConversationQueue.PendingView> pending, int clears,
                                       ConversationQueue.@Nullable RunningView running, int limit, String channel,
-                                      String timezone) {}
+                                      String timezone, boolean alwaysInterrupt,
+                                      List<ConversationQueue.AnsweredView> answered, @Nullable String answeredUntil,
+                                      List<InterruptedRequests.View> interrupted) {}
 
     /** @param turn the id the turn's {@code init} carried; omitted, the stop stops whatever runs */
     public record StopTurnRequest(@Nullable Long turn) {}
@@ -907,9 +917,12 @@ public class ApiConversationsController extends Controller {
         // alone, so without this an agent could read another agent's queued messages (JCLAW-1270).
         var conversation = requireConversation(id);
         var queue = ConversationQueue.snapshot(id, conversation.channelType);
+        var web = ChannelType.WEB.value.equals(conversation.channelType);
         renderJSON(gson.toJson(new QueueStatusResponse(queue.busy(), queue.queueSize(), queue.stoppable(),
                 queue.stopDropsQueue(), queue.pending(), queue.clears(), queue.running(), queue.limit(),
-                conversation.channelType, TimezoneResolver.appZone().getId())));
+                conversation.channelType, TimezoneResolver.appZone().getId(), web && conversation.alwaysInterrupt,
+                web ? queue.answered() : List.of(), web ? queue.answeredUntil() : null,
+                web ? InterruptedRequests.list(id) : List.of())));
     }
 
     /** GET /api/conversations/{id}/background-work */

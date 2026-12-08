@@ -516,6 +516,29 @@ describe('the queue read\'s hold on a message its turn took', () => {
   })
 })
 
+describe('the answered requests a read lists (JF-689)', () => {
+  it('reads the queue again once their time is up, which nothing else cues, and drops them as that read says', async () => {
+    const answered = [{ id: 81, text: 'Summarize', attachmentNames: [], answeredAt: '2026-12-05T07:31:10Z' }]
+    let status: Record<string, unknown> = { busy: false, queueSize: 0, pending: [], answered,
+      answeredUntil: new Date(Date.now() + 200).toISOString(), alwaysInterrupt: true }
+    serveQueue(5, async () => structuredClone(status) as { busy: boolean, queueSize: number })
+    let api!: UseChatBackgroundTurn
+    await mountSuspended(defineComponent({
+      setup() {
+        api = useChatBackgroundTurn({ selectedConvoId: ref(5), streaming: ref(false), fetchNewRows: async () => {} })
+        return () => h('div')
+      },
+    }))
+    await vi.waitFor(() => expect(api.answered.value).toEqual(answered))
+    expect(api.alwaysInterrupt.value).toBe(true)
+    const reads = queueReads[5]
+    status = { ...status, answered: [], answeredUntil: null }
+
+    await vi.waitFor(() => expect(api.answered.value).toEqual([]), { timeout: 3000 })
+    expect(queueReads[5]).toBe(reads! + 1)
+  })
+})
+
 describe('Chat page — the turns the conversation stream reports', () => {
   /** Sends a message the server starts in conversation `convoId`, saving it to `rows` first, and opens its turn on the stream. */
   async function sendAndStart(component: VueWrapper, convoId: number, rows: Row[]): Promise<FakeEventSource> {

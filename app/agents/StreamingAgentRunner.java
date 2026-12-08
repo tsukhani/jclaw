@@ -694,7 +694,8 @@ final class StreamingAgentRunner {
 
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
-                    conversation.channelType, queuedMessage(turn, acquire), isCancelled, turn.stopNotice());
+                    conversation.channelType, queuedMessage(turn, acquire), isCancelled, turn.stopNotice(),
+                    conversation.alwaysInterrupt);
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
         };

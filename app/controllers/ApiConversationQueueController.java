@@ -16,6 +16,7 @@ import play.mvc.Controller;
 import play.mvc.With;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.InterruptedRequests;
 import services.Tx;
 import utils.ApiResponses;
 import utils.JsonArgs;
@@ -55,6 +56,11 @@ public class ApiConversationQueueController extends Controller {
      *              refuses the move
      */
     public record MoveRequest(int to, List<Long> order) {}
+
+    /** @param on whether Always interrupt is on */
+    public record AlwaysInterruptRequest(boolean on) {}
+
+    public record AlwaysInterruptResponse(boolean alwaysInterrupt) {}
 
     /**
      * POST /api/conversations/{id}/queue/{itemId}/run — Run now: the request runs next, and the turn the body names
@@ -168,6 +174,86 @@ public class ApiConversationQueueController extends Controller {
     public static void clearAll(Long id) {
         requireWebConversation(id);
         renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.clearWaiting(id, null, null))));
+    }
+
+    /**
+     * POST /api/conversations/{id}/queue/always-interrupt — Always interrupt (JF-689 D9): while it is on, each Chat send
+     * stops the running reply and runs next. Stored with the conversation, so every tab and a restart keep it.
+     */
+    @RequestBody(content = @Content(schema = @Schema(implementation = AlwaysInterruptRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = AlwaysInterruptResponse.class)))
+    @Operation(summary = "Turn the conversation's Always interrupt on or off")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void alwaysInterrupt(Long id) {
+        requireWebConversation(id);
+        var body = JsonBodyReader.readJsonBody();
+        var on = body != null ? JsonArgs.optBoolean(body, "on") : null;
+        if (on == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "on must be true or false.");
+            throw ApiResponses.unreachable();
+        }
+        ConversationService.setAlwaysInterrupt(id, on);
+        ConversationQueue.cueReread(id);
+        renderJSON(GSON.toJson(new AlwaysInterruptResponse(on)));
+    }
+
+    /** DELETE /api/conversations/{id}/queue/answered — Remove answered (D4, D8): the answered requests go at once. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ChangedResponse.class)))
+    @Operation(summary = "Remove the answered requests from the Queue panel")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void removeAnswered(Long id) {
+        requireWebConversation(id);
+        renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.removeAnswered(id))));
+    }
+
+    /**
+     * POST /api/conversations/{id}/queue/interrupted/{entryId}/requeue — Queue again (D1): the interrupted request goes
+     * to the end of the line, unpaused, and runs at once when nothing runs. 409 {@code queue_full} at the limit (D6).
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Queue an interrupted request again")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void requeueInterrupted(Long id, @Nullable Long entryId) {
+        requireWebConversation(id);
+        var result = InterruptedRequests.requeue(id, requireItemId(entryId));
+        switch (result) {
+            case GONE -> interruptedGone();
+            case FULL -> ApiResponses.error(409, ApiResponses.QUEUE_FULL,
+                    "%d messages are waiting.".formatted(ConversationQueue.MAX_QUEUE_SIZE));
+            default -> renderJSON(GSON.toJson(new ResultResponse(result.name().toLowerCase(Locale.ROOT))));
+        }
+    }
+
+    /** DELETE /api/conversations/{id}/queue/interrupted/{entryId} — Dismiss: it is never run. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Dismiss an interrupted request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void dismissInterrupted(Long id, @Nullable Long entryId) {
+        requireWebConversation(id);
+        if (!InterruptedRequests.dismiss(id, requireItemId(entryId))) interruptedGone();
+        ConversationQueue.cueReread(id);
+        done();
+    }
+
+    /** DELETE /api/conversations/{id}/queue/interrupted — Clear: every interrupted request is dismissed. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ChangedResponse.class)))
+    @Operation(summary = "Dismiss every interrupted request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void clearInterrupted(Long id) {
+        requireWebConversation(id);
+        int cleared = InterruptedRequests.clear(id);
+        if (cleared > 0) ConversationQueue.cueReread(id);
+        renderJSON(GSON.toJson(new ChangedResponse(cleared)));
+    }
+
+    private static void interruptedGone() {
+        ApiResponses.error(409, ApiResponses.QUEUE_ITEM_GONE,
+                "It's no longer listed: it was queued again or dismissed.");
     }
 
     private static void setPaused(Long id, @Nullable Long itemId, boolean paused) {

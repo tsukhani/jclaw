@@ -1,9 +1,11 @@
 <script setup lang="ts">
-// M1-09..M1-16, M1-25..M1-28, M1-33, M1-67, M1-68, M1-77: the Activity rail's Queue section on a web conversation, its
-// Queued subpanel, and the place the Side subpanel (JF-233) fills. Every item action sits in the item's second line,
+// M1-09..M1-20, M1-25..M1-28, M1-33, M1-67..M1-69, M1-77: the Activity rail's Queue section on a web conversation, its
+// Always interrupt, its Queued subpanel with the answered requests, its Interrupted subpanel, and the place the Side
+// subpanel (JF-233) fills. Every item action sits in the item's second line,
 // always rendered, so touch and keyboard users reach what hover shows.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  ArrowPathIcon,
   ChevronDownIcon,
   PaperAirplaneIcon,
   PaperClipIcon,
@@ -14,16 +16,18 @@ import {
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import { TooltipProvider } from 'reka-ui'
-import { PauseCircleIcon } from '@heroicons/vue/16/solid'
+import { CheckCircleIcon, PauseCircleIcon, StopCircleIcon } from '@heroicons/vue/16/solid'
+import InfoTip from '~/components/InfoTip.vue'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue'
 import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
 import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
-import type { RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { AnsweredRequestView, InterruptedRequestView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
 import {
   displayWords,
+  firstWords,
   requestWords,
   runPlaces,
   subjectOf,
@@ -46,9 +50,15 @@ const props = withDefaults(defineProps<{
   timezone?: string | null
   /** Bumped each time a request joins the line, for the section's unseen dot. */
   arrivals?: number
-}>(), { arrivals: 0, timezone: null })
+  /** Newest first, as the server lists them. */
+  answered?: AnsweredRequestView[]
+  interrupted?: InterruptedRequestView[]
+  /** The composer's Interrupts chip was pressed: expand the section and put focus on Always interrupt. */
+  revealInterrupt?: boolean
+}>(), { arrivals: 0, timezone: null, answered: () => [], interrupted: () => [], revealInterrupt: false })
+const emit = defineEmits<{ revealed: [] }>()
 
-const { items, notes, bulkNote, sending } = props.actions
+const { items, notes, bulkNote, sending, alwaysInterrupt, interruptedNotes, interruptedNote, interruptedSending } = props.actions
 const actions = props.actions
 /** Each request with the words it is shown, named and announced by. */
 const rows = computed(() => items.value.map(item => ({ item, ...requestWords(item.text), subject: subjectOf(item) })))
@@ -119,11 +129,43 @@ const itemAction = (verb: QueueVerb) => {
   if (verb === 'resume') return 'pause'
   return verb === 'move' ? 'handle' : verb
 }
-const bulkAction = (verb: QueueVerb) => (verb === 'clear' ? 'clear-all' : 'pause-all')
+const bulkAction = (verb: QueueVerb) => {
+  if (verb === 'clear') return 'clear-all'
+  return verb === 'remove-answered' || verb === 'always-interrupt' ? verb : 'pause-all'
+}
 const bulkLabel = (verb: QueueVerb) => {
   if (verb === 'clear') return 'Clear all'
+  if (verb === 'remove-answered') return 'Remove answered'
+  if (verb === 'always-interrupt') return 'Always interrupt'
   return verb === 'resume' ? 'Resume all' : 'Pause all'
 }
+
+// ── Always interrupt, Answered and Interrupted (JF-689) ──
+const section = ref<InstanceType<typeof ChatRailSection> | null>(null)
+const interruptBox = ref<HTMLInputElement | null>(null)
+async function reveal(on: boolean) {
+  if (!on) return
+  section.value?.expand()
+  await nextTick()
+  interruptBox.value?.scrollIntoView({ block: 'nearest' })
+  interruptBox.value?.focus()
+  emit('revealed')
+}
+onMounted(() => void reveal(props.revealInterrupt))
+watch(() => props.revealInterrupt, reveal, { flush: 'post' })
+
+const answeredTimes = computed(() => new Map(props.answered.map(a => [a.id, compactTime(a.answeredAt, today.value, props.timezone)])))
+const interruptedRows = computed(() => props.interrupted.map(entry => ({
+  entry,
+  words: displayWords(entry),
+  subject: subjectOf(entry),
+  reason: entry.interruptedFor != null
+    ? `Interrupted for “${firstWords(requestWords(entry.interruptedFor).words || entry.interruptedFor, 5)}”`
+    : 'Stopped',
+  at: compactTime(entry.interruptedAt, today.value, props.timezone),
+})))
+const interruptedOpen = ref(true)
+const entryBusy = (entry: InterruptedRequestView) => (interruptedSending.value.has(entry.id) ? 'it’s being sent now' : undefined)
 
 const queuedOpen = ref(true)
 const subHead = 'flex items-center gap-1 h-7 pl-1.5 pr-2 mt-1'
@@ -180,15 +222,24 @@ watch(listEl, (el, was) => {
 // The line re-renders from the server's answer, so the control focus was on can leave with its item, its note or its
 // Retry, and focus would fall to the page. It goes to the nearest control that still means the same thing instead: the
 // same action on the same item, that item's handle, its neighbor's handle, then the Queued toggle.
-interface Focused { el: HTMLElement, id: number | null, action: string | null }
+// An interrupted request's controls go to the next request's Queue again, then the previous one's, then the Interrupted
+// toggle.
+interface Focused { el: HTMLElement, id: number | null, entry: number | null, action: string | null }
 let focused: Focused | null = null
 let sectionEl: HTMLElement | null = null
 let shownIds = items.value.map(i => i.id)
+let shownEntries = props.interrupted.map(e => e.id)
 function onFocusIn(e: FocusEvent) {
   const el = e.target as HTMLElement
   sectionEl = e.currentTarget as HTMLElement
   const row = el.closest<HTMLElement>('[data-item-id]')
-  focused = { el, id: row ? Number(row.dataset.itemId) : null, action: el.dataset.then ?? el.dataset.action ?? null }
+  const entry = el.closest<HTMLElement>('[data-entry-id]')
+  focused = {
+    el,
+    id: row ? Number(row.dataset.itemId) : null,
+    entry: entry ? Number(entry.dataset.entryId) : null,
+    action: el.dataset.then ?? el.dataset.action ?? null,
+  }
 }
 function onFocusOut(e: FocusEvent) {
   const el = e.target as HTMLElement
@@ -200,10 +251,21 @@ function onFocusOut(e: FocusEvent) {
 function control(scope: ParentNode | null | undefined, action: string) {
   return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
 }
-function refocusNear(was: Focused, before: number[]) {
+function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
   const row = (id: number) => listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"]`)
+  const entryRow = (id: number) => sectionEl?.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)
   let target: HTMLElement | null = null
-  if (was.id != null) {
+  if (was.entry != null) {
+    target = was.action ? control(entryRow(was.entry), was.action) : null
+    if (!target) {
+      const at = entriesBefore.indexOf(was.entry)
+      const left = new Set(shownEntries)
+      const near = entriesBefore.slice(at + 1).find(id => left.has(id))
+        ?? entriesBefore.slice(0, Math.max(at, 0)).reverse().find(id => left.has(id))
+      target = near != null ? control(entryRow(near), 'requeue') : control(sectionEl, 'interrupted')
+    }
+  }
+  else if (was.id != null) {
     target = (was.action ? control(row(was.id), was.action) : null) ?? control(row(was.id), 'handle')
     if (!target) {
       const at = before.indexOf(was.id)
@@ -217,13 +279,15 @@ function refocusNear(was: Focused, before: number[]) {
   }
   ;(target ?? control(sectionEl, 'queued'))?.focus()
 }
-watch([items, notes, bulkNote], () => {
+watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote], () => {
   const was = focused
   const before = shownIds
+  const entriesBefore = shownEntries
   shownIds = items.value.map(i => i.id)
+  shownEntries = props.interrupted.map(e => e.id)
   if (!was || was.el.isConnected) return
   if (document.activeElement && document.activeElement !== document.body) return
-  refocusNear(was, before)
+  refocusNear(was, before, entriesBefore)
 }, { flush: 'post' })
 
 // ── Dragging (M1-26) ──
@@ -320,6 +384,7 @@ const draggedRank = computed(() => {
 
 <template>
   <ChatRailSection
+    ref="section"
     name="queue"
     title="Queue"
     :icon="QueueListIcon"
@@ -381,8 +446,32 @@ const draggedRank = computed(() => {
       />
     </template>
 
-    <!-- M1-68 the limit (D6), shown before it bites. -->
-    <div class="flex items-center gap-1 pl-3 pr-3.5 pb-1 min-h-7">
+    <!-- M1-11 Always interrupt: this conversation only, stored on the server, so every tab agrees. -->
+    <div class="flex items-center gap-1 pl-3 pr-3.5 pb-1">
+      <label
+        for="chat-rail-always-interrupt"
+        class="flex items-center gap-2 min-h-7 pr-1 text-xs text-fg-primary cursor-pointer"
+      >
+        <input
+          id="chat-rail-always-interrupt"
+          ref="interruptBox"
+          type="checkbox"
+          data-testid="queue-always-interrupt"
+          data-action="always-interrupt"
+          :checked="alwaysInterrupt"
+          class="w-4 h-4 rounded accent-emerald-700 dark:accent-emerald-500"
+          @change="actions.setAlwaysInterrupt(($event.target as HTMLInputElement).checked)"
+        >
+        Always interrupt
+      </label>
+      <InfoTip
+        label="About Always interrupt"
+        content-class="w-64"
+        trigger-class="p-1.5"
+      >
+        Each new message stops the reply and runs at once, as Send now does. This conversation only.
+      </InfoTip>
+      <!-- M1-68 the limit (D6), shown before it bites. -->
       <span
         data-testid="queue-limit"
         class="ml-auto text-xs tabular-nums whitespace-nowrap"
@@ -422,7 +511,7 @@ const draggedRank = computed(() => {
     >
       <!-- M1-28 -->
       <p
-        v-if="!running && !items.length"
+        v-if="!running && !items.length && !answered.length"
         data-testid="queue-empty"
         class="mx-1 my-1 rounded-md border border-dashed border-neutral-300 dark:border-neutral-700 px-3 py-3 text-xs text-fg-muted"
       >
@@ -666,9 +755,186 @@ const draggedRank = computed(() => {
             :rank="draggedRank"
             at-end
           />
+
+          <!-- M1-18 answered, grouped after the line, with the action that removes them (no confirm: D8). -->
+          <li
+            v-if="answered.length"
+            class="flex items-center gap-2 pt-1.5 pl-2 pr-1"
+          >
+            <span class="text-xs text-fg-muted">Answered · {{ answered.length }}</span>
+            <span
+              aria-hidden="true"
+              class="flex-1 h-px bg-neutral-200 dark:bg-neutral-700/70"
+            />
+            <button
+              type="button"
+              data-testid="queue-remove-answered"
+              data-action="remove-answered"
+              class="h-6 px-1.5 rounded-md text-xs font-medium text-fg-muted hover:text-fg-strong hover:bg-muted
+                     focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
+              @click="actions.removeAnswered()"
+            >
+              Remove answered
+            </button>
+          </li>
+          <!-- M1-17 -->
+          <li
+            v-for="item in answered"
+            :key="`answered-${item.id}`"
+            data-testid="queue-answered"
+            :class="itemRow"
+          >
+            <span class="w-6 shrink-0" />
+            <span class="w-5 h-5 shrink-0 inline-flex items-center justify-center">
+              <CheckCircleIcon
+                class="w-4 h-4 text-fg-muted"
+                aria-hidden="true"
+              />
+            </span>
+            <div class="ml-1 min-w-0 flex-1">
+              <p class="text-sm leading-5 text-fg-muted line-through line-clamp-1">
+                <span class="sr-only">Answered: </span>{{ displayWords(item) }}
+              </p>
+              <p class="text-xs text-fg-muted">
+                Answered · <time
+                  :datetime="item.answeredAt"
+                  class="tabular-nums"
+                >{{ answeredTimes.get(item.id) }}</time>
+              </p>
+            </div>
+          </li>
         </ol>
       </TooltipProvider>
     </div>
+
+    <!-- ── Interrupted subpanel (M1-19) ── -->
+    <template v-if="interrupted.length">
+      <div :class="subHead">
+        <h4 class="flex-1 min-w-0 flex">
+          <button
+            type="button"
+            data-testid="queue-interrupted-toggle"
+            data-action="interrupted"
+            :class="subBtn"
+            :aria-expanded="interruptedOpen"
+            aria-controls="chat-rail-interrupted-list"
+            @click="interruptedOpen = !interruptedOpen"
+          >
+            <ChevronDownIcon
+              class="w-3 h-3 shrink-0"
+              :class="interruptedOpen ? '' : '-rotate-90'"
+              aria-hidden="true"
+            />
+            Interrupted
+            <span class="tabular-nums normal-case tracking-normal">{{ interrupted.length }}</span>
+          </button>
+        </h4>
+        <button
+          type="button"
+          data-testid="queue-interrupted-clear"
+          data-action="clear-interrupted"
+          class="h-6 px-1.5 rounded-md text-xs font-medium text-fg-muted hover:text-fg-strong hover:bg-muted
+                 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
+          aria-label="Clear interrupted requests"
+          @click="actions.clearInterrupted()"
+        >
+          Clear
+        </button>
+      </div>
+      <ChatQueueNote
+        v-if="interruptedNote"
+        data-testid="queue-interrupted-note"
+        class="mx-3 mb-1"
+        :note="interruptedNote"
+        retry-label="Retry: Clear interrupted"
+        retry-testid="queue-interrupted-retry"
+        then="clear-interrupted"
+      />
+      <TooltipProvider :delay-duration="100">
+        <ul
+          v-show="interruptedOpen"
+          id="chat-rail-interrupted-list"
+          aria-label="Interrupted requests"
+          class="px-2"
+        >
+          <!-- M1-20 -->
+          <li
+            v-for="{ entry, words, subject, reason, at } in interruptedRows"
+            :key="entry.id"
+            :data-entry-id="entry.id"
+            :data-testid="`queue-interrupted-${entry.id}`"
+            :class="[itemRow, 'hover:bg-muted/70 focus-within:bg-muted/70']"
+          >
+            <span class="w-6 shrink-0" />
+            <span class="w-5 h-6 shrink-0 inline-flex items-center justify-center">
+              <StopCircleIcon
+                class="w-4 h-4 text-fg-muted"
+                aria-hidden="true"
+              />
+            </span>
+            <div class="ml-1 min-w-0 flex-1">
+              <p
+                data-testid="queue-interrupted-text"
+                class="text-sm leading-5 text-fg-primary line-clamp-2 break-words"
+              >
+                {{ words }}
+              </p>
+              <p
+                data-testid="queue-interrupted-reason"
+                class="text-xs text-fg-muted truncate"
+              >
+                {{ reason }}
+              </p>
+              <div class="mt-0.5 flex items-center gap-1">
+                <span
+                  v-if="interruptedSending.has(entry.id)"
+                  class="shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-fg-primary"
+                >
+                  <span
+                    aria-hidden="true"
+                    class="w-3 h-3 shrink-0 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+                  />
+                  Sending…
+                </span>
+                <time
+                  v-else
+                  :datetime="entry.interruptedAt"
+                  class="text-xs tabular-nums text-fg-muted"
+                >{{ at }}</time>
+                <span class="ml-auto flex items-center gap-0.5">
+                  <ChatQueueIconButton
+                    :label="`Queue again: ${subject}`"
+                    tip="Queue again, at the end of the line"
+                    :icon="ArrowPathIcon"
+                    data-action="requeue"
+                    :disabled-reason="entryBusy(entry)"
+                    @press="actions.requeue(entry)"
+                  />
+                  <ChatQueueIconButton
+                    :label="`Dismiss: ${subject}`"
+                    tip="Dismiss"
+                    :icon="XMarkIcon"
+                    data-action="dismiss"
+                    :disabled-reason="entryBusy(entry)"
+                    @press="actions.dismiss(entry)"
+                  />
+                </span>
+              </div>
+              <!-- M1-69 a Queue again refused at the D6 limit, or another failure, said on the request it concerns. -->
+              <ChatQueueNote
+                v-if="interruptedNotes[entry.id]"
+                data-testid="queue-interrupted-item-note"
+                class="mt-1"
+                :note="interruptedNotes[entry.id]!"
+                :retry-label="`Retry: ${subject}`"
+                retry-testid="queue-interrupted-item-retry"
+                :then="interruptedNotes[entry.id]!.verb"
+              />
+            </div>
+          </li>
+        </ul>
+      </TooltipProvider>
+    </template>
 
     <!-- The Side subpanel's place, which JF-233 fills. -->
     <slot name="side" />

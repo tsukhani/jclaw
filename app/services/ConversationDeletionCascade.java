@@ -22,8 +22,9 @@ import java.util.stream.Gatherers;
  *       the DB cascade structurally cannot reach, and which a bulk / cascade
  *       delete never fires {@code @PostRemove} for;</li>
  *   <li>the conversation's {@link ConversationTurnStream} state, its turn and open streams, its
- *       {@link SideThreads} thread, what {@link ConversationTopics} keeps of its outline, and its
- *       {@link ConversationQueue} line, once the delete commits.</li>
+ *       {@link SideThreads} thread, what {@link ConversationTopics} keeps of its outline, its
+ *       {@link ConversationQueue} line, and the staged uploads of its {@link InterruptedRequests}, once the delete
+ *       commits.</li>
  * </ul>
  *
  * <p>Introduces <b>no new DB-level cascades</b> (JCLAW-540): it only reaches the
@@ -124,6 +125,8 @@ public final class ConversationDeletionCascade {
         Tx.afterCommit(() -> conversationIds.forEach(ConversationTopics::forget));
         // Requests the operator paused in Chat's Queue would otherwise wait in memory until a restart (JF-228).
         Tx.afterCommit(() -> ConversationQueue.forgetDeleted(conversationIds));
+        // Their rows go with the conversation; the uploads of one stopped before its turn took them are in staging.
+        InterruptedRequests.discardStagedAfterCommit(conversationIds);
         // 3b. JCLAW-135: collect the message ids so their CONVERSATION_MESSAGE
         // Lucene docs can be evicted after the delete. The DB cascades
         // chat_message_attachment / message / session_compaction off the

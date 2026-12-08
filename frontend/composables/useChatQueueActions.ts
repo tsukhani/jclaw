@@ -1,7 +1,13 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useApiMutation } from '~/composables/useApiMutation'
 import { useConfirm } from '~/composables/useConfirm'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type {
+  AnsweredRequestView,
+  ConversationQueueStatus,
+  InterruptedRequestView,
+  QueuedMessageView,
+  RunningRequestView,
+} from '~/composables/useChatBackgroundTurn'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 
@@ -9,6 +15,7 @@ import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 export type QueueLineItem = QueuedMessageView & { id: number }
 
 export type QueueVerb = 'run' | 'pause' | 'resume' | 'cancel' | 'move' | 'clear'
+  | 'requeue' | 'dismiss' | 'clear-interrupted' | 'remove-answered' | 'always-interrupt'
 export type MoveWhere = 'top' | 'up' | 'down' | 'bottom'
 
 /** M1-27: a write whose outcome is not what was asked, said under the item it concerns or, for a header action, the header. */
@@ -28,6 +35,12 @@ export interface UseChatQueueActionsDeps {
   /** The server's line, from the last read. */
   line: Ref<QueuedMessageView[]>
   running: Ref<RunningRequestView | null>
+  /** How many may wait (D6), which a refused Queue again names. */
+  limit: Ref<number>
+  /** The server's, from the last read (JF-689). */
+  interrupted: Ref<InterruptedRequestView[]>
+  answered: Ref<AnsweredRequestView[]>
+  alwaysInterrupt: Ref<boolean>
   /**
    * Reads the queue again: the server's answer, or null when the read failed. Every other tab reads it on the
    * `conversation.busy` event each write publishes.
@@ -58,10 +71,25 @@ export interface UseChatQueueActions {
    * ahead of (M1-27).
    */
   move: (item: QueueLineItem, where: MoveWhere | number) => Promise<void>
+  /** Always interrupt as shown: the operator's choice while its write is in flight, else the server's. */
+  alwaysInterrupt: ComputedRef<boolean>
+  setAlwaysInterrupt: (on: boolean) => Promise<void>
+  /** Remove answered: never asks, since the requests were answered and nothing is lost (D8). */
+  removeAnswered: () => Promise<void>
+  /** Per interrupted request id: a Queue again or Dismiss the server refused or never answered (M1-69, F23). */
+  interruptedNotes: Ref<Record<number, QueueItemNote>>
+  /** A failed Clear, or a write on an interrupted request that is no longer listed: said under the subpanel's header. */
+  interruptedNote: Ref<QueueItemNote | null>
+  /** Interrupted requests whose Queue again or Dismiss the server has not answered yet. */
+  interruptedSending: Ref<Set<number>>
+  requeue: (entry: InterruptedRequestView) => Promise<void>
+  dismiss: (entry: InterruptedRequestView) => Promise<void>
+  /** Asks first when two or more are listed, as Clear all does (D8): they are dismissed for good. */
+  clearInterrupted: () => Promise<void>
 }
 
 /** The first words a control's name and a note's announcement quote (M1-16). */
-function firstWords(text: string, n = 6): string {
+export function firstWords(text: string, n = 6): string {
   const words = text.trim().split(/\s+/)
   return words.length > n ? `${words.slice(0, n).join(' ')}…` : text.trim()
 }
@@ -133,6 +161,7 @@ function placeIn(fresh: readonly number[], asked: readonly number[], id: number)
 }
 
 const GONE = 'it’s no longer waiting: it already ran or was canceled'
+const NOT_LISTED = 'it’s no longer listed: it was queued again or dismissed'
 
 /**
  * F23's reason for a failed write, whether Retry can help, and whether the request has left the line. `them` for a
@@ -150,6 +179,22 @@ export function queueWriteFailure(details: ApiErrorDetails | null, verb: QueueVe
 }
 
 /**
+ * A Queue again or Dismiss the server did not take: F23's reason, whether Retry can help, and whether the request has
+ * left the Interrupted list. A Queue again refused at the limit says how to make room (M1-69).
+ */
+export function interruptedWriteFailure(details: ApiErrorDetails | null, limit: number): { reason: string, retry: boolean, gone: boolean, full: boolean } {
+  const status = details?.status ?? null
+  if (status == null) return { reason: 'JClaw didn’t answer', retry: true, gone: false, full: false }
+  if (status >= 500) return { reason: 'JClaw couldn’t save it', retry: true, gone: false, full: false }
+  if (details?.code === 'queue_full') {
+    return { reason: `${limit} messages are waiting. Cancel or run one first`, retry: false, gone: false, full: true }
+  }
+  if (status === 404 || status === 409) return { reason: NOT_LISTED, retry: false, gone: true, full: false }
+  const message = (details?.message ?? '').replace(/\.$/, '')
+  return { reason: message ? message.charAt(0).toLowerCase() + message.slice(1) : 'JClaw refused it', retry: false, gone: false, full: false }
+}
+
+/**
  * The Queue panel's writes on the open web conversation's line (JF-228). Each goes through `useApiMutation`, rereads the
  * queue on success, and on failure leaves F23's line under its item and announces it. The chat page holds it rather than
  * the section, which unmounts whenever the rail closes: a write answered meanwhile must still be said, its note and its
@@ -160,6 +205,11 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
   const notes = ref<Record<number, QueueItemNote>>({})
   const bulkNote = ref<QueueItemNote | null>(null)
   const sending = ref(new Set<number>())
+  const interruptedNotes = ref<Record<number, QueueItemNote>>({})
+  const interruptedNote = ref<QueueItemNote | null>(null)
+  const interruptedSending = ref(new Set<number>())
+  /** The Always interrupt the operator just chose, until the read after its write lands. */
+  const choosing = ref<boolean | null>(null)
   /** This tab's moves, applied over the server's order until a read with no move in flight replaces it. */
   const order = ref<number[] | null>(null)
   let movesInFlight = 0
@@ -192,6 +242,10 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     bulkNote.value = null
     sending.value = new Set()
     order.value = null
+    interruptedNotes.value = {}
+    interruptedNote.value = null
+    interruptedSending.value = new Set()
+    choosing.value = null
   })
 
   function clearNote(id: number) {
@@ -403,5 +457,163 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return queued
   }
 
-  return { items, notes, bulkNote, sending, runNow, setPaused, setAllPaused, cancel, clearAll, move }
+  // ── Always interrupt, Answered and Interrupted (JF-689) ──
+
+  const alwaysInterrupt = computed(() => choosing.value ?? deps.alwaysInterrupt.value)
+
+  async function setAlwaysInterrupt(on: boolean) {
+    bulkNote.value = null
+    choosing.value = on
+    const result = await write<{ alwaysInterrupt: boolean }>('/always-interrupt', 'POST', { on })
+    if (result.stale) return
+    await reread()
+    choosing.value = null
+    if (result.ok) {
+      announce(on
+        ? 'Always interrupt is on: each message you send stops the reply and runs at once.'
+        : 'Always interrupt is off: each message you send waits its turn.')
+      return
+    }
+    const { reason, retry } = queueWriteFailure(result.details, 'always-interrupt')
+    const text = `Couldn’t turn Always interrupt ${on ? 'on' : 'off'}: ${reason}. Nothing changed.`
+    bulkNote.value = { tone: 'danger', text, verb: 'always-interrupt', retry: retry ? () => void setAlwaysInterrupt(on) : undefined }
+    announce(text)
+  }
+
+  async function removeAnswered() {
+    if (!deps.answered.value.length) return
+    bulkNote.value = null
+    const result = await write<{ changed: number }>('/answered', 'DELETE')
+    if (result.stale) return
+    void reread()
+    if (result.ok) {
+      const n = result.answer.changed
+      announce(`Removed ${n} answered ${n === 1 ? 'request' : 'requests'}.`)
+      return
+    }
+    const { reason, retry } = queueWriteFailure(result.details, 'remove-answered', true)
+    const text = `Couldn’t remove them: ${reason}. Nothing changed.`
+    bulkNote.value = { tone: 'danger', text, verb: 'remove-answered', retry: retry ? () => void removeAnswered() : undefined }
+    announce(text)
+  }
+
+  watch(deps.interrupted, (now) => {
+    const ids = new Set(now.map(e => e.id))
+    if (Object.keys(interruptedNotes.value).every(id => ids.has(Number(id)))) return
+    interruptedNotes.value = Object.fromEntries(Object.entries(interruptedNotes.value).filter(([id]) => ids.has(Number(id))))
+  })
+
+  function clearInterruptedNote(id: number) {
+    if (!(id in interruptedNotes.value)) return
+    interruptedNotes.value = Object.fromEntries(Object.entries(interruptedNotes.value).filter(([key]) => Number(key) !== id))
+  }
+
+  /** @returns the server's answer, or null when the write failed or the operator switched conversations meanwhile */
+  async function interruptedWrite<T>(entry: InterruptedRequestView, verb: 'requeue' | 'dismiss', path: string,
+    method: 'POST' | 'DELETE', again: () => void): Promise<T | null> {
+    if (interruptedSending.value.has(entry.id)) return null
+    clearInterruptedNote(entry.id)
+    interruptedNote.value = null
+    interruptedSending.value = new Set([...interruptedSending.value, entry.id])
+    try {
+      const result = await write<T>(`/interrupted/${entry.id}${path}`, method)
+      if (result.stale) return null
+      void reread()
+      if (result.ok) return result.answer
+      const { reason, retry, gone, full } = interruptedWriteFailure(result.details, deps.limit.value)
+      const phrase = verb === 'requeue' ? 'queue it again' : 'dismiss it'
+      const subject = subjectOf(entry)
+      const said = verb === 'requeue' ? `Couldn’t queue “${subject}” again` : `Couldn’t dismiss “${subject}”`
+      if (gone) {
+        interruptedNote.value = { tone: 'danger', text: `${said}: ${reason}. Nothing changed.`, verb }
+      }
+      else {
+        interruptedNotes.value = {
+          ...interruptedNotes.value,
+          [entry.id]: {
+            tone: 'danger',
+            text: full ? `Couldn’t ${phrase}: ${reason}.` : `Couldn’t ${phrase}: ${reason}. Nothing changed.`,
+            verb,
+            retry: retry ? again : undefined,
+          },
+        }
+      }
+      announce(`${said}: ${reason}`)
+      return null
+    }
+    finally {
+      const next = new Set(interruptedSending.value)
+      next.delete(entry.id)
+      interruptedSending.value = next
+    }
+  }
+
+  async function requeue(entry: InterruptedRequestView) {
+    const answer = await interruptedWrite<{ result: string }>(entry, 'requeue', '/requeue', 'POST', () => void requeue(entry))
+    if (answer) {
+      announce(answer.result === 'started'
+        ? `Running “${subjectOf(entry)}” now`
+        : `Queued “${subjectOf(entry)}” again, at the end of the line`)
+    }
+  }
+
+  async function dismiss(entry: InterruptedRequestView) {
+    if (await interruptedWrite(entry, 'dismiss', '', 'DELETE', () => void dismiss(entry))) {
+      announce(`Dismissed “${subjectOf(entry)}”`)
+    }
+  }
+
+  /** The operator already confirmed, so a Retry sends it again without asking. */
+  async function sendClearInterrupted() {
+    interruptedNote.value = null
+    const result = await write<{ changed: number }>('/interrupted', 'DELETE')
+    if (result.stale) return
+    void reread()
+    if (result.ok) {
+      const n = result.answer.changed
+      announce(`Dismissed ${n} interrupted ${n === 1 ? 'request' : 'requests'}.`)
+      return
+    }
+    const { reason, retry } = queueWriteFailure(result.details, 'clear-interrupted', true)
+    const text = `Couldn’t clear them: ${reason}. Nothing changed.`
+    interruptedNote.value = { tone: 'danger', text, verb: 'clear-interrupted', retry: retry ? () => void sendClearInterrupted() : undefined }
+    announce(text)
+  }
+
+  async function clearInterrupted() {
+    const count = deps.interrupted.value.length
+    if (count === 0) return
+    if (count >= 2) {
+      const yes = await useConfirm().confirm({
+        title: 'Clear interrupted',
+        message: `Dismiss ${count} interrupted requests? They won’t run.`,
+        confirmText: 'Clear',
+        variant: 'danger',
+      })
+      if (!yes) return
+    }
+    await sendClearInterrupted()
+  }
+
+  return {
+    items,
+    notes,
+    bulkNote,
+    sending,
+    runNow,
+    setPaused,
+    setAllPaused,
+    cancel,
+    clearAll,
+    move,
+    alwaysInterrupt,
+    setAlwaysInterrupt,
+    removeAnswered,
+    interruptedNotes,
+    interruptedNote,
+    interruptedSending,
+    requeue,
+    dismiss,
+    clearInterrupted,
+  }
 }

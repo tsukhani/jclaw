@@ -679,7 +679,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // With no zone set in Settings, times show in the server's.
         assertEquals(JsonParser.parseString(("{\"busy\":false,\"queueSize\":0,\"stoppable\":false,"
                         + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0,\"running\":null,\"limit\":20,\"channel\":\"web\","
-                        + "\"timezone\":\"%s\"}").formatted(ZoneId.systemDefault().getId())),
+                        + "\"timezone\":\"%s\",\"alwaysInterrupt\":false,\"answered\":[],\"answeredUntil\":null,"
+                        + "\"interrupted\":[]}").formatted(ZoneId.systemDefault().getId())),
                 JsonParser.parseString(getContent(response)));
     }
 
@@ -693,7 +694,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
     /**
      * The queue read, less what these tests leave to ApiConversationQueueControllerTest (JF-228, JF-690): each
      * request's id, queued time, batch and whether it came from Chat, an unpaused request's pause, the running request,
-     * the zone, the limit and the channel, the last two checked here.
+     * the zone, the limit and the channel, the last two checked here; and less what they leave to
+     * ApiConversationQueueInterruptTest (JF-689): Always interrupt and the answered and interrupted requests.
      */
     private static void assertQueue(String expected, Long convId) {
         var response = GET("/api/conversations/" + convId + "/queue");
@@ -704,6 +706,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 body.remove("channel").getAsString());
         body.remove("running");
         body.remove("timezone");
+        List.of("alwaysInterrupt", "answered", "answeredUntil", "interrupted").forEach(body::remove);
         for (var item : body.getAsJsonArray("pending")) {
             var request = item.getAsJsonObject();
             request.remove("id");

@@ -82,9 +82,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function openConversation(convoId: number, width: number) {
-  serveConversation(convoId, [{ id: 1, role: 'user', content: 'hello', createdAt: '2026-12-05T07:30:00Z' }])
-  const page = await mountSuspended(Chat)
+async function openConversation(convoId: number, width: number,
+  { attach = false, rows = [{ id: 1, role: 'user', content: 'hello', createdAt: '2026-12-05T07:30:00Z' }] }:
+  { attach?: boolean, rows?: Array<{ id: number, role: string, content: string, createdAt: string, messageKind?: string }> } = {}) {
+  serveConversation(convoId, rows)
+  const page = await mountSuspended(Chat, attach ? { attachTo: document.body } : {})
   await flushPromises()
   await (page.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(convoId)
   await flushPromises()
@@ -342,6 +344,80 @@ describe('Chat page — the Queue section', () => {
     await flushPromises()
     expect(writes).toEqual(['run'])
     answer()
+  })
+
+  it('shows the Interrupts chip while Always interrupt is on, and the chip opens the rail with focus on Always interrupt', async () => {
+    serveQueue(5, { alwaysInterrupt: true })
+
+    const page = await openConversation(5, 1440, { attach: true })
+    const chip = () => page.find('[data-testid="chat-interrupts-chip"]')
+    await vi.waitFor(() => expect(chip().exists()).toBe(true), { timeout: 3000 })
+    expect(chip().attributes('aria-label')).toBe('Interrupts: Always interrupt is on. Show the queue.')
+    expect(queueSection(page).exists()).toBe(false)
+
+    await chip().trigger('click')
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+    await flushPromises()
+
+    const box = page.find<HTMLInputElement>('[data-testid="queue-always-interrupt"]')
+    expect(box.element.checked).toBe(true)
+    expect(document.activeElement).toBe(box.element)
+  })
+
+  it('shows no Interrupts chip while Always interrupt is off', async () => {
+    serveQueue(5, { alwaysInterrupt: false })
+
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(railToggle(page).exists()).toBe(true), { timeout: 3000 })
+
+    expect(page.find('[data-testid="chat-interrupts-chip"]').exists()).toBe(false)
+  })
+
+  it('says under a stop marker where its request went while it is listed under Interrupted', async () => {
+    const stoppedRow = { id: 2, role: 'assistant', content: 'Half a note\n\n(Stopped)', messageKind: 'stop_marker',
+      createdAt: '2026-12-05T07:38:50Z' }
+    const plainStop = { id: 4, role: 'assistant', content: '(Stopped by the user before replying.)', messageKind: 'stop_marker',
+      createdAt: '2026-12-05T07:40:00Z' }
+    const unlisted = { id: 6, role: 'assistant', content: '(Stopped by the user before replying.)', messageKind: 'stop_marker',
+      createdAt: '2026-12-05T07:41:00Z' }
+    serveQueue(5, { interrupted: [
+      { id: 92, text: 'Check the hook', attachmentNames: [], interruptedFor: null, interruptedAt: '2026-12-05T07:40:00Z',
+        markerMessageId: 4 },
+      { id: 91, text: 'Rewrite the note', attachmentNames: [], interruptedFor: 'Add the timeline as a table',
+        interruptedAt: '2026-12-05T07:38:50Z', markerMessageId: 2 },
+    ] })
+
+    const page = await openConversation(5, 1440, { rows: [
+      { id: 1, role: 'user', content: 'Rewrite the note', createdAt: '2026-12-05T07:38:00Z' }, stoppedRow,
+      { id: 3, role: 'user', content: 'Check the hook', createdAt: '2026-12-05T07:39:00Z' }, plainStop,
+      { id: 5, role: 'user', content: 'Something else', createdAt: '2026-12-05T07:40:30Z' }, unlisted,
+    ] })
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="chat-interrupted-marker"]')).toHaveLength(2), { timeout: 3000 })
+    expect(page.findAll('[data-testid="chat-interrupted-marker"]').map(p => p.text())).toEqual([
+      'Stopped to answer “Add the timeline as a table” first. It’s in Queue › Interrupted.',
+      'Stopped. It’s in Queue › Interrupted.',
+    ])
+  })
+
+  it('never docks the rail for interrupted or answered requests alone (D10)', async () => {
+    serveQueue(5, {
+      answered: [{ id: 81, text: 'Summarize', attachmentNames: [], answeredAt: '2026-12-05T07:31:10Z' }],
+      answeredUntil: '2026-12-05T07:41:10Z',
+      interrupted: [{ id: 91, text: 'Rewrite the note', attachmentNames: [], interruptedFor: null,
+        interruptedAt: '2026-12-05T07:38:50Z', markerMessageId: null }],
+    })
+
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(railToggle(page).exists()).toBe(true), { timeout: 3000 })
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await flushPromises()
+
+    expect(queueSection(page).exists()).toBe(false)
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    expect(page.findAll('[data-testid="queue-answered"]')).toHaveLength(1)
+    expect(page.findAll('[data-entry-id]')).toHaveLength(1)
   })
 
   it.each(['voice', 'app'])('offers no Queue and no rail toggle for it on a conversation from %s (D51)', async (channel) => {

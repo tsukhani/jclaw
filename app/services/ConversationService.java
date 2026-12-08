@@ -207,6 +207,17 @@ public class ConversationService {
     }
 
     /**
+     * Turns the Queue panel's Always interrupt on or off for {@code conversationId} (JF-689), with an update of that
+     * column alone, so no other change to the row is lost.
+     *
+     * @return whether the conversation exists
+     */
+    public static boolean setAlwaysInterrupt(Long conversationId, boolean on) {
+        return Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.alwaysInterrupt = :on WHERE c.id = :id")
+                .setParameter("on", on).setParameter("id", conversationId).executeUpdate() > 0);
+    }
+
+    /**
      * Writes a mark {@link #noteReadOutsideContent} recorded; call it on the turn's own thread. Repeated on purpose,
      * so a mark whose transaction rolled back is written again by the next batch.
      */
@@ -651,9 +662,17 @@ public class ConversationService {
      * @return {@code true} when a marker was written
      */
     public static boolean appendStopMarkerIfUnanswered(Long conversationId, ConversationTurnStream.Unsaved shown) {
+        return appendStopMarker(conversationId, shown) != null;
+    }
+
+    /**
+     * {@link #appendStopMarkerIfUnanswered} that returns the marker's id, which an interrupted request is listed with
+     * (JF-689); null when none was written.
+     */
+    public static @Nullable Long appendStopMarker(Long conversationId, ConversationTurnStream.Unsaved shown) {
         return Tx.run(() -> {
             Conversation conversation = Conversation.findById(conversationId);
-            if (conversation == null || !isUnanswered(conversation)) return false;
+            if (conversation == null || !isUnanswered(conversation)) return null;
             var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
             var reply = kept.reply().stripTrailing();
             var msg = appendMessage(conversation, MessageRole.ASSISTANT,
@@ -662,7 +681,7 @@ public class ConversationService {
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             msg.save();
-            return true;
+            return msg.id;
         });
     }
 

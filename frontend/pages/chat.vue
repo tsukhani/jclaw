@@ -2,6 +2,7 @@
 import {
   ArrowDownTrayIcon,
   ArrowUturnLeftIcon,
+  BoltIcon,
   EyeIcon,
   FilmIcon,
   LightBulbIcon,
@@ -22,6 +23,7 @@ import {
   MicrophoneIcon as MicrophoneIconSolid,
   StopIcon as StopIconSolid,
 } from '@heroicons/vue/24/solid'
+import { StopCircleIcon } from '@heroicons/vue/16/solid'
 import { formatSize } from '~/utils/format'
 // Filter out tool messages and empty assistant messages (tool call records) from display.
 // The predicate lives in ~/utils/display-message-filter for unit-testability; see
@@ -74,7 +76,8 @@ import { useChatBtw } from '~/composables/useChatBtw'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
-import { runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
+import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
+import { displayWords, firstWords, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
 import { isChannelQueue, ownQueuedLabel } from '~/utils/channel-queue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
@@ -400,6 +403,9 @@ const {
   channel: queueChannel,
   timezone: queueTimezone,
   loadedFor: queueLoadedFor,
+  alwaysInterrupt: queueAlwaysInterrupt,
+  answered: queueAnswered,
+  interrupted: queueInterrupted,
   readQueue,
   showQueued,
   clearStoppable,
@@ -540,6 +546,10 @@ const queueActions = useChatQueueActions({
   conversationId: selectedConvoId,
   line: queueLine,
   running: queueRunning,
+  limit: queueLimit,
+  interrupted: queueInterrupted,
+  answered: queueAnswered,
+  alwaysInterrupt: queueAlwaysInterrupt,
   reread: () => readQueue(),
   announce: announceQueueOutcome,
 })
@@ -552,14 +562,35 @@ watch(queueLine, () => {
   if (convo != null && convo === lastQueueCount.convo && queueWaiting.value > lastQueueCount.waiting) queueArrivals.value++
   lastQueueCount = { convo, waiting: queueWaiting.value }
 })
-// Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering.
-const queueHasContent = computed(() => queueWaiting.value > 0 || (queueRunning.value != null && chatShell.rail.value.shown))
+// Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering; so do
+// answered and interrupted requests, which never open it (D10).
+const queueKeepsRail = computed(() => queueRunning.value != null || queueAnswered.value.length > 0 || queueInterrupted.value.length > 0)
+const queueHasContent = computed(() => queueWaiting.value > 0 || (queueKeepsRail.value && chatShell.rail.value.shown))
 watch([selectedConvoId, queueLoadedFor, queueIsOperators, queueShown, queueHasContent, queueWaiting], () => {
   if (queueLoadedFor.value == null || queueLoadedFor.value !== selectedConvoId.value) return
   chatShell.setReachable('rail', queueIsOperators.value, 'queue')
   chatShell.setAvailable('rail', queueShown.value && queueHasContent.value, 'queue')
   chatShell.setBadge('queue', queueShown.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
 }, { immediate: true })
+
+// M1-63: Always interrupt is on, which a closed rail would hide. The chip opens the rail on it.
+const interruptsChip = computed(() => queueIsOperators.value && queueActions.alwaysInterrupt.value)
+const queueRevealInterrupt = ref(false)
+function showAlwaysInterrupt() {
+  if (!chatShell.rail.value.shown) chatShell.toggle('rail', 'chat-interrupts-chip')
+  queueRevealInterrupt.value = true
+}
+// M1-70: a stop marker whose request is still listed under Interrupted says where it went.
+const interruptedByMarker = computed(() => new Map(queueInterrupted.value
+  .filter(entry => entry.markerMessageId != null)
+  .map(entry => [entry.markerMessageId!, entry])))
+function interruptedLine(markerId: number | undefined): string | null {
+  const entry = markerId == null ? undefined : interruptedByMarker.value.get(markerId)
+  if (!entry) return null
+  if (entry.interruptedFor == null) return 'Stopped. It’s in Queue › Interrupted.'
+  const forWords = displayWords({ text: entry.interruptedFor, attachmentNames: [] }) || entry.interruptedFor
+  return `Stopped to answer “${firstWords(forWords)}” first. It’s in Queue › Interrupted.`
+}
 
 const { pending: mcpElicitations, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
 
@@ -1594,6 +1625,17 @@ function exportConversation() {
                 @reply-message="replyToMessage"
                 @set-tok-stats-hover-key="tokStatsHoverKey = $event"
               />
+              <p
+                v-if="msg.messageKind === 'stop_marker' && interruptedLine(msg.id)"
+                data-testid="chat-interrupted-marker"
+                class="-mt-3 flex items-start gap-1.5 text-xs text-fg-muted"
+              >
+                <StopCircleIcon
+                  class="mt-px w-4 h-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{{ interruptedLine(msg.id) }}</span>
+              </p>
               <ChatSummaryDivider
                 v-for="marker in summaryDividers.get(msgIdx) ?? []"
                 :key="`summary-${marker.compaction.id}`"
@@ -2168,6 +2210,27 @@ function exportConversation() {
                   />
                   Video
                 </span>
+                <ChatShellTip
+                  v-if="interruptsChip"
+                  text="Always interrupt is on: each message you send stops the reply and runs at once. Click to change it."
+                  content-class="w-60"
+                >
+                  <button
+                    id="chat-interrupts-chip"
+                    type="button"
+                    data-testid="chat-interrupts-chip"
+                    aria-label="Interrupts: Always interrupt is on. Show the queue."
+                    class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full border border-amber-600/60 dark:border-amber-400/40 bg-amber-500/10
+                           text-xs font-medium text-warning hover:bg-amber-500/20 hover:text-amber-800 dark:hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
+                    @click="showAlwaysInterrupt"
+                  >
+                    <BoltIcon
+                      class="w-3.5 h-3.5"
+                      aria-hidden="true"
+                    />
+                    Interrupts
+                  </button>
+                </ChatShellTip>
               </div>
               <div class="flex items-center gap-1 justify-self-end">
                 <button
@@ -2352,6 +2415,10 @@ function exportConversation() {
               :limit="queueLimit"
               :timezone="queueTimezone"
               :arrivals="queueArrivals"
+              :answered="queueAnswered"
+              :interrupted="queueInterrupted"
+              :reveal-interrupt="queueRevealInterrupt"
+              @revealed="queueRevealInterrupt = false"
             />
             <ChatQueueChannelSection
               v-else-if="selectedConvoId != null && queueIsReadOnly && queueChannel"

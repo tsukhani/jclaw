@@ -1,4 +1,4 @@
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import { splitQuotedReply } from '~/utils/quoted-reply'
@@ -32,6 +32,26 @@ export interface RunningRequestView {
   startedAt: string
 }
 
+/** A request answered in the conversation, which the Queue panel shows grayed out for a while (JF-689 D4). */
+export interface AnsweredRequestView {
+  id: number
+  text: string
+  attachmentNames: string[]
+  answeredAt: string
+}
+
+/** A request whose reply a stop cut short, kept until queued again or dismissed (JF-689 D1, D2). */
+export interface InterruptedRequestView {
+  id: number
+  text: string
+  attachmentNames: string[]
+  /** The words of the request that ran in its place; null for a plain Stop. */
+  interruptedFor: string | null
+  interruptedAt: string
+  /** The stop marker written under its partial reply; null when the stop came before its request was saved. */
+  markerMessageId: number | null
+}
+
 /** GET /api/conversations/{id}/queue. */
 export interface ConversationQueueStatus {
   busy: boolean
@@ -50,6 +70,14 @@ export interface ConversationQueueStatus {
   channel?: string
   /** The zone Settings shows times in (app.timezone, else the server's): the Queue panel's sent times use it (M1 D39). */
   timezone?: string
+  /** Each Chat send stops the running reply and runs next (JF-689 D9); only ever true on a web conversation. */
+  alwaysInterrupt?: boolean
+  /** Newest first. */
+  answered?: AnsweredRequestView[]
+  /** When the answered requests clear, once nothing runs or waits; null while something does. */
+  answeredUntil?: string | null
+  /** Newest first. */
+  interrupted?: InterruptedRequestView[]
 }
 
 export interface UseChatBackgroundTurnDeps {
@@ -86,6 +114,9 @@ export interface UseChatBackgroundTurn {
   timezone: Ref<string | null>
   /** The open conversation once a read of its queue has answered; null until one has. */
   loadedFor: Readonly<Ref<number | null>>
+  alwaysInterrupt: Ref<boolean>
+  answered: Ref<AnsweredRequestView[]>
+  interrupted: Ref<InterruptedRequestView[]>
   /**
    * Read the queue now: the server's answer, applied unless a newer read overtook it; null when the read failed or the
    * operator switched conversations meanwhile. `init` marks the read a turn's `init` makes once its rows are in, which
@@ -120,7 +151,20 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   const channel = ref<string | null>(null)
   const timezone = ref<string | null>(null)
   const loadedFor = ref<number | null>(null)
+  const alwaysInterrupt = ref(false)
+  const answered = ref<AnsweredRequestView[]>([])
+  const interrupted = ref<InterruptedRequestView[]>([])
   const reads = useLatestRequest()
+  // The server clears the answered requests on the first read past answeredUntil, and nothing cues one then. At least a
+  // second apart, so a browser clock ahead of the server's rereads no faster while the server still keeps them.
+  let answeredTimer: ReturnType<typeof setTimeout> | undefined
+  function readWhenAnsweredClear(until: string | null | undefined) {
+    clearTimeout(answeredTimer)
+    answeredTimer = undefined
+    if (!until) return
+    answeredTimer = setTimeout(() => void refresh(), Math.max(1_000, Date.parse(until) - Date.now() + 1_000))
+  }
+  onScopeDispose(() => clearTimeout(answeredTimer))
   /** The `clears` of the last read applied to this conversation; null until one is. */
   let appliedClears: number | null = null
 
@@ -167,6 +211,10 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       limit.value = status.limit ?? 20
       channel.value = status.channel ?? null
       timezone.value = status.timezone ?? null
+      alwaysInterrupt.value = status.alwaysInterrupt === true
+      answered.value = status.answered ?? []
+      interrupted.value = status.interrupted ?? []
+      readWhenAnsweredClear(status.answeredUntil)
       loadedFor.value = convoId
     }
     if (unseenRows && busy === false) void fetchNewRows()
@@ -177,6 +225,10 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     line.value = []
     running.value = null
     channel.value = null
+    alwaysInterrupt.value = false
+    answered.value = []
+    interrupted.value = []
+    readWhenAnsweredClear(null)
     loadedFor.value = null
   }
 
@@ -228,6 +280,9 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     channel,
     timezone,
     loadedFor,
+    alwaysInterrupt,
+    answered,
+    interrupted,
     readQueue: opts => refresh(false, opts?.init === true),
     showQueued,
     clearStoppable: () => {
