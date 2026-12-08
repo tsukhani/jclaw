@@ -129,7 +129,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
-    void theApiDeleteStopsTheFireAtItsNextCheckSoTheModelIsAskedNothingMore() throws Exception {
+    void theApiDeleteStopsTheFireAtItsNextCheckSoTheModelIsAskedNothingMore() {
         var task = task();
         var fire = fire(task);
         var run = new AtomicReference<@Nullable Long>();
@@ -153,7 +153,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
-    void anOperatorsCancelOfTheRunIsLoggedAsTheOperatorsNotAsADelete() throws Exception {
+    void anOperatorsCancelOfTheRunIsLoggedAsTheOperatorsNotAsADelete() {
         var task = task();
         var fire = fire(task);
         var run = new AtomicReference<@Nullable Long>();
