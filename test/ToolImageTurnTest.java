@@ -85,6 +85,8 @@ class ToolImageTurnTest extends UnitTest {
     private static final String ROUND_CAP_NOTE = "\n\n*[This turn stopped at the tool-round limit.]*";
     private static final String PICTURE_QUESTION = "What is in this picture?";
     private static final String EARLIER_QUESTION = "An earlier question about the harbor.";
+    private static final String EARLIER_ANSWER = "An earlier answer. "
+            + "The harbor office logged the tide tables for the season. ".repeat(250);
     private static final String CAPTION = "A blue square in the corner of a red field.";
 
     private interface Responder {
@@ -609,7 +611,7 @@ class ToolImageTurnTest extends UnitTest {
         assertTrimmedResendKeepsThePicture(convo);
     }
 
-    /** The 40x30 picture costs 4 tokens, fewer than its caption would, so the caption cannot fit where it does not. */
+    /** Leaving out the earlier exchange brings the request within its budget with the picture in it. */
     private void assertTrimmedResendKeepsThePicture(Conversation convo) {
         assertEquals(3, bodies.size());
         var carrier = imageCarrier(savedFile(convo));
@@ -794,12 +796,15 @@ class ToolImageTurnTest extends UnitTest {
         return convo;
     }
 
-    /** An earlier exchange, which a request refused for its length can leave out. */
+    /**
+     * An earlier exchange, which a request refused for its length can leave out: long enough that leaving it out
+     * brings the request within its budget, three quarters of itself.
+     */
     private static void seedExchange(Conversation convo) {
         Tx.run(() -> {
             Conversation managed = Conversation.findById(convo.id);
             for (var row : List.of(new String[] {MessageRole.USER.value, EARLIER_QUESTION},
-                    new String[] {MessageRole.ASSISTANT.value, "An earlier answer."})) {
+                    new String[] {MessageRole.ASSISTANT.value, EARLIER_ANSWER})) {
                 var message = new Message();
                 message.conversation = managed;
                 message.role = row[0];

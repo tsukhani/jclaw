@@ -571,24 +571,22 @@ public final class ContextWindowManager {
 
     /**
      * {@code messages} cut to {@code budget} with {@code additions} counted, as {@link #trimToBudget} cuts them. When
-     * the request is still over the budget, and it would be within it with the additions as text, they turn to text for
-     * the rest of the turn and the cut is made for them instead: a picture becomes its caption only when that is what
-     * lets the request fit. Null when nothing changed.
+     * the request is still over the budget, the additions turn to text for the rest of the turn, and the cut is made
+     * for them instead, if the request with them as text is within the budget or, when neither is, the smaller: the
+     * budget is a share of an estimate the provider already refused, so the smaller is the likelier to be taken. Null
+     * when nothing changed.
      */
     static @Nullable List<ChatMessage> fitToBudget(List<ChatMessage> messages, Agent agent, Conversation conv,
                                                    LlmProvider provider, @Nullable List<ToolDef> tools, int budget,
                                                    Additions additions) {
         var cut = cut(messages, agent, conv, provider, tools, budget, additions);
         var text = additions.asText();
-        if (cut.tokens() > budget && text != additions) {
-            var asText = cut(messages, agent, conv, provider, tools, budget, text);
-            if (asText.tokens() <= budget) {
-                additions.toText();
-                var kept = asText.reported();
-                return kept != null ? kept : messages;
-            }
-        }
-        return cut.reported();
+        if (cut.tokens() <= budget || text == additions) return cut.reported();
+        var asText = cut(messages, agent, conv, provider, tools, budget, text);
+        if (asText.tokens() > budget && asText.tokens() >= cut.tokens()) return cut.reported();
+        additions.toText();
+        var kept = asText.reported();
+        return kept != null ? kept : messages;
     }
 
     /** {@code t} when it is a provider's refusal of a request longer than the model's context window, else null. */

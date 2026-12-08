@@ -1,6 +1,7 @@
 package jobs;
 
 import agents.ContextWindowManager;
+import agents.UsageMetricsBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Message;
@@ -184,6 +185,10 @@ public class TokenizerCalibrationJob extends PeriodicJob {
             int providerPrompt = asInt(obj, "prompt", 0);
             int jtokkitPrompt = asInt(obj, "jtokkitPrompt", 0);
             if (providerPrompt <= 0 || jtokkitPrompt <= 0) return null;
+            // The multiplier scales text alone. The provider counts a turn's images at their real cost and the local
+            // count at the size rule's estimate, which is exact only for Claude's high-resolution tier, so the ratio
+            // would not be the text's.
+            if (asInt(obj, UsageMetricsBuilder.IMAGE_TOKENS_FIELD, 0) > 0) return null;
 
             // Defensive: ratios below 1.0 mean jtokkit OVER-counted (safe
             // direction); we still record them so a long run of safe

@@ -721,6 +721,37 @@ class AgentRunnerUsageTest extends UnitTest {
     }
 
     @Test
+    void theUsageRecordCountsWhatEveryCallsImagesCostInItsEstimate() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(900, 30, 930, 0, 0, 0))
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(1_000, 100, 1_100, "cl100k_base", false,
+                        300, 100)).build());
+        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(1_500, 40, 1_540, 0, 0, 0))
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(1_600, 100, 1_700, "cl100k_base", false,
+                        300, 200)).build());
+
+        var usage = usageOf(turn);
+
+        assertEquals(2_800, usage.get("jtokkitPrompt").getAsInt());
+        assertEquals(300, usage.get(UsageMetricsBuilder.IMAGE_TOKENS_FIELD).getAsInt(), "both calls' images");
+        assertEquals(200, usage.getAsJsonObject(PromptAnchor.ESTIMATE_FIELD).get(PromptAnchor.IMAGES_FIELD).getAsInt(),
+                "the final call's");
+    }
+
+    @Test
+    void aTurnWhoseCallsCarriedNoImagesRecordsNoImageCost() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(900, 30, 930, 0, 0, 0))
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(1_000, 100, 1_100, "cl100k_base", false,
+                        300)).build());
+
+        var usage = usageOf(turn);
+
+        assertFalse(usage.has(UsageMetricsBuilder.IMAGE_TOKENS_FIELD), usage.toString());
+        assertFalse(usage.getAsJsonObject(PromptAnchor.ESTIMATE_FIELD).has(PromptAnchor.IMAGES_FIELD), usage.toString());
+    }
+
+    @Test
     void aFinalCallThatWasNotMeasuredRecordsNoEstimateEvenWhenAnEarlierCallWas() {
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(900, 30, 930, 0, 0, 0))

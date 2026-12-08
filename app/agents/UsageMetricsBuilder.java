@@ -41,6 +41,12 @@ public final class UsageMetricsBuilder {
 
     private static final Gson gson = GSON;
 
+    /**
+     * The usage record's field holding what the turn's calls' images cost in {@code jtokkitPrompt}
+     * ({@link llm.ImageTokens}); absent when they cost nothing.
+     */
+    public static final String IMAGE_TOKENS_FIELD = "jtokkitImages";
+
     private UsageMetricsBuilder() {}
 
     /**
@@ -216,6 +222,9 @@ public final class UsageMetricsBuilder {
                                          boolean providerUsage) {
         if (!turnUsage.hasJtokkitUsage()) return;
         usageMap.addProperty("jtokkitPrompt", turnUsage.jtokkitPromptTokens());
+        if (turnUsage.jtokkitImageTokens() > 0) {
+            usageMap.addProperty(IMAGE_TOKENS_FIELD, turnUsage.jtokkitImageTokens());
+        }
         usageMap.addProperty("jtokkitCompletion", turnUsage.jtokkitCompletionTokens());
         usageMap.addProperty("jtokkitTotal", turnUsage.jtokkitTotalTokens());
         usageMap.addProperty("jtokkitReasoning", turnUsage.jtokkitReasoningTokens());
@@ -295,6 +304,7 @@ public final class UsageMetricsBuilder {
         json.addProperty("prompt", estimate.promptTokens());
         json.addProperty("fixed", estimate.fixedTokens());
         json.addProperty("modelMatched", estimate.modelMatched());
+        if (estimate.imageTokens() > 0) json.addProperty(PromptAnchor.IMAGES_FIELD, estimate.imageTokens());
         usageMap.add(PromptAnchor.ESTIMATE_FIELD, json);
     }
 

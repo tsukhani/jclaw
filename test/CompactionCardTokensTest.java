@@ -13,12 +13,14 @@ import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
+import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.AgentService;
 import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
@@ -27,17 +29,26 @@ import slash.Commands;
 import utils.AppClock;
 import utils.CircuitBreakers;
 
+import javax.imageio.ImageIO;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * JF-422: the compaction card's before and after counts are in the provider's units, as the chat's meter counts the
@@ -47,6 +58,8 @@ import java.util.function.Consumer;
  */
 class CompactionCardTokensTest extends TransactionalUnitTest {
 
+    /** What a 280x280 picture costs: 10 x 10 patches. */
+    private static final int PICTURE_TOKENS = 100;
     /** Not an OpenAI model, so counted on the cl100k_base fallback and scaled by the provider's multiplier. */
     private static final String MODEL = "card-model";
     /** What a summary model that only ever answers with nothing leaves: every try, then giving up. */
@@ -61,6 +74,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
     private HttpServer llmServer;
     private final AtomicReference<String> summaryText = new AtomicReference<>(SummaryFixture.asSummary("Canned summary of the earlier turns."));
     private final List<String> providers = new ArrayList<>();
+    private final List<Path> workspaces = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -106,6 +120,7 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             ConfigService.delete("chat.compactionReserveTokens");
             ConfigService.delete("chat.compactionReserveTokensFloor");
+            for (var workspace : workspaces) deleteTree(workspace);
         } finally {
             try {
                 ToolRegistryFixture.release();
@@ -250,6 +265,38 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
         assertEquals("{\"compaction\":{\"phase\":\"skipped\",\"reason\":\"" + EMPTY_REPLIES_REASON + "\"}}", frames.getLast());
     }
 
+    // ─── a picture in the history ────────────────────────────────────────
+
+    @Test
+    void theGatesAfterCountHoldsAPictureForAModelWithVision() throws Exception {
+        var counted = gateAfterCountWithAPicture(true);
+
+        assertEquals(counted.text() + PICTURE_TOKENS, counted.tokens());
+    }
+
+    @Test
+    void theGatesAfterCountLeavesOutAPictureAModelWithoutVisionIsSentACaptionFor() throws Exception {
+        var counted = gateAfterCountWithAPicture(false);
+
+        assertEquals(counted.text(), counted.tokens());
+    }
+
+    @Test
+    void slashCompactCountsAPictureBeforeAndAfterForAModelWithVision() throws Exception {
+        var counted = slashCompactWithAPicture(true);
+
+        assertEquals(counted.before().text() + PICTURE_TOKENS, counted.before().tokens());
+        assertEquals(counted.after().text() + PICTURE_TOKENS, counted.after().tokens());
+    }
+
+    @Test
+    void slashCompactLeavesOutAPictureAModelWithoutVisionIsSentACaptionFor() throws Exception {
+        var counted = slashCompactWithAPicture(false);
+
+        assertEquals(counted.before().text(), counted.before().tokens());
+        assertEquals(counted.after().text(), counted.after().tokens());
+    }
+
     // ─── the skipped frame ───────────────────────────────────────────────
 
     @Test
@@ -283,13 +330,18 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** A provider no other class names, serving {@link #MODEL} and {@link #SUMMARY_MODEL} from the stub, with its multiplier pinned. */
     private String provider(double multiplier) {
+        return provider(multiplier, false);
+    }
+
+    /** {@link #provider(double)}, its {@link #MODEL} with or without vision. */
+    private String provider(double multiplier, boolean vision) {
         var provider = "card-" + UUID.randomUUID().toString().substring(0, 8);
         providers.add(provider);
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
         ConfigService.set("provider." + provider + ".models", ("[{\"id\":\"%s\",\"name\":\"Card\",\"contextWindow\":2000,"
-                + "\"maxTokens\":1024},{\"id\":\"%s\",\"name\":\"Card summary\",\"contextWindow\":2000,\"maxTokens\":1024}]")
-                .formatted(MODEL, SUMMARY_MODEL));
+                + "\"maxTokens\":1024,\"supportsVision\":%s},{\"id\":\"%s\",\"name\":\"Card summary\","
+                + "\"contextWindow\":2000,\"maxTokens\":1024}]").formatted(MODEL, vision, SUMMARY_MODEL));
         ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider, String.valueOf(multiplier));
         for (int i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(provider));
@@ -365,6 +417,86 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
         return TokenUsageEstimator.estimateMessage(MODEL, ChatMessage.assistant(REPLY)).tokens();
     }
 
+    /**
+     * A count the card showed, beside its request's text adjusted by the multiplier, 1.5, the picture left out.
+     */
+    private record Counted(int tokens, int text) {
+    }
+
+    private record BeforeAndAfter(Counted before, Counted after) {
+    }
+
+    /** The inline gate's after-count of a conversation whose newest seeded question carries a picture. */
+    private Counted gateAfterCountWithAPicture(boolean vision) throws Exception {
+        var provider = provider(1.5, vision);
+        var agent = agent(provider);
+        var conv = ConversationService.create(agent, "web", "card-picture");
+        seed(conv);
+        attachPicture(agent, conv);
+        commitAndReopen();
+        var frames = new ArrayList<String>();
+
+        var rebuilt = new AtomicReference<List<ChatMessage>>();
+        ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) frames::add).run(() -> rebuilt.set(
+                CompactionGate.maybeCompactAndRebuild(agent, conv.id, Set.of(), ProviderRegistry.get(provider),
+                        turnPastTheWindow())));
+
+        return new Counted(frame(frames, "done").get("tokensAfter").getAsInt(), textWithoutThePicture(rebuilt.get()));
+    }
+
+    /** {@code /compact}'s counts of a conversation whose newest seeded question carries a picture. */
+    private BeforeAndAfter slashCompactWithAPicture(boolean vision) throws Exception {
+        var provider = provider(1.5, vision);
+        var agent = agent(provider);
+        var conv = ConversationService.create(agent, "web", "card-slash-picture");
+        seed(conv);
+        attachPicture(agent, conv);
+        commitAndReopen();
+        var next = CompactionGate.nextTurnRequest(agent, conv.id);
+        assertNotNull(next);
+
+        var result = slashCompact(agent, conv, null);
+        var outcome = result.compaction();
+
+        assertNotNull(outcome);
+        afterCompaction(agent, conv, result.responseText());
+        var after = CompactionGate.nextTurnRequest(agent, conv.id);
+        assertNotNull(after);
+        return new BeforeAndAfter(new Counted(outcome.tokensBefore(), textWithoutThePicture(next.messages())),
+                new Counted(outcome.tokensAfter(), textWithoutThePicture(after.messages())));
+    }
+
+    /** {@code messages}, which must carry the picture, adjusted as a model without vision is counted them. */
+    private static int textWithoutThePicture(List<ChatMessage> messages) {
+        var estimate = TokenUsageEstimator.estimateChatRequest(MODEL, messages, List.of());
+        assertEquals(PICTURE_TOKENS, estimate.imageTokens(), "precondition: the request carries the picture");
+        return (int) Math.ceil((estimate.promptTokens() - PICTURE_TOKENS) * 1.5);
+    }
+
+    /** A 280x280 PNG on the newest seeded question, which the summary keeps. */
+    private void attachPicture(Agent agent, Conversation conv) throws IOException {
+        models.Message question = models.Message.find("conversation = ?1 AND role = ?2 ORDER BY createdAt DESC, id DESC",
+                conv, MessageRole.USER.value).first();
+        assertNotNull(question);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(280, 280, BufferedImage.TYPE_INT_RGB), "png", out);
+        var uuid = UUID.randomUUID().toString();
+        var relPath = "attachments/" + conv.id + "/" + uuid + ".png";
+        var file = AgentService.acquireWorkspacePath(agent.name, relPath);
+        workspaces.add(AgentService.workspacePath(agent.name));
+        Files.createDirectories(file.getParent());
+        Files.write(file, out.toByteArray());
+        var attachment = new MessageAttachment();
+        attachment.message = question;
+        attachment.uuid = uuid;
+        attachment.originalFilename = "shot.png";
+        attachment.storagePath = agent.name + "/" + relPath;
+        attachment.mimeType = "image/png";
+        attachment.sizeBytes = out.size();
+        attachment.kind = MessageAttachment.KIND_IMAGE;
+        attachment.save();
+    }
+
     /** A tracker whose compaction has announced itself, as the compactor does once it finds a cut. */
     private static CompactionProgress announced(List<String> frames) throws Exception {
         var progress = ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) frames::add)
@@ -413,6 +545,21 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
         assertFalse(thread.isAlive(), "/compact must finish within 60 s");
         if (error.get() != null) throw error.get();
         return result.get();
+    }
+
+    private static void deleteTree(Path root) {
+        if (!Files.exists(root)) return;
+        try (Stream<Path> paths = Files.walk(root)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.delete(p);
+                } catch (IOException _) {
+                    // Best effort: the workspace is this class's own, under a name no other class uses.
+                }
+            });
+        } catch (IOException _) {
+            // As above.
+        }
     }
 
     private static void commitAndReopen() {

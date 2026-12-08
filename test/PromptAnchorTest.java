@@ -22,10 +22,16 @@ import services.ConversationService;
 import services.SessionCompactor;
 import utils.AppClock;
 
+import javax.imageio.ImageIO;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -46,6 +52,8 @@ class PromptAnchorTest extends TransactionalUnitTest {
     private static final double MULTIPLIER = 1.5;
     private static final Instant T0 = Instant.parse("2026-11-01T10:00:00Z");
     private static final ModelInfo WINDOW = new ModelInfo(MATCHED, MATCHED, 200_000, 8192, false);
+    /** What a 1568x1568 picture costs: 56 x 56 patches. */
+    private static final int PICTURE_TOKENS = 3136;
     private static final List<ToolDef> TOOLS = List.of(ToolDef.of("web_search", "Search the web",
             Map.of("type", "object", "properties", Map.of("query", Map.of("type", "string")))));
 
@@ -327,16 +335,88 @@ class PromptAnchorTest extends TransactionalUnitTest {
         assertEquals(call.promptTokens(), recorded.get("prompt").getAsInt());
         assertEquals(call.fixedTokens(), recorded.get("fixed").getAsInt());
         assertFalse(recorded.get("modelMatched").getAsBoolean());
+        assertFalse(recorded.has(PromptAnchor.IMAGES_FIELD), "a request with no images records none: " + recorded);
     }
 
     @Test
     void aSizeWithNoAnchoredRequestOfItsOwnIsScaledByTheAnchorsRatio() {
-        var anchor = new PromptAnchor(provider, UNMATCHED, 1_200, 40, 1_000, 3, false);
+        var anchor = new PromptAnchor(provider, UNMATCHED, 1_200, 40, 1_000, 0, 3, false);
 
         // 1,000 estimated is 1,500 adjusted, which the provider counted as 1,200: 0.8 a token.
         assertEquals(400, anchor.toProviderUnits(500));
         assertEquals(400, new CompactionGate.Measure(0, 0, 0, anchor).toTriggerUnits(500));
         assertEquals(500, new CompactionGate.Measure(0, 0, 0, null).toTriggerUnits(500));
+    }
+
+    @Test
+    void theAnchorsRatioLeavesTheImagesOfItsRequestUnscaled() {
+        var anchor = new PromptAnchor(provider, UNMATCHED, 1_700, 40, 1_500, 500, 3, false);
+
+        // 1,000 of text is 1,500 adjusted, and the 500 of images joins as it is: 2,000, counted as 1,700.
+        assertEquals(425, anchor.toProviderUnits(500));
+    }
+
+    // ─── a request's images ─────────────────────────────────────────────
+
+    @Test
+    void aPictureTheNextRequestNoLongerCarriesIsNotTakenOffTheProvidersCount() throws IOException {
+        var convo = conversation(UNMATCHED);
+        var asked = withPicture(history());
+        var call = estimate(UNMATCHED, asked);
+        assertEquals(PICTURE_TOKENS, call.imageTokens(), "precondition: the anchored request carried the picture");
+        reply(convo, UNMATCHED, "Day one: Asakusa.", providerCall(call.promptTokens(), 40, call), T0);
+
+        var next = plus(history(), ChatMessage.assistant("Day one: Asakusa."), ChatMessage.user("And day two?"));
+        var measure = measureWithVision(convo, UNMATCHED, next);
+
+        int added = rowTokens(UNMATCHED, ChatMessage.user("And day two?"));
+        assertEquals(call.promptTokens() + 40 + (int) Math.ceil(added * MULTIPLIER), measure.estimatedTokens(),
+                "only the added row is scaled, and the picture's cost stays in the provider's count");
+    }
+
+    @Test
+    void aPictureTheNextRequestAddsCountsAtItsSizeAndIsNotScaled() throws IOException {
+        var convo = conversation(UNMATCHED);
+        var asked = history();
+        var call = estimate(UNMATCHED, asked);
+        reply(convo, UNMATCHED, "Day one: Asakusa.", providerCall(call.promptTokens(), 40, call), T0);
+
+        var question = withPicture(List.of(ChatMessage.user("And day two?"))).getFirst();
+        var next = plus(asked, ChatMessage.assistant("Day one: Asakusa."), question);
+        var measure = measureWithVision(convo, UNMATCHED, next);
+
+        int text = rowTokens(UNMATCHED, ChatMessage.user("And day two?"));
+        assertEquals(call.promptTokens() + 40 + (int) Math.ceil(text * MULTIPLIER) + PICTURE_TOKENS,
+                measure.estimatedTokens());
+    }
+
+    @Test
+    void aPictureBothRequestsCarryLeavesOnlyTheAddedTextToCount() throws IOException {
+        var convo = conversation(UNMATCHED);
+        var asked = withPicture(history());
+        var call = estimate(UNMATCHED, asked);
+        reply(convo, UNMATCHED, "Day one: Asakusa.", providerCall(call.promptTokens(), 40, call), T0);
+
+        var next = plus(asked, ChatMessage.assistant("Day one: Asakusa."), ChatMessage.user("And day two?"));
+        var measure = measureWithVision(convo, UNMATCHED, next);
+
+        int added = rowTokens(UNMATCHED, ChatMessage.user("And day two?"));
+        assertEquals(call.promptTokens() + 40 + (int) Math.ceil(added * MULTIPLIER), measure.estimatedTokens());
+    }
+
+    @Test
+    void theRecordedEstimateKeepsWhatItsImagesCost() throws IOException {
+        var convo = conversation(UNMATCHED);
+        var call = estimate(UNMATCHED, withPicture(history()));
+        reply(convo, UNMATCHED, "Day one.", providerCall(900, 40, call), T0);
+
+        var recorded = usageOf(convo).getAsJsonObject(PromptAnchor.ESTIMATE_FIELD);
+
+        assertEquals(call.promptTokens(), recorded.get("prompt").getAsInt());
+        assertEquals(PICTURE_TOKENS, recorded.get(PromptAnchor.IMAGES_FIELD).getAsInt());
+        var anchor = PromptAnchor.find(convo, provider, UNMATCHED);
+        assertNotNull(anchor);
+        assertEquals(PICTURE_TOKENS, anchor.requestImages());
     }
 
     // ─── helpers ────────────────────────────────────────────────────────
@@ -368,6 +448,19 @@ class PromptAnchorTest extends TransactionalUnitTest {
         return out;
     }
 
+    /** {@code messages} with a 1568x1568 picture beside the text of the last one, a user message. */
+    private static List<ChatMessage> withPicture(List<ChatMessage> messages) throws IOException {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(1568, 1568, BufferedImage.TYPE_INT_RGB), "png", out);
+        var picture = Map.<String, Object>of("type", "image_url", "image_url",
+                Map.of("url", "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray())));
+        var last = messages.getLast();
+        var parts = List.<Object>of(Map.of("type", "text", "text", (String) last.content()), picture);
+        var withIt = new ArrayList<>(messages.subList(0, messages.size() - 1));
+        withIt.add(new ChatMessage(last.role(), parts, null, null, null));
+        return withIt;
+    }
+
     private static TokenUsageEstimator.ChatRequestTokens estimate(String model, List<ChatMessage> messages) {
         return TokenUsageEstimator.estimateChatRequest(model, messages, TOOLS);
     }
@@ -387,6 +480,14 @@ class PromptAnchorTest extends TransactionalUnitTest {
 
     private CompactionGate.Measure measure(Conversation convo, String model, List<ChatMessage> messages) {
         return CompactionGate.measure(PromptAnchor.find(convo, provider, model), provider, model, null,
+                new SessionCompactor.TurnRequest(messages, TOOLS));
+    }
+
+    /** {@link #measure} on a model with vision, which is sent a request's pictures. */
+    private CompactionGate.Measure measureWithVision(Conversation convo, String model, List<ChatMessage> messages) {
+        var vision = new ModelInfo(model, model, 200_000, 8192, false, true, false, false, true, -1, -1, -1, -1, null,
+                false);
+        return CompactionGate.measure(PromptAnchor.find(convo, provider, model), provider, model, vision,
                 new SessionCompactor.TurnRequest(messages, TOOLS));
     }
 

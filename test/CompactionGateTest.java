@@ -3,6 +3,7 @@ import agents.ContextWindowManager;
 import agents.MessageHydrator;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolCall;
 import llm.TokenUsageEstimator;
 import models.Agent;
@@ -19,7 +20,14 @@ import services.EventLogger;
 import services.SessionCompactor;
 import utils.CircuitBreakers;
 
+import javax.imageio.ImageIO;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -272,6 +280,40 @@ class CompactionGateTest extends TransactionalUnitTest {
         var resultNoTool = CompactionGate.maybeCompactAndRebuild(
                 agent, conv.id, Set.of(), primary, listWithoutTool);
         assertSame(listWithoutTool, resultNoTool, "under-budget early-return branch");
+    }
+
+    // ─── A turn's pictures (JF-839) ─────────────────────────────────────
+
+    @Test
+    void aTurnsPictureCountsAtItsSizeOnlyForAModelThatIsSentIt() throws IOException {
+        var provider = "jf839-gate-" + UUID.randomUUID().toString().substring(0, 8);
+        var multiplier = ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider + ".test-model";
+        ConfigService.set(multiplier, "1.5");
+        try {
+            var question = Map.<String, Object>of("type", "text", "text", "What does this show?");
+            var withPicture = List.of(ChatMessage.system("SP"),
+                    new ChatMessage("user", List.of(question, pngPart(1568, 1568)), null, null, null));
+            var withoutIt = List.of(ChatMessage.system("SP"),
+                    new ChatMessage("user", List.of(question), null, null, null));
+            var text = TokenUsageEstimator.estimateChatRequest("test-model", withoutIt, List.of());
+            int adjusted = (int) Math.ceil(text.promptTokens() * 1.5);
+            int fixed = (int) Math.ceil(text.fixedTokens() * 1.5);
+            var vision = new ModelInfo("test-model", "Test", 200_000, 8_192, false, true, false, false, true, -1, -1,
+                    -1, -1, null, false);
+            var blind = new ModelInfo("test-model", "Test", 200_000, 8_192, false);
+            var turn = new SessionCompactor.TurnRequest(withPicture, List.of());
+
+            // 1568x1568 is 56 x 56 patches, unscaled by the multiplier.
+            assertEquals(new CompactionGate.Measure(adjusted + 3136, fixed, adjusted + 3136, null),
+                    CompactionGate.measure(null, provider, "test-model", vision, turn));
+            assertEquals(new CompactionGate.Measure(adjusted, fixed, adjusted, null),
+                    CompactionGate.measure(null, provider, "test-model", blind, turn), "sent a caption instead");
+            assertEquals(new CompactionGate.Measure(adjusted, fixed, adjusted, null),
+                    CompactionGate.measure(null, provider, "test-model", null, turn),
+                    "a model missing from its provider's list is sent captions too");
+        } finally {
+            ConfigService.delete(multiplier);
+        }
     }
 
     // ─── Trigger path: compaction skipped with reason ───────────────────
@@ -780,6 +822,13 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     private static com.sun.net.httpserver.HttpHandler emptySummaryHandler() {
         return simpleResponse("");
+    }
+
+    private static Map<String, Object> pngPart(int width, int height) throws IOException {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", out);
+        return Map.of("type", "image_url", "image_url",
+                Map.of("url", "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray())));
     }
 
     private static void commitAndReopen() {

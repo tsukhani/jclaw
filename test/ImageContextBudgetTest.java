@@ -21,6 +21,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +29,8 @@ import java.util.Map;
 /**
  * JF-839: a request's images count toward its context budget, by their size in pixels, in the clamp on the reply
  * ({@code effectiveMaxTokens}) and in the trim of a request a provider refused as too long, which counts the turn's
- * tool images with the results they follow and sends them as captions only when that is what lets the request fit.
+ * tool images with the results they follow and sends them as captions when that lets the request fit or, when neither
+ * fits, leaves it the smaller.
  */
 class ImageContextBudgetTest extends TransactionalUnitTest {
 
@@ -150,16 +152,35 @@ class ImageContextBudgetTest extends TransactionalUnitTest {
     }
 
     @Test
-    void atTheCaptionsCostTheyTakeThePicturesPlaceAndOneTokenUnderNeitherFitsSoThePicturesStay() throws Exception {
+    void atTheCaptionsCostTheyTakeThePicturesPlace() throws Exception {
+        var images = imagesOf(1568, 1568);
         var view = List.of(system, ask, call, result);
-        var atCaptions = imagesOf(1568, 1568);
-        int captions = adjusted(atCaptions.forModel(false).to(view));
-        var underCaptions = imagesOf(1568, 1568);
+        int captions = adjusted(images.forModel(false).to(view));
 
-        assertEquals(view, fitToBudget(view, captions, atCaptions.forModel(true)));
-        assertTrue(atCaptions.downgraded());
-        assertNull(fitToBudget(view, captions - 1, underCaptions.forModel(true)), "nothing to drop, nothing changed");
-        assertFalse(underCaptions.downgraded());
+        assertEquals(view, fitToBudget(view, captions, images.forModel(true)));
+        assertTrue(images.downgraded());
+    }
+
+    @Test
+    void oneTokenUnderTheCaptionsNeitherFitsAndTheCaptionsWhichCostLessAreSent() throws Exception {
+        var images = imagesOf(1568, 1568);
+        var view = List.of(system, ask, call, result);
+        int captions = adjusted(images.forModel(false).to(view));
+
+        assertEquals(view, fitToBudget(view, captions - 1, images.forModel(true)));
+        assertTrue(images.downgraded());
+    }
+
+    @Test
+    void whenNeitherFitsAPictureThatCostsLessThanItsCaptionStays() throws Exception {
+        var images = imagesOf(40, 30);
+        var view = List.of(system, ask, call, result);
+        var pixels = images.forModel(true);
+        int pictures = adjusted(pixels.to(view));
+        assertTrue(pictures < adjusted(images.forModel(false).to(view)), "precondition: 4 tokens, under its caption");
+
+        assertNull(fitToBudget(view, pictures - 1, pixels), "nothing to drop, nothing changed");
+        assertFalse(images.downgraded());
     }
 
     // --- the trim of a refused request: an earlier exchange to drop ---
@@ -191,18 +212,33 @@ class ImageContextBudgetTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRoundsPicturesAreDroppedWithItsResults() throws Exception {
+    void whenNeitherFitsWithTheEarlierExchangeDroppedTheCaptionsAreSentWithoutIt() throws Exception {
         var images = imagesOf(1568, 1568);
-        var later = ChatMessage.assistant("", List.of(new ToolCall("c2", "function", new FunctionCall(TOOL, "{}"))));
-        var laterResult = ChatMessage.toolResult("c2", TOOL, "Clicked Log in.");
-        var view = List.of(system, ask, call, result, later, laterResult);
-        var kept = List.of(withTrimNotice(system, 2), ask, later, laterResult);
+        var view = withEarlierExchange();
+        var kept = List.of(withTrimNotice(system, 2), ask, call, result);
+        int budget = adjusted(images.forModel(false).to(kept)) - 1;
+
+        assertEquals(kept, fitToBudget(view, budget, images.forModel(true)));
+        assertTrue(images.downgraded(), "the captions leave the smaller request");
+    }
+
+    @Test
+    void aRoundsPicturesAreDroppedWithItsResults() throws Exception {
+        var images = new ToolImages(_ -> CAPTION);
+        var view = new ArrayList<>(List.of(system, ask));
+        for (var id : List.of("c1", "c2", "c3")) {
+            addRound(images, id, 1568, 1568);
+            view.add(ChatMessage.assistant("", List.of(new ToolCall(id, "function", new FunctionCall(TOOL, "{}")))));
+            view.add(ChatMessage.toolResult(id, TOOL, "Took screenshot " + id + "."));
+        }
         var pixels = images.forModel(true);
-        int budget = adjusted(kept) + 5;
-        assertTrue(budget < adjusted(pixels.to(view)) - SQUARE_TOKENS, "precondition: the text alone is over it");
+        var kept = List.of(withTrimNotice(system, 2), ask, view.get(4), view.get(5), view.get(6), view.get(7));
+        // Dropping c1's call and result leaves the budget short by its picture, unless the picture goes with them.
+        int budget = adjusted(pixels.to(kept)) + 5;
+        assertEquals(2 * SQUARE_TOKENS, TokenUsageEstimator.estimateChatRequest(MODEL, pixels.to(kept), List.of())
+                .imageTokens(), "precondition: c2's and c3's pictures fit with their results");
 
         assertEquals(kept, fitToBudget(view, budget, pixels));
-        assertEquals(kept, pixels.to(kept), "no picture is left to place");
         assertFalse(images.downgraded());
     }
 
@@ -242,13 +278,18 @@ class ImageContextBudgetTest extends TransactionalUnitTest {
     /** A turn's tool images holding one round, c1's, with a picture of the given size. */
     private static ToolImages imagesOf(int width, int height) throws Exception {
         var images = new ToolImages(_ -> CAPTION);
-        var image = ToolImages.encode(png(width, height), "tool-images/shot.png");
+        addRound(images, "c1", width, height);
+        return images;
+    }
+
+    /** Adds a round to {@code images}: the call {@code callId}, which returned a picture of the given size. */
+    private static void addRound(ToolImages images, String callId, int width, int height) throws Exception {
+        var image = ToolImages.encode(png(width, height), "tool-images/" + callId + ".png");
         var add = ToolImages.class.getDeclaredMethod("addRound", List.class, ToolRegistry.ToolResult[].class);
         add.setAccessible(true);
-        add.invoke(images, List.of(new ToolCall("c1", "function", new FunctionCall(TOOL, "{}"))),
+        add.invoke(images, List.of(new ToolCall(callId, "function", new FunctionCall(TOOL, "{}"))),
                 new ToolRegistry.ToolResult[] {ToolRegistry.ToolResult.text("Took a screenshot.")
                         .withModelImages(List.of(image))});
-        return images;
     }
 
     private static int adjusted(List<ChatMessage> request) {

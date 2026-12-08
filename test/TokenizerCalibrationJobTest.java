@@ -52,6 +52,24 @@ class TokenizerCalibrationJobTest extends UnitTest {
     }
 
     @Test
+    void parseSampleSkipsATurnWhoseCallsCarriedImagesAndTakesOneWhoseCarriedNone() {
+        var withImages = """
+                { "modelProvider":"p", "modelId":"m", "prompt":4300, "jtokkitPrompt":4136,
+                  "jtokkitImages":3136, "jtokkitModelMatched": false }
+                """;
+        var withNone = """
+                { "modelProvider":"p", "modelId":"m", "prompt":1200, "jtokkitPrompt":1000,
+                  "jtokkitImages":0, "jtokkitModelMatched": false }
+                """;
+
+        assertNull(TokenizerCalibrationJob.parseSample(withImages),
+                "the provider counts the images at their real cost, the estimate at the size rule's");
+        var sample = TokenizerCalibrationJob.parseSample(withNone);
+        assertNotNull(sample);
+        assertEquals(1.2, sample.ratio(), 1e-9);
+    }
+
+    @Test
     void parseSampleReturnsNullForMissingFields() {
         // Missing modelProvider
         var missingProvider = """

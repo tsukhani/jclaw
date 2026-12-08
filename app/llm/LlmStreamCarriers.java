@@ -356,6 +356,8 @@ interface LlmStreamCarriers {
         /** True once any round has a JTokkit request/response measurement. */
         boolean hasJtokkitUsage;
         int jtokkitPromptTokens;
+        /** The part of {@link #jtokkitPromptTokens} the calls' images cost ({@link ImageTokens}), which no tokenizer counts. */
+        int jtokkitImageTokens;
         int jtokkitCompletionTokens;
         /** The most recent round's counts (JCLAW-1201): the context a turn ends on, where the sums above are what it cost. */
         int lastPromptTokens;
@@ -473,6 +475,7 @@ interface LlmStreamCarriers {
             hasJtokkitUsage = true;
             if (acc.promptTokenEstimate != null) {
                 jtokkitPromptTokens += acc.promptTokenEstimate.promptTokens();
+                jtokkitImageTokens += acc.promptTokenEstimate.imageTokens();
                 lastJtokkitPromptTokens = acc.promptTokenEstimate.promptTokens();
                 noteJtokkitEncoding(acc.promptTokenEstimate.encodingName(), acc.promptTokenEstimate.modelMatched());
             }
@@ -550,6 +553,7 @@ interface LlmStreamCarriers {
         public boolean hasProviderUsage() { return hasProviderUsage; }
         public boolean hasJtokkitUsage() { return hasJtokkitUsage; }
         public int jtokkitPromptTokens() { return jtokkitPromptTokens; }
+        public int jtokkitImageTokens() { return jtokkitImageTokens; }
         public int jtokkitCompletionTokens() { return jtokkitCompletionTokens; }
         public int jtokkitReasoningTokens() { return jtokkitReasoningTokens; }
         public int jtokkitTotalTokens() { return jtokkitTotalTokens; }

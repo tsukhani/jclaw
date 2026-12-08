@@ -24,14 +24,17 @@ import java.util.Objects;
  * @param promptTokens     the reply's final call's prompt, as the provider counted it
  * @param completionTokens that call's completion, as the provider counted it
  * @param requestEstimate  the same prompt as the local tokenizer counted it, unadjusted
+ * @param requestImages    the part of {@code requestEstimate} its images cost ({@link llm.ImageTokens})
  * @param replyEstimate    the stored reply as the local tokenizer counts it in a later request, unadjusted
  * @param modelMatched     whether {@code requestEstimate} was counted with the model's own encoding
  */
 public record PromptAnchor(String providerName, String modelId, int promptTokens, int completionTokens,
-                           int requestEstimate, int replyEstimate, boolean modelMatched) {
+                           int requestEstimate, int requestImages, int replyEstimate, boolean modelMatched) {
 
     /** The usage record's field holding the final call's local estimate. */
     public static final String ESTIMATE_FIELD = "lastPromptEstimate";
+    /** {@link #ESTIMATE_FIELD}'s field holding what its images cost; absent when they cost nothing. */
+    public static final String IMAGES_FIELD = "images";
 
     /**
      * The anchor {@code conversation}'s newest top-level reply gives a request on {@code providerName}/{@code modelId}.
@@ -71,19 +74,25 @@ public record PromptAnchor(String providerName, String modelId, int promptTokens
         if (prompt <= 0 || requestEstimate <= 0) return null;
         var replyTokens = TokenUsageEstimator.estimateMessage(modelId,
                 ChatMessage.assistant(Objects.requireNonNullElse(reply.content, "")));
+        int images = Math.clamp(number(estimate, IMAGES_FIELD), 0, requestEstimate);
         return new PromptAnchor(providerName, modelId, prompt, Math.max(0, number(usage, "lastCompletion")),
-                requestEstimate, replyTokens.tokens(), "true".equals(text(estimate, "modelMatched")));
+                requestEstimate, images, replyTokens.tokens(), "true".equals(text(estimate, "modelMatched")));
     }
 
     /**
      * {@code next}, the local estimate of a later request on this anchor's model, as the trigger counts it: this
      * anchor's prompt and completion plus the adjusted estimate of all {@code next} holds beyond the anchored request
-     * and its reply, which is below zero when pruning or compression shrank what that request carried.
+     * and its reply, which is below zero when pruning or compression shrank what that request carried. Only the text
+     * of that change is scaled by the safety multiplier: images {@code next} adds join at their size's cost, and those
+     * it no longer carries, such as the turn's tool pictures, are not taken off. {@link #promptTokens} holds their real
+     * cost, which the size rule, exact only for Claude's high-resolution tier ({@link llm.ImageTokens}), can overstate,
+     * so taking off the rule's figure could count the next request short.
      */
     public int measure(ChatRequestTokens next) {
-        int change = next.promptTokens() - requestEstimate - replyEstimate;
+        int textChange = next.promptTokens() - next.imageTokens() - (requestEstimate - requestImages) - replyEstimate;
         long measured = (long) promptTokens + completionTokens
-                + ContextWindowManager.adjustedMessageTokens(change, next.modelMatched(), providerName, modelId);
+                + ContextWindowManager.adjustedMessageTokens(textChange, next.modelMatched(), providerName, modelId)
+                + Math.max(0, next.imageTokens() - requestImages);
         return Math.clamp(measured, 0, Integer.MAX_VALUE);
     }
 
@@ -97,7 +106,8 @@ public record PromptAnchor(String providerName, String modelId, int promptTokens
      * estimate: for a size with no anchored request of its own, such as the request a summary leaves.
      */
     public int toProviderUnits(int adjustedTokens) {
-        int adjusted = ContextWindowManager.adjustedMessageTokens(requestEstimate, modelMatched, providerName, modelId);
+        int adjusted = ContextWindowManager.adjustedMessageTokens(requestEstimate - requestImages, modelMatched,
+                providerName, modelId) + requestImages;
         if (adjusted <= 0) return adjustedTokens;
         return (int) Math.clamp(Math.round((double) adjustedTokens * promptTokens / adjusted), 0L, Integer.MAX_VALUE);
     }
