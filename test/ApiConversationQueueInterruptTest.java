@@ -10,6 +10,7 @@ import models.PendingInbound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -203,6 +204,8 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     private static final String LISTED_NO_MORE = "It's no longer listed: it was queued again or dismissed.";
+    private static final String ALWAYS_INTERRUPT_WEB_ONLY = "Always interrupt is offered only on web conversations.";
+    private static final String HISTORY_WEB_ONLY = "Only a web conversation keeps answered and interrupted requests.";
 
     // ── Always interrupt (D9) ──
 
@@ -246,8 +249,13 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void aChannelConversationIsOfferedNoAlwaysInterruptAndListsNoInterrupted() {
         var convo = seed("jf689-ai-channel", "telegram");
 
-        assertError(400, "invalid_request", "A telegram conversation's waiting messages are its senders'.",
+        assertError(400, "invalid_request", ALWAYS_INTERRUPT_WEB_ONLY,
                 POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
+        assertError(400, "invalid_request", HISTORY_WEB_ONLY, DELETE(queuePath(convo) + "/answered"));
+        assertError(400, "invalid_request", HISTORY_WEB_ONLY, DELETE(queuePath(convo) + "/interrupted"));
+        assertError(400, "invalid_request", HISTORY_WEB_ONLY,
+                POST(queuePath(convo) + "/interrupted/1/requeue", "application/json", "{}"));
+        assertError(400, "invalid_request", HISTORY_WEB_ONLY, DELETE(queuePath(convo) + "/interrupted/1"));
         ConversationService.setAlwaysInterrupt(convo.id, true);
         busyWith(convo, "from telegram");
         ConversationQueue.stopOperatorTurn(convo.id, "telegram", false);
@@ -262,7 +270,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     void aVoiceConversationIsOfferedNoAlwaysInterruptAndItsStopListsNothing() {
         var convo = seed("jf689-ai-voice", "voice");
 
-        assertError(400, "invalid_request", "A voice conversation's waiting messages are its senders'.",
+        assertError(400, "invalid_request", ALWAYS_INTERRUPT_WEB_ONLY,
                 POST(queuePath(convo) + "/always-interrupt", "application/json", "{\"on\":true}"));
         busyWith(convo, "spoken");
         assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "voice", false));
@@ -296,7 +304,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
 
         var response = POST("/api/chat/turn", "application/json", body);
 
-        assertIsOk(response);
+        assertBody("{\"status\":\"interrupting\",\"conversationId\":%d}".formatted(convo.id), response);
         assertTrue(running.get(), "A was stopped as Send now stops it");
         assertEquals(List.of("A, for C"), interrupted(convo));
         awaitIdle(convo.id);
@@ -326,11 +334,26 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         var running = busyWith(convo, "A", "B");
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
 
-        assertIsOk(POST("/api/chat/turn", "application/json", body));
+        assertBody("{\"status\":\"queued\",\"conversationId\":%d,\"position\":2}".formatted(convo.id),
+                POST("/api/chat/turn", "application/json", body));
 
         assertFalse(running.get());
         assertEquals(List.of("B", "C"), line(convo));
         assertEquals(List.of(), interrupted(convo));
+    }
+
+    @Test
+    void withAlwaysInterruptOnASendWithNothingRunningStartsAsAnyOther() throws InterruptedException {
+        var convo = seed("jf689-ai-idle", "web");
+        ConversationService.setAlwaysInterrupt(convo.id, true);
+        var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
+
+        assertBody("{\"status\":\"started\",\"conversationId\":%d}".formatted(convo.id),
+                POST("/api/chat/turn", "application/json", body));
+
+        awaitIdle(convo.id);
+        assertEquals(List.of("C"), userRows(convo.id));
+        assertEquals(List.of(), interrupted(convo), "nothing ran, so nothing was stopped");
     }
 
     @Test
@@ -342,7 +365,8 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         ConversationService.setAlwaysInterrupt(convo.id, true);
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"now\"}".formatted(convo.agent.id, convo.id);
 
-        assertIsOk(POST("/api/chat/turn", "application/json", body));
+        assertBody("{\"status\":\"interrupting\",\"conversationId\":%d}".formatted(convo.id),
+                POST("/api/chat/turn", "application/json", body));
 
         assertTrue(running.get());
         assertEquals(List.of("A, for now"), interrupted(convo));
@@ -486,6 +510,38 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertBody("{\"result\":\"done\"}", DELETE(path));
 
         assertError(409, "queue_item_gone", LISTED_NO_MORE, POST(path + "/requeue", "application/json", "{}"));
+    }
+
+    @Test
+    void queueAgainThatCannotTakeItOffTheListIs500AndNeitherQueuesNorRunsIt() throws InterruptedException {
+        var convo = seed("jf689-requeue-undeletable", "web");
+        busyWith(convo, "A");
+        ConversationQueue.stopOperatorTurn(convo.id, "web", true);
+        var path = interruptedPath(convo, "A") + "/requeue";
+        // A row that references it makes its delete fail, as a database refusing the write would.
+        Tx.run(() -> {
+            JPA.em().createNativeQuery("CREATE TABLE jf689_hold (request_id BIGINT NOT NULL REFERENCES "
+                    + "interrupted_request(id))").executeUpdate();
+            JPA.em().createNativeQuery("INSERT INTO jf689_hold VALUES (?1)")
+                    .setParameter(1, interruptedId(convo, "A")).executeUpdate();
+        });
+        try {
+            assertError(500, "internal_error",
+                    "It could not be taken off the Interrupted list, so it was not queued again.",
+                    POST(path, "application/json", "{}"));
+
+            assertEquals(List.of("A, stopped"), interrupted(convo));
+            assertEquals(List.of(), line(convo));
+            assertFalse(ConversationQueue.isBusy(convo.id), "nothing started");
+            assertEquals(0L, (long) Tx.run(() -> PendingInbound.count("conversation.id = ?1", convo.id)));
+        } finally {
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf689_hold").executeUpdate());
+        }
+
+        assertBody("{\"result\":\"started\"}", POST(path, "application/json", "{}"));
+        awaitIdle(convo.id);
+        assertEquals(List.of("A"), userRows(convo.id), "once it can leave the list, it runs once");
+        assertEquals(List.of(), interrupted(convo));
     }
 
     @Test

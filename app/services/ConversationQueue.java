@@ -36,6 +36,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -424,6 +425,12 @@ public class ConversationQueue {
     public static final long QUEUE_FULL = -2L;
 
     /**
+     * Returned by {@link #tryAcquireOwnership} for a send Always interrupt put at the front of the line, the running
+     * turn stopped for it (JF-689): it runs next rather than waiting its turn.
+     */
+    public static final long INTERRUPTING = -3L;
+
+    /**
      * Try to acquire the conversation for processing.
      *
      * @param conversationId the conversation to acquire
@@ -472,6 +479,7 @@ public class ConversationQueue {
      * never waits, so the limit does not refuse it.
      *
      * @param alwaysInterrupt the conversation's {@code Conversation.alwaysInterrupt}
+     * @return as the overload returns, or {@link #INTERRUPTING} for a send Always interrupt put at the front
      */
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
@@ -586,7 +594,7 @@ public class ConversationQueue {
                 "Message queued for conversation %d (position: %d)"
                         .formatted(conversationId, getQueueSize(conversationId)));
 
-        return NOT_ACQUIRED;
+        return interrupts ? INTERRUPTING : NOT_ACQUIRED;
     }
 
     /**
@@ -1719,16 +1727,20 @@ public class ConversationQueue {
      * Queue again (JF-689 D1): {@code message}, a request a stop listed as interrupted, goes to the end of the line,
      * unpaused, and starts at once when nothing runs. Refused at {@link #MAX_QUEUE_SIZE}, as a Chat send is (D6).
      *
-     * @param taken run once the message waits, before any tab is cued to read the line: what takes it off the
-     *              Interrupted list
+     * @param take takes it off the Interrupted list, under the lock and before it waits, so a failure or a crash never
+     *             leaves it both listed and waiting: a second Queue again would run it twice, and a Dismiss would
+     *             delete the staged files it waits with. False, and nothing is queued, when it is no longer listed or
+     *             could not be taken off.
+     * @return {@code FULL} at the limit, {@code GONE} when {@code take} was false, else {@code QUEUED} or {@code STARTED}
      */
-    static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, Runnable taken) {
+    static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, BooleanSupplier take) {
         var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
         Handed handed;
         boolean busy;
         @Nullable RuntimeException storeFailure;
         synchronized (state) {
             if (state.listedCount() >= MAX_QUEUE_SIZE) return InterruptedRequests.Requeue.FULL;
+            if (!take.getAsBoolean()) return InterruptedRequests.Requeue.GONE;
             // No lastActivityMs stamp: evictIdle never takes a state with a request waiting or running.
             storeFailure = addWaiting(state, conversationId, message);
             handed = startIdle(state);
@@ -1738,13 +1750,6 @@ public class ConversationQueue {
             EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
                     "Request queued again in conversation %d not stored; a restart drops it: %s"
                             .formatted(conversationId, storeFailure.getMessage()));
-        }
-        try {
-            taken.run();
-        } catch (RuntimeException e) {
-            EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
-                    "Request queued again in conversation %d still listed as interrupted: %s"
-                            .formatted(conversationId, e.getMessage()));
         }
         afterChange(conversationId, busy, handed);
         return handed.messages().isEmpty() ? InterruptedRequests.Requeue.QUEUED : InterruptedRequests.Requeue.STARTED;

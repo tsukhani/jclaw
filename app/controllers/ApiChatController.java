@@ -464,9 +464,11 @@ public class ApiChatController extends Controller {
      * (JF-202). The body is {@link #streamChat}'s. The turn's frames go only to its conversation's stream
      * ({@code GET /api/conversations/{id}/stream}), and it runs until it ends or an operator stops it
      * ({@code POST /api/conversations/{id}/stop}): no request holds it, so a closed tab does not cancel it and no idle
-     * timer cuts it. A queued send publishes nothing until it drains. A slash command answers its reply here, with the
-     * conversation it ran in, as the chat stream's {@code init} and {@code complete} carry them; one typed in an empty
-     * New conversation runs in none ({@link #commandInNewChat}), and answers a model or thinking pick as {@code pick}.
+     * timer cuts it. A queued send publishes nothing until it drains; one Always interrupt put at the front answers
+     * {@code interrupting}, its turn starting once the running one is stopped (JF-689). A slash command answers its
+     * reply here, with the conversation it ran in, as the chat stream's {@code init} and {@code complete} carry them;
+     * one typed in an empty New conversation runs in none ({@link #commandInNewChat}), and answers a model or thinking
+     * pick as {@code pick}.
      * A {@code /btw} adds the exchange it answered as {@code btw}, without the label its {@code content} carries, or,
      * when its model call failed, the template {@code content} was rendered from as {@code btwFailure}; it starts no
      * turn (JF-213).
@@ -510,6 +512,7 @@ public class ApiChatController extends Controller {
                 answer.put(KEY_STATUS, "queued");
                 answer.put("position", start.position());
             }
+            case INTERRUPTING -> answer.put(KEY_STATUS, "interrupting");
             case QUEUE_FULL -> {
                 ApiResponses.error(409, ApiResponses.QUEUE_FULL, AgentRunner.QUEUE_FULL_RESPONSE);
                 throw ApiResponses.unreachable();

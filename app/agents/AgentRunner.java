@@ -305,12 +305,13 @@ public class AgentRunner {
     /**
      * How a turn {@link #startStreaming} started was taken in, known before the model is called (JF-202): it acquired
      * its conversation and saved the user's message, so its frames now reach the conversation's stream; it queued,
-     * {@code position} in line behind the turn running there; it was refused, {@link ConversationQueue#MAX_QUEUE_SIZE}
+     * {@code position} in line behind the turn running there; Always interrupt put it at the front, the running turn
+     * stopped for it, so it runs next (JF-689); it was refused, {@link ConversationQueue#MAX_QUEUE_SIZE}
      * requests already waiting (JF-228 D6); its conversation does not exist; or it failed first.
      */
     public record TurnStart(Outcome outcome, @Nullable Long conversationId, int position) {
 
-        public enum Outcome { STARTED, QUEUED, QUEUE_FULL, NOT_FOUND, FAILED }
+        public enum Outcome { STARTED, QUEUED, INTERRUPTING, QUEUE_FULL, NOT_FOUND, FAILED }
 
         static final TurnStart NOT_FOUND = new TurnStart(Outcome.NOT_FOUND, null, 0);
         static final TurnStart FAILED = new TurnStart(Outcome.FAILED, null, 0);
@@ -321,6 +322,10 @@ public class AgentRunner {
 
         static TurnStart queued(Long conversationId, int position) {
             return new TurnStart(Outcome.QUEUED, conversationId, position);
+        }
+
+        static TurnStart interrupting(Long conversationId) {
+            return new TurnStart(Outcome.INTERRUPTING, conversationId, 0);
         }
 
         static TurnStart queueFull(Long conversationId) {

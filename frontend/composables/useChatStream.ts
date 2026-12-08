@@ -43,9 +43,12 @@ interface ToolCallEvent {
   generatedAttachments?: MessageAttachment[]
 }
 
-/** `POST /api/chat/turn`'s answer (JF-202). */
+/**
+ * `POST /api/chat/turn`'s answer (JF-202). `interrupting`: Always interrupt stopped the running reply for it, so it runs
+ * next and stays where it was sent, as a started one does (JF-689).
+ */
 interface TurnAnswer {
-  status: 'started' | 'queued' | 'command'
+  status: 'started' | 'queued' | 'interrupting' | 'command'
   conversationId: number | null
   position?: number
   content?: string

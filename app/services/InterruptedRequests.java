@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The Queue panel's Interrupted subpanel (JF-689, M1 D1 to D3): the requests of a web conversation whose reply a Run
@@ -59,7 +60,9 @@ public final class InterruptedRequests {
         /** A file it was sent with can no longer be found as a file of its own, so none went. Nothing changed. */
         FILE_MISSING,
         /** Copying its files back failed. Nothing changed. */
-        FILES_NOT_COPIED
+        FILES_NOT_COPIED,
+        /** Deleting it from the list failed, so it was not queued either. Nothing changed. */
+        NOT_TAKEN
     }
 
     /** What Queue again did; for {@link Requeue#FILE_MISSING}, the name of that file. */
@@ -203,10 +206,23 @@ public final class InterruptedRequests {
             var files = restaged.files();
             var message = new ConversationQueue.QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false,
                     files, null, false, null);
-            var result = ConversationQueue.queueAgain(conversationId, message,
-                    () -> Tx.run(() -> JPA.em().createQuery("DELETE FROM InterruptedRequest r WHERE r.id = :id")
-                            .setParameter("id", id).executeUpdate()));
-            if (result == Requeue.FULL) discardCopies(row, files);
+            var takeFailure = new AtomicReference<RuntimeException>();
+            var result = ConversationQueue.queueAgain(conversationId, message, () -> {
+                try {
+                    return Tx.run(() -> JPA.em().createQuery("DELETE FROM InterruptedRequest r WHERE r.id = :id")
+                            .setParameter("id", id).executeUpdate()) > 0;
+                } catch (RuntimeException e) {
+                    takeFailure.set(e);
+                    return false;
+                }
+            });
+            if (takeFailure.get() != null) {
+                EventLogger.warn(QUEUE, row.agent.name, row.channelType,
+                        "Could not take an interrupted request off the list to queue it again: "
+                                + takeFailure.get().getMessage());
+                result = Requeue.NOT_TAKEN;
+            }
+            if (result != Requeue.QUEUED && result != Requeue.STARTED) discardCopies(row, files);
             return new Requeued(result);
         } finally {
             CLAIMED.remove(id);

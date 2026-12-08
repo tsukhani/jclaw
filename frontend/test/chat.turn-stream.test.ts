@@ -371,6 +371,38 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(announcer(component).text()).toBe('Generating…')
   })
 
+  it('send mid-turn with Always interrupt: the message stays where it was sent and runs next, and nothing says it waits', async () => {
+    const stopped = 'Working on the long job\n\n(Stopped by the user before finishing this reply.)'
+    const rows = [row(1, 'user', 'long job')]
+    serveConversation(5, rows)
+    serveQueue(5, { busy: true, stoppable: true, alwaysInterrupt: true })
+    const bodies = serveTurnStart(() => {
+      // As the server answers under Always interrupt: the stop has saved the running reply's marker and ended its turn,
+      // and the send runs next, its row saved before its turn's init.
+      rows.push(row(2, 'assistant', stopped, { messageKind: 'stop_marker' }), row(3, 'user', 'and one more thing'))
+      for (const open of openStreamsOn(5)) open.send({ type: 'stopped' })
+      return { status: 'interrupting', conversationId: 5 }
+    })
+    const { component, stream } = await openConversation(5)
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Working on the long job' })
+    await vi.waitFor(() => expect(progressLine(component).exists()).toBe(true))
+
+    await type(component, 'and one more thing')
+
+    expect(bodies.map(b => b.message)).toEqual(['and one more thing'])
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('Working…'))
+    expect(queuedRows(component)).toEqual([])
+    await vi.waitFor(() => expect(shown(component)).toEqual(['user: long job', `assistant: ${stopped}`,
+      'user: and one more thing']))
+
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Here it is' })
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('Generating…'))
+    expect(times(component, 'and one more thing')).toBe(1)
+    expect(vmOf(component).messages.map(m => m.id ?? m.role)).toEqual([1, 2, 3, 'assistant'])
+  })
+
   it('a send refused because 20 wait shows why under it, as the user guide quotes it, and waits nowhere', async () => {
     const twenty = Array.from({ length: 20 }, (_, k) => ({ id: 100 + k, text: `Waiting ${k + 1}`, attachmentNames: [],
       position: k + 1 }))

@@ -706,8 +706,11 @@ final class StreamingAgentRunner {
             cb.onComplete().accept(AgentRunner.QUEUE_FULL_RESPONSE);
             return Optional.empty();
         }
-        if (turn.ownership() instanceof TurnOwnership.Acquire && generation == ConversationQueue.NOT_ACQUIRED) {
-            if (admission != null) {
+        if (turn.ownership() instanceof TurnOwnership.Acquire
+                && (generation == ConversationQueue.NOT_ACQUIRED || generation == ConversationQueue.INTERRUPTING)) {
+            if (admission != null && generation == ConversationQueue.INTERRUPTING) {
+                admission.complete(AgentRunner.TurnStart.interrupting(conversation.id));
+            } else if (admission != null) {
                 // Read after the enqueue, so the turn ahead may have taken the message already: it is next either way.
                 int position = Math.max(1, ConversationQueue.getQueueSize(conversation.id));
                 admission.complete(AgentRunner.TurnStart.queued(conversation.id, position));

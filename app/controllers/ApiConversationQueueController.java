@@ -57,6 +57,9 @@ public class ApiConversationQueueController extends Controller {
      */
     public record MoveRequest(int to, List<Long> order) {}
 
+    private static final String ALWAYS_INTERRUPT_WEB_ONLY = "Always interrupt is offered only on web conversations.";
+    private static final String HISTORY_WEB_ONLY = "Only a web conversation keeps answered and interrupted requests.";
+
     /** @param on whether Always interrupt is on */
     public record AlwaysInterruptRequest(boolean on) {}
 
@@ -186,7 +189,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void alwaysInterrupt(Long id) {
-        requireWebConversation(id);
+        requireWebConversation(id, ALWAYS_INTERRUPT_WEB_ONLY);
         var body = JsonBodyReader.readJsonBody();
         var on = body != null ? JsonArgs.optBoolean(body, "on") : null;
         if (on == null) {
@@ -204,7 +207,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void removeAnswered(Long id) {
-        requireWebConversation(id);
+        requireWebConversation(id, HISTORY_WEB_ONLY);
         renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.removeAnswered(id))));
     }
 
@@ -218,7 +221,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void requeueInterrupted(Long id, @Nullable Long entryId) {
-        requireWebConversation(id);
+        requireWebConversation(id, HISTORY_WEB_ONLY);
         var requeued = InterruptedRequests.requeue(id, requireItemId(entryId));
         switch (requeued.result()) {
             case GONE -> interruptedGone();
@@ -228,6 +231,8 @@ public class ApiConversationQueueController extends Controller {
                     "Its file \u201c%s\u201d can no longer be found.".formatted(requeued.missingFile()));
             case FILES_NOT_COPIED -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
                     "Its files could not be copied to send it again.");
+            case NOT_TAKEN -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
+                    "It could not be taken off the Interrupted list, so it was not queued again.");
             case QUEUED, STARTED -> renderJSON(GSON.toJson(
                     new ResultResponse(requeued.result().name().toLowerCase(Locale.ROOT))));
         }
@@ -239,7 +244,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void dismissInterrupted(Long id, @Nullable Long entryId) {
-        requireWebConversation(id);
+        requireWebConversation(id, HISTORY_WEB_ONLY);
         if (!InterruptedRequests.dismiss(id, requireItemId(entryId))) interruptedGone();
         ConversationQueue.cueReread(id);
         done();
@@ -251,7 +256,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
     @NoTransaction
     public static void clearInterrupted(Long id) {
-        requireWebConversation(id);
+        requireWebConversation(id, HISTORY_WEB_ONLY);
         int cleared = InterruptedRequests.clear(id);
         if (cleared > 0) ConversationQueue.cueReread(id);
         renderJSON(GSON.toJson(new ChangedResponse(cleared)));
@@ -287,8 +292,16 @@ public class ApiConversationQueueController extends Controller {
     }
 
     private static void requireWebConversation(Long id) {
+        requireWebConversation(id, null);
+    }
+
+    /** @param refusal why another channel's conversation is refused; null says its waiting messages are its senders' */
+    private static void requireWebConversation(Long id, @Nullable String refusal) {
         var channel = conversationChannel(id);
-        if (!ChannelType.WEB.value.equals(channel)) throw sendersOnly(channel);
+        if (ChannelType.WEB.value.equals(channel)) return;
+        if (refusal == null) throw sendersOnly(channel);
+        ApiResponses.error(400, ApiResponses.INVALID_REQUEST, refusal);
+        throw ApiResponses.unreachable();
     }
 
     private static String conversationChannel(Long id) {
