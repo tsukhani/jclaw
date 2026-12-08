@@ -8,9 +8,9 @@ import services.CompressionMetrics;
 import services.EventLogger;
 
 /**
- * Builds the compression rollup from the raw rows at boot when the two disagree (JF-659): on the first boot after
- * the rollup was added, the rows recorded before it, and later, any a release without it wrote. Async, as the
- * rebuild took 2.3 s over 723,400 rows and writers need not wait for it.
+ * Sets the compression rollup right at boot in the hours where it and the raw rows disagree (JF-659, JF-907): on the
+ * first boot after the rollup was added, the rows recorded before it, and later, any a release without it wrote.
+ * Async, as writers need not wait for it, and with no transaction, so each day it sets right commits on its own.
  */
 @OnApplicationStart(async = true)
 @NoTransaction
@@ -19,9 +19,10 @@ public class CompressionRollupJob extends Job<Void> {
     @Override
     public void doJob() {
         if (Play.runningInTestMode()) return;
-        long events = CompressionMetrics.reconcileRollup();
-        if (events >= 0) {
-            EventLogger.info("metrics", "Rebuilt the compression rollup from %d recorded event(s)".formatted(events));
+        var rebuilt = CompressionMetrics.reconcileRollup();
+        if (rebuilt.hours() > 0) {
+            EventLogger.info("metrics", "Rebuilt %d hour(s) of the compression rollup from %d recorded event(s)"
+                    .formatted(rebuilt.hours(), rebuilt.events()));
         }
     }
 }

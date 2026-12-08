@@ -1,3 +1,4 @@
+import jobs.CompressionRollupJob;
 import models.Agent;
 import models.CompressionMetric;
 import models.CompressionMetric.Kind;
@@ -5,12 +6,18 @@ import models.CompressionRollup;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Invoker;
 import play.db.jpa.JPA;
+import play.jobs.Job;
 import play.test.UnitTest;
 import services.AgentService;
 import services.CompressionMetrics;
+import services.CompressionMetrics.RebuildProbe;
+import services.CompressionMetrics.Rebuilt;
+import services.CompressionMetrics.RollupRead;
 import services.Tx;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -26,8 +33,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The hourly rollup {@code CompressionMetrics} keeps beside the raw compression rows (JF-659): which group an
- * event joins, that racing writers and a rebuild beside them lose nothing, and that a rebuild from the raw rows
- * reproduces what the writes built. A plain {@code UnitTest}, so each writer thread commits on its own.
+ * event joins, that racing writers and a rebuild beside them lose nothing, that a rebuild from the raw rows
+ * reproduces what the writes built, and that it sets right only the hours that differ, a day per transaction, keeping
+ * the hours older than the raw rows (JF-907). A plain {@code UnitTest}, so each writer thread commits on its own.
  */
 class CompressionRollupTest extends UnitTest {
 
@@ -137,7 +145,7 @@ class CompressionRollupTest extends UnitTest {
         assertEquals(List.of(EPOCH_HOUR + "|11:COMPRESSION|10:jf659-edge|3:web|4:JSON|15:json-smartcrush|~|~|~ 1 10 1"),
                 rollup());
         deleteRollupOnly();
-        assertEquals(1L, CompressionMetrics.reconcileRollup());
+        assertEquals(new Rebuilt(1, 1), CompressionMetrics.reconcileRollup());
         assertEquals(List.of(EPOCH_HOUR + "|11:COMPRESSION|10:jf659-edge|3:web|4:JSON|15:json-smartcrush|~|~|~ 1 10 1"),
                 rollup());
     }
@@ -182,16 +190,16 @@ class CompressionRollupTest extends UnitTest {
         assertEquals(5, built.size(), "the two first compressions share a group");
 
         deleteRollupOnly();
-        assertEquals(6L, CompressionMetrics.reconcileRollup());
+        assertEquals(new Rebuilt(3, 6), CompressionMetrics.reconcileRollup());
         assertEquals(built, rollup());
 
-        assertEquals(-1L, CompressionMetrics.reconcileRollup());
+        assertEquals(Rebuilt.NONE, CompressionMetrics.reconcileRollup());
         assertEquals(built, rollup());
     }
 
     @Test
     void emptyTablesNeedNoRebuild() {
-        assertEquals(-1L, CompressionMetrics.reconcileRollup());
+        assertEquals(Rebuilt.NONE, CompressionMetrics.reconcileRollup());
         assertEquals(List.of(), rollup());
     }
 
@@ -202,7 +210,7 @@ class CompressionRollupTest extends UnitTest {
             for (int i = 0; i < 3; i++) compression("jf659-old", "web", null, null, 100, 10, HOUR.plusSeconds(i)).save();
         });
 
-        assertEquals(4L, CompressionMetrics.reconcileRollup());
+        assertEquals(new Rebuilt(1, 4), CompressionMetrics.reconcileRollup());
         assertEquals(List.of(EPOCH_HOUR + "|11:COMPRESSION|9:jf659-old|3:web|4:JSON|15:json-smartcrush|~|~|~ 4 400 40"),
                 rollup());
     }
@@ -330,7 +338,7 @@ class CompressionRollupTest extends UnitTest {
                     Tx.run(() -> {
                         compression("jf659-live-0", "web", "exec", "h0", 10, 1, HOUR).save();
                     });
-                    if (CompressionMetrics.reconcileRollup() >= 0) rebuilt++;
+                    if (CompressionMetrics.reconcileRollup().hours() > 0) rebuilt++;
                 }
                 return rebuilt;
             });
@@ -374,5 +382,285 @@ class CompressionRollupTest extends UnitTest {
         } finally {
             Tx.run(() -> AgentService.delete(Agent.findById(agent.id)));
         }
+    }
+
+    // ─── JF-907: a reconcile rebuilds only the hours whose counts differ, a day per transaction ───
+
+    /** {@code m} saved alone, as a release without the rollup saved it. */
+    private static void saveRawOnly(CompressionMetric m) {
+        Tx.run(() -> {
+            m.save();
+        });
+    }
+
+    private static void deleteRawBefore(Instant cutoff) {
+        Tx.run(() -> {
+            CompressionMetric.delete("createdAt < ?1", cutoff);
+        });
+    }
+
+    private static void deleteRaw(String agentId) {
+        Tx.run(() -> {
+            CompressionMetric.delete("agentId = ?1", agentId);
+        });
+    }
+
+    private static Rebuilt reconcile(List<RollupRead> reads) {
+        return CompressionMetrics.callWithRebuildProbeForTest(reads::add, CompressionMetrics::reconcileRollup);
+    }
+
+    private static RollupRead read(Kind kind, Instant from, int hours, int groups) {
+        return new RollupRead(kind, from, from.plus(hours, ChronoUnit.HOURS), groups);
+    }
+
+    private static String line(Instant hour, String kind, String agentId, String channel, String rest, long events,
+                               long tokensBefore, long tokensAfter) {
+        return hour.getEpochSecond() + "|" + kind.length() + ":" + kind + "|" + agentId.length() + ":" + agentId + "|"
+                + channel.length() + ":" + channel + "|" + rest + " " + events + " " + tokensBefore + " " + tokensAfter;
+    }
+
+    private static final String JSON_EXEC = "4:JSON|15:json-smartcrush|4:exec|2:h1|~";
+    private static final String JSON_BARE = "4:JSON|15:json-smartcrush|~|~|~";
+
+    @Test
+    void equalCountsRebuildNothingAndReadNoHour() {
+        CompressionMetrics.record(compression("jf907-eq", "web", "exec", "h1", 100, 10, HOUR));
+        CompressionMetrics.record(guard("jf907-eq", "web", 50, HOUR.plus(1, ChronoUnit.HOURS)));
+        var built = rollup();
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(Rebuilt.NONE, reconcile(reads));
+        assertEquals(List.of(), reads);
+        assertEquals(built, rollup());
+    }
+
+    @Test
+    void anHourShortIsTheOnlyHourRebuiltAndTheOtherHoursAreUntouched() {
+        for (int h = 0; h < 3; h++) {
+            CompressionMetrics.record(compression("jf907-a", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS)));
+        }
+        var middle = HOUR.plus(1, ChronoUnit.HOURS);
+        saveRawOnly(compression("jf907-a", "web", "exec", "h1", 200, 20, middle.plusSeconds(5)));
+        saveRawOnly(compression("jf907-a", "tg", "exec", "h1", 300, 30, middle.plusSeconds(6)));
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(new Rebuilt(1, 3), reconcile(reads));
+        assertEquals(List.of(read(Kind.COMPRESSION, middle, 1, 2)), reads);
+        assertEquals(List.of(
+                line(HOUR, "COMPRESSION", "jf907-a", "web", JSON_EXEC, 1, 100, 10),
+                line(middle, "COMPRESSION", "jf907-a", "tg", JSON_EXEC, 1, 300, 30),
+                line(middle, "COMPRESSION", "jf907-a", "web", JSON_EXEC, 2, 300, 30),
+                line(HOUR.plus(2, ChronoUnit.HOURS), "COMPRESSION", "jf907-a", "web", JSON_EXEC, 1, 100, 10)),
+                rollup());
+    }
+
+    @Test
+    void rawRowsDeletedBeforeAnHourKeepTheRollupHoursBeforeItAndTheNextStartRebuildsNothing() {
+        CompressionMetrics.record(compression("jf907-cut", "web", "exec", "h1", 100, 10, HOUR));
+        CompressionMetrics.record(guard("jf907-cut", "web", 40, HOUR.plusSeconds(30)));
+        CompressionMetrics.record(compression("jf907-cut", "web", "exec", "h1", 100, 10, HOUR.plus(1, ChronoUnit.HOURS)));
+        CompressionMetrics.record(compression("jf907-cut", "web", "exec", "h1", 100, 10, HOUR.plus(2, ChronoUnit.HOURS)));
+        var built = rollup();
+        deleteRawBefore(HOUR.plus(1, ChronoUnit.HOURS));
+        assertEquals(2L, rawCount());
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(Rebuilt.NONE, reconcile(reads));
+        assertEquals(List.of(), reads);
+        assertEquals(built, rollup());
+        assertEquals(Rebuilt.NONE, CompressionMetrics.reconcileRollup());
+        assertEquals(built, rollup());
+    }
+
+    @Test
+    void withEveryRawRowDeletedTheWholeRollupIsKept() {
+        CompressionMetrics.record(compression("jf907-all", "web", "exec", "h1", 100, 10, HOUR));
+        CompressionMetrics.record(retrieval("jf907-all", true, HOUR.plus(1, ChronoUnit.HOURS)));
+        var built = rollup();
+        deleteRaw("jf907-all");
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(Rebuilt.NONE, reconcile(reads));
+        assertEquals(List.of(), reads);
+        assertEquals(built, rollup());
+    }
+
+    @Test
+    void anHourShortAfterACutoffIsRebuiltAndTheHoursBeforeTheCutoffAreKept() {
+        for (int h = 0; h < 3; h++) {
+            CompressionMetrics.record(compression("jf907-b", "web", "exec", "h1", 100, 10, HOUR.plus(h, ChronoUnit.HOURS)));
+        }
+        deleteRawBefore(HOUR.plus(1, ChronoUnit.HOURS));
+        var last = HOUR.plus(2, ChronoUnit.HOURS);
+        saveRawOnly(compression("jf907-b", "web", "exec", "h1", 100, 10, last.plusSeconds(1)));
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(new Rebuilt(1, 2), reconcile(reads));
+        assertEquals(List.of(read(Kind.COMPRESSION, last, 1, 1)), reads);
+        assertEquals(List.of(
+                line(HOUR, "COMPRESSION", "jf907-b", "web", JSON_EXEC, 1, 100, 10),
+                line(HOUR.plus(1, ChronoUnit.HOURS), "COMPRESSION", "jf907-b", "web", JSON_EXEC, 1, 100, 10),
+                line(last, "COMPRESSION", "jf907-b", "web", JSON_EXEC, 2, 200, 20)),
+                rollup());
+    }
+
+    @Test
+    void aGroupWhoseRawRowsAreAllGoneIsRemovedNotLeftAtZero() {
+        var next = HOUR.plus(1, ChronoUnit.HOURS);
+        CompressionMetrics.record(compression("jf907-c", "web", "exec", "h1", 100, 10, HOUR));
+        CompressionMetrics.record(compression("jf907-c", "web", "exec", "h1", 100, 10, next));
+        CompressionMetrics.record(compression("jf907-gone", "web", "exec", "h1", 100, 10, next));
+        deleteRaw("jf907-gone");
+
+        var reads = new ArrayList<RollupRead>();
+        assertEquals(new Rebuilt(1, 0), reconcile(reads));
+        assertEquals(List.of(read(Kind.COMPRESSION, next, 1, 1)), reads);
+        assertEquals(List.of(
+                line(HOUR, "COMPRESSION", "jf907-c", "web", JSON_EXEC, 1, 100, 10),
+                line(next, "COMPRESSION", "jf907-c", "web", JSON_EXEC, 1, 100, 10)),
+                rollup());
+    }
+
+    private static long committedRollupEvents() {
+        return SeparateTx.run(() -> ((Number) JPA.em()
+                .createNativeQuery("SELECT COALESCE(SUM(events), 0) FROM compression_rollups").getSingleResult())
+                .longValue());
+    }
+
+    @Test
+    void aRebuildReadsOneKindOfOneDayAtATimeAndCommitsEachDayBeforeReadingTheNext() {
+        var day2 = HOUR.plus(1, ChronoUnit.DAYS);
+        var day3 = HOUR.plus(2, ChronoUnit.DAYS);
+        var events = List.of(
+                compression("jf907-d", "web", "exec", "h1", 100, 10, HOUR),
+                compression("jf907-d", "web", "exec", "h1", 100, 10, HOUR.plusSeconds(1)),
+                compression("jf907-d", "web", "exec", "h1", 100, 10, HOUR.plus(3, ChronoUnit.HOURS)),
+                retrieval("jf907-d", true, HOUR.plus(1, ChronoUnit.HOURS)),
+                guard("jf907-d", "tg", 70, day2),
+                compression("jf907-d", "web", null, null, 50, 5, day3.plus(13, ChronoUnit.HOURS)));
+        for (var m : events) CompressionMetrics.record(m);
+        var written = rollup();
+        deleteRollupOnly();
+
+        var reads = new ArrayList<RollupRead>();
+        var committedAtEachRead = new ArrayList<Long>();
+        var rebuilt = CompressionMetrics.callWithRebuildProbeForTest(new RebuildProbe() {
+            @Override
+            public void opened(Kind kind, Instant from, Instant to) {
+                committedAtEachRead.add(committedRollupEvents());
+            }
+
+            @Override
+            public void applied(RollupRead read) {
+                reads.add(read);
+            }
+        }, CompressionMetrics::reconcileRollup);
+
+        assertEquals(new Rebuilt(5, 6), rebuilt);
+        assertEquals(List.of(
+                read(Kind.COMPRESSION, HOUR, 4, 2),
+                read(Kind.CCR_RETRIEVAL, HOUR.plus(1, ChronoUnit.HOURS), 1, 1),
+                read(Kind.INFLATION_GUARD, day2, 1, 1),
+                read(Kind.COMPRESSION, day3.plus(13, ChronoUnit.HOURS), 1, 1)), reads);
+        assertEquals(List.of(0L, 0L, 4L, 5L), committedAtEachRead,
+                "each day's groups reach another connection once its day ends, and not before");
+        assertEquals(written, rollup());
+    }
+
+    @Test
+    void aMetricWrittenWhileTheRebuildHoldsItsReadIsCountedOnceAndWaitsOnNothing() throws Exception {
+        // K's rollup is two short and J's one over, so the hour differs by one and both groups are set right.
+        CompressionMetrics.record(compression("jf907-k", "web", null, null, 10, 1, HOUR));
+        saveRawOnly(compression("jf907-k", "web", null, null, 10, 1, HOUR.plusSeconds(1)));
+        saveRawOnly(compression("jf907-k", "web", null, null, 10, 1, HOUR.plusSeconds(2)));
+        CompressionMetrics.record(compression("jf907-j", "web", null, null, 10, 1, HOUR));
+        deleteRaw("jf907-j");
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        var writes = new ArrayList<Future<?>>();
+        Rebuilt rebuilt;
+        try {
+            rebuilt = CompressionMetrics.callWithRebuildProbeForTest(new RebuildProbe() {
+                @Override
+                public void opened(Kind kind, Instant from, Instant to) {
+                    var write = pool.submit(() -> {
+                        for (var agent : List.of("jf907-k", "jf907-j", "jf907-n")) {
+                            CompressionMetrics.record(compression(agent, "web", null, null, 10, 1, HOUR.plusSeconds(3)));
+                        }
+                    });
+                    writes.add(write);
+                    try {
+                        write.get(10, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        throw new AssertionError("the writer could not commit while the rebuild held its read", e);
+                    }
+                }
+
+                @Override
+                public void applied(RollupRead read) {}
+            }, CompressionMetrics::reconcileRollup);
+        } finally {
+            for (var w : writes) w.get(30, TimeUnit.SECONDS);
+            pool.shutdown();
+        }
+
+        assertEquals(new Rebuilt(1, 3), rebuilt);
+        assertEquals(1, writes.size());
+        assertEquals(6L, rawCount());
+        assertEquals(List.of(
+                line(HOUR, "COMPRESSION", "jf907-j", "web", JSON_BARE, 1, 10, 1),
+                line(HOUR, "COMPRESSION", "jf907-k", "web", JSON_BARE, 4, 40, 4),
+                line(HOUR, "COMPRESSION", "jf907-n", "web", JSON_BARE, 1, 10, 1)),
+                rollup());
+    }
+
+    @Test
+    void theOldestRawRowOfEveryKindCountsAsRawHistory() {
+        for (var kind : Kind.values()) {
+            CompressionMetrics.reset();
+            var m = new CompressionMetric();
+            m.kind = kind;
+            m.agentId = "jf907-kind";
+            m.createdAt = HOUR;
+            CompressionMetrics.record(m);
+            CompressionMetrics.record(compression("jf907-kind", "web", null, null, 10, 1, HOUR.plus(1, ChronoUnit.HOURS)));
+            var built = rollup();
+
+            assertEquals(Rebuilt.NONE, CompressionMetrics.reconcileRollup(), kind.name());
+            assertEquals(built, rollup(), kind.name());
+        }
+    }
+
+    @Test
+    void insideATransactionTheRebuildRefusesSinceNoDayWouldCommitOnItsOwn() {
+        var refused = assertThrows(IllegalStateException.class, () -> Tx.run(CompressionMetrics::reconcileRollup));
+        assertEquals("The compression rollup reconcile commits a day at a time, so it must run with no transaction open",
+                refused.getMessage());
+    }
+
+    /** Whether a job's body, run as Play runs it with {@code context}, finds a transaction open. */
+    private static boolean findsATransaction(Invoker.InvocationContext context) throws Exception {
+        var inside = new AtomicReference<Boolean>();
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofPlatform().start(() -> {
+            Invoker.InvocationContext.current.set(context);
+            try {
+                inside.set(JPA.withinFilter(JPA::isInsideTransaction));
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                Invoker.InvocationContext.current.remove();
+            }
+        });
+        assertTrue(thread.join(Duration.ofSeconds(30)));
+        if (failure.get() != null) throw new IllegalStateException(failure.get());
+        return inside.get();
+    }
+
+    @Test
+    void theStartJobRunsWithNoTransactionOpenSoEachDayCommitsOnItsOwn() throws Exception {
+        assertTrue(findsATransaction(new Job<Void>() {}.getInvocationContext()),
+                "a job without @NoTransaction must find one, or this measures nothing");
+        assertFalse(findsATransaction(new CompressionRollupJob().getInvocationContext()));
     }
 }
