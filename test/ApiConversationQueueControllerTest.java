@@ -363,7 +363,8 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                  "clears":0,
                  "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
                    "startedAt":"2026-12-05T07:36:10Z"},
-                 "limit":20,"channel":"telegram","timezone":"Asia/Kuala_Lumpur"}
+                 "limit":20,"channel":"telegram","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
+                 "answeredClearsInMs":null,"interrupted":[]}
                 """.formatted(id(convo, "Hi, is the pool open on Sunday?"),
                 id(convo, "Also can we get a baby cot in the room"), id(convo, "Can I move my booking to the 14th?"),
                 id(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"),

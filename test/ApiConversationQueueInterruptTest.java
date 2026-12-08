@@ -309,8 +309,8 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertEquals(List.of("A, for C"), interrupted(convo));
         awaitIdle(convo.id);
         assertEquals(List.of("C", "B"), userRows(convo.id), "C ran first, then B in its place");
-        assertEquals(List.of(), answered(read(convo).getAsJsonArray("answered")),
-                "the agent has no provider, so each turn failed before it saved a reply");
+        assertEquals(List.of("B", "C"), answered(read(convo).getAsJsonArray("answered")),
+                "a drained turn saves the no-provider error as its reply (JF-679), so each was answered");
     }
 
     @Test
