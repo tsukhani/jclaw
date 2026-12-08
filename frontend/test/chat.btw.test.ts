@@ -7,6 +7,7 @@ import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import type { BtwExchange } from '~/composables/useChatBtw'
+import { research } from './background-work-fixtures'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
 import { regionMarks, stubScrollBoxes } from './scroll-box'
@@ -38,8 +39,12 @@ function emitBus(type: string, data: unknown) {
 const unreachable = vi.hoisted(() => new Set<string>())
 // A request to one of these paths is still in flight when the test ends.
 const unanswered = vi.hoisted(() => new Set<string>())
+// A request to one of these paths waits for the test to answer it.
+const gated = vi.hoisted(() => new Map<string, Promise<unknown>>())
 mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) => {
   if (unanswered.has(url)) return new Promise(() => {})
+  const gate = gated.get(url)
+  if (gate) return gate.then(answer => structuredClone(answer))
   return unreachable.has(url)
     ? Promise.reject(createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never))
     : (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)
@@ -82,6 +87,7 @@ beforeEach(() => {
   bus.handlers.length = 0
   unreachable.clear()
   unanswered.clear()
+  gated.clear()
   localStorage.clear()
   clearNuxtData()
   thread = { limit: 20, exchanges: [] }
@@ -699,6 +705,98 @@ describe('the rail\'s word to the frame while a chat opens (JF-818)', () => {
     expect(frame(component).outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
     expect(component.find('#chat-outline-panel').exists()).toBe(false)
     expect(component.find('#chat-rail-toggle').exists()).toBe(false)
+  })
+
+  /** Holds the open conversation's read of `part` until the test answers it, or fails it as when JClaw is down. */
+  function hold(part: 'queue' | 'background-work' | 'btw') {
+    const url = `/api/conversations/${CONVO}/${part}`
+    let answer!: (body: unknown) => void
+    let fail!: () => void
+    gated.set(url, new Promise((resolve, reject) => {
+      answer = resolve
+      fail = () => reject(createFetchError({ request: url, options: {}, error: new TypeError('fetch failed') } as never))
+    }))
+    return {
+      answer: async (body: unknown) => {
+        answer(body)
+        await flushPromises()
+      },
+      fail: async () => {
+        fail()
+        await flushPromises()
+      },
+    }
+  }
+  const idleWebQueue = { busy: false, queueSize: 0, stoppable: false, stopDropsQueue: false, pending: [], clears: 0,
+    running: null, limit: 20, channel: 'web' }
+  const noWork = { asOf: '2026-12-05T07:40:00Z', running: [], ended: [] }
+  const noThread = { limit: 20, exchanges: [] }
+  const held = { reachable: true, mode: 'overlay', shown: false }
+
+  /**
+   * The chat page at 784 px, where the rail and the outline cannot both dock, with its rail sections' reads held and
+   * the outline reported first. The outline's own read never answers, so the load window opens at that report.
+   */
+  async function openWithOutline() {
+    const reads = { queue: hold('queue'), work: hold('background-work'), btw: hold('btw') }
+    unanswered.add(`/api/conversations/${CONVO}/outline`)
+    const component = await openChat(784)
+    frame(component).setAvailable('outline', true, 'outline')
+    await flushPromises()
+    expect(frame(component).outline.value).toMatchObject(held)
+    return { component, reads }
+  }
+
+  it('docks the rail for a By the way thread read after the Queue and Background read empty, ahead of the held outline', async () => {
+    const { component, reads } = await openWithOutline()
+
+    await reads.queue.answer(idleWebQueue)
+    await reads.work.answer(noWork)
+    expect(frame(component).outline.value).toMatchObject(held)
+    expect(frame(component).rail.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+
+    await reads.btw.answer({ limit: 20, exchanges: [exchange(9, ASKED, ANSWER)] })
+
+    expect(frame(component).rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
+    expect(frame(component).outline.value).toMatchObject(held)
+    expect(entries(component)).toHaveLength(1)
+  })
+
+  it('docks the rail for background work read after the Queue and By the way read empty, ahead of the held outline', async () => {
+    const { component, reads } = await openWithOutline()
+
+    await reads.queue.answer(idleWebQueue)
+    await reads.btw.answer(noThread)
+    expect(frame(component).outline.value).toMatchObject(held)
+
+    await reads.work.answer({ ...noWork, running: [research] })
+
+    expect(frame(component).rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
+    expect(frame(component).outline.value).toMatchObject(held)
+  })
+
+  it('docks the held outline as soon as the Queue, Background and By the way have all read empty', async () => {
+    const { component, reads } = await openWithOutline()
+
+    await reads.queue.answer(idleWebQueue)
+    await reads.btw.answer(noThread)
+    expect(frame(component).outline.value).toMatchObject(held)
+
+    await reads.work.answer(noWork)
+
+    expect(frame(component).outline.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
+    expect(frame(component).rail.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+  })
+
+  it('keeps the outline held when Background could not read the conversation, though the Queue and By the way read empty', async () => {
+    const { component, reads } = await openWithOutline()
+
+    await reads.work.fail()
+    await reads.queue.answer(idleWebQueue)
+    await reads.btw.answer(noThread)
+
+    expect(frame(component).outline.value).toMatchObject(held)
+    expect(component.find('#chat-outline-panel').exists()).toBe(false)
   })
 })
 

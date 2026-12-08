@@ -515,6 +515,7 @@ const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })
 // while the rail shows, and once a read has answered for the open conversation, so the frame never docks on a report
 // that only meant "not read yet". An ended row keeps the rail until the operator has seen it.
 const backgroundWork = useChatBackgroundWork(selectedConvoId, computed(() => chatShell.rail.value.shown))
+chatShell.expectReport('rail', 'background')
 const backgroundShown = computed(() => backgroundWork.running.value.length + backgroundWork.ended.value.length > 0)
 const backgroundOpenCounts = computed(() => openCounts(backgroundWork.running.value))
 watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.value.join()], () => {
@@ -534,6 +535,7 @@ watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.val
 const queueIsOperators = computed(() => queueChannel.value === 'web')
 const queueIsReadOnly = computed(() => isChannelQueue(queueChannel.value))
 const queueShown = computed(() => queueIsOperators.value || queueIsReadOnly.value)
+chatShell.expectReport('rail', 'queue')
 const queueActions = useChatQueueActions({
   conversationId: selectedConvoId,
   line: queueLine,

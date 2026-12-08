@@ -57,7 +57,7 @@ export function sideQuestionOf(text: string): string | null {
 export interface UseChatBtwDeps {
   selectedConvoId: Ref<number | null>
   selectedAgentId: Ref<number | null>
-  shell: Pick<ChatShellApi, 'setAvailable'>
+  shell: Pick<ChatShellApi, 'setAvailable' | 'expectReport'>
 }
 
 /**
@@ -81,6 +81,8 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   /** What the page's live region says for this section; null leaves the region to the page's other news. */
   const announcement = ref<string | null>(null)
   const reads = useLatestRequest()
+  /** The open conversation once a read of its thread has answered; null until one has. */
+  const loadedFor = ref<number | null>(null)
   /** The exchanges this tab already shows or asked, so a reread tells another tab's arrivals from its own. */
   const known = new Set<number>()
   const usages = ref<MessageUsage[]>([])
@@ -132,6 +134,7 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     if (foreign) arrivals.value++
     thread.value = exchanges
     limit.value = read.limit
+    loadedFor.value = id
   }
 
   async function loadUsage() {
@@ -243,11 +246,12 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     revealKey.value = null
     usages.value = []
     known.clear()
+    loadedFor.value = null
     void load()
     void loadUsage()
   }, { immediate: true })
 
-  reportRailContent(shell, 'btw', selectedConvoId, () => entries.value.length > 0)
+  reportRailContent(shell, 'btw', selectedConvoId, () => entries.value.length > 0, loadedFor)
 
   const { onEvent, onOpen } = useEventBus()
   onEvent('conversation.btw', (data) => {

@@ -101,6 +101,7 @@ afterEach(() => {
   if (_state.open) _resolve(false)
   document.body.querySelectorAll('[role="dialog"]').forEach(el => el.remove())
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('useChatBackgroundWork — the list', () => {
@@ -141,14 +142,17 @@ describe('useChatBackgroundWork — the list', () => {
     expect([...reads.values()]).toEqual([])
   })
 
-  it('answers for the conversation even when its read fails, so the frame can settle', async () => {
+  it('leaves the conversation unread when its read fails, since work it could not read is not no work', async () => {
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {})
     registerEndpoint('/api/conversations/601/background-work', (event) => {
       setResponseStatus(event, 500)
       return { type: 'error', code: 'internal', message: 'boom' }
     })
     const { api } = await mountWork(ref(601))
 
-    await vi.waitFor(() => expect(api.loadedFor.value).toBe(601))
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('Failed to load background work:', expect.anything()))
+    await flushPromises()
+    expect(api.loadedFor.value).toBeNull()
     expect(api.running.value).toEqual([])
   })
 
@@ -251,8 +255,9 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
       }
       return { asOf: '2026-12-05T07:40:00Z', ...listings.get(601)! }
     })
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { api } = await mountWork(ref(601))
-    await vi.waitFor(() => expect(api.loadedFor.value).toBe(601))
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('Failed to load background work:', expect.anything()))
 
     // JClaw was restarting when the conversation opened; the work and its endings predate the operator's look.
     fail = false

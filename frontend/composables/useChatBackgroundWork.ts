@@ -76,7 +76,10 @@ export interface ChatBackgroundWork {
   running: ComputedRef<BackgroundRow[]>
   /** Ended work the operator has not yet had in view for {@link ENDED_ROW_SHOWN_MS}, latest end first. */
   ended: ComputedRef<BackgroundRow[]>
-  /** The conversation the lists were last read for, failed reads included; null until the first read answers. */
+  /**
+   * The conversation the lists were last read for; null until a read of it answers. A failed read leaves it, since work
+   * it could not read is not no work.
+   */
   loadedFor: Readonly<Ref<number | null>>
   /** Bumped whenever work starts or ends while the conversation is open: the section's unseen dot. */
   arrivals: Readonly<Ref<number>>
@@ -201,9 +204,6 @@ export function useChatBackgroundWork(
   const runningRows = ref<BackgroundRow[]>([])
   const endedRows = ref<BackgroundRow[]>([])
   const loadedFor = ref<number | null>(null)
-  // The conversation whose listing the rows hold. A failed read answers for the conversation (loadedFor) but lists
-  // nothing, and the next read that answers must not count everything it lists as news.
-  let baselineFor: number | null = null
   const receivedAt = ref(Date.now())
   const now = ref(Date.now())
   const arrivals = ref(0)
@@ -231,7 +231,6 @@ export function useChatBackgroundWork(
     runningRows.value = []
     endedRows.value = []
     loadedFor.value = null
-    baselineFor = null
     arrivedWhileHidden.value = false
     asked.clear()
     errors.clear()
@@ -280,17 +279,13 @@ export function useChatBackgroundWork(
     catch (e) {
       console.error('Failed to load background work:', e)
     }
-    if (!latest.isCurrent(token) || conversationId.value !== convo) return
-    if (!listing) {
-      // A failed first read still answers for the conversation, so the frame's load window can settle.
-      loadedFor.value = convo
-      return
-    }
+    if (!listing || !latest.isCurrent(token) || conversationId.value !== convo) return
     const withKey = (item: BackgroundItem): BackgroundRow => ({ ...item, name: displayName(item), key: `${item.kind}#${item.id}` })
     const nextRunning = listing.running.map(withKey)
     const nextEnded = listing.ended.map(withKey)
 
-    if (baselineFor === convo) noteChanges(convo, nextRunning, nextEnded)
+    // The first listing of a conversation, one after a failed read included, is what it holds, not news.
+    if (loadedFor.value === convo) noteChanges(convo, nextRunning, nextEnded)
     forgetUnlisted(convo, nextEnded)
     const stillRunning = new Set(nextRunning.map(r => r.key))
     for (const key of asked) if (!stillRunning.has(key)) asked.delete(key)
@@ -301,7 +296,6 @@ export function useChatBackgroundWork(
     receivedAt.value = Date.now()
     now.value = receivedAt.value
     loadedFor.value = convo
-    baselineFor = convo
   }
 
   watch(conversationId, () => {

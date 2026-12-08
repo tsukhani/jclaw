@@ -34,7 +34,7 @@ export const OVERLAY_ONLY_BELOW = 736
 export const OVERLAY_HOST_MIN = 200
 /**
  * Reports this soon after the first count as one load: the panels fetch apart, and the faster one must not go first.
- * A slot the rail could still displace waits this long at most for the rail's first report.
+ * A slot the rail could still displace waits this long at most for the rail's word (`reported`).
  */
 export const ARRIVAL_SETTLE_MS = 1000
 
@@ -71,9 +71,12 @@ export function placeSlots(width: number, order: readonly ChatShellSlot[], wants
 }
 
 /**
- * What a panel inside the chat page uses. A panel reports when it mounts and again whenever another conversation
- * opens, since the frame then forgets every report (`reset`), as on the page's first load: watch the conversation id
- * along with the content, so an unchanged value is reported again.
+ * What a panel inside the chat page uses. The frame forgets every report when another conversation opens (`reset`), so
+ * a panel reports again for each one: watch the conversation id along with the content, so an unchanged value is
+ * reported again. During a chat's load the frame holds the outline out of view until the rail has content or every
+ * rail section it waits for (`expectReport`) has reported, so a rail section that reads its content says nothing before
+ * its read for the open conversation has answered, and nothing for a read that failed: a report of none then would
+ * dock the outline where content still on its way would have put the rail.
  */
 export interface ChatShellApi {
   /** The chat page's own width W, from the frame's ResizeObserver. */
@@ -84,6 +87,11 @@ export interface ChatShellApi {
   setAvailable: (slot: ChatShellSlot, available: boolean, source?: string) => void
   /** The toggle shows with nothing to dock yet: the rail on a web conversation, so its empty Queue stays reachable. */
   setReachable: (slot: ChatShellSlot, reachable: boolean, source?: string) => void
+  /**
+   * `source` reports for every conversation once its read has answered: until each expected source has reported, a
+   * report of none from the slot's others does not end the slot's hold on the slots behind it. Kept across `reset`.
+   */
+  expectReport: (slot: ChatShellSlot, source: string) => void
   /** One rail section's share of the badge: `count` items, said as `label` ("2 waiting"). */
   setBadge: (source: string, count: number, label: string) => void
   /** `opener` is the element id focus returns to when an overlay this opens closes. */
@@ -182,7 +190,14 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const reachableBy = reactive(new Map<string, boolean>())
   const badges = reactive(new Map<string, { count: number, label: string }>())
 
-  /** Slots any source reported for since the load began, content or none. */
+  /** `slot:source` keys that report once they have read; see `expectReport`. */
+  const expected = new Set<string>()
+  /** `slot:source` keys that reported since the load began, content or none. */
+  const heard = reactive(new Set<string>())
+  /**
+   * Slots whose word is in since the load began: content from any source, or a report, content or none, from each
+   * expected source, or from any source where none is expected.
+   */
   const reported = reactive(new Set<ChatShellSlot>())
 
   const userClosed = reactive<Record<ChatShellSlot, boolean>>({ outline: readClosed('outline'), rail: readClosed('rail') })
@@ -210,8 +225,8 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const settling = ref(true)
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   /**
-   * Out of view until a slot ahead of it in SLOTS first reports or the load settles, since that slot's arrival would
-   * change its place: at 784 an outline that answered first would otherwise dock, then give way to the rail.
+   * Out of view until a slot ahead of it in SLOTS has reported (`reported`) or the load settles, since that slot's
+   * arrival would change its place: at 784 an outline that answered first would otherwise dock, then yield to the rail.
    */
   const held = reactive(new Set<ChatShellSlot>())
   function endSettle() {
@@ -249,12 +264,12 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     const next = settling.value ? settlingOrder(before) : settledOrder(before)
     for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling.value
     arrival.value = next
-    if (settling.value && reported.size && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
+    if (settling.value && heard.size && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
   }
   // Flushed before render, so the reports of one tick land together and follow SLOTS too. A report of no content
-  // counts as well: it opens the load window, so an outline that crosses its threshold later is a newcomer, and it
-  // releases a slot held for it.
-  watch(() => SLOTS.map(s => [wants(s), reported.has(s)]), arrange, { immediate: true })
+  // counts as well: it opens the load window, so an outline that crosses its threshold later is a newcomer, and once
+  // the slot's word is in, it releases a slot held for it.
+  watch(() => [heard.size > 0, ...SLOTS.map(s => [wants(s), reported.has(s)])], arrange, { immediate: true })
   if (getCurrentScope()) onScopeDispose(() => clearTimeout(settleTimer))
   const tooShort = computed(() => hostHeight.value + cardsHeight.value < OVERLAY_HOST_MIN)
   const sheet = computed(() => hostHeight.value < OVERLAY_HOST_MIN && !tooShort.value)
@@ -401,6 +416,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     availableBy.clear()
     reachableBy.clear()
     badges.clear()
+    heard.clear()
     reported.clear()
     held.clear()
     railOpenedByOperator.value = false
@@ -416,6 +432,10 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const boundaryFor = (el: Element | null | undefined) => el?.closest<HTMLElement>(SLOT_BOX_SELECTOR) ?? host.value
 
   const keyed = (slot: ChatShellSlot, source: string | undefined) => `${slot}:${source ?? slot}`
+  function hear(slot: ChatShellSlot, source: string | undefined, content: boolean) {
+    heard.add(keyed(slot, source))
+    if (content || [...expected].every(key => !key.startsWith(`${slot}:`) || heard.has(key))) reported.add(slot)
+  }
 
   return {
     width,
@@ -433,12 +453,15 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     boundary,
     boundaryFor,
     setAvailable: (slot, on, source) => {
-      reported.add(slot)
+      hear(slot, source, on)
       availableBy.set(keyed(slot, source), on)
     },
     setReachable: (slot, on, source) => {
-      reported.add(slot)
+      hear(slot, source, false)
       reachableBy.set(keyed(slot, source), on)
+    },
+    expectReport: (slot, source) => {
+      expected.add(keyed(slot, source))
     },
     setBadge: (source, count, label) => badges.set(source, { count, label }),
     toggle,
@@ -450,21 +473,23 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
 }
 
 /**
- * Reports a rail section's content for the open conversation, and its lack only to take back content it reported
- * there: the frame counts a report of none as the whole rail's, which would dock an outline it holds for the rail
- * before the sections still reading could say they have content. Reported again for each conversation, since the frame
- * forgets every report when another opens.
+ * Reports a rail section's content for the open conversation, again for each one. It says the section has none only to
+ * take back content it reported there, or, given `readFor` (the conversation its last answered read was for), once a
+ * read has answered for the open one; the frame then waits for this section's word.
  */
 export function reportRailContent(
-  shell: Pick<ChatShellApi, 'setAvailable'>,
+  shell: Pick<ChatShellApi, 'setAvailable' | 'expectReport'>,
   source: string,
   conversationId: Readonly<Ref<number | null>>,
   has: () => boolean,
+  readFor?: Readonly<Ref<number | null>>,
 ) {
-  let said = false
-  watch([conversationId, has], ([id, on], [idBefore]) => {
-    if (id !== idBefore) said = false
-    if (id == null || on === said) return
+  if (readFor) shell.expectReport('rail', source)
+  /** What this section last said for the open conversation; null for nothing yet. */
+  let said: boolean | null = null
+  watch([conversationId, has, () => readFor?.value], ([id, on, read], [idBefore]) => {
+    if (id !== idBefore) said = null
+    if (id == null || on === said || (!on && said === null && read !== id)) return
     shell.setAvailable('rail', on, source)
     said = on
   }, { immediate: true })

@@ -263,6 +263,107 @@ describe('createChatShell: the load order', () => {
     expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
   })
 
+  describe('with rail sections that report once they have read', () => {
+    function shellExpecting(width: number, ...sections: string[]) {
+      const shell = shellAt(width)
+      for (const source of sections) shell.expectReport('rail', source)
+      return shell
+    }
+
+    it('holds the outline at 784 past one section\'s report of nothing, and docks the rail for another\'s content in the window', async () => {
+      const shell = shellExpecting(784, 'queue', 'btw')
+      shell.setAvailable('outline', true)
+      shell.setReachable('rail', true, 'queue')
+      shell.setAvailable('rail', false, 'queue')
+      await nextTick()
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+      expect(shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+
+      vi.advanceTimersByTime(ARRIVAL_SETTLE_MS - 1)
+      shell.setAvailable('rail', true, 'btw')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+    })
+
+    it('docks the held outline as soon as the last of them reports nothing, and not a report before', async () => {
+      const shell = shellExpecting(784, 'queue', 'background', 'btw')
+      shell.setAvailable('outline', true)
+      shell.setAvailable('rail', false, 'queue')
+      shell.setAvailable('rail', false, 'btw')
+      await nextTick()
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+
+      shell.setAvailable('rail', false, 'background')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
+    it('docks the rail at once for one section\'s content while the others have not reported', async () => {
+      const shell = shellExpecting(784, 'queue', 'background', 'btw')
+      shell.setAvailable('outline', true)
+      await nextTick()
+
+      shell.setAvailable('rail', true, 'background')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+    })
+
+    it('holds the outline past a report of nothing from a section the frame does not wait for', async () => {
+      const shell = shellExpecting(784, 'queue')
+      shell.setAvailable('outline', true)
+      shell.setAvailable('rail', false, 'checklist')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+    })
+
+    it('docks the held outline when the load window closes though one of them never reported, and not a moment before', async () => {
+      const shell = shellExpecting(784, 'queue', 'background')
+      shell.setAvailable('outline', true)
+      shell.setAvailable('rail', false, 'queue')
+      await nextTick()
+      vi.advanceTimersByTime(ARRIVAL_SETTLE_MS - 1)
+      await nextTick()
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+
+      vi.advanceTimersByTime(1)
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
+    it('opens the load window at one section\'s report of nothing, so an outline reported once it closed docks at once', async () => {
+      const shell = shellExpecting(784, 'queue', 'background')
+      shell.setAvailable('rail', false, 'queue')
+      await nextTick()
+      vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+      shell.setAvailable('outline', true)
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    })
+
+    it('waits for each of them again in the next conversation', async () => {
+      const shell = shellExpecting(784, 'queue', 'btw')
+      shell.setAvailable('rail', false, 'queue')
+      shell.setAvailable('rail', false, 'btw')
+      shell.setAvailable('outline', true)
+      await nextTick()
+      expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+
+      shell.reset()
+      shell.setAvailable('outline', true)
+      shell.setAvailable('rail', false, 'queue')
+      await nextTick()
+
+      expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+    })
+  })
+
   it('never pushes out an outline docked inside the load window when the page then narrows', async () => {
     const shell = shellAt(1200)
     shell.setAvailable('outline', true)

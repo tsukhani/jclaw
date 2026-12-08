@@ -6,9 +6,9 @@ import { createChatShell } from '~/composables/useChatShell'
 import { useChatBtw, type BtwExchange, type BtwThread } from '~/composables/useChatBtw'
 
 /**
- * JF-818: the By the way section's reports to the side-panel frame. The frame holds an outline out of view while the
- * rail has not reported during a chat's load, since the rail goes first; a report of no content counts as the rail's,
- * so /btw says nothing until its thread lists something, as the checklist does.
+ * JF-818: the By the way section's reports to the side-panel frame. The frame holds an outline out of view during a
+ * chat's load until the rail has content or every section it waits for has read, since the rail goes first; so /btw
+ * says nothing until its read of the open conversation has answered, as the Queue and Background do.
  */
 
 const bus = vi.hoisted(() => ({
@@ -80,9 +80,9 @@ afterEach(async () => {
 /**
  * The page's inputs to the section and the real frame, at 784 px unless given, where the rail and the outline cannot
  * both dock. The frame forgets every report as another conversation opens, before any panel reports for it, as the
- * chat page has it.
+ * chat page has it. `others` stand for the rail sections the page also has the frame wait for.
  */
-function setup({ width = 784, settleMs = 1000 } = {}) {
+function setup({ width = 784, settleMs = 1000, others = ['queue', 'background'] } = {}) {
   const conversationId = ref<number | null>(1)
   const scope = effectScope()
   scopes.push(scope)
@@ -90,6 +90,7 @@ function setup({ width = 784, settleMs = 1000 } = {}) {
     const shell = createChatShell({ settleMs })
     shell.width.value = width
     shell.hostHeight.value = 600
+    for (const source of others) shell.expectReport('rail', source)
     watch(conversationId, () => shell.reset(), { flush: 'sync' })
     const btw = useChatBtw({ selectedConvoId: conversationId, selectedAgentId: ref(1), shell })
     return { conversationId, shell, btw }
@@ -98,7 +99,7 @@ function setup({ width = 784, settleMs = 1000 } = {}) {
 
 describe('useChatBtw: what the frame hears (JF-818)', () => {
   it('says nothing to the frame while its read has not answered, so an outline the frame holds for the rail stays held', async () => {
-    const t = setup()
+    const t = setup({ others: [] })
     await flushPromises()
 
     t.shell.setAvailable('outline', true, 'outline')
@@ -120,28 +121,47 @@ describe('useChatBtw: what the frame hears (JF-818)', () => {
     expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
   })
 
-  it('says nothing for a thread its read finds empty, so the held outline waits out the load window for the other sections', async () => {
-    const t = setup({ settleMs: 300 })
+  it('reports no thread once its read finds it empty: the held outline docks when the other sections have read empty too', async () => {
+    const t = setup()
     t.shell.setAvailable('outline', true, 'outline')
     await nextTick()
 
     await answer(1, listing())
-
     expect(t.shell.rail.value.reachable).toBe(false)
+    expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
+
+    t.shell.setAvailable('rail', false, 'queue')
+    t.shell.setAvailable('rail', false, 'background')
+    await nextTick()
+
+    expect(t.shell.outline.value).toMatchObject({ mode: 'docked', shown: true })
+  })
+
+  it('docks the held outline once its empty read answers last, the other sections having read empty first', async () => {
+    const t = setup()
+    t.shell.setAvailable('outline', true, 'outline')
+    t.shell.setAvailable('rail', false, 'queue')
+    t.shell.setAvailable('rail', false, 'background')
+    await nextTick()
     expect(t.shell.outline.value.shown).toBe(false)
-    await vi.waitFor(() => expect(t.shell.outline.value).toMatchObject({ mode: 'docked', shown: true }))
+
+    await answer(1, listing())
+
+    expect(t.shell.outline.value).toMatchObject({ mode: 'docked', shown: true })
   })
 
   it('says nothing when its read fails, since a thread it could not read is not an empty one', async () => {
     const t = setup()
     t.shell.setAvailable('outline', true, 'outline')
+    t.shell.setAvailable('rail', false, 'queue')
+    t.shell.setAvailable('rail', false, 'background')
     await nextTick()
 
     await answer(1, FAILED)
 
     expect(t.btw.entries.value).toEqual([])
     expect(t.shell.rail.value.reachable).toBe(false)
-    expect(t.shell.outline.value.shown).toBe(false)
+    expect(t.shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false })
   })
 
   it('reports a thread arriving after the load as the rail\'s newcomer: the docked outline keeps its place', async () => {
@@ -184,7 +204,7 @@ describe('useChatBtw: what the frame hears (JF-818)', () => {
   })
 
   it('says nothing for a conversation opened again before its read answers, though it reported a thread there before', async () => {
-    const t = setup()
+    const t = setup({ others: [] })
     await answer(1, listing(1))
     t.conversationId.value = 2
     await answer(2, listing())
