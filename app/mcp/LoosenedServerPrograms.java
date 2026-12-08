@@ -127,27 +127,39 @@ public final class LoosenedServerPrograms {
     /** env's options that start its program with no environment, so no {@code PATH}. */
     private static final Set<String> ENV_CLEARS_ENVIRONMENT = Set.of("-i", "-", "--ignore-environment");
 
-    /** env's option that splits its value into words that stand where it does, options and program alike. */
-    private static final Set<String> ENV_SPLIT_STRING = Set.of("-S", "--split-string");
+    /**
+     * env's one-letter options that take a value, the rest of their cluster or the next word, GNU's and macOS's alike:
+     * {@code -a} names the program's argv[0], {@code -C} a folder, {@code -P} the folders to look the program up in,
+     * {@code -S} a string to split, {@code -u} a variable to unset, {@code -L} and {@code -U} a user.
+     */
+    private static final String ENV_VALUE_LETTERS = "aCPSuLU";
+
+    /** GNU env's long options by the letter each stands for, which getopt also takes shortened while unique. */
+    private static final List<Map.Entry<String, Character>> ENV_LONG_OPTIONS = List.of(Map.entry("split-string", 'S'),
+            Map.entry("chdir", 'C'), Map.entry("unset", 'u'), Map.entry("argv0", 'a'),
+            Map.entry("ignore-environment", 'i'));
 
     /**
      * How a shell's own arguments give it a command line in place of a script: a letter of {@code commandLetters} in an
      * option cluster, or a long option {@code commandLong} names or starts; and the letters and long options that take a
-     * word as their value, which is then no script. Each value letter is read as taking the next word, as bash and dash
-     * do, where zsh, ksh and fish take the rest of the cluster first: read so, a script is at worst taken for a value,
-     * and the server refused, never a command line let through. A shell not run here is read to the end of its
-     * arguments ({@code optionsEndAtScript} false), since where its script ends its options is not known.
+     * word as their value, which is then no script. bash and dash give each value letter in a cluster the next word,
+     * where zsh, ksh and fish give the first the rest of the cluster, or the next word where none is left: both
+     * readings are tried, so at worst a script is taken for a value and its server refused. A shell not run here is
+     * read to the end of its arguments ({@code optionsEndAtScript} false), since where its script ends its options is
+     * not known.
      */
     private record ShellSyntax(String commandLetters, String valueLetters, List<String> commandLong,
             List<String> valueLong, boolean optionsEndAtScript) {}
 
     private static final ShellSyntax POSIX_SHELL =
-            new ShellSyntax("c", "oO", List.of(), List.of("rcfile", "init-file", "emulate"), true);
+            new ShellSyntax("c", "oO", List.of(), List.of("rcfile", "init-file", "emulate", "profile"), true);
 
     /**
      * Shells, by the names they are installed under, and how each is given a command line. fish's are as fish 4.2.1
-     * took them, long options shortened as far as they stay unique; mksh's {@code -T} names a terminal (mksh(1)). nu,
-     * elvish, xonsh, osh and ysh were not run here, so any of their command options anywhere among the arguments counts.
+     * took them, long options shortened as far as they stay unique; ksh93's {@code -R} names a file and mksh's
+     * {@code -T} a terminal, yash's {@code --profile} a file (ksh93's measured, the others from their manuals). nu,
+     * elvish, xonsh, osh, ysh, rc and es were not run here, so any of their command options anywhere among the
+     * arguments counts.
      */
     private static final Map<String, ShellSyntax> SHELLS = shells();
 
@@ -172,6 +184,12 @@ public final class LoosenedServerPrograms {
 
     /** Where execvp looks with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
     private static final String EXECVP_DEFAULT_PATH = "/usr/bin:/bin";
+
+    /**
+     * npx's options that take no next word: npm 12.2.1's npx-cli.js lists {@code --yes}, {@code --quiet} and
+     * {@code --no-install} as switches, and expands {@code -y} to {@code --yes} and {@code -q} to an option with its value.
+     */
+    private static final Set<String> NPX_SWITCHES = Set.of("-y", "--yes", "-q", "--quiet", "--no-install");
 
     /** npm's options that take the next word as their value, which is then no package. */
     private static final Set<String> NPM_OPTIONS_WITH_VALUE = Set.of("--cache", "--prefix", "-C", "--userconfig",
@@ -522,28 +540,32 @@ public final class LoosenedServerPrograms {
      */
     public static boolean startsACommandLine(Start start, Host host) {
         var collector = new Collector(host);
-        var paths = searchPaths(start, host);
         var words = new ArrayList<String>();
         words.add(start.command());
         words.addAll(start.args());
         List<String> run = words;
-        var programPaths = new ArrayList<>(paths);
-        if (collector.nameAmong(start.command(), Set.of("env"), paths) != null) {
-            var envRun = envRuns(words);
+        var paths = new ArrayList<>(searchPaths(start, host));
+        while (!run.isEmpty() && nameOnAny(collector, run.getFirst(), Set.of("env"), paths) != null) {
+            var envRun = envRuns(run);
+            if (envRun == null) return true;
             run = envRun.words();
-            programPaths.addAll(envRun.paths());
+            paths.addAll(envRun.paths());
         }
         if (run.isEmpty()) return false;
-        String shell = null;
-        // Each PATH env may search alone, so a shell any of them finds under another name counts.
-        for (var path : programPaths) {
-            shell = collector.nameAmong(run.getFirst(), SHELL_NAMES, List.of(path));
-            if (shell != null) break;
-        }
+        var shell = nameOnAny(collector, run.getFirst(), SHELL_NAMES, paths);
         if (shell == null) return false;
         var args = run.subList(1, run.size());
         var syntax = SHELLS.get(shell);
         return syntax == null ? pwshGivenACommandLine(args) : givenACommandLine(syntax, args);
+    }
+
+    /** The one of {@code names} {@code word} names on any of {@code paths}, each searched alone, as env may; or null. */
+    private static @Nullable String nameOnAny(Collector collector, String word, Set<String> names, List<String> paths) {
+        for (var path : paths) {
+            var name = collector.nameAmong(word, names, List.of(path));
+            if (name != null) return name;
+        }
+        return null;
     }
 
     /**
@@ -563,48 +585,99 @@ public final class LoosenedServerPrograms {
     /**
      * What env runs past its own options and assignments, none if it runs none; and where else it may look for the
      * program, as {@link #shebang} reads env: a {@code PATH=} it sets, {@code -P}'s folders, and execvp's default once
-     * {@code -i} or {@code -u PATH} leaves none.
+     * {@code -i} or {@code -u PATH} leaves none. Options are read as getopt reads them, a value letter taking the rest
+     * of its cluster or the next word, and a long option shortened while unique.
+     * <p>
+     * Null where what env runs cannot be read: a {@code -S} string naming a variable, whose value comes from JClaw's own
+     * environment beneath the server's and from env's assignments, {@code -u} and {@code -i}, which macOS 27.2's env
+     * and uutils 0.10.0's apply in a different order; and an option word after an assignment, which macOS 27.2's env
+     * ran as the program and uutils 0.10.0's read as {@code -S}.
      */
-    private static EnvRun envRuns(List<String> words) {
+    private static @Nullable EnvRun envRuns(List<String> words) {
         var rest = new ArrayList<>(words.subList(1, words.size()));
         var paths = new ArrayList<String>();
+        var options = true;
+        var assigned = false;
         for (int i = 0; i < rest.size(); i++) {
             var word = rest.get(i);
-            String split = null;
-            if (ENV_SPLIT_STRING.contains(word)) {
-                split = i + 1 < rest.size() ? rest.get(i + 1) : "";
-                rest.subList(i, Math.min(i + 2, rest.size())).clear();
-            } else if (word.startsWith("--split-string=") || word.startsWith("-S") && word.length() > 2) {
-                split = word.substring(word.startsWith("-S") ? 2 : "--split-string=".length());
-                rest.remove(i);
-            }
-            if (split != null) {
-                var parts = SPACES_OR_TABS.split(trimSpacesAndTabs(split));
-                if (!parts[0].isEmpty()) rest.addAll(i, Arrays.asList(parts));
-                i--;
-            } else if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
-                var value = i + 1 < rest.size() ? rest.get(i + 1) : "";
-                if ("-P".equals(word)) paths.add(value);
-                if ("PATH".equals(value) && ("-u".equals(word) || "--unset".equals(word))) paths.add(EXECVP_DEFAULT_PATH);
-                i++;
-            } else if (ENV_CLEARS_ENVIRONMENT.contains(word) || "--unset=PATH".equals(word)) {
-                paths.add(EXECVP_DEFAULT_PATH);
-            } else if (word.startsWith("PATH=")) {
-                paths.add(word.substring("PATH=".length()));
-            } else if (!word.startsWith("-") && !word.contains("=")) {
+            if (assigned && word.startsWith("-")) return null;
+            char letter = 0;
+            String attached = null;
+            if (options && "--".equals(word)) {
+                options = false;
+                continue;
+            } else if (options && "-".equals(word)) {
+                letter = 'i';
+            } else if (options && word.startsWith("--")) {
+                var equals = word.indexOf('=');
+                var name = word.substring(2, equals < 0 ? word.length() : equals);
+                for (var option : ENV_LONG_OPTIONS) {
+                    if (!name.isEmpty() && option.getKey().startsWith(name)) {
+                        letter = option.getValue();
+                        break;
+                    }
+                }
+                if (equals >= 0) attached = word.substring(equals + 1);
+                if (letter == 0) continue;
+            } else if (options && word.startsWith("-") && word.length() > 1) {
+                for (int k = 1; k < word.length() && letter == 0; k++) {
+                    var c = word.charAt(k);
+                    if (c == 'i') paths.add(EXECVP_DEFAULT_PATH);
+                    if (ENV_VALUE_LETTERS.indexOf(c) >= 0) {
+                        letter = c;
+                        if (k + 1 < word.length()) attached = word.substring(k + 1);
+                    }
+                }
+                if (letter == 0) continue;
+            } else if (word.contains("=")) {
+                if (word.startsWith("PATH=")) paths.add(word.substring("PATH=".length()));
+                assigned = true;
+                continue;
+            } else {
                 return new EnvRun(rest.subList(i, rest.size()), paths);
             }
+            if (letter == 'i') {
+                paths.add(EXECVP_DEFAULT_PATH);
+                continue;
+            }
+            var separate = attached == null;
+            var value = attached != null ? attached : i + 1 < rest.size() ? rest.get(i + 1) : "";
+            if (letter == 'S') {
+                if (value.contains("${")) return null;
+                rest.subList(i, Math.min(i + (separate ? 2 : 1), rest.size())).clear();
+                rest.addAll(i, splitString(value));
+                i--;
+                continue;
+            }
+            if (letter == 'P') paths.add(value);
+            if (letter == 'u' && "PATH".equals(value)) paths.add(EXECVP_DEFAULT_PATH);
+            if (separate) i++;
         }
         return new EnvRun(List.of(), paths);
     }
 
+    /**
+     * env's {@code -S} string, one naming no variable, as words, read so as never to miss a shell it runs: every
+     * {@code \_} a space, quotes and backslashes dropped, then split at spaces and tabs. macOS 27.2's env split at an
+     * unquoted {@code \_} alone, kept a quoted word whole and ended the string at a {@code #} word or a {@code \c}, so
+     * this reads more words than it may run, which at worst refuses a server whose line does not start.
+     */
+    private static List<String> splitString(String value) {
+        var plain = value.replace("\\_", " ").replaceAll("['\"\\\\]", "");
+        return Arrays.stream(SPACES_OR_TABS.split(plain)).filter(w -> !w.isEmpty()).toList();
+    }
+
     private static Map<String, ShellSyntax> shells() {
         var shells = new LinkedHashMap<String, ShellSyntax>();
-        for (var name : List.of("sh", "bash", "rbash", "dash", "ash", "zsh", "ksh", "ksh93", "rksh", "pdksh", "oksh",
+        for (var name : List.of("sh", "bash", "rbash", "dash", "ash", "hush", "bosh", "zsh", "rzsh", "pdksh", "oksh",
                 "loksh", "yash", "posh")) {
             shells.put(name, POSIX_SHELL);
         }
-        shells.put("mksh", new ShellSyntax("c", "oOT", List.of(), List.of(), true));
+        var ksh = new ShellSyntax("c", "oOR", List.of(), POSIX_SHELL.valueLong(), true);
+        for (var name : List.of("ksh", "ksh93", "rksh")) shells.put(name, ksh);
+        var mksh = new ShellSyntax("c", "oOT", List.of(), List.of(), true);
+        shells.put("mksh", mksh);
+        shells.put("lksh", mksh);
         var csh = new ShellSyntax("c", "", List.of(), List.of(), true);
         shells.put("csh", csh);
         shells.put("tcsh", csh);
@@ -612,7 +685,7 @@ public final class LoosenedServerPrograms {
                 List.of("debug", "debug-output", "debug-stack-frames", "features", "profile", "profile-startup"), true));
         shells.put("nu", new ShellSyntax("ce", "", List.of("commands", "execute"), List.of(), false));
         var unread = new ShellSyntax("c", "", List.of("command"), List.of(), false);
-        for (var name : List.of("elvish", "xonsh", "osh", "ysh")) shells.put(name, unread);
+        for (var name : List.of("elvish", "xonsh", "osh", "ysh", "rc", "es")) shells.put(name, unread);
         return Map.copyOf(shells);
     }
 
@@ -621,25 +694,38 @@ public final class LoosenedServerPrograms {
      * {@code -}, and ahead of its script where that ends its options.
      */
     private static boolean givenACommandLine(ShellSyntax syntax, List<String> args) {
-        for (int i = 0; i < args.size(); i++) {
-            var arg = args.get(i);
-            if ("--".equals(arg) || "-".equals(arg)) return false;
-            if (arg.startsWith("--")) {
-                var equals = arg.indexOf('=');
-                var name = arg.substring(2, equals < 0 ? arg.length() : equals);
-                if (startsAny(syntax.commandLong(), name)) return true;
-                if (equals < 0 && startsAny(syntax.valueLong(), name)) i++;
-            } else if (arg.length() > 1 && (arg.startsWith("-") || arg.startsWith("+"))) {
-                // Every letter, a value's included: fish takes -cecho as the command line echo.
-                for (var letter : arg.substring(1).toCharArray()) {
-                    if (arg.startsWith("-") && syntax.commandLetters().indexOf(letter) >= 0) return true;
-                    if (syntax.valueLetters().indexOf(letter) >= 0) i++;
-                }
-            } else if (syntax.optionsEndAtScript()) {
-                return false;
-            }
+        // found[i]: whether reading from args[i] finds one; filled from the end, as a cluster's value letters may take
+        // the next words or not, and both readings go on from there.
+        var found = new boolean[args.size() + 1];
+        for (int i = args.size() - 1; i >= 0; i--) found[i] = commandLineAt(syntax, args, i, found);
+        return found[0];
+    }
+
+    private static boolean commandLineAt(ShellSyntax syntax, List<String> args, int i, boolean[] found) {
+        var arg = args.get(i);
+        var end = args.size();
+        if ("--".equals(arg) || "-".equals(arg)) return false;
+        if (arg.startsWith("--")) {
+            var equals = arg.indexOf('=');
+            var name = arg.substring(2, equals < 0 ? arg.length() : equals);
+            if (startsAny(syntax.commandLong(), name)) return true;
+            return found[Math.min(i + (equals < 0 && startsAny(syntax.valueLong(), name) ? 2 : 1), end)];
         }
-        return false;
+        if (arg.length() > 1 && (arg.startsWith("-") || arg.startsWith("+"))) {
+            var nextWords = 0;
+            var firstValueEndsCluster = -1;
+            // Every letter, a value's included: fish takes -cecho as the command line echo.
+            for (int k = 1; k < arg.length(); k++) {
+                var letter = arg.charAt(k);
+                if (arg.startsWith("-") && syntax.commandLetters().indexOf(letter) >= 0) return true;
+                if (syntax.valueLetters().indexOf(letter) >= 0) {
+                    nextWords++;
+                    if (firstValueEndsCluster < 0) firstValueEndsCluster = k == arg.length() - 1 ? 1 : 0;
+                }
+            }
+            return found[Math.min(i + 1 + nextWords, end)] || found[Math.min(i + 1 + Math.max(firstValueEndsCluster, 0), end)];
+        }
+        return !syntax.optionsEndAtScript() && found[i + 1];
     }
 
     /**
@@ -877,7 +963,8 @@ public final class LoosenedServerPrograms {
             if (globalConfig != null) configs.addAll(pathsOf(List.of(globalConfig), base));
             for (var config : configs) linkAndTarget(config, Shape.MISSING_FILE);
 
-            var cliPrefixes = namedFolders(options(args, "--prefix", "-C"), base);
+            var npxOwn = "npx".equals(runner) ? npxOwnArgs(args) : null;
+            var cliPrefixes = namedFolders(options(npxOwn != null ? npxOwn : args, "--prefix", "-C"), base);
             var prefixes = new LinkedHashSet<>(cliPrefixes);
             for (var name : List.of("npm_config_prefix", "NPM_CONFIG_PREFIX", "PREFIX")) {
                 var value = setting(env, name);
@@ -1144,6 +1231,25 @@ public final class LoosenedServerPrograms {
             }
         }
         return values;
+    }
+
+    /**
+     * npx's own words, those ahead of the package it runs: it hands that package every word after it, where
+     * {@code npm exec} reads options after the package as its own (npm 12.2.1). Null where an option ahead of the
+     * package is not one this knows, or one that takes a value is followed by a word starting with -: npm 12.2.1's npx
+     * then gives the option the next word unless npm's own definitions call it a switch, which this does not hold.
+     */
+    private static @Nullable List<String> npxOwnArgs(List<String> args) {
+        for (int i = 0; i < args.size(); i++) {
+            var arg = args.get(i);
+            if (!arg.startsWith("-") || "--".equals(arg)) return args.subList(0, i);
+            if (arg.contains("=") || NPX_SWITCHES.contains(arg)) continue;
+            if (!NPM_OPTIONS_WITH_VALUE.contains(arg) || i + 1 < args.size() && args.get(i + 1).startsWith("-")) {
+                return null;
+            }
+            i++;
+        }
+        return args;
     }
 
     /** The packages npm runs: the first word that is no option, after {@code npm}'s own subcommand, and each {@code --package}. */

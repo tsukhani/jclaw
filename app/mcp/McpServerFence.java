@@ -178,12 +178,18 @@ public final class McpServerFence {
      * Why the operator's save that {@link #loosens} server {@code name} is refused, or null: the Main Agent's commands
      * left a process running, such as a background command or a tmux server, which started behind a fence that did not
      * lock what the save does, so it could still change it. The operator ruled (JF-799) that the save waits until they
-     * stop each, so each is named.
+     * stop each, so each is named. Where the listing cannot be whole, lsof failing to start or outlasting its timeout,
+     * the save is refused too, as it could miss one.
      */
     public static @Nullable String runningProcessesRefusal(String name) {
         var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
         if (main == null) return null;
-        var running = BackgroundProcesses.list(List.of(main));
+        var running = BackgroundProcesses.listWhole(List.of(main));
+        if (running == null) {
+            return ("MCP server '%s' is not saved: JClaw could not list the programs the Main Agent's commands left"
+                    + " running, and one that started behind a fence that does not keep what this save would let the"
+                    + " server start from changing could still change it. Save again in a moment.").formatted(name);
+        }
         if (running.isEmpty()) return null;
         var labels = running.stream().map(entry -> entry.label(PROCESS_LABEL_CHARS)).toList();
         var one = labels.size() == 1;

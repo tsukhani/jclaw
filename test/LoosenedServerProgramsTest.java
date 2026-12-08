@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
@@ -349,15 +351,21 @@ class LoosenedServerProgramsTest extends UnitTest {
      * lock reads the shell as the program and not the line. Such a shell is told apart, -c alone or in a cluster, after
      * options that take a value, as fish's --command and -C and their shortened forms, pwsh's -Command in any case and
      * nu's --commands, under env and through a link of another name, from a shell running a script, whose own arguments
-     * may say -c, and from a program that is no shell. The fish rows are as fish 4.2.1 ran them, the bash, zsh and dash
-     * ones as macOS 27.2's shells did.
+     * may say -c, and from a program that is no shell. An option's value given in its own word or in the rest of its
+     * cluster is read both ways. env's options are read as getopt reads them, clusters and shortened long options too,
+     * and its -S string as macOS 27.2's env split it, quotes and an unquoted \_ included. A -S string naming a variable
+     * counts as a command line whatever env's assignments, -u and -i do, since the platforms' envs apply those in a
+     * different order and the server also takes variables from JClaw's own environment; as does an option word after an
+     * assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's env read as an option. The fish rows are
+     * as fish 4.2.1 ran them, the bash, zsh and dash ones as macOS 27.2's shells did.
      */
     @Test
     void aShellGivenACommandLineIsToldApartFromAShellRunningAScript() throws IOException {
         var bash = executable(root.resolve("bin/bash"), ELF);
         for (var name : List.of("sh", "fish", "env", "node")) executable(root.resolve("bin").resolve(name), ELF);
         Files.createSymbolicLink(root.resolve("bin/run"), bash);
-        var env = Map.of("PATH", root.resolve("bin").toString());
+        Files.createSymbolicLink(root.resolve("bin/-S"), bash);
+        var env = Map.of("PATH", root.resolve("bin").toString(), "JF799_SHELL", "bash", "JF799_PREFIX", "node-");
         var cases = new LinkedHashMap<List<String>, Boolean>();
         cases.put(List.of("sh", "-c", "node /srv/x.js"), true);
         cases.put(List.of("bash", "-lc", "node /srv/x.js"), true);
@@ -383,6 +391,26 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("nu", "--commands", "x"), true);
         cases.put(List.of("nu", "-n", "-e", "x"), true);
         cases.put(List.of("elvish", "-c", "x"), true);
+        cases.put(List.of("zsh", "-oerrexit", "-c", "x"), true);
+        cases.put(List.of("fish", "-dall", "-c", "x"), true);
+        cases.put(List.of("mksh", "-T/dev/ttyp1", "-c", "x"), true);
+        cases.put(List.of("ksh93", "-R", "/tmp/db", "-c", "x"), true);
+        cases.put(List.of("yash", "--profile", "/tmp/p", "-c", "x"), true);
+        cases.put(List.of("lksh", "-c", "x"), true);
+        cases.put(List.of("hush", "-c", "x"), true);
+        cases.put(List.of("rc", "-c", "x"), true);
+        cases.put(List.of("env", "env", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "-iS", "bash -c x"), true);
+        cases.put(List.of("env", "--ch", "/tmp", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "--split", "sh -c x"), true);
+        cases.put(List.of("env", "-S", "'bash' \"-c\" x"), true);
+        cases.put(List.of("env", "-S", "${JF799_SHELL} -c x"), true);
+        cases.put(List.of("env", "-S", "bash\\_-c\\_x"), true);
+        cases.put(List.of("env", "-S", "'node' -c x.js"), false);
+        cases.put(List.of("env", "JF799_TOOL=" + bash, "env", "-S", "${JF799_TOOL} -c x"), true);
+        cases.put(List.of("env", "-u", "JF799_PREFIX", "-S", "${JF799_PREFIX}sh -c x"), true);
+        cases.put(List.of("env", "-i", "-S", "${JF799_PREFIX}sh -c x"), true);
+        cases.put(List.of("env", "JF799_TOOL=1", "-S", "-c", "x"), true);
         cases.put(List.of("sh", "/srv/x.sh", "-c", "settings"), false);
         cases.put(List.of("fish", "/srv/x.fish", "-c", "settings"), false);
         cases.put(List.of("pwsh", "-NoProfile", "/srv/x.ps1", "-c", "settings"), false);
@@ -398,6 +426,26 @@ class LoosenedServerProgramsTest extends UnitTest {
                     new Start(words.getFirst(), words.subList(1, words.size()), env, false), host()));
         }
         assertEquals(cases, told);
+    }
+
+    /**
+     * An env {@code -S} string whose variable names itself would run env again forever; it is refused as a command
+     * line, as any {@code -S} string naming a variable is, rather than holding the save.
+     */
+    @Test
+    void anEnvStringWhoseVariableNamesItselfIsRefusedRatherThanReadForever() throws IOException {
+        executable(root.resolve("bin/env"), ELF);
+        var path = root.resolve("bin").toString();
+        var again = Map.of("PATH", path, "JF799_LOOP", "env -S ${JF799_LOOP}");
+        var growing = Map.of("PATH", path, "JF799_LOOP", "-S -S ${JF799_LOOP}");
+
+        var told = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> List.of(
+                LoosenedServerPrograms.startsACommandLine(new Start("env", List.of("-S", "${JF799_LOOP}"), again, false),
+                        host()),
+                LoosenedServerPrograms.startsACommandLine(new Start("env", List.of("-S", "${JF799_LOOP}"), growing, false),
+                        host())));
+
+        assertEquals(List.of(true, true), told);
     }
 
     /**
@@ -430,13 +478,15 @@ class LoosenedServerProgramsTest extends UnitTest {
     /**
      * npm's -C is its --prefix, and uv's UV_WORKING_DIRECTORY and UV_PROJECT its --directory and --project (npm 12.2.1,
      * uv 0.9.9): a missing folder each names is locked whole, and in one that is there each project file, as for the
-     * options; and the package npx runs is the word after -C's folder, not the folder.
+     * options; and the package npx runs is the word after -C's folder, not the folder. npx hands the package every word
+     * after it, -C included, where npm exec reads them as its own (npm 12.2.1).
      */
     @Test
     void npmsShortPrefixAndUvsEnvironmentNameFoldersAsTheirOptionsDo() throws IOException {
         executable(root.resolve("bin/uv"), ELF);
         executable(root.resolve("bin/uvx"), ELF);
         executable(root.resolve("bin/npx"), ELF);
+        executable(root.resolve("bin/npm"), ELF);
         executable(root.resolve("bin/node"), ELF);
         var path = root.resolve("bin").toString();
         var prefix = root.resolve("later-prefix");
@@ -450,6 +500,9 @@ class LoosenedServerProgramsTest extends UnitTest {
         var uv = lock("uv", List.of("run", "server.py"), Map.of("PATH", path, "UV_WORKING_DIRECTORY", directory.toString()));
         var uvx = lock("uvx", List.of("tool"), Map.of("PATH", path, "UV_PROJECT", project.toString()));
         var uvxThere = lock("uvx", List.of("tool"), Map.of("PATH", path, "UV_PROJECT", uvThere.toString()));
+        var output = root.resolve("later-output");
+        var npxPackages = lock("npx", List.of("-y", "pkg", "-C", output.toString()), Map.of("PATH", path));
+        var npmExec = lock("npm", List.of("exec", "pkg", "-C", output.toString()), Map.of("PATH", path));
 
         assertEquals(List.of(new LockedPath(prefix, Shape.MISSING_FOLDER)), lockedAt(npx, prefix));
         assertEquals(List.of(absent(root.resolve("bin/pkg"))), lockedAt(npx, root.resolve("bin/pkg")));
@@ -457,6 +510,30 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of(new LockedPath(directory, Shape.MISSING_FOLDER)), lockedAt(uv, directory));
         assertEquals(List.of(new LockedPath(project, Shape.MISSING_FOLDER)), lockedAt(uvx, project));
         assertEquals(uvxProjectAbsent(uvThere), lockedIn(uvxThere, uvThere));
+        assertEquals(List.of(), lockedAt(npxPackages, output), "npx hands the package its own -C");
+        assertEquals(List.of(new LockedPath(output, Shape.MISSING_FOLDER)), lockedAt(npmExec, output),
+                "npm exec reads -C after the package as its own");
+    }
+
+    /**
+     * npx's own words end at its package only where each option ahead of it is one npx is known to read: npm 12.2.1's
+     * npx gives an option it does not list as a switch the next word unless that word starts with -, so a later
+     * --prefix is still its own.
+     */
+    @Test
+    void npxsPrefixIsFoundPastAnOptionItsReaderDoesNotKnow() throws IOException {
+        executable(root.resolve("bin/npx"), ELF);
+        executable(root.resolve("bin/node"), ELF);
+        var path = Map.of("PATH", root.resolve("bin").toString());
+        var afterUnknown = root.resolve("after-unknown");
+        var afterBareValue = root.resolve("after-bare-value");
+
+        var unknown = lock("npx", List.of("--some-new-flag", "value", "--prefix", afterUnknown.toString(), "pkg"), path);
+        var bare = lock("npx", List.of("--registry", "--prefix", afterBareValue.toString(), "pkg"), path);
+
+        assertEquals(List.of(List.of(new LockedPath(afterUnknown, Shape.MISSING_FOLDER)),
+                        List.of(new LockedPath(afterBareValue, Shape.MISSING_FOLDER))),
+                List.of(lockedAt(unknown, afterUnknown), lockedAt(bare, afterBareValue)));
     }
 
     /** uv's own options in the server's arguments move its files and pick its Python, and the lock follows them. */

@@ -9,6 +9,7 @@ import utils.TestJvm;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.lang.ScopedValue.CallableOp;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
@@ -85,6 +86,7 @@ public final class BackgroundProcesses {
     private static final long TERMINATE_GRACE_MS = 500;
     private static final long LSOF_TIMEOUT_SECONDS = 10;
     private static final Path LSOF = Path.of("/usr/sbin/lsof");
+    private static final ScopedValue<Path> LSOF_FOR_TEST = ScopedValue.newInstance();
     private static final boolean LINUX = System.getProperty("os.name", "").toLowerCase().startsWith("linux");
 
     /** One process left running, with the output file it holds and the TCP addresses it listens on. */
@@ -101,12 +103,34 @@ public final class BackgroundProcesses {
 
     private record Held(ProcessHandle process, Path file) {}
 
+    /** The holders found, and whether that is all of them: lsof may fail to start or be cut off at its timeout. */
+    private record Holders(List<Held> held, boolean whole) {}
+
+    private record Listing(List<Entry> entries, boolean whole) {}
+
     /** What {@code agents}' exec commands left running, oldest first. */
     public static List<Entry> list(Collection<Agent> agents) {
+        return listing(agents, true).entries();
+    }
+
+    /**
+     * What {@code agents}' exec commands left running, as {@link #list} gives it less the addresses each listens on; or
+     * null where lsof could not give its whole answer, so a caller that must not miss one can refuse.
+     */
+    public static @Nullable List<Entry> listWhole(Collection<Agent> agents) {
+        var listing = listing(agents, false);
+        return listing.whole() ? listing.entries() : null;
+    }
+
+    private static Listing listing(Collection<Agent> agents, boolean withListening) {
         var entries = new ArrayList<Entry>();
+        var whole = true;
         for (var agent : byWorkspace(agents).values()) {
-            var held = holders(workspaceOf(agent));
-            var listening = listening(held.stream().map(h -> h.process().pid()).collect(Collectors.toSet()));
+            var holders = holdersOf(outputFiles(workspaceOf(agent)));
+            whole &= holders.whole();
+            var held = holders.held();
+            var listening = withListening ? listening(held.stream().map(h -> h.process().pid()).collect(Collectors.toSet()))
+                    : Map.<Long, List<String>>of();
             for (var h : held) {
                 var info = h.process().info();
                 entries.add(new Entry(h.process().pid(), agent.id, agent.name, h.file().toString(), conversationOf(h.file()),
@@ -115,7 +139,7 @@ public final class BackgroundProcesses {
             }
         }
         entries.sort(Comparator.comparing(Entry::started, Comparator.nullsLast(Comparator.naturalOrder())));
-        return entries;
+        return new Listing(entries, whole);
     }
 
     /** Stops process {@code pid} and its descendants if it is one {@code agent}'s commands left running. */
@@ -226,7 +250,7 @@ public final class BackgroundProcesses {
     /** The pids of the processes, other than this JVM, holding exec output file {@code file}. */
     public static List<Long> pidsHolding(Path file) {
         try {
-            return holdersOf(List.of(file.toRealPath())).stream().map(h -> h.process().pid()).toList();
+            return holdersOf(List.of(file.toRealPath())).held().stream().map(h -> h.process().pid()).toList();
         } catch (IOException _) {
             return List.of();
         }
@@ -364,27 +388,32 @@ public final class BackgroundProcesses {
 
     /** Every process but this JVM holding one of the output files in {@code workspace}. */
     private static List<Held> holders(Path workspace) {
-        return holdersOf(outputFiles(workspace));
+        return holdersOf(outputFiles(workspace)).held();
     }
 
-    private static List<Held> holdersOf(List<Path> files) {
-        if (files.isEmpty()) return List.of();
-        var byPid = LINUX ? procHolders(Set.copyOf(files)) : lsofHolders(files);
+    private static Holders holdersOf(List<Path> files) {
+        if (files.isEmpty()) return new Holders(List.of(), true);
+        var answer = LINUX ? null : lsof(lsofHoldersArgs(files));
+        var byPid = answer == null ? procHolders(Set.copyOf(files)) : lsofHolders(answer.lines());
         long self = ProcessHandle.current().pid();
         var held = new ArrayList<Held>();
         byPid.forEach((pid, file) -> {
             if (pid != self) ProcessHandle.of(pid).ifPresent(p -> held.add(new Held(p, file)));
         });
-        return held;
+        return new Holders(held, answer == null || answer.whole());
     }
 
-    private static Map<Long, Path> lsofHolders(List<Path> files) {
-        var args = new ArrayList<String>(List.of(LSOF.toString(), "-nP", "-w", "-Fpfn", "--"));
+    private static List<String> lsofHoldersArgs(List<Path> files) {
+        var args = new ArrayList<String>(List.of(LSOF_FOR_TEST.orElse(LSOF).toString(), "-nP", "-w", "-Fpfn", "--"));
         files.forEach(f -> args.add(f.toString()));
+        return args;
+    }
+
+    private static Map<Long, Path> lsofHolders(List<String> lines) {
         var byPid = new LinkedHashMap<Long, Path>();
         long pid = -1;
         boolean onHeldFd = false;
-        for (var line : lsof(args)) {
+        for (var line : lines) {
             if (line.startsWith("p")) {
                 pid = Long.parseLong(line.substring(1));
                 onHeldFd = false;
@@ -404,15 +433,19 @@ public final class BackgroundProcesses {
         var csv = String.join(",", pids.stream().map(String::valueOf).toList());
         var byPid = new HashMap<Long, List<String>>();
         long pid = -1;
-        for (var line : lsof(List.of(LSOF.toString(), "-nP", "-w", "-a", "-p", csv, "-iTCP", "-sTCP:LISTEN", "-Fpn"))) {
+        for (var line : lsof(List.of(LSOF_FOR_TEST.orElse(LSOF).toString(), "-nP", "-w", "-a", "-p", csv, "-iTCP",
+                "-sTCP:LISTEN", "-Fpn")).lines()) {
             if (line.startsWith("p")) pid = Long.parseLong(line.substring(1));
             else if (line.startsWith("n") && pid > 0) byPid.computeIfAbsent(pid, _ -> new ArrayList<>()).add(line.substring(1));
         }
         return byPid;
     }
 
+    /** lsof's field output, and whether it is whole: false where lsof did not start or was cut off at its timeout. */
+    private record LsofOutput(List<String> lines, boolean whole) {}
+
     /** lsof's field output, or nothing; it exits 1 when nothing matched, which is not a failure here. */
-    private static List<String> lsof(List<String> args) {
+    private static LsofOutput lsof(List<String> args) {
         try {
             var process = new ProcessBuilder(args)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -429,19 +462,20 @@ public final class BackgroundProcesses {
                     // the pipe closes when the process is destroyed; what was read still counts
                 }
             });
-            if (!process.waitFor(LSOF_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            var whole = process.waitFor(LSOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!whole) {
                 process.destroyForcibly();
                 EventLogger.warn("tool", null, "exec",
                         "lsof did not finish within %ds; its answer is partial".formatted(LSOF_TIMEOUT_SECONDS));
             }
             reader.join();
-            return out.toString(StandardCharsets.UTF_8).lines().toList();
+            return new LsofOutput(out.toString(StandardCharsets.UTF_8).lines().toList(), whole);
         } catch (IOException e) {
             EventLogger.warn("tool", null, "exec", "Could not run lsof: %s".formatted(e.getMessage()));
-            return List.of();
+            return new LsofOutput(List.of(), false);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-            return List.of();
+            return new LsofOutput(List.of(), false);
         }
     }
 
@@ -579,5 +613,14 @@ public final class BackgroundProcesses {
             EventLogger.warn("tool", null, "exec", "Could not bound exec output in %s: %s"
                     .formatted(workspace.resolve(OUTPUT_DIR), e.getMessage()));
         }
+    }
+
+    /**
+     * Test seam: a listing on this thread inside {@code body} runs {@code lsof} in place of {@code /usr/sbin/lsof}, so a
+     * test can have it fail to start or outlast its timeout. {@code CapabilityRulesTest} fails the build if anything in
+     * {@code app/} calls it.
+     */
+    public static <T, X extends Throwable> T callWithLsofForTest(Path lsof, CallableOp<T, X> body) throws X {
+        return ScopedValue.where(LSOF_FOR_TEST, lsof).call(body);
     }
 }

@@ -914,11 +914,18 @@ the lock reads the shell and not what the line runs: the operator's save that wo
 server's command one, is a 400 telling them to point the server at the program directly
 (`LoosenedServerPrograms.commandLineRefusal`); a server loosened so before that keeps starting, and the refusal meets it
 at the next save that loosens it or changes how it starts. `LoosenedServerPrograms.SHELLS` says how each shell takes a
-command line: bash's, dash's and zsh's options as macOS 27.2's shells took them, fish's as fish 4.2.1 did, pwsh's from
-its documentation, and for nu, elvish, xonsh, osh and ysh, which were not run, any of their command options anywhere
-among the arguments. A letter whose option takes a value is read as taking the next word, as bash does, where zsh, ksh
-and fish take the rest of the cluster: at worst a script is taken for a value and its server refused. Not refused, and
-put back to the operator: a shell given a command line by a program other than `env`, such as `npx -c`, `npm exec
+command line: bash's, dash's, zsh's and ksh's options as macOS 27.2's shells took them, fish's as fish 4.2.1 did,
+pwsh's from its documentation, mksh's and yash's from their manuals, and for nu, elvish, xonsh, osh, ysh, rc and es,
+which were not run, any of their command options anywhere among the arguments. bash and dash give each value letter
+in a cluster the next word, where zsh, ksh and fish give the first the rest of the cluster: both readings are tried, so
+at worst a script is taken for a value and its server refused. env is read as getopt reads it, clusters such as `-iS`,
+shortened long options and `env` under `env` included, and its `-S` string with quotes and backslashes dropped and
+every `\_` a space, which reads more words than macOS 27.2's env ran, never fewer. A `-S` string naming a variable
+(`${NAME}`) counts as a command line, since its value comes from JClaw's own environment beneath the server's and from
+env's assignments, `-u` and `-i`, which macOS 27.2's env and uutils 0.10.0's (the dev image's) apply in a different
+order; so does an option word after an assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read
+as `-S`. Not refused,
+and put back to the operator: a shell given a command line by a program other than `env`, such as `npx -c`, `npm exec
 --call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox sh`, where the lock reads that
 program and the shell, not the line. A process the Main Agent's commands left running started
 behind a fence that did not lock what a later save does, so it could still change it: a save that loosens a server, or
@@ -927,12 +934,18 @@ changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming ea
 the processes `BackgroundProcesses` lists for the Main Agent's workspace, each holding an exec output file on descriptor
 4; a tmux server its command started is one, since tmux 3.6 kept the descriptor while the session's own program did not
 (measured in the dev image), and that program is the server's child, which Stop ends with it. A process that closed the
-descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. Not counted, and
+descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used. On macOS the
+holders come from lsof, and where lsof does not start or outlasts its 10 s the save is refused as well, since the
+listing may have missed one (`BackgroundProcesses.listWhole`); Linux reads `/proc`, which always answers. Not counted, and
 put back to the operator: a stdio server the operator has not loosened, started behind the fence before the save, and
 a foreground command still running, each of which holds the lock it started with. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
-measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`), and
-on Linux bwrap leaves it on the host, empty, which the operator accepted; one that is there keeps the lock on each
+measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
+`-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`
+reads them as its own (measured with npm 12.2.1). Where an option ahead of the package is one `npxOwnArgs` does not
+know, or a value option is followed by a word starting with `-`, every word is read instead, since npx's `npx-cli.js`
+then gives the option the next word unless npm's own definitions call it a switch. On Linux bwrap leaves such a missing folder on the host, empty,
+which the operator accepted; one that is there keeps the lock on each
 project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
 `bunx`, `pipx run`), whose cache and settings are added once such a server is used; and a file a free-form argument
 names that is not there yet, since no rule tells which arguments name files. The operator also ruled that the versioned

@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import mcp.McpAppPage;
 import mcp.McpConnectionManager;
+import mcp.McpServerFence;
 import mcp.jsonrpc.JsonRpc;
 import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
@@ -12,6 +13,7 @@ import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import models.AgentSkillAllowedTool;
 import models.McpServer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,7 +33,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1889,6 +1893,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     void aSaveThatLoosensAServerIsRefusedWhileTheMainAgentsCommandLeftAProcessRunning() throws Exception {
         login();
         mainAgentId();
+        var allowlist = Tx.run(() -> ConfigService.get("shell.allowlist"));
         Tx.run(() -> ConfigService.set("shell.allowlist", "sleep,echo"));
         var plain = created("{\"name\":\"plain\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}")
                 .get("id").getAsLong();
@@ -1921,8 +1926,44 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         } finally {
             stopTheMainAgents(sleeper);
             services.SkillPromotionService.deleteRecursive(file.getParent());
+            restoreAllowlist(allowlist);
         }
         assertIsOk(PUT("/api/mcp-servers/" + plain, "application/json", "{\"mayOpenApps\":true}"));
+    }
+
+    /**
+     * JF-799: where lsof cannot say what the Main Agent's commands left running, failing to start or outlasting its 10 s,
+     * a save that loosens a server is refused, since a process it missed would still hold the old lock. On Linux the
+     * listing reads /proc, which always answers.
+     */
+    @Test
+    void aSaveThatLoosensAServerIsRefusedWhileWhatIsRunningCannotBeListed() throws Exception {
+        assumeTrue(!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("linux"),
+                "Linux lists from /proc");
+        login();
+        mainAgentId();
+        var allowlist = Tx.run(() -> ConfigService.get("shell.allowlist"));
+        Tx.run(() -> ConfigService.set("shell.allowlist", "sleep,echo"));
+        var slowLsof = Files.createTempFile("jf799-lsof", ".sh");
+        Files.writeString(slowLsof, "#!/bin/sh\nexec sleep 30\n");
+        Files.setPosixFilePermissions(slowLsof, PosixFilePermissions.fromString("rwx------"));
+        var sleeper = startedByTheMainAgent("sleep 4799 & echo started", "4799");
+        try {
+            var unlisted = "MCP server 'x' is not saved: JClaw could not list the programs the Main Agent's commands left"
+                    + " running, and one that started behind a fence that does not keep what this save would let the"
+                    + " server start from changing could still change it. Save again in a moment.";
+            for (var lsof : List.of(Path.of("/nonexistent-jf799/lsof"), slowLsof)) {
+                assertEquals(unlisted, BackgroundProcesses.callWithLsofForTest(lsof,
+                        () -> Tx.run(() -> McpServerFence.runningProcessesRefusal("x"))), lsof.toString());
+            }
+            var named = runningRefusal("pid " + sleeper.pid() + " (" + sleeper.info().commandLine().orElseThrow() + ")");
+            assertEquals(named.substring("409 conflict ".length()).formatted("x"),
+                    Tx.run(() -> McpServerFence.runningProcessesRefusal("x")));
+        } finally {
+            stopTheMainAgents(sleeper);
+            Files.deleteIfExists(slowLsof);
+            restoreAllowlist(allowlist);
+        }
     }
 
     /**
@@ -1935,22 +1976,26 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 "no tmux here");
         login();
         mainAgentId();
+        var allowlist = Tx.run(() -> ConfigService.get("shell.allowlist"));
         Tx.run(() -> ConfigService.set("shell.allowlist", "tmux"));
-        var pane = startedByTheMainAgent("tmux -L jf799 new-session -d 'sleep 4798'", "4798");
-        var server = pane.parent().orElseThrow();
-        if (!"tmux".equals(Path.of(server.info().command().orElse("?")).getFileName().toString())) {
-            stopTheMainAgents(pane);
-            throw new AssertionError("the session's program runs under the tmux server, not " + server.info());
-        }
         try {
-            var info = server.info();
-            assertRefused(runningRefusal("pid " + server.pid() + " (" + info.commandLine().or(info::command).orElseThrow()
-                    + ")")
-                    .formatted("added"), POST("/api/mcp-servers", "application/json",
-                    "{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
-                            + "\"mayOpenApps\":true}"));
+            var pane = startedByTheMainAgent("tmux -L jf799 new-session -d 'sleep 4798'", "4798");
+            var server = pane.parent().orElseThrow();
+            if (!"tmux".equals(Path.of(server.info().command().orElse("?")).getFileName().toString())) {
+                stopTheMainAgents(pane);
+                throw new AssertionError("the session's program runs under the tmux server, not " + server.info());
+            }
+            try {
+                var info = server.info();
+                assertRefused(runningRefusal("pid " + server.pid() + " ("
+                        + info.commandLine().or(info::command).orElseThrow() + ")").formatted("added"),
+                        POST("/api/mcp-servers", "application/json", "{\"name\":\"added\",\"enabled\":false,"
+                                + "\"transport\":\"STDIO\",\"command\":\"/bin/true\",\"mayOpenApps\":true}"));
+            } finally {
+                stopTheMainAgents(server);
+            }
         } finally {
-            stopTheMainAgents(server);
+            restoreAllowlist(allowlist);
         }
         created("{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
                 + "\"mayOpenApps\":true}");
@@ -1961,6 +2006,14 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 + " which started behind a fence that does not keep what this save would let the server start from"
                 + " changing, so it could still change it. Stop it under Running in the background in Settings > Shell"
                 + " Execution, then save again.";
+    }
+
+    /** Puts {@code shell.allowlist} back as a test found it, a process-global the next class in the JVM reads. */
+    private static void restoreAllowlist(@Nullable String previous) {
+        Tx.run(() -> {
+            if (previous == null) ConfigService.delete("shell.allowlist");
+            else ConfigService.set("shell.allowlist", previous);
+        });
     }
 
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as the Main Agent's, started it. */

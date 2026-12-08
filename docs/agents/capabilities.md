@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: forty-one methods `app/` may never call, enforced by
+holds them too: forty-two methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -71,7 +71,9 @@ a `SessionCookieScan` of the test's own, over a `proc` of its own whose reads a 
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
 adds variables to the environment a run starts from, as if JClaw's parent had exported them, so a test sees what each
-media run is given (JF-738).
+media run is given (JF-738). `BackgroundProcesses.callWithLsofForTest` runs another program in place of macOS's
+`lsof`, so a test has the listing of what the Main Agent's commands left running fail to start or outlast its timeout
+(JF-799).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding
