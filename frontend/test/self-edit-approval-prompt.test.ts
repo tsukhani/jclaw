@@ -46,7 +46,8 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.findAll('[data-testid="self-edit-approval-outside"] li').map(li => [li.find('code').text(), li.find('span').text()]))
       .toEqual([['conf/', 'JClaw reads it when it next starts']])
     expect(c.findAll('[data-testid="self-edit-approval-others"] li').map(li => li.text())).toEqual(['app/', 'frontend/', 'test/'])
-    expect(text(c, 'writable-outside')).toBe('Also outside it: /private/tmp and /private/var/folders.')
+    expect(text(c, 'writable-outside')).toBe(
+      'Also outside it: /Users/op/.claude, /Users/op/.claude.json, /private/tmp and /private/var/folders.')
     expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
     expect(text(c, 'hidden')).toBe('data/, certs/, logs/, workspace/, JClaw\'s backups, ~/.ssh, ~/.aws, ~/.gnupg, '
       + '~/.config/gcloud, ~/.kube and ~/.netrc. The run can neither read nor change them.')
@@ -79,15 +80,15 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
   it('names what the fence names, then puts everything else Git ignores in one line naming what the run may write',
     async () => {
       const named = ['.git/', '.githooks/', '.claude/', 'bin/policy-guard.mjs', 'lib/', 'precompiled/',
-        'frontend/node_modules/', 'public/', 'sidecar/', 'jclaw.sh', '.sandcastle/', 'conf/mcp-app-input-relay.js',
-        'conf/browser/', '.codex/', 'frontend/.env', '.gradle/', 'build/', 'tmp/', 'frontend/.nuxt/']
+        'frontend/node_modules/', 'public/spa/', 'public/apps/', '.sandcastle/node_modules/', '.idea/', '.gradle/',
+        'build/', 'tmp/', 'frontend/.nuxt/']
       const testResults = ['test-result/', 'coverage/', '.nyc_output/', 'frontend/test-report/', 'frontend/test-results/',
         'frontend/playwright-report/', 'frontend/coverage/']
-      const c = await mountPrompt(editRequest({ readOnly: named, ignoredReadOnly: 87, ignoredWritable: testResults }))
+      const c = await mountPrompt(editRequest({ readOnly: named, ignoredReadOnly: 88, ignoredWritable: testResults }))
       expect(text(c, 'read-only')).toBe('.git/, .githooks/, .claude/, bin/policy-guard.mjs, lib/, precompiled/, '
-        + 'frontend/node_modules/, public/, sidecar/, jclaw.sh, .sandcastle/, conf/mcp-app-input-relay.js, conf/browser/, '
-        + '.codex/, frontend/.env, .gradle/, build/, tmp/ and frontend/.nuxt/. The run can read them but not change them.')
-      expect(text(c, 'ignored')).toBe('Nor can it change the 87 other paths Git ignores here, except the test-result '
+        + 'frontend/node_modules/, public/spa/, public/apps/, .sandcastle/node_modules/, .idea/, .gradle/, build/, tmp/ '
+        + 'and frontend/.nuxt/. The run can read them but not change them.')
+      expect(text(c, 'ignored')).toBe('Nor can it change the 88 other paths Git ignores here, except the test-result '
         + 'folders, which it can write: test-result/, coverage/, .nyc_output/, frontend/test-report/, '
         + 'frontend/test-results/, frontend/playwright-report/ and frontend/coverage/.')
       expect(c.findAll('[data-testid="self-edit-approval-ignored"] code').map(code => code.text())).toEqual(testResults)

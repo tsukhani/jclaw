@@ -24,7 +24,6 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
-import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -36,7 +35,6 @@ import services.Tx;
 import slash.Commands;
 import tools.HarnessSandbox;
 import tools.JclawEditApprovals;
-import tools.JclawEditClaudeConfig;
 import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
@@ -65,7 +63,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -103,8 +100,6 @@ class JclawEditSpawnTest extends UnitTest {
         DangerousActionGate.clearGrantsForTest();
         // Only the tests of the real sandbox need it; with this stand-in the rest ask on any host, Linux included.
         ShellSandboxDefaults.resetUnconfined();
-        // The harness stands in for Claude Code too, whose installed ACP adapter would otherwise run in its place.
-        AcpCapabilityCatalog.setNoStdioLaunchForTest(true);
         dir = Files.createTempDirectory(Path.of("/var/tmp"), "jclaw-jf339-").toRealPath();
         results = Files.createDirectories(Play.applicationPath.toPath()
                 .resolve("test-result/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
@@ -127,8 +122,6 @@ class JclawEditSpawnTest extends UnitTest {
         ConfigService.clearCache();
         DangerousActionGate.clearGrantsForTest();
         ShellSandboxDefaults.reset();
-        JclawEditClaudeConfig.setKeychainCommandForTest(null);
-        AcpCapabilityCatalog.setNoStdioLaunchForTest(false);
         for (var folder : List.of(dir, results)) {
             try (var files = Files.walk(folder)) {
                 for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
@@ -310,12 +303,12 @@ class JclawEditSpawnTest extends UnitTest {
 
     /**
      * What the fence names in the checkout, which the run never changes: git's, Claude Code's and the policy guard
-     * (D6a, 2026-12-05), the code JClaw and the pre-commit hook load, and what JClaw runs from it on demand (JF-833).
+     * (D6a, 2026-12-05), the code JClaw, the operator's browser and the pre-commit hook load, and what a tool the
+     * operator runs in the checkout loads on its own.
      */
     private static final List<String> NAMED = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib",
-            "precompiled", "frontend/node_modules", "public", "sidecar", "pyproject.toml", "uv.toml", "jclaw.sh",
-            ".sandcastle", "conf/mcp-app-input-relay.js", "conf/browser", ".mcp.json", ".agents", ".codex", ".vscode",
-            ".idea", "frontend/.env");
+            "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules", ".mcp.json",
+            ".agents", ".vscode", ".idea", "frontend/.env");
 
     /** The test-result folders the run writes in place, though git ignores them. */
     private static final List<String> TEST_RESULTS = List.of("test-result", "coverage", ".nyc_output",
@@ -731,63 +724,6 @@ class JclawEditSpawnTest extends UnitTest {
         var record = records(chat.conversationId()).getFirst();
         assertEquals(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
                 "reason", "sandbox", "detail", "no sandbox on this host (test)"), record);
-    }
-
-    // ==================== JF-833: the operator's Claude Code state ====================
-
-    /**
-     * A Claude Code run keeps its state in a folder of its own in the temp folder, so the request names neither
-     * {@code ~/.claude} nor {@code ~/.claude.json} among what the run writes outside the checkout; another harness's own
-     * state is still named. On Linux the run's home and {@code /tmp} are its own, and nothing is named.
-     */
-    @Test
-    void theRequestNamesClaudeCodesStateNowhereAmongWhatTheRunWritesOutsideButAnotherHarnesssOwn() throws Exception {
-        var home = System.getProperty("user.home");
-        var temp = OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.<String>of();
-        var piState = OS.MAC.isCurrentOs() ? List.of(home + "/.pi", home + "/.config/pi") : List.<String>of();
-        for (var harnessId : List.of("claude", "pi")) {
-            ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, harnessId);
-            var chat = chat("web");
-            var reply = spawn(chat, EDIT, turn(chat, new AtomicBoolean()));
-            var request = awaitRequest(chat.conversationId());
-            var expected = new ArrayList<>(harnessId.equals("pi") ? piState : List.<String>of());
-            expected.addAll(temp);
-            assertEquals(expected, request.writableOutside(), harnessId);
-            answer(request.id(), "decline");
-            reply.get(10, TimeUnit.SECONDS);
-        }
-    }
-
-    /**
-     * The operator's ruling of 2026-12-08 (JF-833): an approved Claude Code run, in either mode, starts with
-     * {@code CLAUDE_CONFIG_DIR} at a folder of the run's own in its temp folder, seeded with the sign-in, which is gone
-     * once the run ended. The harness stands in for Claude Code and the command for the keychain.
-     */
-    @Test
-    @EnabledOnOs(value = OS.MAC, disabledReason = "on Linux a request to edit JClaw's own files is refused (JF-832)")
-    void onMacAnApprovedClaudeCodeRunStartsWithAConfigFolderOfItsOwnThatGoesWithTheRun() throws Exception {
-        ShellSandboxDefaults.reset();
-        var ready = HarnessSandbox.availability();
-        assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
-        JclawEditClaudeConfig.setKeychainCommandForTest(List.of("/bin/sh", "-c",
-                "printf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"access-stand-in\"}}'"));
-        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
-        Files.writeString(harness, String.join("\n", "#!/bin/sh", "cat >/dev/null 2>&1",
-                "out=\"config=$CLAUDE_CONFIG_DIR seeded=$(ls -A \"$CLAUDE_CONFIG_DIR\" 2>/dev/null)\"",
-                "case \"$1\" in --output-format) printf '{\"type\":\"result\",\"result\":\"%s\"}\\n' \"$out\" ;;"
-                        + " *) echo \"$out\" ;; esac", ""));
-        var own = Pattern.compile("config=(" + Pattern.quote(HarnessSandbox.macUserFolders().temp().toString())
-                + "/jclaw-[0-9a-f]{16}/claude) seeded=\\.credentials\\.json");
-        for (var mode : List.of("batch", "json")) {
-            ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, mode);
-            var result = approveAndRun(chat("web"));
-            assertEquals("COMPLETED", result.get("status").getAsString(), mode + ": " + result);
-            var reply = result.get("reply").getAsString().strip();
-            var matched = own.matcher(reply);
-            assertTrue(matched.matches(), mode + ": " + reply);
-            assertFalse(Files.exists(Path.of(matched.group(1)), LinkOption.NOFOLLOW_LINKS),
-                    mode + ": the folder went with the run");
-        }
     }
 
     // ==================== JF-832: where JClaw never asks ====================

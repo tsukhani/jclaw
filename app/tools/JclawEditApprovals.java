@@ -119,7 +119,7 @@ public final class JclawEditApprovals {
      * @param readOnly      the entries the fence names in {@code checkout} that exist, which the run reads but never
      *                      writes, as relative paths, a folder's ending in {@code /}
      * @param ignoredReadOnly how many other paths git ignores in {@code checkout} that exist, which the run reads but
-     *                      never writes: some 50 in a developer's checkout, so the prompt states them in one line
+     *                      never writes: about 90 in a developer's checkout, so the prompt states them in one line
      *                      rather than listing them (the operator's ruling of 2026-12-08)
      * @param ignoredWritable the folders git ignores that the run writes in place, its test results, which that line
      *                      names
@@ -483,11 +483,9 @@ public final class JclawEditApprovals {
 
     /**
      * The state the harness the run would start declares ({@link HarnessAdapter#sandboxAllowances}), all of it, though
-     * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less. None for
-     * Claude Code, whose run keeps its state in a folder of its own in the temp folder (JF-833).
+     * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less.
      */
     private static List<String> harnessAllowances() {
-        if (SubagentAcpRunner.claudeCodeHarness()) return List.of();
         var adapter = SubagentAcpRunner.resolveAdapter();
         return adapter == null ? List.of() : adapter.sandboxAllowances();
     }

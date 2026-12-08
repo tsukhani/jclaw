@@ -34,10 +34,10 @@ const uid = useId()
 const groups = computed(() => folderGroups(props.request.writable))
 const hidden = computed(() => hiddenOrder(props.request.hidden).map(withSlash))
 const readOnly = computed(() => props.request.readOnly)
-// What else Git ignores, some 50 paths in a developer's checkout, is one line naming only what the run may write
+// What else Git ignores, about 90 paths in a developer's checkout, is one line naming only what the run may write
 // (the operator's ruling of 2026-12-08).
 const ignoredCount = computed(() => props.request.ignoredReadOnly)
-// The sentence names the hidden folders and leaves the read-only entries, some twenty in a source checkout, to their own row.
+// The sentence names the hidden folders and leaves the read-only entries, some fifteen in a source checkout, to their own row.
 const exceptText = computed(() => joined(hidden.value))
 const exceptTail = computed(() => {
   if (!readOnly.value.length && !ignoredCount.value) return ''

@@ -44,7 +44,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -93,28 +92,13 @@ final class SubagentAcpRunner {
      * around its own folder, or, for a run the operator approved to edit JClaw's own files, always
      * {@link HarnessSandbox#wrapJclawEdit} around the checkout.
      */
-    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit, boolean claudeCode,
-                             List<Path> claudeConfigs) {
+    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit) {
 
         List<String> confine(List<String> argv, HarnessAdapter adapter, Long runId) {
-            if (jclawEdit == null) return HarnessSandbox.wrap(argv, dir, adapter, sandboxTrustedOrigin(runId));
-            var launch = HarnessSandbox.launchJclawEdit(argv, jclawEdit, adapter.sandboxAllowances(), claudeCode);
-            if (launch.claudeConfig() != null) claudeConfigs.add(launch.claudeConfig());
-            return launch.argv();
+            return jclawEdit != null
+                    ? HarnessSandbox.wrapJclawEdit(argv, jclawEdit, adapter.sandboxAllowances())
+                    : HarnessSandbox.wrap(argv, dir, adapter, sandboxTrustedOrigin(runId));
         }
-
-        /** Removes the Claude Code folders the run was given once it ended, each holding its sign-in (JF-833). */
-        void release() {
-            claudeConfigs.forEach(JclawEditClaudeConfig::removeAfterRun);
-        }
-    }
-
-    /**
-     * Whether the configured harness is Claude Code, whose approved self-edit run keeps its state in a folder of the
-     * run's own on macOS rather than the operator's {@code ~/.claude} (JF-833).
-     */
-    static boolean claudeCodeHarness() {
-        return "claude".equals(resolveHarnessId());
     }
 
     /** Reply text a run has streamed since its last non-token event. Tokens reach the chat
@@ -220,6 +204,8 @@ final class SubagentAcpRunner {
                                                  Conversation childConv, String task, boolean inlineMode) {
         var launch = ACP_RUNS.remove(runId);
         if (launch != null) {
+            var acpCommand = launch.command();
+            var model = launch.model();
             var harnessId = resolveHarnessId();
             // JCLAW-669: gate an unsafe-origin run before the process launches (see
             // enforceChannelApproval for the per-channel policy).
@@ -230,15 +216,52 @@ final class SubagentAcpRunner {
             // containment is JCLAW-669/670/671 (channel gating, permission
             // flags, sandboxing). acpAllowed is the security boundary today.
             // The one run that works in the checkout is one the operator approved
-            // to edit JClaw's own files (JF-339), and launchJclawEdit always confines it.
+            // to edit JClaw's own files (JF-339), and wrapJclawEdit always confines it.
             var approved = launch.approvedFence();
             var place = approved != null ? jclawEditPlace(runId, approved)
-                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()), null, false, List.of());
-            try {
-                return runHarness(runId, childAgent, task, launch, harnessId, place);
-            } finally {
-                place.release();
+                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()), null);
+            var workdir = place.dir();
+            recordWorkdir(runId, workdir);
+            // Stage 2: if the configured harness speaks real ACP (natively or via
+            // a detected adapter) over stdio, drive it over the protocol via the
+            // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
+            // mid-run permission prompts through the gate. WebSocket-only harnesses
+            // (opencode) and ones whose ACP binary isn't installed fall through to
+            // the batch/streaming path below.
+            var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
+            // The override is bound differently per launch path (see HarnessModelBinding);
+            // one transcript step records which model the run actually asked for. Seq -1
+            // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
+            if (model != null) {
+                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
+                        HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
             }
+            var env = model == null ? Map.<String, String>of() : HarnessModelBinding.env(harnessId, model);
+            if (acpLaunch != null) {
+                return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
+            }
+            var modelArgs = model == null ? List.<String>of() : HarnessModelBinding.wrapperArgs(harnessId, model);
+            // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
+            // line-by-line through the selected adapter.
+            var mode = resolveAcpMode();
+            if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
+                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
+            }
+            var adapter = resolveAdapter();
+            if (adapter == null) {
+                // No adapter registered for the configured harness — degrade to the
+                // one-shot batch path rather than fail the run.
+                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
+            }
+            // JCLAW-665: rpc mode against a harness that advertises a bidirectional
+            // session routes the harness's mid-run permission requests through the
+            // operator approval gate (decision written back on stdin). Strictly
+            // capability-gated: any non-bidirectional harness — or json mode — falls
+            // back to one-way streaming.
+            if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
+                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, modelArgs, env);
+            }
+            return runAcpStreaming(acpCommand, task, runId, adapter, place, modelArgs, env);
         }
         if (inlineMode) {
             // JCLAW-267: inline runs in the parent Conversation (queue owned), with
@@ -247,54 +270,6 @@ final class SubagentAcpRunner {
                     () -> AgentRunner.runInParentConversation(childAgent, childConv, task));
         }
         return AgentRunner.run(childAgent, childConv, task);
-    }
-
-    private static AgentRunner.RunResult runHarness(Long runId, Agent childAgent, String task, AcpLaunch launch,
-                                                    String harnessId, Workplace place) {
-        var acpCommand = launch.command();
-        var model = launch.model();
-        var workdir = place.dir();
-        recordWorkdir(runId, workdir);
-        // Stage 2: if the configured harness speaks real ACP (natively or via
-        // a detected adapter) over stdio, drive it over the protocol via the
-        // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
-        // mid-run permission prompts through the gate. WebSocket-only harnesses
-        // (opencode) and ones whose ACP binary isn't installed fall through to
-        // the batch/streaming path below.
-        var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
-        // The override is bound differently per launch path (see HarnessModelBinding);
-        // one transcript step records which model the run actually asked for. Seq -1
-        // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
-        if (model != null) {
-            dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
-                    HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
-        }
-        var env = model == null ? Map.<String, String>of() : HarnessModelBinding.env(harnessId, model);
-        if (acpLaunch != null) {
-            return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
-        }
-        var modelArgs = model == null ? List.<String>of() : HarnessModelBinding.wrapperArgs(harnessId, model);
-        // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
-        // line-by-line through the selected adapter.
-        var mode = resolveAcpMode();
-        if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
-            return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
-        }
-        var adapter = resolveAdapter();
-        if (adapter == null) {
-            // No adapter registered for the configured harness — degrade to the
-            // one-shot batch path rather than fail the run.
-            return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
-        }
-        // JCLAW-665: rpc mode against a harness that advertises a bidirectional
-        // session routes the harness's mid-run permission requests through the
-        // operator approval gate (decision written back on stdin). Strictly
-        // capability-gated: any non-bidirectional harness — or json mode — falls
-        // back to one-way streaming.
-        if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
-            return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, modelArgs, env);
-        }
-        return runAcpStreaming(acpCommand, task, runId, adapter, place, modelArgs, env);
     }
 
     /**
@@ -342,7 +317,7 @@ final class SubagentAcpRunner {
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + "; changes stay uncommitted for the operator", null), -2);
-        return new Workplace(fence.checkout().toFile(), fence, claudeCodeHarness(), new CopyOnWriteArrayList<>());
+        return new Workplace(fence.checkout().toFile(), fence);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

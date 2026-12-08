@@ -30,8 +30,6 @@ Method <services.video.FrameSampler.probeDurationSeconds(java.nio.file.Path)> ca
 Method <tools.DiarizeAudioTool.enrollVoice(java.nio.file.Path, java.lang.String)> calls method <java.lang.ProcessBuilder.start()> in (DiarizeAudioTool.java:500)
 Method <tools.HarnessSandbox.darwinFolder(java.lang.String)> calls constructor <java.lang.ProcessBuilder.<init>([Ljava.lang.String;)> in (HarnessSandbox.java:1310)
 Method <tools.HarnessSandbox.darwinFolder(java.lang.String)> calls method <java.lang.ProcessBuilder.start()> in (HarnessSandbox.java:1310)
-Method <tools.JclawEditClaudeConfig.keychainItem()> calls constructor <java.lang.ProcessBuilder.<init>(java.util.List)> in (JclawEditClaudeConfig.java:177)
-Method <tools.JclawEditClaudeConfig.keychainItem()> calls method <java.lang.ProcessBuilder.start()> in (JclawEditClaudeConfig.java:179)
 Method <tools.PlaywrightBrowserTool.ensureBrowserInstalled()> calls constructor <java.lang.ProcessBuilder.<init>([Ljava.lang.String;)> in (PlaywrightBrowserTool.java:876)
 Method <tools.PlaywrightBrowserTool.ensureBrowserInstalled()> calls method <java.lang.ProcessBuilder.start()> in (PlaywrightBrowserTool.java:883)
 Method <tools.ScriptProcess.start(java.util.List, java.nio.file.Path, java.nio.file.Path)> calls constructor <java.lang.ProcessBuilder.<init>(java.util.List)> in (ScriptProcess.java:21)

@@ -650,20 +650,11 @@ of 2026-12-06 on JF-339): `JclawEditFence.around` asks git when the fence is bui
 ls-files --others --ignored --exclude-standard --directory`, with `GIT_CEILING_DIRECTORIES` so a broken `.git` never
 yields an outer repository's list), so `lib/` and `precompiled/`, which JClaw loads at its next start, `public/spa/`,
 the web interface the operator's browser loads, the sidecars' Python environments, and `frontend/node_modules/`, whose
-lint-staged the pre-commit hook runs, are kept with whatever `.gitignore` adds later. What JClaw itself runs or serves
-from the checkout without a restart is read-only too, since an edit there would run before the operator reads the diff
-(the operator's ruling of 2026-12-08 on JF-833): `sidecar/`, whose sidecars `LocalSidecarDaemon` starts on demand with
-`uv run` in `sidecar/<name>`, and the root `pyproject.toml` and `uv.toml`, which uv also reads from there (measured with
-uv 0.9.9: a root workspace `pyproject.toml` ran the sidecar under the root's `.venv`, whose planted interpreter ran, and
-a root `uv.toml`'s `cache-dir` took effect); `jclaw.sh`, which `RestartService` and `UpgradeService` run, main's
-restart included; `.sandcastle/`, whose `install-agent.sh` the Factory page runs; `conf/mcp-app-input-relay.js` and
-`conf/browser/`, which `McpAppPage` and `JevPage` read at first use; and `public/`, which Play serves at `/public/`. So
-an approved run cannot change sidecar code: that goes through the operator or a coding run in a worktree. A checkout git cannot list refuses
+lint-staged the pre-commit hook runs, are kept with whatever `.gitignore` adds later. A checkout git cannot list refuses
 the run before the operator is asked; a folder with no `.git`, as on a bundle, keeps `JclawEditFence.READ_ONLY` alone.
 The listing names only what exists, so an ignored path made later is covered only where `READ_ONLY` names it (the code
-above, `public/`, `sidecar/`, `.sandcastle/`, and what a tool the operator runs in the checkout loads on
-its own: `.mcp.json`, `.agents/`, `.codex/`, whose hooks Codex runs unconfined (JF-833), `.vscode/`, `.idea/` and
-`frontend/.env`), and then only on macOS; JF-832 closes the
+above, `public/spa`, `public/apps`, `.sandcastle/node_modules`, and what a tool the operator runs in the checkout loads on
+its own: `.mcp.json`, `.agents/`, `.vscode/`, `.idea/` and `frontend/.env`), and then only on macOS; JF-832 closes the
 Linux gap for now by refusing the run there. Each entry is kept
 at its own path, the folders above it resolved, and a link also at the path it leads to when that is in the checkout and
 neither hidden nor open: measured on macOS on 2026-12-08, a rule on a link's path stops its removal but not writes
@@ -674,9 +665,9 @@ classes `jclaw.sh` runs, `tmp/`, whose `javac/` and `bytecode/` classes Play loa
 The approval prompt's _Read only_ row lists `READ_ONLY` and `ownCopies`, those that exist, and states every other path
 git ignores in one line, which counts them and names the test-result folders as the run's to write
 (`JclawEditApprovals.Request.ignoredReadOnly` and `ignoredWritable`; `JclawEditFence.namedUnchanged` and
-`ignoredUnchanged` split them), since in a developer's checkout they run to some 50 (53 on 2026-12-08), and listed with
-the named entries they ran to about 90 (the operator's ruling of 2026-12-08 on JF-339, deciding what the 2026-12-05 and
-2026-12-06 rulings proposed for it). An ignored folder that holds a named entry is listed in its place, and an ignored
+`ignoredUnchanged` split them), since in a developer's checkout they run to about 90 (88 on 2026-12-08, beside 15 named
+entries that exist; the operator's ruling of 2026-12-08 on JF-339, deciding what the 2026-12-05 and 2026-12-06 rulings
+proposed for it). An ignored folder that holds a named entry is listed in its place, and an ignored
 link is counted once.
 On Linux each gets an empty tmpfs of the run's own, with Gradle's user home in its home tmpfs. On macOS, where Seatbelt
 cannot put another folder at a path, the run's Gradle keeps its own state in the run's temp folder
@@ -697,32 +688,17 @@ case, as a folder, a file or a link (the same day's ruling), since the operator'
 configuration of one made in a folder they run git from. Seatbelt checks the paths a rename names, not what they hold,
 so a folder holding a `.git` that the run builds in its temp folder and moves in is not caught; Linux has no such rule,
 since a mount covers a path, never a name, which JF-832 closes for now by refusing the run there. `conf/` stays
-writable, as under the `MainFence`, since editing JClaw includes its configuration. On macOS the run also writes the
-shared temp folders and its harness's own state (`HarnessAdapter.sandboxAllowances`), which the approval prompt names
-(`HarnessSandbox.jclawEditWritableOutside`), but for Claude Code's: `~/.claude` and `~/.claude.json` hold the user-level
-hooks and MCP servers each of the operator's own Claude Code sessions starts outside any sandbox, so the run's Claude
-Code keeps its state in `claude/` in the run's temp folder, which `CLAUDE_CONFIG_DIR` names, and only reads the
-operator's (`HarnessSandbox.launchJclawEdit`, `JclawEditClaudeConfig`; the operator's ruling of 2026-12-08, JF-833). The
-folder starts with the sign-in alone, from the keychain item `Claude Code-credentials`: `claudeAiOauth` without its
-refresh token, in `.credentials.json`, which Claude Code reads in place of the keychain once `CLAUDE_CONFIG_DIR` is
-set, and never the MCP servers' tokens the item also holds. So the run's Claude Code cannot outlast what is left of the
-access token's life, and where the keychain gives no sign-in, or one already expired, it starts signed out and the
-reason is logged, never with the operator's folder. Only that keychain sign-in is carried, never one Claude Code takes
-from `~/.claude` or `~/.claude.json`, such as an `apiKeyHelper` or a provider's `env` settings: on such an install the
-run starts signed out. It takes no user settings, hooks, MCP servers, plugins or skills from `~/.claude`, only the
-checkout's `.claude/` and `.mcp.json`, read-only (`claude mcp list` lists no server with an empty folder). The folder is
-removed when the run ends, the seed first, each entry by its name through `HarnessSandbox.emptyFolder`, and once more
-10 s later whatever the first found, logged if anything is still there: Claude Code under `claude-agent-acp` outlives
-the adapter a run stops by a moment and writes its session as it exits, which can make the folder again. The removal
-takes away JClaw's copy of the sign-in, not one the run made, which it can, since it reads the seed; a folder the run
-moved away is logged as gone before its removal. Measured on macOS on 2026-12-08, Claude Code
-2.1.339 and `claude-agent-acp` 0.89.1, in a scratch checkout: `claude -p` and the ACP adapter, which a run takes
-wherever it is installed, each signed in from the seed alone and made an edit, in 8 s and 10 s, while appending to
-`~/.claude/settings.json` or `~/.claude.json` and making a file in `~/.claude` were refused, as they were not without
-it; the first removal after the adapter's run left `projects/`, and the second removed it. The seed bounds Claude
-Code's session, not what a run can read: a confined run can still read the whole keychain item through `security`
-(measured), refresh and MCP tokens included, and the seed while the run lasts, from the temp folder, which no confined
-run's profile hides. On macOS the profile is `keyConfinedMacosProfile`'s with the run's own attach folder (JF-682's
+writable, as under the `MainFence`, since editing JClaw includes its configuration. On macOS the run also writes its
+harness's own state (`HarnessAdapter.sandboxAllowances`, `~/.claude` and `~/.claude.json` for Claude Code) and the
+shared temp folders, which the approval prompt names (`HarnessSandbox.jclawEditWritableOutside`). The operator unwound
+JF-833 on 2026-12-08: fencing every route by which a coding agent could affect the code it edits does not converge, so
+the operator's approval and review of the diff are the control. So these stay writable to an approved run, accepted on
+that ground, and an audit need not raise them again: `sidecar/` and the root `pyproject.toml` and `uv.toml`, which
+`LocalSidecarDaemon`'s `uv run` reads at a sidecar's next start; `jclaw.sh`, which a restart and an upgrade run;
+`.sandcastle/` but its `node_modules/`; `conf/mcp-app-input-relay.js` and `conf/browser/`, read at first use; `public/`
+but `spa/` and `apps/`, which Play serves; `.codex/`, whose hooks Codex runs; and the operator's `~/.claude` and
+`~/.claude.json`, whose user-level hooks and MCP servers the operator's own Claude Code sessions start unconfined. The
+follow-ups were dropped the same day: JF-834, JF-845, JF-849, JF-850 and JF-851. On macOS the profile is `keyConfinedMacosProfile`'s with the run's own attach folder (JF-682's
 unix-socket and signal denies, JF-695's attach rule and `(deny lsopen)`), started through `/usr/bin/env
 DIRHELPER_USER_DIR_SUFFIX=<name>` as any key-confined run is, then the read-only rules; so the run attaches only to the
 JVMs it starts, never to another install's JClaw, an IDE, a Gradle daemon or JClaw's own new JVM after a restart. On

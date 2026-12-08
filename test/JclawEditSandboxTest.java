@@ -5,10 +5,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
-import services.EventLogger;
 import tools.HarnessSandbox;
-import tools.JclawEditClaudeConfig;
-import utils.AppClock;
 import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
@@ -22,9 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.time.Clock;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -98,7 +92,6 @@ class JclawEditSandboxTest extends UnitTest {
         }
         for (var socket : sockets) Files.deleteIfExists(socket);
         ShellSandboxDefaults.reset();
-        JclawEditClaudeConfig.setKeychainCommandForTest(null);
         elsewhere.add(root);
         for (var dir : elsewhere) {
             try (var files = Files.walk(dir)) {
@@ -130,17 +123,14 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(checkout, fence.checkout());
         assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                 checkout.resolve("bin/policy-guard.mjs"), checkout.resolve("lib"), checkout.resolve("precompiled"),
-                checkout.resolve("frontend/node_modules"), checkout.resolve("public"), checkout.resolve("sidecar"),
-                checkout.resolve("pyproject.toml"), checkout.resolve("uv.toml"), checkout.resolve("jclaw.sh"),
-                checkout.resolve(".sandcastle"), checkout.resolve("conf/mcp-app-input-relay.js"),
-                checkout.resolve("conf/browser"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
-                checkout.resolve(".codex"), checkout.resolve(".vscode"), checkout.resolve(".idea"),
-                checkout.resolve("frontend/.env")),
-                fence.readOnly().subList(0, 21));
+                checkout.resolve("frontend/node_modules"), checkout.resolve("public/spa"), checkout.resolve("public/apps"),
+                checkout.resolve(".sandcastle/node_modules"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
+                checkout.resolve(".vscode"), checkout.resolve(".idea"), checkout.resolve("frontend/.env")),
+                fence.readOnly().subList(0, 15));
         assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                 checkout.resolve("frontend/.nuxt")), fence.ownCopies());
-        assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("conf")),
-                fence.aboveUnchanged().subList(0, 3));
+        assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
+                checkout.resolve(".sandcastle")), fence.aboveUnchanged().subList(0, 4));
         var expected = new ArrayList<Path>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.getFileName().toString().equals("conf")) expected.add(p);
@@ -289,350 +279,6 @@ class JclawEditSandboxTest extends UnitTest {
         assertFalse(Files.exists(checkout.resolve("bin/policy-guard.mjs")));
     }
 
-    /**
-     * Codex runs the hooks a {@code .codex/} in the folder names, outside any sandbox, so on macOS the run can neither
-     * make one nor change one already there (the operator's ruling of 2026-12-08, JF-833).
-     */
-    @Test
-    @EnabledOnOs(OS.MAC)
-    void onMacAnApprovedRunCanNeitherMakeNorChangeACodexFolder() throws Exception {
-        assumeWorkingSandbox();
-        var checkout = fakeCheckout();
-        var made = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, HarnessSandbox.JclawEditFence.of(checkout,
-                List.of()), List.of()), String.join("; ",
-                "mkdir .codex 2>/dev/null", "echo \"mkdir=$?\"", "(echo x > .codex) 2>/dev/null", "echo \"file=$?\""));
-        assertEquals(List.of("mkdir=1", "file=1"), made.lines(), made.toString());
-        assertFalse(Files.exists(checkout.resolve(".codex"), LinkOption.NOFOLLOW_LINKS));
-
-        Files.createDirectories(checkout.resolve(".codex"));
-        Files.writeString(checkout.resolve(".codex/config.toml"), "model = \"o3\"\n");
-        var changed = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, HarnessSandbox.JclawEditFence.of(checkout,
-                List.of()), List.of()), String.join("; ",
-                "(echo '[hooks]' >> .codex/config.toml) 2>/dev/null", "echo \"append=$?\"",
-                "(echo '{}' > .codex/hooks.json) 2>/dev/null", "echo \"new=$?\"",
-                "mv .codex codex-moved 2>/dev/null", "echo \"move=$?\""));
-        assertEquals(List.of("append=1", "new=1", "move=1"), changed.lines(), changed.toString());
-        assertEquals("model = \"o3\"\n", Files.readString(checkout.resolve(".codex/config.toml")));
-        try (var codex = Files.list(checkout.resolve(".codex"))) {
-            assertEquals(List.of(checkout.resolve(".codex/config.toml")), codex.toList());
-        }
-    }
-
-    /**
-     * JClaw starts each sidecar on demand with {@code uv run} in {@code sidecar/<name>}, and uv also takes a workspace
-     * {@code pyproject.toml} or a {@code uv.toml} at the root above it, so on macOS the run can change none of them,
-     * whether or not each exists (the operator's ruling of 2026-12-08, JF-833).
-     */
-    @Test
-    @EnabledOnOs(OS.MAC)
-    void onMacAnApprovedRunCanNeitherMakeNorChangeASidecarOrWhatSteersItsStart() throws Exception {
-        assumeWorkingSandbox();
-        var checkout = fakeCheckout();
-        var made = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, HarnessSandbox.JclawEditFence.of(checkout,
-                List.of()), List.of()), String.join("; ",
-                "mkdir sidecar 2>/dev/null", "echo \"sidecar=$?\"",
-                "(echo '[tool.uv.workspace]' > pyproject.toml) 2>/dev/null", "echo \"pyproject=$?\"",
-                "(echo 'cache-dir = \"c\"' > uv.toml) 2>/dev/null", "echo \"uv=$?\""));
-        assertEquals(List.of("sidecar=1", "pyproject=1", "uv=1"), made.lines(), made.toString());
-        for (var name : List.of("sidecar", "pyproject.toml", "uv.toml")) {
-            assertFalse(Files.exists(checkout.resolve(name), LinkOption.NOFOLLOW_LINKS), name);
-        }
-
-        Files.createDirectories(checkout.resolve("sidecar/fetch"));
-        Files.writeString(checkout.resolve("sidecar/fetch/serve.py"), "serve\n");
-        var changed = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, HarnessSandbox.JclawEditFence.of(checkout,
-                List.of()), List.of()), String.join("; ",
-                "(echo 'import os' >> sidecar/fetch/serve.py) 2>/dev/null", "echo \"append=$?\"",
-                "(echo x > sidecar/fetch/sitecustomize.py) 2>/dev/null", "echo \"new=$?\"",
-                "mkdir sidecar/fetch/.venv 2>/dev/null", "echo \"venv=$?\"",
-                "mv sidecar sidecar-moved 2>/dev/null", "echo \"move=$?\""));
-        assertEquals(List.of("append=1", "new=1", "venv=1", "move=1"), changed.lines(), changed.toString());
-        assertEquals("serve\n", Files.readString(checkout.resolve("sidecar/fetch/serve.py")));
-        try (var fetch = Files.list(checkout.resolve("sidecar/fetch"))) {
-            assertEquals(List.of(checkout.resolve("sidecar/fetch/serve.py")), fetch.toList());
-        }
-    }
-
-    /**
-     * The rest of what JClaw runs or serves from the checkout without a restart, the run cannot change on macOS either:
-     * the {@code jclaw.sh} a restart or an upgrade runs, the {@code .sandcastle/} installer the Factory page runs, the
-     * scripts in {@code conf/} it reads at first use, and {@code public/}, which it serves. What else {@code conf/}
-     * holds is read at start only and stays the run's (JF-833).
-     */
-    @Test
-    @EnabledOnOs(OS.MAC)
-    void onMacAnApprovedRunCanChangeNoScriptJClawRunsOrServesOnDemandWhileTheRestOfConfStaysItsOwn() throws Exception {
-        assumeWorkingSandbox();
-        var checkout = fakeCheckout();
-        var kept = List.of("jclaw.sh", ".sandcastle/install-agent.sh", "conf/mcp-app-input-relay.js",
-                "conf/browser/jev-snapshot.js", "public/stylesheets/main.css");
-        for (var file : kept) {
-            Files.createDirectories(checkout.resolve(file).getParent());
-            Files.writeString(checkout.resolve(file), "original\n");
-        }
-        var result = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, HarnessSandbox.JclawEditFence.of(checkout,
-                List.of()), List.of()), String.join("; ",
-                "(echo x >> jclaw.sh) 2>/dev/null", "echo \"jclaw=$?\"",
-                "(echo x >> .sandcastle/install-agent.sh) 2>/dev/null", "echo \"installer=$?\"",
-                "(echo x > .sandcastle/run.sh) 2>/dev/null", "echo \"factory=$?\"",
-                "(echo x >> conf/mcp-app-input-relay.js) 2>/dev/null", "echo \"relay=$?\"",
-                "(echo x >> conf/browser/jev-snapshot.js) 2>/dev/null", "echo \"reader=$?\"",
-                "(echo x >> public/stylesheets/main.css) 2>/dev/null", "echo \"style=$?\"",
-                "(echo x > public/page.html) 2>/dev/null", "echo \"page=$?\"",
-                "(echo x >> conf/application.conf) 2>/dev/null", "echo \"conf=$?\"",
-                "mv conf conf-moved 2>/dev/null", "echo \"confmove=$?\""));
-        assertEquals(List.of("jclaw=1", "installer=1", "factory=1", "relay=1", "reader=1", "style=1", "page=1", "conf=0",
-                "confmove=1"), result.lines(), result.toString());
-        for (var file : kept) assertEquals("original\n", Files.readString(checkout.resolve(file)), file);
-        assertEquals("original\nx\n", Files.readString(checkout.resolve("conf/application.conf")));
-        assertFalse(Files.exists(checkout.resolve(".sandcastle/run.sh"), LinkOption.NOFOLLOW_LINKS));
-        assertFalse(Files.exists(checkout.resolve("public/page.html"), LinkOption.NOFOLLOW_LINKS));
-    }
-
-    // ==================== JF-833: Claude Code's own config folder ====================
-
-    /** 2100-01-01, in epoch milliseconds, as Claude Code writes {@code expiresAt}. */
-    private static final long FAR = 4_102_444_800_000L;
-
-    /** A keychain item as Claude Code keeps it on macOS: its sign-in beside the MCP servers' tokens. Stand-in values. */
-    private static String keychainItem(long expiresAt) {
-        return "{\"claudeAiOauth\":{\"accessToken\":\"access-stand-in\",\"refreshToken\":\"refresh-stand-in\","
-                + "\"expiresAt\":" + expiresAt + ",\"refreshTokenExpiresAt\":" + FAR + ",\"scopes\":[\"user:inference\"],"
-                + "\"subscriptionType\":\"max\"},\"mcpOAuth\":{\"github\":{\"accessToken\":\"mcp-stand-in\"}}}";
-    }
-
-    private static String seeded(long expiresAt) {
-        return "{\"claudeAiOauth\":{\"accessToken\":\"access-stand-in\",\"expiresAt\":" + expiresAt
-                + ",\"scopes\":[\"user:inference\"],\"subscriptionType\":\"max\"}}";
-    }
-
-    private static final String KEYCHAIN_ITEM = keychainItem(FAR);
-    private static final String SEEDED = seeded(FAR);
-
-    /** The keychain read, answered by a command that prints {@code printed} and exits {@code exit}. */
-    private static void keychainAnswers(String printed, int exit) {
-        JclawEditClaudeConfig.setKeychainCommandForTest(List.of("/bin/sh", "-c", "printf '%s' \"$0\"; exit " + exit,
-                printed));
-    }
-
-    /**
-     * The operator's {@code ~/.claude} and {@code ~/.claude.json} hold the user-level hooks and MCP servers every Claude
-     * Code session runs outside any sandbox, so the run's Claude Code keeps its state in a folder of the run's own,
-     * seeded with the sign-in alone, and may only read the operator's (the operator's ruling of 2026-12-08, JF-833). The
-     * allowances Claude Code declares are aimed at a stand-in home, so no run here can reach the operator's own.
-     */
-    @Test
-    @EnabledOnOs(OS.MAC)
-    void onMacAnApprovedClaudeCodeRunWritesItsStateInAFolderOfItsOwnAndOnlyReadsTheOperators() throws Exception {
-        assumeWorkingSandbox();
-        var checkout = fakeCheckout();
-        var home = Files.createDirectories(root.resolve("home"));
-        Files.createDirectories(home.resolve(".claude"));
-        Files.writeString(home.resolve(".claude/settings.json"), "{}\n");
-        Files.writeString(home.resolve(".claude.json"), "{}\n");
-        var allowances = CLAUDE.stream().map(a -> home.resolve(a).toString()).toList();
-        keychainAnswers(KEYCHAIN_ITEM, 0);
-
-        var launch = HarnessSandbox.launchJclawEdit(List.of("/bin/sh", "-c", String.join("; ",
-                "(echo '{\"hooks\":{}}' >> " + home.resolve(".claude/settings.json") + ") 2>/dev/null",
-                "echo \"settings=$?\"",
-                "(echo x >> " + home.resolve(".claude.json") + ") 2>/dev/null", "echo \"claudejson=$?\"",
-                "(echo '{}' > " + home.resolve(".claude/settings.local.json") + ") 2>/dev/null", "echo \"new=$?\"",
-                "echo \"config=$CLAUDE_CONFIG_DIR\"", "ls -A \"$CLAUDE_CONFIG_DIR\"",
-                "cat \"$CLAUDE_CONFIG_DIR/.credentials.json\"; echo",
-                "(echo '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\") 2>/dev/null", "echo \"own=$?\"",
-                "cat " + home.resolve(".claude/settings.json"))), fenceOf(checkout), allowances, true);
-        var config = launch.claudeConfig();
-        try {
-            var ran = run(checkout, argv -> launch.argv(), "unused");
-            assertEquals(List.of("settings=1", "claudejson=1", "new=1", "config=" + config, ".credentials.json", SEEDED,
-                    "own=0", "{}"), ran.lines(), ran.toString());
-            assertEquals(HarnessSandbox.macUserFolders().temp(), config.getParent().getParent());
-            assertEquals("claude", config.getFileName().toString());
-        } finally {
-            assertTrue(JclawEditClaudeConfig.remove(config));
-        }
-        assertFalse(Files.exists(config, LinkOption.NOFOLLOW_LINKS));
-        assertEquals("{}\n", Files.readString(home.resolve(".claude/settings.json")));
-        assertEquals("{}\n", Files.readString(home.resolve(".claude.json")));
-        try (var claude = Files.list(home.resolve(".claude"))) {
-            assertEquals(List.of(home.resolve(".claude/settings.json")), claude.toList());
-        }
-    }
-
-    /**
-     * The folder is seeded with Claude Code's sign-in alone, never the MCP servers' tokens the same keychain item holds,
-     * nor the refresh token, which outlives the access token by far; where the keychain gives none, or one already
-     * expired, which Claude Code could not renew, the folder starts empty and Claude Code signed out, never with the
-     * operator's folder, and the reason is logged. Nothing the keychain printed is logged.
-     */
-    @Test
-    void aClaudeConfigFolderIsSeededWithTheSignInAloneOrLeftEmptyWhenTheKeychainGivesNone() throws Exception {
-        record Case(String printed, int exit, @org.jspecify.annotations.Nullable String seed, List<String> logged) {}
-        var now = java.time.Instant.parse("2026-12-08T00:00:00Z");
-        var signedOut = "An approved coding run's Claude Code starts signed out: ";
-        var cases = List.of(
-                new Case(keychainItem(now.toEpochMilli() + 1), 0, seeded(now.toEpochMilli() + 1), List.of()),
-                new Case(keychainItem(now.toEpochMilli()), 0, null,
-                        List.of(signedOut + "the keychain's Claude Code sign-in expired at 2026-12-08T00:00:00Z")),
-                new Case("", 44, null, List.of(signedOut + "the keychain gave no Claude Code sign-in (security exited 44)")),
-                new Case("not { json access-stand-in", 0, null,
-                        List.of(signedOut + "the keychain's Claude Code item is not the JSON Claude Code writes")),
-                new Case("{\"mcpOAuth\":{\"github\":{\"accessToken\":\"mcp-stand-in\"}}}", 0, null,
-                        List.of(signedOut + "the keychain's Claude Code item holds no sign-in")));
-        var n = 0;
-        for (var c : cases) {
-            var runFolder = Files.createDirectories(root.resolve("run-" + n++));
-            keychainAnswers(c.printed(), c.exit());
-            var made = new java.util.concurrent.atomic.AtomicReference<Path>();
-            var events = EventLogger.captureForTest(() -> AppClock.runWith(Clock.fixed(now, ZoneOffset.UTC),
-                    () -> made.set(JclawEditClaudeConfig.make(runFolder))));
-            var config = made.get();
-            assertEquals(runFolder.resolve("claude"), config, c.printed());
-            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(config)), c.printed());
-            try (var files = Files.list(config)) {
-                assertEquals(c.seed() == null ? List.of() : List.of(".credentials.json"),
-                        files.map(f -> f.getFileName().toString()).toList(), c.printed());
-            }
-            if (c.seed() != null) {
-                assertEquals(c.seed(), Files.readString(config.resolve(".credentials.json")));
-                assertEquals("rw-------", PosixFilePermissions.toString(
-                        Files.getPosixFilePermissions(config.resolve(".credentials.json"))));
-            }
-            assertEquals(c.logged(), events.stream().map(EventLogger.Captured::message).toList(), c.printed());
-        }
-    }
-
-    /**
-     * A keychain command that exits while something it started still holds its output open leaves the run signed out
-     * at once, rather than holding the run's launch until that ends.
-     */
-    @Test
-    void aKeychainAnswerAChildKeepsOpenLeavesTheRunSignedOutWithoutWaitingForIt() throws Exception {
-        JclawEditClaudeConfig.setKeychainCommandForTest(List.of("/bin/sh", "-c", "printf '%s' \"$0\"; sleep 20 &",
-                KEYCHAIN_ITEM));
-        var runFolder = Files.createDirectories(root.resolve("run-open"));
-        var made = new java.util.concurrent.atomic.AtomicReference<Path>();
-        var started = System.nanoTime();
-        var events = EventLogger.captureForTest(() -> made.set(JclawEditClaudeConfig.make(runFolder)));
-        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10), "the launch waited for the child");
-        try (var files = Files.list(made.get())) {
-            assertEquals(List.of(), files.toList());
-        }
-        assertEquals(List.of("An approved coding run's Claude Code starts signed out: the keychain command's output"
-                + " stayed open after it exited"), events.stream().map(EventLogger.Captured::message).toList());
-    }
-
-    /**
-     * A folder the run moved or removed is not there to remove, which is logged: what it held may still be wherever
-     * the run put it.
-     */
-    @Test
-    void aFolderTheRunMovedAwayIsLoggedAsGoneBeforeItsRemoval() throws Exception {
-        var config = Files.createDirectories(root.resolve("moved-run/claude"));
-        Files.writeString(config.resolve(".credentials.json"), "{}");
-        Files.move(config, root.resolve("moved-run/elsewhere"));
-        var events = EventLogger.captureForTest(() -> JclawEditClaudeConfig.removeAfterRun(config));
-        assertEquals(List.of("An approved coding run's Claude Code folder " + config
-                + " was gone before its removal: the run moved or removed it"),
-                events.stream().map(EventLogger.Captured::message).toList());
-        try (var left = Files.list(root.resolve("moved-run/elsewhere"))) {
-            assertEquals(List.of(root.resolve("moved-run/elsewhere/.credentials.json")), left.toList());
-        }
-    }
-
-    /**
-     * The run's folder is removed by name, each entry inside the folder held open, so no link the run left there leads
-     * the removal outside it, and a folder the run swapped for a link is left, with what it leads to.
-     */
-    @Test
-    void removingAClaudeConfigFolderFollowsNoLink() throws Exception {
-        var runFolder = Files.createDirectories(root.resolve("jclaw-run"));
-        var kept = Files.createDirectories(root.resolve("kept"));
-        Files.writeString(kept.resolve("keep.txt"), "kept\n");
-        var config = Files.createDirectories(runFolder.resolve("claude"));
-        Files.writeString(config.resolve(".credentials.json"), "{}");
-        Files.createDirectories(config.resolve("projects/checkout"));
-        Files.writeString(config.resolve("projects/checkout/session.jsonl"), "{}\n");
-        Files.createSymbolicLink(config.resolve("folder-link"), kept);
-        Files.createSymbolicLink(config.resolve("projects/file-link"), kept.resolve("keep.txt"));
-
-        assertTrue(JclawEditClaudeConfig.remove(config));
-        assertFalse(Files.exists(config, LinkOption.NOFOLLOW_LINKS));
-        try (var left = Files.list(kept)) {
-            assertEquals(List.of(kept.resolve("keep.txt")), left.toList());
-        }
-        assertEquals("kept\n", Files.readString(kept.resolve("keep.txt")));
-
-        var swapped = runFolder.resolve("claude");
-        Files.createSymbolicLink(swapped, kept);
-        assertFalse(JclawEditClaudeConfig.remove(swapped), "a link at the folder's name is not the run's folder");
-        assertTrue(Files.isSymbolicLink(swapped));
-        assertEquals("kept\n", Files.readString(kept.resolve("keep.txt")));
-    }
-
-    /**
-     * Claude Code under {@code claude-agent-acp} outlives the adapter by a moment and writes its session as it exits, so
-     * what the first removal leaves, or what a late write makes again once it went, goes once the run's last writer is
-     * done, and what is still there then is logged by name. A socket stands in for that writer's files: the removal
-     * leaves one where it is.
-     */
-    @Test
-    void whatTheFirstRemovalLeavesGoesOnceTheLastWriterIsDoneOrIsLoggedByName() throws Exception {
-        var temp = shortDir(Path.of(System.getProperty("java.io.tmpdir")));
-        var freed = Files.createDirectories(temp.resolve("freed/claude"));
-        var stuck = Files.createDirectories(temp.resolve("stuck/claude"));
-        var late = Files.createDirectories(temp.resolve("late/claude"));
-        Files.writeString(late.resolve(".credentials.json"), "{}");
-        var channels = new ArrayList<ServerSocketChannel>();
-        try {
-            for (var config : List.of(freed, stuck)) {
-                Files.writeString(config.resolve(".credentials.json"), "{}");
-                var channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-                channel.bind(UnixDomainSocketAddress.of(config.resolve("s")));
-                channels.add(channel);
-                sockets.add(config.resolve("s"));
-            }
-            var warned = "An approved coding run's Claude Code folder " + stuck + " was not all removed";
-            var logged = new ArrayList<String>();
-            EventLogger.captureMatchingForTest(e -> e.message().equals(warned), seen -> {
-                JclawEditClaudeConfig.removeAfterRun(freed);
-                JclawEditClaudeConfig.removeAfterRun(stuck);
-                JclawEditClaudeConfig.removeAfterRun(late);
-                try {
-                    for (var config : List.of(freed, stuck)) {
-                        assertEquals(List.of(config.resolve("s")), list(config), "the seed went at once");
-                    }
-                    assertFalse(Files.exists(late, LinkOption.NOFOLLOW_LINKS), "nothing held it");
-                    // Claude Code's last session write makes the folder again after the first removal.
-                    Files.createDirectories(late.resolve("projects/checkout"));
-                    Files.writeString(late.resolve("projects/checkout/session.jsonl"), "{}\n");
-                    Files.delete(freed.resolve("s"));
-                    var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                    while ((Files.exists(freed, LinkOption.NOFOLLOW_LINKS) || Files.exists(late, LinkOption.NOFOLLOW_LINKS)
-                            || seen.isEmpty()) && System.nanoTime() < deadline) {
-                        Thread.sleep(200);
-                    }
-                } catch (IOException | InterruptedException e) {
-                    throw new AssertionError(e);
-                }
-                seen.forEach(e -> logged.add(e.message()));
-            });
-            assertFalse(Files.exists(freed, LinkOption.NOFOLLOW_LINKS));
-            assertFalse(Files.exists(late, LinkOption.NOFOLLOW_LINKS), "made again by a late write, and gone");
-            assertEquals(List.of(warned), logged);
-            assertEquals(List.of(stuck.resolve("s")), list(stuck));
-        } finally {
-            for (var channel : channels) channel.close();
-        }
-    }
-
-    private static List<Path> list(Path folder) throws IOException {
-        try (var entries = Files.list(folder)) {
-            return entries.sorted().toList();
-        }
-    }
-
     // ==================== what git ignores ====================
 
     /** {@code git} with {@code args} in {@code dir}, which must succeed. */
@@ -675,33 +321,34 @@ class JclawEditSandboxTest extends UnitTest {
 
         var named = HarnessSandbox.JclawEditFence.READ_ONLY.stream().map(repo::resolve).toList();
         var expected = new ArrayList<>(named);
-        expected.addAll(List.of(repo.resolve("notes"), repo.resolve("server.pid")));
-        assertEquals(expected, fence.readOnly(), "public/spa and the sidecar's .venv are held by public and sidecar");
+        expected.addAll(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv")));
+        assertEquals(expected, fence.readOnly());
         assertEquals(List.of(repo.resolve(".gradle"), repo.resolve("build"), repo.resolve("tmp"),
                 repo.resolve("frontend/.nuxt")), fence.ownCopies());
-        assertEquals(List.of(repo.resolve("bin"), repo.resolve("frontend"), repo.resolve("conf")), fence.aboveUnchanged());
+        assertEquals(List.of(repo.resolve("bin"), repo.resolve("frontend"), repo.resolve("public"),
+                repo.resolve(".sandcastle"), repo.resolve("sidecar"), repo.resolve("sidecar/asr")), fence.aboveUnchanged());
     }
 
     @Test
     void thePromptNamesAnIgnoredFolderThatHoldsANamedEntryAndCountsAnIgnoredLinkOnce() throws Exception {
         var repo = repositoryWithIgnoredPaths();
-        Files.createDirectories(repo.resolve("conf/browser"));
-        Files.writeString(repo.resolve("conf/browser/page.js"), "original\n");
+        Files.createDirectories(repo.resolve(".sandcastle/node_modules"));
+        Files.writeString(repo.resolve(".sandcastle/node_modules/index.js"), "original\n");
         var target = Files.createDirectories(repo.resolve("vendor/x"));
         Files.writeString(target.resolve("a.txt"), "original\n");
         Files.createSymbolicLink(repo.resolve("vendor-link"), target);
-        Files.writeString(repo.resolve(".git/info/exclude"), "/conf/\n/vendor-link\n", StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND);
+        Files.writeString(repo.resolve(".git/info/exclude"), "/.sandcastle/\n/vendor-link\n",
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
 
         var fence = HarnessSandbox.JclawEditFence.around(repo, List.of(repo.resolve("data"), repo.resolve("logs")));
 
-        var named = new ArrayList<>(HarnessSandbox.JclawEditFence.READ_ONLY.stream().filter(n -> !n.startsWith("conf/"))
-                .map(repo::resolve).toList());
-        named.add(repo.resolve("conf"));
+        var named = new ArrayList<>(HarnessSandbox.JclawEditFence.READ_ONLY.stream()
+                .filter(n -> !n.startsWith(".sandcastle/")).map(repo::resolve).toList());
+        named.add(repo.resolve(".sandcastle"));
         named.addAll(fence.ownCopies());
-        assertEquals(named, fence.namedUnchanged(), "conf/, which the operator's exclude ignores, holds conf/browser");
-        assertEquals(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("vendor-link")),
-                fence.ignoredUnchanged(), "the link once, and not the tracked folder it leads to");
+        assertEquals(named, fence.namedUnchanged(), ".sandcastle/, which the operator's exclude ignores, holds its node_modules");
+        assertEquals(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv"),
+                repo.resolve("vendor-link")), fence.ignoredUnchanged(), "the link once, and not the folder it leads to");
     }
 
     @Test
@@ -742,7 +389,8 @@ class JclawEditSandboxTest extends UnitTest {
 
         assertFalse(atLaunch.readOnly().contains(repo.resolve("notes")), "the listing names only what exists");
         var expected = new ArrayList<>(HarnessSandbox.JclawEditFence.READ_ONLY.stream().map(repo::resolve).toList());
-        expected.addAll(List.of(repo.resolve("frontend.pid"), repo.resolve("server.pid"), repo.resolve("notes")));
+        expected.addAll(List.of(repo.resolve("frontend.pid"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv"),
+                repo.resolve("notes")));
         assertEquals(expected, kept.readOnly());
         assertEquals(atLaunch.ownCopies(), kept.ownCopies());
         assertEquals(atLaunch.hidden(), kept.hidden());
