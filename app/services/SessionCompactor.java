@@ -1948,8 +1948,9 @@ public final class SessionCompactor {
     /**
      * {@code messages} as a call that offers no tools can send them (JF-213): tool-call blocks sent with no tool
      * definitions risk a refusal, so an assistant row's calls and a tool result become text as {@link #renderTurns}
-     * writes them, the result in a user row since the model did not write it; and a user row loses its media parts as
-     * {@link #withoutMedia} drops them, since no media rewrite fitted them to the model.
+     * writes them, the result in a user row since the model did not write it. Every other message is kept, the same
+     * instance, so its uploads stay as the caller fitted them to the model and a fallback's reshape still finds them
+     * ({@code agents.VisionAudioAssembler.forModel}).
      */
     public static List<ChatMessage> withToolRoundsAsText(List<ChatMessage> messages) {
         var out = new ArrayList<ChatMessage>(messages.size());
@@ -1957,7 +1958,7 @@ public final class SessionCompactor {
             boolean calls = m.toolCalls() != null && !m.toolCalls().isEmpty();
             boolean result = MessageRole.TOOL.value.equals(m.role());
             if (!calls && !result) {
-                out.add(withoutMedia(m));
+                out.add(m);
                 continue;
             }
             var text = renderRow(new StringBuilder(), m.role(), m.content() instanceof String s ? s : null,

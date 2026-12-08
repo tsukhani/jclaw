@@ -400,19 +400,35 @@ public final class CompactionGate {
      * conversation is gone.
      */
     public static SessionCompactor.@Nullable TurnRequest nextTurnRequest(Agent agent, Long conversationId) {
+        var next = nextTurn(agent, conversationId);
+        return next == null ? null : new SessionCompactor.TurnRequest(next.hydration().messages(), next.tools());
+    }
+
+    /**
+     * {@link #nextTurnRequest} with the bearers of its uploads, for a caller that fits them to its model as a turn does
+     * ({@link AgentPromptPreparer#withUploadsFor}). Null when the conversation is gone.
+     */
+    static @Nullable NextTurn nextTurn(Agent agent, Long conversationId) {
         var built = Tx.run(() -> {
             var conv = ConversationService.findById(conversationId);
             if (conv == null) return null;
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var assembled = SystemPromptAssembler.assemble(agent, null,
                     AgentPromptPreparer.turnDisabled(agent, conv, ownerReadsAlone), conv.channelType, null, conv);
-            var messages = MessageHydrator.buildMessages(
-                    AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv).messages();
-            return new NextTurn(conv, messages, AgentPromptPreparer.turnTools(agent, conv, ownerReadsAlone));
+            var hydration = MessageHydrator.buildMessages(
+                    AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv);
+            return new Built(conv, hydration, AgentPromptPreparer.turnTools(agent, conv, ownerReadsAlone));
         });
         if (built == null) return null;
-        return new SessionCompactor.TurnRequest(
-                AgentPromptPreparer.prunedAndCompressed(built.messages(), agent, built.conversation()), built.tools());
+        var hydration = built.hydration();
+        // Pruning and compression keep each message in its place, so the bearers still address their uploads.
+        return new NextTurn(new MessageHydrator.Hydration(
+                AgentPromptPreparer.prunedAndCompressed(hydration.messages(), agent, built.conversation()),
+                hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers()), built.tools());
+    }
+
+    /** The next turn's request ({@link #nextTurnRequest}) and the bearers its uploads' media rewrites address. */
+    record NextTurn(MessageHydrator.Hydration hydration, List<ToolDef> tools) {
     }
 
     /** The floor each conversation last logged a no-cut skip on, so the token trigger's skip is not repeated every turn. */
@@ -423,6 +439,6 @@ public final class CompactionGate {
         return !key.equals(NO_CUT_LOGGED_ON.put(conversationId, key));
     }
 
-    private record NextTurn(Conversation conversation, List<ChatMessage> messages, List<ToolDef> tools) {
+    private record Built(Conversation conversation, MessageHydrator.Hydration hydration, List<ToolDef> tools) {
     }
 }

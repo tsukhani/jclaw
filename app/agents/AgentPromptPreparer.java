@@ -175,24 +175,9 @@ final class AgentPromptPreparer {
                 prepared.tools(), trailingTokens);
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 prepared.primary(), prepared.tools(), trailingTokens);
-        var finalMessages = hydration.messages();
-        // JCLAW-165: when the active model lacks supportsAudio, await
-        // any in-flight transcription futures and rewrite the user
-        // messages as text-with-transcript before the LLM call. The
-        // audio-capable happy path is a no-op and pays zero added latency.
-        var modelInfoForAudio = ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null);
-        var supportsAudioForCall = modelInfoForAudio != null && modelInfoForAudio.supportsAudio();
-        finalMessages = VisionAudioAssembler.applyTranscriptsForCapability(finalMessages, hydration.audioBearers(), supportsAudioForCall);
-        // JCLAW-215: when the active model lacks supportsVision, caption any
-        // image attachments (outside Tx) and rewrite the user messages as
-        // text-with-caption. supportsAudioForCall is threaded so a turn with
-        // both an image and a downgraded voice note rebuilds correctly.
-        var supportsVisionForCall = modelInfoForAudio != null && modelInfoForAudio.supportsVision();
-        finalMessages = VisionAudioAssembler.applyCaptionsForCapability(finalMessages, hydration.imageBearers(), supportsVisionForCall, supportsAudioForCall);
-        // JCLAW-224: route any video attachments through the dispatcher (native-video /
-        // multi-image / text-summary) and splice the content parts in. supportsVision/Audio
-        // are threaded so a co-attached downgraded image / voice note survives the rebuild.
-        finalMessages = VisionAudioAssembler.applyVideoForCapability(finalMessages, hydration.videoBearers(), agent, supportsAudioForCall, supportsVisionForCall);
+        var modelInfo = ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null);
+        var finalMessages = withUploadsFor(hydration, agent, modelInfo != null && modelInfo.supportsAudio(),
+                modelInfo != null && modelInfo.supportsVision());
         // Clock and recall ride a trailing message rather than the system prompt (see
         // CurrentTimeInjector). Must mirror applyMediaRewrite's placement: last,
         // after compaction/trim/media, since each of those rebuilds the list.
@@ -272,15 +257,7 @@ final class AgentPromptPreparer {
                 prepared.tools(), trailingTokens);
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 primary, prepared.tools(), trailingTokens);
-        var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
-                hydration.audioBearers(), supportsAudioForStream);
-        // JCLAW-215: caption image attachments for non-vision models, mirroring
-        // the audio downgrade above.
-        var captioned = VisionAudioAssembler.applyCaptionsForCapability(rewritten, hydration.imageBearers(),
-                supportsVisionForStream, supportsAudioForStream);
-        // JCLAW-224: route video attachments through the dispatcher on the streaming path too.
-        var finalMessages = VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent,
-                supportsAudioForStream, supportsVisionForStream);
+        var finalMessages = withUploadsFor(hydration, agent, supportsAudioForStream, supportsVisionForStream);
         // The clock and recall ride a trailing message instead of the system prompt so
         // the cacheable prefix — and the whole history sitting behind it — stays
         // byte-stable across turns. Injected last, after compaction/trim/media
@@ -290,6 +267,25 @@ final class AgentPromptPreparer {
                         + Objects.toString(CheckListTool.reminder(conversation, finalMessages), "")),
                 prepared.tools(), prepared.disabledTools(),
                 hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers());
+    }
+
+    /**
+     * {@code hydration}'s messages with their uploads as a model that does or does not take audio and vision is sent
+     * them: audio as its transcript without audio (JCLAW-165), images as their captions without vision (JCLAW-215), a
+     * transcript still being written awaited and a missing caption made outside any Tx, and each video spliced in as
+     * {@link services.video.VideoUnderstandingDispatcher} gives it for the agent's own model (JCLAW-224). Runs after
+     * compaction and the trim, whose bearers {@code hydration} carries; a model that takes audio and vision waits on no
+     * transcript or caption.
+     */
+    static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, Agent agent, boolean supportsAudio,
+                                            boolean supportsVision) {
+        var transcribed = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
+                hydration.audioBearers(), supportsAudio);
+        // Each rebuild gets both flags, so a message's image or video rebuilt after its voice note keeps the transcript.
+        var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
+                supportsVision, supportsAudio);
+        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, supportsAudio,
+                supportsVision);
     }
 
     /** The withheld skills name the operator's secrets, so only a turn the owner reads alone is told them (JF-327). */

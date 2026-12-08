@@ -32,10 +32,10 @@ import java.util.regex.Pattern;
 
 /**
  * Answers a {@code /btw} side question (JF-213) with one model call that offers no tools: on the conversation's model,
- * over the request its next turn would send (the Standing Orders and the saved rows, their tool rounds as text and
- * without media), then the thread's earlier exchanges, then the question. It writes no message row, never takes or
- * touches the conversation's queue, and a turn running meanwhile goes on unchanged; only the call's token usage is
- * saved, for the cost panel and the conversation's cost on the chat and conversation pages.
+ * over the request its next turn would send (the Standing Orders and the saved rows, their uploads as that model takes
+ * them and their tool rounds as text), then the thread's earlier exchanges, then the question. It writes no message
+ * row, never takes or touches the conversation's queue, and a turn running meanwhile goes on unchanged; only the call's
+ * token usage is saved, for the cost panel and the conversation's cost on the chat and conversation pages.
  */
 public final class SideQuestion {
 
@@ -100,20 +100,27 @@ public final class SideQuestion {
                                SideThreads.Asking asking) {
         var askedAt = AppClock.now();
         var conversation = Tx.run(() -> ConversationService.findById(conversationId));
-        var turn = conversation != null ? CompactionGate.nextTurnRequest(agent, conversationId) : null;
+        var turn = conversation != null ? CompactionGate.nextTurn(agent, conversationId) : null;
         if (conversation == null || turn == null) return new Unanswered(GONE);
         var target = target(agent, conversation);
         if (target == null) return new Unanswered(NO_PROVIDER);
 
-        var messages = new ArrayList<>(turn.messages());
+        var history = turn.hydration();
+        var messages = new ArrayList<>(history.messages());
         for (var earlier : SideThreads.of(conversationId)) {
             messages.add(ChatMessage.user(QUESTION_PREFIX + earlier.question()));
             messages.add(ChatMessage.assistant(earlier.answer()));
         }
         messages.add(ChatMessage.user(QUESTION_PREFIX + question));
         // Trimmed while the tool rounds are still rounds, which the trim shortens by their results.
-        var sent = SessionCompactor.withToolRoundsAsText(
-                ContextWindowManager.trimToContextWindow(messages, agent, conversation, target.provider()));
+        var trimmed = ContextWindowManager.trimToContextWindow(new MessageHydrator.Hydration(messages,
+                history.audioBearers(), history.imageBearers(), history.videoBearers()), agent, conversation,
+                target.provider(), null, 0);
+        var model = modelInfo(target.provider(), target.modelId());
+        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model != null && model.supportsAudio(),
+                model != null && model.supportsVision());
+        // The dispatcher gave each video for the agent's own model, which the model answering can differ from.
+        var sent = SessionCompactor.withToolRoundsAsText(VisionAudioAssembler.forModel(fitted, model));
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
         var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
 
@@ -173,11 +180,14 @@ public final class SideQuestion {
         return ChannelType.WEB.value.equals(channelType);
     }
 
-    /** The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback. */
+    /**
+     * The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback; the
+     * fallback is a turn's, sent each request reshaped for its model.
+     */
     private static @Nullable Target target(Agent agent, Conversation conversation) {
         var configured = ModelOverrideResolver.configured(conversation, agent);
         var concrete = ModelRouter.concrete(configured.provider(), configured.modelId());
-        var fallback = LlmProvider.Fallback.forAgent(agent);
+        var fallback = ModelResolver.fallbackFor(agent, conversation);
         var provider = concrete != null ? ProviderRegistry.get(concrete.provider()) : null;
         if (concrete != null && provider != null) return new Target(provider, concrete.modelId(), fallback);
         return fallback != null ? new Target(fallback.provider(), fallback.modelId(), null) : null;
