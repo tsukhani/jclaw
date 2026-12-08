@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A candidate's upgrade rehearsal (JF-450): the last published release, installed from its own bundle and seeded with
+# A candidate's upgrade rehearsal (JF-450): the last published release, installed by its own install.sh and seeded with
 # invented data, upgraded to the candidate's bundle by that release's own `jclaw.sh upgrade`, then read back. --large
 # upgrades v1.0.37 holding 400,000 messages instead, so startup work whose cost grows with an install's history shows
 # (JF-898). Usage, steps and exit codes: bin/README.md.
@@ -24,6 +24,9 @@ port=""
 provider_pid=""
 step="finding the last release"
 started=$SECONDS
+# The Java Play starts on: JAVA_HOME's, else the PATH's, which on the Jenkins host is an older JDK.
+java_bin=""
+[[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]] || java_bin="$JAVA_HOME/bin"
 
 say() { echo "[rehearsal] $*"; }
 fail() {
@@ -205,12 +208,10 @@ read_back_api() {
     fi
 }
 
-# H2's own tools on the install's database, which a running server holds locked. The java is the one Play picks:
-# JAVA_HOME's, else the PATH's, which on the Jenkins host is an older JDK.
+# H2's own tools on the install's database, which a running server holds locked.
 h2() {
-    local tool=$1 java=java jars
+    local tool=$1 java="${java_bin:+$java_bin/}java" jars
     shift
-    [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]] || java="$JAVA_HOME/bin/java"
     jars=("$app"/framework/lib/h2-*.jar)
     "$java" -cp "${jars[0]}" "org.h2.tools.$tool" -url "jdbc:h2:file:$app/data/jclaw;MODE=MYSQL" -user "" -password "" "$@"
 }
@@ -296,11 +297,24 @@ say "Upgrading $prev, as users install it, to the candidate's $candidate."
 
 step="downloading $prev"
 mkdir "$work/download"
-gh release download "$prev" --repo "$repo" -p jclaw-bundle.zip -p SHA256SUMS -D "$work/download" > /dev/null \
-    || fail "gh could not download $prev's jclaw-bundle.zip and SHA256SUMS"
-(cd "$work/download" && grep ' jclaw-bundle.zip$' SHA256SUMS | shasum -a 256 -c - > /dev/null) \
-    || fail "$prev's jclaw-bundle.zip does not match its published SHA256SUMS"
-unzip -q "$work/download/jclaw-bundle.zip" -d "$work"
+gh release download "$prev" --repo "$repo" -p jclaw-bundle.zip -p install.sh -p SHA256SUMS -D "$work/download" > /dev/null \
+    || fail "gh could not download $prev's jclaw-bundle.zip, install.sh and SHA256SUMS"
+for asset in jclaw-bundle.zip install.sh; do
+    # -m 1: a release's SHA256SUMS can list install.sh twice.
+    (cd "$work/download" && grep -m 1 " $asset\$" SHA256SUMS | shasum -a 256 -c - > /dev/null 2>&1) \
+        || fail "$prev's $asset does not match its published SHA256SUMS"
+done
+
+step="installing $prev"
+# By the release's own install.sh, whose .jclaw-manifest lets the upgrade replace a conf/application.conf nobody edited;
+# without it the candidate runs on the old release's conf. It takes the bundle checked above and the Java Play starts
+# on, answers no to every question (on Linux, installing bubblewrap with sudo), and leaves the start to the rehearsal.
+# The `jclaw` command and shell completion it and the upgrade write go to $work, not the host's home.
+export JCLAW_BIN_DIR="$work/bin" XDG_DATA_HOME="$work/share"
+JCLAW_HOME="$work" JCLAW_VERSION="$prev" JCLAW_BUNDLE_URL="file://$work/download/jclaw-bundle.zip" JCLAW_NO_JRE=1 \
+    JCLAW_NO_START=1 JCLAW_NO_RC_EDIT=1 JCLAW_ASSUME_YES="" JCLAW_TTY="$work/no-tty" PATH="${java_bin:+$java_bin:}$PATH" \
+    sh "$work/download/install.sh" > "$work/install.log" 2>&1 \
+    || fail "$prev's install.sh exited non-zero" "$work/install.log"
 
 step="booting $prev"
 # Apart from the small leg's ports, since a build runs both legs side by side.
@@ -322,10 +336,14 @@ if ! JCLAW_UPGRADE_ASSET_URL="file://$candidate_zip" "$app/jclaw.sh" --backend-p
     verdict=$(grep -m 1 -E '^Error: .*(did not answer|did not come up)' "$work/upgrade.log" || true)
     fail "jclaw.sh upgrade exited non-zero${verdict:+ ($verdict)}, and the failed boot logged: $(boot_failure)" "$work/upgrade.log"
 fi
+holds_candidates() {
+    [[ "$(unzip -p "$candidate_zip" "jclaw/$1" | shasum -a 256 | cut -d' ' -f1)" \
+        == "$(shasum -a 256 < "$app/$1" | cut -d' ' -f1)" ]]
+}
 # The candidate may carry the release's own version, so the tree itself shows that the swap happened.
-[[ "$(unzip -p "$candidate_zip" jclaw/jclaw.sh | shasum -a 256 | cut -d' ' -f1)" \
-    == "$(shasum -a 256 < "$app/jclaw.sh" | cut -d' ' -f1)" ]] \
-    || fail "the install still holds $prev's jclaw.sh, so the upgrade did not swap the tree" "$work/upgrade.log"
+holds_candidates jclaw.sh || fail "the install still holds $prev's jclaw.sh, so the upgrade did not swap the tree" "$work/upgrade.log"
+holds_candidates conf/application.conf \
+    || fail "the upgrade kept $prev's conf/application.conf as the operator's, though nothing edited it" "$work/upgrade.log"
 grep '^==> ' "$work/upgrade.log" | sed 's/^/[rehearsal]   /'
 # jclaw.sh starts on without the cache when the AOT training boot dies, and the real start then redoes that boot's
 # one-time work inside the 120 s the upgrade waits, so a run of 2026-12-08 passed at 121 s after a training OOM.

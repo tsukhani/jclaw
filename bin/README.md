@@ -41,6 +41,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `jacocoagent.jar`, `jacococli.jar` | JaCoCo, invoked by the coverage workflow |
 | `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage |
 | `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` v1.0.37 holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
+| `upgrade-rehearsal.test.mjs` | Its tests, of how it installs the release, up to the release's first start: `node --test bin/upgrade-rehearsal.test.mjs` |
 | `verify-debug-stripped.sh` | Fails the Package stage when a shipped zip's classes keep a LocalVariableTable |
 
 ## diagnostics.mjs
@@ -421,10 +422,15 @@ The test database is created fresh for every run (`%test.jpa.ddl=create`), so th
 change to populated rows, which is where a new NOT NULL column without `@ColumnDefault` fails. Every candidate
 build therefore upgrades a populated install, the way users upgrade (JF-450):
 
-1. **The last published release.** It downloads that GitHub Release's `jclaw-bundle.zip` with `gh` and checks it
-   against the release's `SHA256SUMS`.
-2. **Its install, booted.** It unzips the bundle into a scratch directory and starts it on the first free port from
-   19400.
+1. **The last published release.** It downloads that GitHub Release's `jclaw-bundle.zip` and `install.sh` with `gh`
+   and checks both against the release's `SHA256SUMS`.
+2. **Its install, booted.** The release's own `install.sh` installs the bundle into a scratch directory, as it does
+   for users, and the script starts it on the first free port from 19400. `install.sh` writes `.jclaw-manifest`, the
+   hash of the `conf/application.conf` it installed, and the upgrade replaces a conf whose hash still matches it with
+   the candidate's. Without the manifest, the upgrade would keep the release's conf as the operator's, and the
+   candidate would run on it. `install.sh` runs on the Java Play would pick rather than downloading a JRE, and
+   answers no to every question, so on Linux it never installs `bubblewrap` with `sudo`. The `jclaw` command and the
+   shell completion it writes stay in the scratch directory.
 3. **Invented data, never a copy of the live instance's.** It sets an admin password, made up for the run and never
    printed, then creates:
    - an agent, a prompt and a config key, through the release's own API;
@@ -436,7 +442,8 @@ build therefore upgrades a populated install, the way users upgrade (JF-450):
 4. **The release's own upgrade.** That release's `jclaw.sh upgrade` installs the candidate's bundle, through
    `JCLAW_UPGRADE_ASSET_URL`. It stops the install, backs up the database, swaps the tree and boots the candidate,
    rolling back if the candidate does not answer. The installed `jclaw.sh` must then be the candidate's, so the swap
-   is proven even when the two carry the same version.
+   is proven even when the two carry the same version. So must `conf/application.conf`, since nothing edited the
+   release's.
 5. **The checks.** The candidate must report its version on `/api/status`. Its boot must log no failed schema
    change: Hibernate logs one and boots on regardless. The snapshot must read back unchanged. No file the release's
    zip shipped and the candidate's does not may be left in the install, unchanged, outside the operator's folders
@@ -464,7 +471,7 @@ history (JF-898):
 
 1. **v1.0.37, always.** Not the last release, since the seed's SQL fits v1.0.37's schema and every later release must
    upgrade from it, and on it every one-time startup step since then runs. `JCLAW_REHEARSAL_LARGE_BASE` names
-   another release. It boots once, which creates the schema and the main agent, and stops.
+   another release. Installed as above, it boots once, which creates the schema and the main agent, and stops.
 2. **A long-used install's data.** `upgrade-rehearsal-seed.sql` runs through H2's `RunScript`, with the Java Play
    would pick. It writes JF-892's history: 4,000 conversations of the main agent, one in five Telegram, and 400,000
    messages of the sizes real turns store. Beside it, it writes what such an install gathers, in the proportions an
