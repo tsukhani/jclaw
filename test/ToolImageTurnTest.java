@@ -64,7 +64,7 @@ import java.util.function.Supplier;
 /**
  * JF-828: an image an MCP tool returns reaches the model in the turn that took it, after that round's tool message, as
  * pixels for a model with vision and as its caption otherwise, in the streamed and the sync loop alike; and the next
- * turn asks the router for vision.
+ * turn asks the router for vision. JF-836: an audio part reaches the model, the tool row and the log as one line.
  */
 class ToolImageTurnTest extends UnitTest {
 
@@ -230,6 +230,32 @@ class ToolImageTurnTest extends UnitTest {
         answer.addProperty("content", "A blue square on red.");
         assertEquals(answer, messageAfterTheToolResult(bodies.get(2)), "the earlier answer, and no image, follows it");
         assertEquals(0, imageParts(bodies.get(2)));
+    }
+
+    // --- an audio part ---
+
+    @Test
+    void anMcpAudioPartReachesTheModelTheToolRowAndTheLogAsItsTypeAndSizeWithNoData() {
+        var clip = new byte[3_000];
+        for (var i = 0; i < clip.length; i++) clip[i] = (byte) (i * 31);
+        var data = Base64.getEncoder().encodeToString(clip);
+        mcpResult = "{\"content\":[{\"type\":\"text\",\"text\":\"Here it is\"},{\"type\":\"audio\","
+                + "\"mimeType\":\"audio/wav\",\"data\":\"" + data + "\"}]}";
+        script.addAll(List.of(json(snapCall()), json(reply("A short tone."))));
+        var convo = seedConversation(provider);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> streamed(convo));
+
+        var line = "Here it is[audio: audio/wav, 3000 bytes]";
+        assertEquals(replied(convo, "A short tone."), outcome);
+        assertEquals(2, bodies.size());
+        assertEquals(line, lastToolText(bodies.get(1)));
+        assertEquals(0, imageParts(bodies.get(1)));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: " + line, "assistant: A short tone."), rows(convo.id));
+        assertEquals(List.of("Tool 'mcp_" + server + "_" + ACTION + "' returned: " + line),
+                messagesStartingWith(events, "Tool '"));
+        for (var body : bodies) assertFalse(body.contains(data.substring(0, 64)), "no request carries the clip");
     }
 
     // --- a model without vision, and a refusal ---

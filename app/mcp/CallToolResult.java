@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  * Result of a single MCP {@code tools/call} (JCLAW-31).
  *
  * <p>The MCP spec returns a {@code content} array of typed parts (text, image,
- * resource link). Text flattens to a plain string — JClaw's tool loop
+ * audio, resource link). Text flattens to a plain string — JClaw's tool loop
  * receives strings from native tools too — and image parts are left to
  * {@link #imageParts()}, which the adapter saves and sends the model as images
  * (JF-828). {@code isError} is the spec's
@@ -26,8 +26,8 @@ import java.util.regex.Pattern;
  * channel which means "tool didn't run at all".
  *
  * @param content flattened result body — concatenation of the spec's typed
- *                content parts (text inlined, a resource rendered as a
- *                bracketed placeholder, an image left out), or the
+ *                content parts (text inlined, a resource or an audio clip
+ *                rendered as a bracketed placeholder, an image left out), or the
  *                {@code structuredContent} JSON when there is no image part and
  *                the rest flattens to nothing but whitespace
  * @param isError true when the tool ran but reported an error condition
@@ -137,6 +137,16 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
         }
     }
 
+    /** One {@code audio} part of a result, which JClaw does not pass on: the model reads only that it came back. */
+    private record AudioPart(String mimeType, String data) {
+
+        /** {@code [audio: audio/wav, 3 bytes]}, never the data: the model's text, the tool row and the log all read this. */
+        @Override
+        public String toString() {
+            return "[audio: " + mimeType + ", " + McpResources.decodedSize(data) + " bytes]";
+        }
+    }
+
     /** The result's image parts, in order. */
     public List<ImagePart> imageParts() {
         if (!(raw.get(FIELD_CONTENT) instanceof JsonArray parts)) return List.of();
@@ -198,6 +208,7 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
         switch (stringOr(p, "type", "")) {
             case "text" -> sb.append(stringOr(p, "text", ""));
             case FIELD_RESOURCE -> appendResource(sb, p);
+            case "audio" -> sb.append(new AudioPart(stringOr(p, "mimeType", "unknown"), stringOr(p, "data", "")));
             default -> sb.append(p.toString());
         }
     }

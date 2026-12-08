@@ -336,6 +336,10 @@ Some MCP tools return a picture, such as a screenshot. JClaw saves each picture 
 
 Before the agent sees a picture, JClaw makes it at most 1568 pixels on its longer side and tells the agent how to find a point of the smaller picture on the full one. A picture more than twice as tall as it is wide, such as a screenshot of a whole long page, is cut to its top part, twice as tall as it is wide. The agent is told that it sees only the top, and the whole picture stays in the file. The agent sees at most four pictures from one tool call, and only those from its three latest tool calls that returned pictures. For the others, it has the names of their files. If the model's provider refuses a picture, JClaw sends the request once more with descriptions in place of the pictures. If the provider refuses a request that carried pictures because it is too long, JClaw sends a shorter one, and for the rest of that reply the agent gets descriptions in place of the pictures. In later messages of the conversation the agent no longer sees the pictures, only where their files are. A picture JClaw cannot read, such as an SVG, is still saved, and the agent is told where.
 
+### Sound a tool returns
+
+Some MCP tools return a sound clip. JClaw does not save the clip or pass it on: the agent is told only that the tool returned one, with its type and size, such as `[audio: audio/wav, 48000 bytes]`.
+
 ### Views
 
 Some MCP tools come with a **view**: a small page, such as a table or a chart, that shows the tool's result. JClaw tells every server that it can show views. In web chat, a call to such a tool shows its text result as usual, and its view at the bottom of the tool calls card. The view stays when the card is collapsed and when you reload the conversation. While it loads, the chat shows `Loading view…`. A view out of sight loads when you scroll to it. The chat shows `The view could not be loaded.`, and the text result stays, if the server is not connected, if the view does not start within 20 seconds of its page arriving, or if it has not started a minute after it came into view.

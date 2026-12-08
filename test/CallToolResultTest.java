@@ -67,6 +67,35 @@ class CallToolResultTest extends UnitTest {
     }
 
     @Test
+    void anAudioPartReachesTheTextAsItsTypeAndSizeAndNeverItsData() {
+        var clip = "A".repeat(40_000);
+        assertEquals("[audio: audio/wav, 30000 bytes]",
+                parse("{\"content\":[{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"" + clip + "\"}]}").content());
+        assertEquals("Here it is[audio: audio/mpeg, 4 bytes] and done.", parse("{\"content\":["
+                + "{\"type\":\"text\",\"text\":\"Here it is\"},"
+                + "{\"type\":\"audio\",\"mimeType\":\"audio/mpeg\",\"data\":\"QUJD\\nRA==\"},"
+                + "{\"type\":\"text\",\"text\":\" and done.\"}]}").content(), "in its place among the parts, padding and line breaks not counted");
+    }
+
+    @Test
+    void anAudioPartWithNoTypeOrDataIsStillNamedWithoutFailingTheCall() {
+        assertEquals("[audio: unknown, 0 bytes]", parse("{\"content\":[{\"type\":\"audio\"}]}").content());
+        assertEquals("[audio: unknown, 0 bytes]",
+                parse("{\"content\":[{\"type\":\"audio\",\"mimeType\":null,\"data\":null}]}").content());
+        assertEquals("[audio: unknown, 0 bytes]",
+                parse("{\"content\":[{\"type\":\"audio\",\"mimeType\":{},\"data\":[\"QUJD\"]}]}").content());
+    }
+
+    @Test
+    void anAudioOnlyResultKeepsItsLineRatherThanStructuredContent() {
+        var result = parse("{\"isError\":true,\"content\":[{\"type\":\"audio\",\"mimeType\":\"audio/ogg\",\"data\":\"QUJD\"}],"
+                + "\"structuredContent\":{\"n\":1}}");
+        assertEquals("[audio: audio/ogg, 3 bytes]", result.content());
+        assertTrue(result.isError());
+        assertEquals(List.of(), result.imageParts(), "audio is no image");
+    }
+
+    @Test
     void withNeitherTextNorStructuredContentTheTextStaysEmpty() {
         assertEquals("", parse("{\"content\":[]}").content());
         assertEquals("", parse("{\"content\":[],\"structuredContent\":null}").content());
