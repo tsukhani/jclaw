@@ -47,9 +47,12 @@ const readOnlyText = computed(() => joined(readOnly.value))
 const ignoredWritableText = computed(() => joined(props.request.ignoredWritable))
 const ignoredLead = computed(() => {
   const n = ignoredCount.value
-  return readOnly.value.length
-    ? `Nor can it change the ${n === 1 ? 'other path' : `${n} other paths`}`
-    : `The run can read but not change the ${n === 1 ? 'path' : `${n} paths`}`
+  if (readOnly.value.length) {
+    const others = n === 1 ? 'other path' : `${n} other paths`
+    return `Nor can it change the ${others}`
+  }
+  const paths = n === 1 ? 'path' : `${n} paths`
+  return `The run can read but not change the ${paths}`
 })
 const outsideText = computed(() => joined(props.request.writableOutside))
 const hiddenText = computed(() => {
@@ -218,12 +221,12 @@ defineExpose({
       </div>
 
       <!--
+        A tab stop because the keyboard has to reach the pane to scroll it (WCAG 2.1.1).
         scroll-pb-8: Tab scrolls a control it reaches up out of the fade's 2rem, ring included (WCAG 2.4.11, technique
         C43), as SCROLL_JUMP_CLEARANCE does for the chat's jump pill.
       -->
-      <div
+      <section
         ref="details"
-        role="region"
         tabindex="0"
         :aria-labelledby="`${uid}-details`"
         data-testid="self-edit-approval-details"
@@ -436,7 +439,7 @@ defineExpose({
           class="pointer-events-none sticky bottom-0 -mx-3 -mt-8 h-8 bg-linear-to-t from-surface-elevated to-transparent
                  group-focus-visible:hidden group-has-[:focus-visible]:hidden"
         />
-      </div>
+      </section>
 
       <p
         v-if="sendError"

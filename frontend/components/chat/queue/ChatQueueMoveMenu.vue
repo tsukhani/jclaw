@@ -63,7 +63,7 @@ const TAB_STOPS = 'a[href], button:not([disabled]), input:not([disabled]):not([t
   + 'textarea:not([disabled]), [tabindex]'
 function nextTabStop(from: HTMLElement): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(TAB_STOPS)) {
-    if (el.tabIndex < 0 || !(from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue
+    if (el.tabIndex < 0 || (from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue
     if (el.closest('[data-menu-for]') || (typeof el.checkVisibility === 'function' && !el.checkVisibility())) continue
     return el
   }

@@ -114,6 +114,13 @@ function moved(ids: readonly number[], id: number, to: number): number[] {
   return next
 }
 
+function target(ids: number[], from: number, where: MoveWhere | number) {
+  if (typeof where === 'number') return where
+  if (where === 'top') return 0
+  if (where === 'bottom') return ids.length - 1
+  return from + (where === 'up' ? -1 : 1)
+}
+
 /**
  * Where a move the line overtook goes in the line read back: ahead of the first request it was put ahead of that still
  * waits, else last. Most often the drain took the first request meanwhile, so a place counted from the top would land
@@ -315,13 +322,6 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
       if (!yes) return
     }
     await sendClear()
-  }
-
-  function target(ids: number[], from: number, where: MoveWhere | number) {
-    if (typeof where === 'number') return where
-    if (where === 'top') return 0
-    if (where === 'bottom') return ids.length - 1
-    return from + (where === 'up' ? -1 : 1)
   }
 
   /**

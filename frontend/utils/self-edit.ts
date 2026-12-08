@@ -28,7 +28,8 @@ export function byFolderName(a: string, b: string): number {
   const y = b.replace(/\/$/, '')
   const dot = Number(x.startsWith('.')) - Number(y.startsWith('.'))
   if (dot !== 0) return dot
-  return x < y ? -1 : x > y ? 1 : 0
+  if (x < y) return -1
+  return x > y ? 1 : 0
 }
 
 // AC2 names the checkout's state folders in this order; the server sends the hidden ones sorted.
@@ -54,9 +55,14 @@ export function folderGroups(writable: readonly JclawEditFolder[]): FolderGroups
   return { outside: sorted.filter(f => f.usedOutside), others: sorted.filter(f => !f.usedOutside) }
 }
 
+function separatorAfter(i: number, count: number): string {
+  if (i < count - 2) return ', '
+  return i === count - 2 ? ' and ' : ''
+}
+
 /** "a", "a and b", "a, b and c": each name with the separator after it. */
 export function joined(items: readonly string[]): Array<{ name: string, sep: string }> {
-  return items.map((name, i) => ({ name, sep: i < items.length - 2 ? ', ' : i === items.length - 2 ? ' and ' : '' }))
+  return items.map((name, i) => ({ name, sep: separatorAfter(i, items.length) }))
 }
 
 export function recordMeta(msg: Pick<Message, 'metadata'>): JclawEditRecordMetadata {
@@ -104,6 +110,14 @@ function lapsedLine(meta: JclawEditRecordMetadata): string {
   return `No answer by ${timeOfDay(meta.deadline) ?? 'its deadline'}, so nothing started.`
 }
 
+function heldLine(behind: Extract<SelfEditStanding, { held: true }>['behind'], deadline: string): string {
+  if (behind === null) return `Approve or decline it below, by ${deadline}.`
+  if (behind.kind === 'elicitation') {
+    return `Waiting: answer the question from ${behind.server} below first. This one lapses at ${deadline}.`
+  }
+  return `Waiting: answer the request above first. This one lapses at ${deadline}.`
+}
+
 /**
  * The record's pill, icon and outcome line. A pending row the client holds no prompt for reads without "below", and
  * once past its deadline it is drawn lapsed until the server's row arrives: a row a restart left pending would
@@ -121,13 +135,7 @@ export function recordView(meta: JclawEditRecordMetadata, standing: SelfEditStan
         }
         return { label: 'Waiting for you', tone: 'pending', icon: 'command', line: `Waiting for your answer, by ${deadline}.` }
       }
-      const behind = standing.behind
-      const line = behind === null
-        ? `Approve or decline it below, by ${deadline}.`
-        : behind.kind === 'elicitation'
-          ? `Waiting: answer the question from ${behind.server} below first. This one lapses at ${deadline}.`
-          : `Waiting: answer the request above first. This one lapses at ${deadline}.`
-      return { label: 'Waiting for you', tone: 'pending', icon: 'command', line }
+      return { label: 'Waiting for you', tone: 'pending', icon: 'command', line: heldLine(standing.behind, deadline) }
     }
     case 'approved':
       return {

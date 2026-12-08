@@ -1135,9 +1135,11 @@ const dockFitMode = computed(() => {
 })
 const dockStyle = computed(() => {
   const { short, dockMin, dockMax } = dockFit.value
+  let maxHeight: string | undefined
+  if (dockMax) maxHeight = short ? `${dockMax}px` : `min(50dvh, ${dockMax}px)`
   return {
     minHeight: dockMin ? `${dockMin}px` : undefined,
-    maxHeight: !dockMax ? undefined : short ? `${dockMax}px` : `min(50dvh, ${dockMax}px)`,
+    maxHeight,
   }
 })
 

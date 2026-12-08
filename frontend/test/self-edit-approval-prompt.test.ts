@@ -57,7 +57,9 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
   it('names the region the details scroll in, and keeps the second copy of the task from a screen reader', async () => {
     const c = await mountPrompt(editRequest())
     const details = c.find('[data-testid="self-edit-approval-details"]')
-    expect(details.attributes('role')).toBe('region')
+    // A <section> with an accessible name maps to the region role, so it carries no role attribute.
+    expect(details.element.tagName).toBe('SECTION')
+    expect(details.attributes('role')).toBeUndefined()
     expect(details.attributes('tabindex')).toBe('0')
     expect(c.find(`[id="${details.attributes('aria-labelledby')}"]`).text()).toBe('What the coding run would do')
     expect(c.find('[data-testid="self-edit-approval-task"]').element.closest('[aria-hidden="true"]')).not.toBeNull()

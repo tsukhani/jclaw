@@ -136,11 +136,17 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
       queuedAnnounced.add(r.id)
       const elicitation = now.slice(0, at).find(n => n.kind === 'elicitation')
       const spoken = dockedAnnounced.has(r.id) && !arrivals.has(r.id)
-      arrivals.set(r.id, elicitation?.kind !== 'elicitation'
-        ? `Another request waits after this one: request ${r.ordinal} of ${count}.`
-        : spoken
-          ? `The request to approve a coding run that edits JClaw waits until you answer the question from ${elicitation.elicitation.server}.`
-          : `${r.agent} asks you to approve a coding run that edits JClaw. It waits until you answer the question from ${elicitation.elicitation.server}.`)
+      let arrival: string
+      if (elicitation?.kind !== 'elicitation') {
+        arrival = `Another request waits after this one: request ${r.ordinal} of ${count}.`
+      }
+      else if (spoken) {
+        arrival = `The request to approve a coding run that edits JClaw waits until you answer the question from ${elicitation.elicitation.server}.`
+      }
+      else {
+        arrival = `${r.agent} asks you to approve a coding run that edits JClaw. It waits until you answer the question from ${elicitation.elicitation.server}.`
+      }
+      arrivals.set(r.id, arrival)
       spoke = true
     })
     if (spoke) schedule()

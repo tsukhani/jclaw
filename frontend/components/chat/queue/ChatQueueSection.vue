@@ -115,9 +115,15 @@ const sectionCountShort = computed(() => (allPaused.value || !pausedCount.value 
 const runOrder = (item: QueueLineItem) => places.value[items.value.indexOf(item)] ?? 0
 const busyReason = (item: QueueLineItem) => (sending.value.has(item.id) ? 'it’s being sent now' : undefined)
 /** The control a Retry hands focus to once it leaves with its note: the one whose write it repeats. */
-const itemAction = (verb: QueueVerb) => (verb === 'resume' ? 'pause' : verb === 'move' ? 'handle' : verb)
+const itemAction = (verb: QueueVerb) => {
+  if (verb === 'resume') return 'pause'
+  return verb === 'move' ? 'handle' : verb
+}
 const bulkAction = (verb: QueueVerb) => (verb === 'clear' ? 'clear-all' : 'pause-all')
-const bulkLabel = (verb: QueueVerb) => (verb === 'clear' ? 'Clear all' : verb === 'resume' ? 'Resume all' : 'Pause all')
+const bulkLabel = (verb: QueueVerb) => {
+  if (verb === 'clear') return 'Clear all'
+  return verb === 'resume' ? 'Resume all' : 'Pause all'
+}
 
 const queuedOpen = ref(true)
 const subHead = 'flex items-center gap-1 h-7 pl-1.5 pr-2 mt-1'
