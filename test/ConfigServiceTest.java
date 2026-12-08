@@ -160,6 +160,23 @@ class ConfigServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theOutsideTextBackfillMarkerIsDeletedAtBootWhateverItHolds() {
+        // "true" is what the backfill wrote; "skipped" is what an install used to step past it (JF-892).
+        var key = "conversation.outsideTextBackfillApplied";
+        for (var value : new String[] {"true", "skipped"}) {
+            ConfigService.set(key, value);
+            try {
+                DefaultConfigJob.deleteRetiredKeys();
+
+                Tx.run(() -> assertNull(Config.findByKey(key), value));
+                assertNull(ConfigService.get(key), value);
+            } finally {
+                ConfigService.delete(key);
+            }
+        }
+    }
+
+    @Test
     void theOllamaDecisionAddressIsScreenedLikeAProviderUrl() {
         // JCLAW-1336.
         var key = OllamaDecision.BASE_URL_KEY;

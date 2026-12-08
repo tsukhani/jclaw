@@ -4,7 +4,6 @@ import org.jspecify.annotations.Nullable;
 import slash.Commands;
 
 import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -95,18 +94,6 @@ public final class QuotedReply {
         if (kind == null) return null;
         var block = webBlock(kind, quoted);
         return block == null ? null : fold(message, block, WEB_OUTSIDE_KINDS.contains(kind));
-    }
-
-    /**
-     * The first line of the block a web chat reply quoting one of the chat's own turns starts with, one per such kind:
-     * those quotes bring in no outside text, so a pass over stored turns leaves them out as {@link #webTurn} does.
-     */
-    public static List<String> webOwnTurnHeaders() {
-        return WEB_SOURCES.entrySet().stream()
-                .filter(source -> !WEB_OUTSIDE_KINDS.contains(source.getKey()))
-                .map(source -> block(source.getValue(), "", false) + "\n")
-                .sorted()
-                .toList();
     }
 
     /**

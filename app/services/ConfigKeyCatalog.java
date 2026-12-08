@@ -68,7 +68,6 @@ public final class ConfigKeyCatalog {
             chat.userMessagePreviewPercent
             chromeBridge.find.model
             chromeBridge.find.provider
-            conversation.outsideTextBackfillApplied
             conversation.queue.idleEvictionMs
             db.backup.dir
             db.backup.retention
@@ -348,6 +347,7 @@ public final class ConfigKeyCatalog {
     static final String RETIRED = """
             chat.compaction.onToolRound
             chat.stream.token_coalesce_chars
+            conversation.outsideTextBackfillApplied
             decision.baseten.models
             decision.laya.models
             decision.ollama.models

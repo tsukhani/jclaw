@@ -166,8 +166,8 @@ public final class DeliveryDispatcher {
     }
 
     /**
-     * The metadata {@code source} of a web row {@link #dispatchOwnText} writes, so a later pass over stored rows
-     * ({@code ConversationService.markThoseHoldingOutsideText}) can leave it out as the dispatch did.
+     * The metadata {@code source} of a web row {@link #dispatchOwnText} writes, telling JClaw's own text apart in the
+     * stored row from an agent's or a task's delivery ({@code message_tool}).
      */
     public static final String OWN_TEXT_SOURCE = "jclaw";
 

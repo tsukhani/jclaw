@@ -1262,36 +1262,6 @@ public final class Commands {
     }
 
     /**
-     * JF-717: a LIKE pattern for each saved reply that quotes words a child agent or main may have written, on any
-     * channel: a subagent run's outcome or transcript, and the prompt library, which main can write.
-     */
-    public static List<String> repliesQuotingAgentText() {
-        return List.of(
-                "Subagent run #%",
-                "Transcript for subagent run #%",
-                "Usage: /prompt <search words>%",
-                "No saved prompt matches \"%",
-                "Several prompts match \"%",
-                "**%**\n\n```\n%\n```");
-    }
-
-    /**
-     * JF-717: a LIKE pattern for each saved reply that repeats its command's arguments. On a channel those can be
-     * someone else's words forwarded as the command, which every later turn then reads in the reply.
-     */
-    public static List<String> repliesRepeatingArguments() {
-        return List.of(
-                "No saved prompt matches \"%",
-                "Several prompts match \"%",
-                "> Conversation Compacted (guidance: %",
-                "Provider `%` is not configured. %",
-                "Provider `%` has no model with id `%",
-                "Model '%' advertises thinking levels %, not '%",
-                "Invalid run id '%",
-                "Unknown subcommand '%");
-    }
-
-    /**
      * Lookup the effective model in its provider's configured model list.
      * Honors the conversation-scoped override (JCLAW-108) when present;
      * otherwise falls back to the agent's default model.

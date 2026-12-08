@@ -1,7 +1,6 @@
 package services;
 
 import agents.BackgroundCompletion;
-import channels.QuotedReply;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -15,15 +14,11 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.transcription.PendingTranscripts;
 import services.transcription.TranscriptionRouter;
-import slash.Commands;
-import tools.ConversationSendTool;
-import tools.SubagentSpawnTool;
 import utils.JpqlFilter;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
-import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -220,59 +215,6 @@ public class ConversationService {
         Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
                         + " WHERE c.id = :id AND c.readOutsideContent = false")
                 .setParameter("id", conversationId).executeUpdate());
-    }
-
-    /**
-     * JF-717: marks each conversation holding outside text written before such text marked the conversation it landed
-     * in: a delivery, a child's send, a subagent's announce, a user turn quoting another message, a saved command reply
-     * quoting a subagent run or the prompt library ({@link Commands#repliesQuotingAgentText}), or a channel's saved
-     * command reply repeating the command's arguments ({@link Commands#repliesRepeatingArguments}), each of which the
-     * model reads on every turn. A stored channel turn cannot show whether its quote was the sender's own, nor a
-     * stored reply whether its command was a forward, so every one marks. A command's reply is told from a model's by
-     * its having no usage. Left out, as their writes leave them: a parent's send to its child (JF-719), a row of
-     * JClaw's own text, and a web chat turn quoting one of that chat's own turns.
-     *
-     * @return how many conversations it marked
-     */
-    @SuppressWarnings("java:S2077") // the JPQL is constant fragments, one LIKE per entry of fixed lists; every value is bound
-    public static int markThoseHoldingOutsideText() {
-        var ownTurnQuotes = QuotedReply.webOwnTurnHeaders();
-        var notQuotingOwnTurn = new StringJoiner(" AND ", "(", ")");
-        for (int i = 0; i < ownTurnQuotes.size(); i++) notQuotingOwnTurn.add("m.content NOT LIKE :own" + i);
-        var agentQuotes = Commands.repliesQuotingAgentText();
-        var quotesAgentText = new StringJoiner(" OR ", "(", ")");
-        for (int i = 0; i < agentQuotes.size(); i++) quotesAgentText.add("m.content LIKE :agent" + i);
-        var argumentEchoes = Commands.repliesRepeatingArguments();
-        var repeatsArguments = new StringJoiner(" OR ", "(", ")");
-        for (int i = 0; i < argumentEchoes.size(); i++) repeatsArguments.add("m.content LIKE :echo" + i);
-        var update = JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
-                        + " WHERE c.readOutsideContent = false AND c.id IN (SELECT m.conversation.id FROM Message m"
-                        + " WHERE m.messageKind = :announce"
-                        + " OR (m.messageKind = :send AND (m.metadata IS NULL"
-                        + " OR (m.metadata NOT LIKE :fromParent AND m.metadata NOT LIKE :ownText)))"
-                        + " OR (m.role = :user AND (m.content LIKE :replying OR m.content LIKE :quoting)"
-                        + " AND (m.conversation.channelType IS NULL OR m.conversation.channelType <> :web"
-                        + " OR " + notQuotingOwnTurn + "))"
-                        + " OR (m.role = :assistant AND m.usageJson IS NULL AND (" + quotesAgentText
-                        + " OR (m.conversation.channelType <> :web AND " + repeatsArguments + "))))")
-                .setParameter("announce", SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE)
-                .setParameter("send", ConversationSendTool.MESSAGE_KIND)
-                .setParameter("fromParent", metadataSource(ConversationSendTool.SOURCE_PARENT))
-                .setParameter("ownText", metadataSource(DeliveryDispatcher.OWN_TEXT_SOURCE))
-                .setParameter("user", MessageRole.USER.value)
-                .setParameter("assistant", MessageRole.ASSISTANT.value)
-                .setParameter("replying", QuotedReply.REPLYING_TO + "%")
-                .setParameter("quoting", QuotedReply.QUOTING_PART_OF + "%")
-                .setParameter("web", ChannelType.WEB.value);
-        for (int i = 0; i < ownTurnQuotes.size(); i++) update.setParameter("own" + i, ownTurnQuotes.get(i) + "%");
-        for (int i = 0; i < agentQuotes.size(); i++) update.setParameter("agent" + i, agentQuotes.get(i));
-        for (int i = 0; i < argumentEchoes.size(); i++) update.setParameter("echo" + i, argumentEchoes.get(i));
-        return update.executeUpdate();
-    }
-
-    /** A LIKE pattern for message metadata whose {@code source} is {@code source}: Gson writes it unspaced. */
-    private static String metadataSource(String source) {
-        return "%\"source\":\"" + source + "\"%";
     }
 
     /** Whether the conversation has read outside text: a mark counts here at once, before its transaction commits. */
