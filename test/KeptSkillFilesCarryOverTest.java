@@ -2,13 +2,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.KeptSkillFiles;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 /** JF-405: what an update carries from a skill's old copy into the new one it stages. */
@@ -32,9 +38,7 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
 
     @AfterEach
     void cleanUp() throws IOException {
-        try (var walk = Files.walk(root)) {
-            for (var p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
-        }
+        deleteTree(root);
     }
 
     @Test
@@ -105,7 +109,7 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
         Files.writeString(oldCopy.resolve("credentials/real.env"), "REAL_KEY=real-jf405\n");
 
         assertEquals(List.of("credentials/real.env"), KeptSkillFiles.carryOver(oldCopy, newVersion, staging));
-        assertEquals(false, Files.exists(staging.resolve("credentials/linked"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertEquals(false, Files.exists(staging.resolve("credentials/linked"), LinkOption.NOFOLLOW_LINKS));
     }
 
     @Test
@@ -138,5 +142,93 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
         Files.writeString(staging.resolve("credentials"), "a file where the folder must go");
 
         assertThrows(IOException.class, () -> KeptSkillFiles.carryOver(oldCopy, newVersion, staging));
+    }
+
+    @Test
+    void aFifoSwappedInAtAFolderOnAKeptPathIsSkippedAtOnceAndTheSkipIsLogged() throws Exception {
+        Files.createDirectories(oldCopy.resolve("credentials/sub"));
+        Files.writeString(oldCopy.resolve("credentials/a.env"), "A_KEY=fake-a-jf861\n");
+        Files.writeString(oldCopy.resolve("credentials/sub/b.env"), "B_KEY=fake-b-jf861\n");
+        var sub = oldCopy.resolve("credentials/sub");
+
+        var carried = FifoFixture.withoutWaitingOn(sub, () -> carryOverSwappingAt("credentials/a.env", () -> {
+            deleteTree(sub);
+            FifoFixture.make(sub);
+        }));
+
+        assertEquals(new Carried(List.of("credentials/a.env"),
+                List.of(KeptSkillFiles.PATH_CHANGED.formatted("credentials/sub/b.env", "old"))), carried);
+        assertEquals("A_KEY=fake-a-jf861\n", Files.readString(staging.resolve("credentials/a.env")));
+        assertFalse(Files.exists(staging.resolve("credentials/sub"), LinkOption.NOFOLLOW_LINKS));
+        assertTrue(FifoFixture.isFifo(sub));
+    }
+
+    @Test
+    void aFileSwappedInAtAFolderOnAKeptPathIsSkippedAndTheSkipIsLogged() throws Exception {
+        Files.createDirectories(oldCopy.resolve("credentials"));
+        Files.writeString(oldCopy.resolve("credentials/nas.env"), "NAS_PASS=fake-nas-jf861\n");
+        Files.writeString(oldCopy.resolve("config.env"), "NAS_URL=https://nas.example.org\n");
+        Files.writeString(newVersion.resolve("config.env.example"), "NAS_URL=\n");
+        var credentials = oldCopy.resolve("credentials");
+
+        var carried = carryOverSwappingAt("config.env", () -> {
+            deleteTree(credentials);
+            Files.writeString(credentials, "the agent's own");
+        });
+
+        assertEquals(new Carried(List.of("config.env"),
+                List.of(KeptSkillFiles.PATH_CHANGED.formatted("credentials/nas.env", "old"))), carried);
+        assertFalse(Files.exists(staging.resolve("credentials"), LinkOption.NOFOLLOW_LINKS));
+        assertEquals("the agent's own", Files.readString(credentials));
+    }
+
+    @Test
+    void anOldCopyThatIsAFifoCarriesNothingAtOnce() throws Exception {
+        deleteTree(oldCopy);
+        FifoFixture.make(oldCopy);
+
+        assertEquals(List.of(), FifoFixture.withoutWaitingOn(oldCopy,
+                () -> KeptSkillFiles.carryOver(oldCopy, newVersion, staging)));
+        assertTrue(FifoFixture.isFifo(oldCopy));
+    }
+
+    /** What {@link KeptSkillFiles#carryOver} carried, and the warnings it logged. */
+    private record Carried(List<String> paths, List<String> warnings) {}
+
+    /** {@link KeptSkillFiles#carryOver} with {@code swap} run as an agent's shell would, just before {@code path} is opened. */
+    private Carried carryOverSwappingAt(String path, Swap swap) {
+        var paths = new AtomicReference<List<String>>();
+        var done = new AtomicBoolean();
+        var logged = EventLogger.captureForTest(() -> {
+            try {
+                paths.set(KeptSkillFiles.callWithOpenHookForTest(opened -> {
+                    if (!opened.equals(path) || !done.compareAndSet(false, true)) return;
+                    try {
+                        swap.run();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                }, () -> KeptSkillFiles.carryOver(oldCopy, newVersion, staging)));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        assertTrue(done.get(), "no file " + path + " was opened");
+        return new Carried(paths.get(), logged.stream().filter(e -> "WARN".equals(e.level()))
+                .map(EventLogger.Captured::message).toList());
+    }
+
+    @FunctionalInterface
+    private interface Swap {
+        void run() throws IOException, InterruptedException;
+    }
+
+    private static void deleteTree(Path path) throws IOException {
+        try (var walk = Files.walk(path)) {
+            for (var p : walk.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
     }
 }

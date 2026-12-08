@@ -177,11 +177,19 @@ public final class KeptSkillFiles {
     }
 
     /**
-     * The folder {@code name} in {@code dir}, opened without following a link; null, logging {@code skipped}, when it
-     * stopped being a real folder since it was listed. Any other failure is thrown, as an unreadable folder refuses the update.
+     * The folder {@code name} in {@code dir}, opened without following a link, and only once {@code dir} reads it as a
+     * folder: an open of a FIFO waits for a writer in native code, where no cancel reaches. Null, logging
+     * {@code skipped}, when it stopped being a real folder since it was listed. Any other failure is thrown, as an
+     * unreadable folder refuses the update. The JDK exposes no {@code O_DIRECTORY} or {@code O_NONBLOCK} for this open,
+     * so a FIFO swapped in during the few microseconds between that read and the open still holds it.
      */
     private static @Nullable SecureDirectoryStream<Path> openFolder(SecureDirectoryStream<Path> dir, Path name, String skipped)
             throws IOException {
+        var before = attributes(dir, name);
+        if (before == null || !before.isDirectory()) {
+            EventLogger.warn(LOG_CATEGORY, skipped);
+            return null;
+        }
         try {
             return dir.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
         } catch (IOException e) {
