@@ -1,5 +1,6 @@
 package llm;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
 
 import javax.imageio.ImageIO;
@@ -94,7 +95,9 @@ public final class ImageTokens {
         if (!url.regionMatches(true, 0, "data:", 0, "data:".length())) return null;
         int comma = url.indexOf(',');
         if (comma < 0 || !url.substring(0, comma).toLowerCase(Locale.ROOT).endsWith(";base64")) return null;
-        try (var in = new MemoryCacheImageInputStream(new Sticky(Base64.getDecoder().wrap(new Chars(url, comma + 1))))) {
+        try (var chars = new Chars(url, comma + 1);
+             var decoded = new Sticky(Base64.getDecoder().wrap(chars));
+             var in = new MemoryCacheImageInputStream(decoded)) {
             var readers = ImageIO.getImageReaders(in);
             if (!readers.hasNext()) return null;
             var reader = readers.next();
@@ -116,6 +119,7 @@ public final class ImageTokens {
     private static final class Sticky extends FilterInputStream {
         private @Nullable IOException failure;
 
+        @MustBeClosed
         Sticky(InputStream in) {
             super(in);
         }
@@ -152,6 +156,7 @@ public final class ImageTokens {
         private final String text;
         private int at;
 
+        @MustBeClosed
         Chars(String text, int from) {
             this.text = text;
             this.at = from;
