@@ -131,6 +131,14 @@ export function runPlaces(line: readonly { position: number, paused?: boolean }[
   })
 }
 
+/** What a waiting request's bubble says under it (M1-59): its place among those that will run, from `runPlaces`. */
+export function queuedStatus(place: number): string {
+  if (place === 1) return 'Queued · next'
+  const tens = place % 100
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][place % 10] ?? 'th'
+  return `Queued · ${place}${suffix}`
+}
+
 /** A move said by the row it lands on among every waiting request, as the Move menu counts them (M1-14, M1-25). */
 function movedTo(ids: readonly number[], id: number): string {
   return `Moved to position ${ids.indexOf(id) + 1} of ${ids.length}.`

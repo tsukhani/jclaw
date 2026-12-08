@@ -280,7 +280,7 @@ test.describe('UAT-15 chat', () => {
     ] })
     await turns.push({ type: 'init', conversationId: 990005 }, { type: 'token', content: 'Working on it' })
 
-    await expect(queued.getByTestId('queued-label')).toHaveText(['Queued, position 1', 'Queued, position 2'])
+    await expect(queued.getByTestId('queued-label')).toHaveText(['Queued · next', 'Queued · 2nd'])
     await expect(stop).toHaveAttribute('aria-label', 'Stop generating')
     await expect(stop).toHaveText('')
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
@@ -292,7 +292,7 @@ test.describe('UAT-15 chat', () => {
 
     await expect(queued).toHaveCount(1)
     await expect(queued).toContainText('e2e-uat third')
-    await expect(queued.getByTestId('queued-label')).toHaveText(['Queued, position 1'])
+    await expect(queued.getByTestId('queued-label')).toHaveText(['Queued · next'])
     expect(blocked()).toEqual([])
   })
 

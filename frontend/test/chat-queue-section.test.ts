@@ -6,7 +6,7 @@ import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { useConfirm } from '~/composables/useConfirm'
-import { queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
+import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
@@ -1925,6 +1925,15 @@ describe('ChatQueueSection: its clock', () => {
     await settle()
 
     expect(time()).toBe('5 Dec, 3:39 pm')
+  })
+})
+
+describe('queuedStatus', () => {
+  it('says the first place to run is next and counts every other one in English ordinals, the teens included', () => {
+    expect([1, 2, 3, 4, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24].map(queuedStatus)).toEqual([
+      'Queued · next', 'Queued · 2nd', 'Queued · 3rd', 'Queued · 4th', 'Queued · 10th', 'Queued · 11th', 'Queued · 12th',
+      'Queued · 13th', 'Queued · 14th', 'Queued · 20th', 'Queued · 21st', 'Queued · 22nd', 'Queued · 23rd', 'Queued · 24th',
+    ])
   })
 })
 

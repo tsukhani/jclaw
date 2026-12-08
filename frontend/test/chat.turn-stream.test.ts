@@ -352,7 +352,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await component.find<HTMLTextAreaElement>('textarea').setValue('and one more thing')
     await component.find('textarea').trigger('keydown.enter')
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and one more thing | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and one more thing | Queued · next']))
     expect(announcer(component).text()).toBe('Queued, position 1')
     expect(bodies.map(b => b.message)).toEqual(['and one more thing'])
     expect(stops).toEqual([])
@@ -403,15 +403,19 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(vmOf(component).messages.map(m => m.id ?? m.role)).toEqual([1, 2, 3, 'assistant'])
   })
 
-  it('a send refused because 20 wait shows why under it, as the user guide quotes it, and waits nowhere', async () => {
+  it('a send refused because 20 wait is said above the message box, which keeps its text, and is shown nowhere else', async () => {
     const twenty = Array.from({ length: 20 }, (_, k) => ({ id: 100 + k, text: `Waiting ${k + 1}`, attachmentNames: [],
       position: k + 1 }))
     serveConversation(5, [row(1, 'user', 'long job')])
-    serveQueue(5, { busy: true, stoppable: true, pending: twenty, queueSize: 20 })
+    serveQueue(5, { busy: true, stoppable: true, pending: twenty, queueSize: 20, limit: 20, channel: 'web' })
+    const bodies: unknown[] = []
+    let full = true
     registerEndpoint('/api/chat/turn', {
       method: 'POST',
       handler: async (event) => {
-        const { setResponseStatus } = await import('h3')
+        const { readBody, setResponseStatus } = await import('h3')
+        bodies.push(await readBody(event))
+        if (!full) return { status: 'queued', conversationId: 5, position: 20 }
         setResponseStatus(event, 409)
         return { code: 'queue_full', message: 'Not queued: 20 messages are waiting. Cancel or run one first.' }
       },
@@ -420,13 +424,48 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     stream.send({ type: 'init', conversationId: 5 })
     stream.send({ type: 'token', content: 'Working on the long job' })
     await vi.waitFor(() => expect(queuedRows(component)).toHaveLength(20))
+    expect(component.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(false)
 
     await type(component, 'one too many')
 
-    await vi.waitFor(() => expect(shown(component)).toEqual(['user: long job', 'assistant: Working on the long job',
-      'user: one too many', 'assistant: Error: Not queued: 20 messages are waiting. Cancel or run one first.']))
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(true))
+    expect(component.find('[data-testid="queue-full-title"]').text()).toBe('Not queued: 20 messages are waiting')
+    expect(component.find('[data-testid="queue-full-detail"]').text()).toBe('Cancel or run one first. Your message is still in the box.')
+    expect(textarea(component).value).toBe('one too many')
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('Not queued: 20 messages are waiting.'))
+    expect(bodies).toHaveLength(1)
+    expect(shown(component)).toEqual(['user: long job', 'assistant: Working on the long job'])
     expect(queuedRows(component)).toHaveLength(20)
     expect(queuedRows(component).some(r => r.includes('one too many'))).toBe(false)
+
+    // Another tab canceled one, which this page has not read yet: the next send queues, and the notice goes with it.
+    full = false
+    await component.find('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bodies).toHaveLength(2)
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(false))
+    expect(textarea(component).value).toBe('')
+  })
+
+  it('a send the line had room for queues with no notice above the message box', async () => {
+    const nineteen = Array.from({ length: 19 }, (_, k) => ({ id: 100 + k, text: `Waiting ${k + 1}`, attachmentNames: [],
+      position: k + 1 }))
+    serveConversation(5, [row(1, 'user', 'long job')])
+    serveQueue(5, { busy: true, stoppable: true, pending: nineteen, queueSize: 19, limit: 20, channel: 'web' })
+    serveTurnStart(() => {
+      setQueue(5, { pending: [...nineteen, { id: 119, text: 'the twentieth', attachmentNames: [], position: 20 }], queueSize: 20 })
+      return { status: 'queued', conversationId: 5, position: 20 }
+    })
+    const { component, stream } = await openConversation(5)
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(queuedRows(component)).toHaveLength(19))
+
+    await type(component, 'the twentieth')
+
+    await vi.waitFor(() => expect(queuedRows(component)).toHaveLength(20))
+    expect(queuedRows(component)[19]).toBe('the twentieth | Queued · 20th')
+    expect(textarea(component).value).toBe('')
+    expect(component.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(false)
   })
 
   it('a send queued behind a paused request is announced, and numbered, by its place among those that will run', async () => {
@@ -440,7 +479,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     await type(component, 'and one more thing')
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued · next']))
     expect(announcer(component).text()).toBe('Queued, position 1')
   })
 
@@ -457,7 +496,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     await type(component, 'and one more thing')
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued · next']))
     expect(announcer(component).text()).toBe('Queued, position 1')
   })
 
@@ -934,7 +973,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await vi.waitFor(() => expect(component.text()).toContain('from another tab'))
     answer()
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['mine | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['mine | Queued · next']))
     expect(shown(component)).toEqual(['user: long job', 'user: from another tab'])
   })
 
@@ -961,7 +1000,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(shown(component)).toEqual(['user: long job', 'user: again'])
     answer()
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['again | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['again | Queued · next']))
     await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2]))
     expect(shown(component)).toEqual(['user: long job', 'user: again'])
   })
@@ -998,7 +1037,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
       pending: [{ text: 'and then this', attachmentNames: [], position: 1 }] })
     const { component, stream } = await openConversation(5)
     stream.send({ type: 'init', conversationId: 5 })
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued · next']))
 
     // The first turn ends and hands the conversation to the queued message, which leaves the queue first.
     setQueue(5, { pending: [], queueSize: 0, stoppable: false })
@@ -1006,7 +1045,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     stream.send({ type: 'complete', content: 'Done with the long job.' })
     await vi.waitFor(() => expect(progressLine(component).exists()).toBe(false))
     for (let i = 0; i < 5; i++) await flushPromises()
-    expect(queuedRows(component)).toEqual(['and then this | Queued, position 1'])
+    expect(queuedRows(component)).toEqual(['and then this | Queued · next'])
 
     rows.push(row(3, 'user', 'and then this'))
     stream.send({ type: 'init', conversationId: 5 })
@@ -1077,7 +1116,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(progressLine(component).exists()).toBe(false)
     // The stopped bubble takes the saved row's id; the command and its reply stay where they were sent, unpaired.
     await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id ?? m.content)).toEqual([1, 2, '/stop', 'Stopped.']))
-    expect(queuedRows(component)).toEqual(['second | Queued, position 1'])
+    expect(queuedRows(component)).toEqual(['second | Queued · next'])
 
     rows.push(row(3, 'user', 'second'))
     stream.send({ type: 'init', conversationId: 5 })
@@ -1128,7 +1167,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     const queued = component.find('[data-testid="queued-message"]')
     expect(queued.find('[data-testid="message-quote"]').text()).toBe('Replying to your messagefirst message')
     expect(queued.text()).not.toContain('[Replying to')
-    expect(queued.find('[data-testid="queued-label"]').text()).toBe('Queued, position 1')
+    expect(queued.find('[data-testid="queued-label"]').text()).toBe('Queued · next')
   })
 
   it('loads earlier rows during an open turn, keeping its bubble last and streaming', async () => {
@@ -1307,7 +1346,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     serveQueue(5, { busy: true, stoppable: true, queueSize: 1,
       pending: [{ text: 'and then this', attachmentNames: [], position: 1 }] })
     const { component, stream } = await openConversation(5)
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued · next']))
 
     // Its turn takes it from the queue while the stream is failing; the turn's init will never arrive here.
     setQueue(5, { queueSize: 0, pending: [] })
@@ -1336,7 +1375,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     serveQueue(5, { busy: true, stoppable: true, pending, queueSize: 2 })
     const { component } = await openConversation(5)
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['second | Queued, position 1', 'notes.pdf | third | Queued, position 2']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['second | Queued · next', 'notes.pdf | third | Queued · 2nd']))
     // No assistant bubble waits under a queued message.
     expect(vmOf(component).messages.map(m => m.role)).toEqual(['user'])
   })
@@ -1637,7 +1676,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await vi.waitFor(() => expect(stops).toEqual([5]))
     stream.send({ type: 'init', conversationId: 5 })
 
-    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['third | Queued, position 1']))
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['third | Queued · next']))
     expect(stopButton(component).attributes('title')).toBe('Stop generating')
   })
 

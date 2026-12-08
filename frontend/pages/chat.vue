@@ -57,6 +57,8 @@ import { findProviderModel, isLocalProvider, modelSupportsTools } from '~/compos
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import ChatSummaryDivider from '~/components/chat/ChatSummaryDivider.vue'
 import ChatTrimNotice from '~/components/chat/ChatTrimNotice.vue'
+import ChatQueueFullNotice from '~/components/chat/ChatQueueFullNotice.vue'
+import ChatQueuedBubble from '~/components/chat/ChatQueuedBubble.vue'
 import ChatBrowserSetupBar from '~/components/chat/ChatBrowserSetupBar.vue'
 import ChatAgentSelector from '~/components/chat/ChatAgentSelector.vue'
 import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
@@ -76,7 +78,7 @@ import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSe
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import { displayWords, firstWords, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
+import { displayWords, firstWords, queuedStatus, runPlaces, useChatQueueActions, type QueueLineItem } from '~/composables/useChatQueueActions'
 import { isChannelQueue, ownQueuedLabel } from '~/utils/channel-queue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
@@ -415,31 +417,34 @@ const stopDrops = computed(() => (stopDropsQueue.value ? queueSize.value : 0))
 const stopLabel = computed(() => stopDrops.value
   ? `Stop and drop ${stopDrops.value} queued`
   : 'Stop generating')
-// A quoted reply waits with the quote the server folded into its text, which the row shows as ChatMessage does.
 // Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give. On a Telegram,
 // Slack or WhatsApp conversation only the operator's own show (M1-31): its senders' wait in the Queue alone. A send
-// shown before a read lists it carries no id, and is the operator's.
+// shown before a read lists it carries no id, and is the operator's. `label` is what the live region says of a send
+// that queued.
 const queuedRows = computed(() => {
   const waiting = queuedMessages.value
   if (isChannelQueue(queueChannel.value)) {
-    return waiting.flatMap((q, k) => (q.fromChat || q.id == null
-      ? [{ ...q, quoted: splitQuotedReply(q.text), label: ownQueuedLabel(waiting, k) }]
-      : []))
+    return waiting.flatMap((q, k) => {
+      if (!q.fromChat && q.id != null) return []
+      const label = ownQueuedLabel(waiting, k)
+      return [{ ...q, label, status: label }]
+    })
   }
   const places = runPlaces(waiting)
   return waiting.map((q, k) => ({
     ...q,
-    quoted: splitQuotedReply(q.text),
     label: q.paused ? 'Paused' : `Queued, position ${places[k]}`,
+    status: q.paused ? 'Paused' : queuedStatus(places[k]!),
   }))
 })
-// The Queued row is outside the live region, so the region says where a send went; the next turn's start replaces it.
+// The bubble is outside the live region, so the region says where a send went; the next turn's start replaces it.
 const queuedAnnouncement = ref('')
 function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
   showQueued(message)
   checklistAnnouncement.value = null
-  // Said as its row says it: the server's place counts the paused requests ahead of it.
-  const row = queuedRows.value.findLast(r => r.position === message.position && (r.quoted?.reply ?? r.text) === message.text)
+  // Said by the place its bubble shows: the server's place counts the paused requests ahead of it.
+  const row = queuedRows.value.findLast(r => r.position === message.position
+    && (splitQuotedReply(r.text)?.reply ?? r.text) === message.text)
   queuedAnnouncement.value = row?.label ?? `Queued, position ${message.position}`
 }
 // The checklist's start and finish (M1C's C8). Each holds the region until the progress label moves during the turn,
@@ -553,6 +558,23 @@ const queueActions = useChatQueueActions({
   announce: announceQueueOutcome,
 })
 const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
+// The bubbles act on the Queue's own line and share its "Sending…" and notes, so Send now on a bubble is Run now on its
+// item (D13). A request the line no longer lists, taken by its turn ahead of that turn's init, has nothing to act on.
+const BUBBLE_VERBS = new Set(['run', 'cancel'])
+const queuedBubbles = computed(() => {
+  const listed = new Map<number, QueueLineItem>(queueIsOperators.value ? queueActions.items.value.map(i => [i.id, i]) : [])
+  return queuedRows.value.map((q) => {
+    const item = q.id == null ? null : listed.get(q.id) ?? null
+    const note = item ? queueActions.notes.value[item.id] : undefined
+    return {
+      ...q,
+      key: q.id == null ? `queued-${q.position}-${q.text}` : `queued-${q.id}`,
+      item,
+      sending: q.id != null && queueActions.sending.value.has(q.id),
+      note: note && BUBBLE_VERBS.has(note.verb) ? note : null,
+    }
+  })
+})
 const queueArrivals = ref(0)
 // A conversation's first read is no arrival: only a read that lists more than the one before it on the same conversation.
 let lastQueueCount: { convo: number | null, waiting: number } = { convo: null, waiting: 0 }
@@ -844,6 +866,7 @@ const {
   summarizedSinceReply,
   compactedTick,
   contextTrim,
+  queueFull,
   streamingMessageKey,
   streamContentHtml,
   streamReasoningHtml,
@@ -1155,6 +1178,20 @@ const {
   isEmptyChat,
   addAttachments,
   sendMessage,
+})
+
+// M1-75: the box holds a refused send again, and once a request leaves the line there is room for it.
+watch(queueFull, (refused) => {
+  if (!refused) return
+  // The notice takes its height from the transcript, which the send had scrolled to its end.
+  nextTick(() => {
+    autoResize()
+    followToBottom()
+  })
+  announceQueueOutcome(`Not queued: ${queueLimit.value} messages are waiting.`)
+})
+watch(queueWaiting, (now, was) => {
+  if (now < was) queueFull.value = false
 })
 
 // A view's ui/message fills the composer and never sends; a draft already typed stays above a blank line.
@@ -1695,56 +1732,20 @@ function exportConversation() {
               :setup="browserSetup"
             />
             <!-- Messages waiting behind the running turn, in the order they run; each renders as a turn when it drains. -->
-            <div
-              v-for="queued in queuedRows"
-              :key="`queued-${queued.position}-${queued.text}`"
-              data-testid="queued-message"
-              class="flex justify-end"
-            >
-              <div class="max-w-[80%] min-w-0 flex flex-col items-end gap-1">
-                <div
-                  v-if="queued.attachmentNames.length"
-                  class="flex flex-wrap gap-2 justify-end"
-                >
-                  <span
-                    v-for="(name, idx) in queued.attachmentNames"
-                    :key="`${name}-${idx}`"
-                    class="inline-flex items-center gap-1.5 px-2 py-1 bg-muted border border-input rounded text-xs text-fg-primary"
-                  >
-                    <PaperClipIcon
-                      class="w-3 h-3 text-fg-muted shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span
-                      class="truncate max-w-[140px]"
-                      :title="name"
-                    >{{ name }}</span>
-                  </span>
-                </div>
-                <div
-                  v-if="queued.quoted"
-                  class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
-                >
-                  <blockquote
-                    data-testid="message-quote"
-                    class="mb-1.5 border-l-2 border-input pl-2 text-sm text-fg-muted line-clamp-4"
-                    :title="queued.quoted.quoted"
-                  >
-                    <span class="block text-xs font-medium">{{ queued.quoted.label }}</span>{{ queued.quoted.quoted }}
-                  </blockquote>{{ queued.quoted.reply }}
-                </div>
-                <div
-                  v-else
-                  class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
-                >
-                  {{ queued.text }}
-                </div>
-                <span
-                  data-testid="queued-label"
-                  class="text-xs text-fg-muted"
-                >{{ queued.label }}</span>
-              </div>
-            </div>
+            <ChatQueuedBubble
+              v-for="queued in queuedBubbles"
+              :key="queued.key"
+              :text="queued.text"
+              :attachment-names="queued.attachmentNames"
+              :status="queued.status"
+              :paused="queued.paused"
+              :sending="queued.sending"
+              :actionable="queued.item != null"
+              :note="queued.note"
+              @send-now="queued.item && queueActions.runNow(queued.item)"
+              @cancel="queued.item && queueActions.cancel(queued.item)"
+              @leave="focusInput"
+            />
           </div>
           <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below.
                Painted under the rows (-z-1 in the list's isolated stack), so a user bubble inside it keeps its own fill. -->
@@ -1891,6 +1892,10 @@ function exportConversation() {
           <ChatTrimNotice
             v-if="contextTrim"
             :dropped="contextTrim"
+          />
+          <ChatQueueFullNotice
+            v-if="queueFull"
+            :limit="queueLimit"
           />
           <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
           <form

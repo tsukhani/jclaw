@@ -200,6 +200,11 @@ export interface UseChatStream {
    * included; null when it left none out.
    */
   contextTrim: Ref<number | null>
+  /**
+   * The last send was refused because the line is full (M1-75, D6), and the box holds it again; the page clears it once
+   * the line has room. Cleared by the next send and by leaving the conversation.
+   */
+  queueFull: Ref<boolean>
   streamingMessageKey: Ref<string | null>
   streamContentHtml: Ref<string>
   streamReasoningHtml: Ref<string>
@@ -296,6 +301,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   const summarizedSinceReply = ref(false)
   const compactedTick = ref(0)
   const contextTrim = ref<number | null>(null)
+  const queueFull = ref(false)
   // A trim frame ahead of an init belongs to the turn that init opens; a turn with none clears the last turn's count.
   let trimmedAhead = false
   // A compaction after a reply runs outside any turn, so no frame carries its card: the bus says when it is stored.
@@ -396,6 +402,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   watch(followedConvoId, (id) => {
     setCompaction(null)
     contextTrim.value = null
+    queueFull.value = false
     trimmedAhead = false
     summarizedSinceReply.value = false
     closeView()
@@ -411,6 +418,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     closeView()
     setCompaction(null)
     contextTrim.value = null
+    queueFull.value = false
     trimmedAhead = false
   }
 
@@ -1023,8 +1031,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     const text = rawText
 
     input.value = ''
+    queueFull.value = false
     if (deps.quote) deps.quote.value = null
-    revokeAttachmentPreviews(pending)
     attachedFiles.value = []
     if (chatInput.value) chatInput.value.style.height = 'auto'
     // Map the just-uploaded attachments onto the optimistic user bubble so
@@ -1096,6 +1104,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       : null
     if (chat && created) chat.latest = created
     let answer: TurnAnswer | null = null
+    // A send the full line refused gets its files back with their previews.
+    let filesBack = false
     try {
       try {
         answer = await request
@@ -1117,6 +1127,11 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       if (!answer) {
         // The bus already showed how the command ended, and its reply arrives as a saved row: the lost request is no error.
         if (pendingCompact?.ended) return
+        if (post.errorDetails.value?.code === 'queue_full') {
+          giveBack(sent, text, quote, pending)
+          filesBack = true
+          return
+        }
         sent._local = true
         const refused: Message = { _key: crypto.randomUUID(), role: 'assistant', content: 'Error: ' + (post.error.value || 'Failed to get response'), createdAt: new Date().toISOString(), _local: true }
         messages.value = [...messages.value, refused]
@@ -1126,11 +1141,25 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       await applyAnswer(answer, sent, sentConversationId, uploaded)
     }
     finally {
+      if (!filesBack) revokeAttachmentPreviews(pending)
       if (chat && created) {
         if (chat.latest === created) chat.latest = null
         settle(answer?.conversationId ?? null)
       }
     }
+  }
+
+  /**
+   * A full line refuses a Chat send outright rather than dropping a waiting one (D6), so nothing of it stays in the
+   * chat, and the box gets back what was sent, ahead of anything typed since, to send once there is room (M1-75).
+   */
+  function giveBack(sent: Message, text: string, quote: ChatQuote | null, files: File[]) {
+    messages.value = messages.value.filter(m => m !== sent)
+    triggerRef(messages)
+    input.value = [text, input.value].filter(Boolean).join('\n')
+    if (deps.quote && quote && !deps.quote.value) deps.quote.value = quote
+    attachedFiles.value = [...files, ...attachedFiles.value]
+    queueFull.value = true
   }
 
   onUnmounted(() => {
@@ -1146,6 +1175,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     summarizedSinceReply,
     compactedTick,
     contextTrim,
+    queueFull,
     streamingMessageKey,
     streamContentHtml,
     streamReasoningHtml,

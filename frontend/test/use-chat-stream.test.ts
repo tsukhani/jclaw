@@ -373,6 +373,125 @@ describe('useChatStream', () => {
     expect(deps.streaming.value).toBe(true)
   })
 
+  describe('a send the full line refused (JF-688, M1-75)', () => {
+    /** As ApiConversationQueueControllerTest pins /api/chat/turn's refusal with 20 waiting. */
+    function serveTurnRefused(status: number, body: object) {
+      const bodies: unknown[] = []
+      registerEndpoint('/api/chat/turn', {
+        method: 'POST',
+        handler: async (event) => {
+          const { readBody, setResponseStatus } = await import('h3')
+          bodies.push(await readBody(event))
+          setResponseStatus(event, status)
+          return body
+        },
+      })
+      return bodies
+    }
+    const QUEUE_FULL = { code: 'queue_full', message: 'Not queued: 20 messages are waiting. Cancel or run one first.' }
+    const pdf = () => new File(['%PDF'], 'notes.pdf', { type: 'application/pdf' })
+    const uploaded = [{ attachmentId: 'a1', originalFilename: 'notes.pdf', mimeType: 'application/pdf', sizeBytes: 4, kind: 'FILE' as const }]
+
+    it('gives the box back its text, quote and files, their previews kept, and shows nothing of the send in the chat', async () => {
+      const bodies = serveTurnRefused(409, QUEUE_FULL)
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const file = pdf()
+      const quote = { kind: 'assistant' as const, text: 'Three guests waited over six hours.' }
+      const deps = onConversation(42, {
+        attachedFiles: ref([file]),
+        attachmentPreviews: ref(new Map([[file, 'blob:notes']])),
+        uploadAttachments: vi.fn(async () => uploaded),
+        quote: ref(quote),
+      })
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, { type: 'token', content: 'working' })
+
+      await send(api, deps, 'one too many')
+
+      expect(bodies).toHaveLength(1)
+      expect(api.queueFull.value).toBe(true)
+      expect(contents(deps)).toEqual([['assistant', 'working']])
+      expect(deps.input.value).toBe('one too many')
+      expect(deps.quote!.value).toEqual(quote)
+      expect(deps.attachedFiles.value).toEqual([file])
+      expect(deps.attachmentPreviews.value.get(file)).toBe('blob:notes')
+      expect(revoke).not.toHaveBeenCalled()
+      expect(deps.showQueued).not.toHaveBeenCalled()
+    })
+
+    it('puts the refused text ahead of what was typed while the send was out', async () => {
+      let answer!: () => void
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      const bodies: unknown[] = []
+      registerEndpoint('/api/chat/turn', {
+        method: 'POST',
+        handler: async (event) => {
+          const { readBody, setResponseStatus } = await import('h3')
+          bodies.push(await readBody(event))
+          await answered
+          setResponseStatus(event, 409)
+          return QUEUE_FULL
+        },
+      })
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, { type: 'token', content: 'working' })
+      deps.input.value = 'one too many'
+      const sending = api.sendMessage()
+      await vi.waitFor(() => expect(bodies).toHaveLength(1))
+      expect(deps.input.value).toBe('')
+      deps.input.value = 'and this'
+
+      answer()
+      await sending
+      await flushPromises()
+
+      expect(deps.input.value).toBe('one too many\nand this')
+      expect(api.queueFull.value).toBe(true)
+    })
+
+    it('leaves any other refusal as the chat shows a failed send, its files gone with their previews', async () => {
+      serveTurnRefused(500, { code: 'internal_error', message: 'The turn could not start.' })
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const file = pdf()
+      const deps = onConversation(42, {
+        attachedFiles: ref([file]),
+        attachmentPreviews: ref(new Map([[file, 'blob:notes']])),
+        uploadAttachments: vi.fn(async () => uploaded),
+      })
+      const { api } = await mountStream(deps)
+
+      await send(api, deps, 'hello')
+
+      expect(api.queueFull.value).toBe(false)
+      expect(contents(deps)).toEqual([['user', 'hello'], ['assistant', 'Error: The turn could not start.']])
+      expect(deps.input.value).toBe('')
+      expect(deps.attachedFiles.value).toEqual([])
+      expect(revoke).toHaveBeenCalledWith('blob:notes')
+    })
+
+    it('is cleared by the next send, and by leaving the conversation', async () => {
+      serveTurnRefused(409, QUEUE_FULL)
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, { type: 'token', content: 'working' })
+      await send(api, deps, 'one too many')
+      expect(api.queueFull.value).toBe(true)
+
+      serveTurnStart(() => ({ status: 'queued', conversationId: 42, position: 20 }))
+      await send(api, deps, 'one too many')
+      expect(api.queueFull.value).toBe(false)
+
+      serveTurnRefused(409, QUEUE_FULL)
+      await send(api, deps, 'again')
+      expect(api.queueFull.value).toBe(true)
+      api.leaveView()
+      expect(api.queueFull.value).toBe(false)
+    })
+  })
+
   describe('compaction card', () => {
     const frame = (body: object) => ({ type: 'status', content: JSON.stringify({ compaction: body }) })
 

@@ -182,7 +182,7 @@ describe('Chat page — the Queue section', () => {
 
     await vi.waitFor(() => expect(page.findAll('[data-testid="queued-label"]')).toHaveLength(3), { timeout: 3000 })
     expect(page.findAll('[data-testid="queued-label"]').map(l => l.text()))
-      .toEqual(['Queued, position 1', 'Paused', 'Queued, position 2'])
+      .toEqual(['Queued · next', 'Paused', 'Queued · 2nd'])
   })
 
   it('counts a subagent result waiting ahead, which it lists no row for, in each row\'s place', async () => {
@@ -197,7 +197,7 @@ describe('Chat page — the Queue section', () => {
 
     await vi.waitFor(() => expect(page.findAll('[data-testid="queued-label"]')).toHaveLength(3), { timeout: 3000 })
     expect(page.findAll('[data-testid="queued-label"]').map(l => l.text()))
-      .toEqual(['Paused', 'Queued, position 2', 'Queued, position 3'])
+      .toEqual(['Paused', 'Queued · 2nd', 'Queued · 3rd'])
   })
 
   it('keeps the rail it docked while the request Run now started runs, though nothing waits', async () => {
