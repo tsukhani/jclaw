@@ -8,6 +8,7 @@ import { DropdownMenuRoot, DropdownMenuTrigger, TooltipContent, TooltipPortal, T
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut } from '~/components/ui/dropdown-menu'
 import { CHAT_SHELL } from '~/composables/useChatShell'
 import type { MoveWhere } from '~/composables/useChatQueueActions'
+import { useTipThroughFocusScroll } from '~/composables/useTipThroughFocusScroll'
 
 const props = withDefaults(defineProps<{
   subject: string
@@ -34,6 +35,10 @@ const tip = computed(() => (props.disabledReason ? `Reorder: ${props.disabledRea
 const open = ref(false)
 watch(open, value => emit('update:open', value))
 const tipOpen = ref(false)
+const focusScroll = useTipThroughFocusScroll(() => btnEl.value, tipOpen)
+function onTipOpenChange(value: boolean) {
+  if (!focusScroll.heldOpen(value)) tipOpen.value = value
+}
 function onOpenChange(value: boolean) {
   if (value && props.disabledReason) {
     tipOpen.value = true
@@ -95,7 +100,7 @@ function onCloseAutoFocus(e: Event) {
     :delay-duration="100"
     :disable-closing-trigger="!!disabledReason"
     ignore-non-keyboard-focus
-    @update:open="(v: boolean) => (tipOpen = v)"
+    @update:open="onTipOpenChange"
   >
     <DropdownMenuRoot
       :open="open"

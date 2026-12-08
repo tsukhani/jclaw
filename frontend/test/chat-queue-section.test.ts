@@ -1668,6 +1668,147 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
   })
 })
 
+describe('ChatQueueSection: a tip through the scroll its Tab causes (JF-733)', () => {
+  const HANDLE_TIP = 'Drag to reorder, or click for Move'
+  const tips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+  const described = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim()
+  const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element as HTMLElement
+  const runNow = (w: Wrapper) => button(w, 'Run now: Then open a JF ticket for…').element as HTMLElement
+  const column = () => document.querySelector<HTMLElement>('[data-testid="chat-rail-section-queue"]')!
+
+  async function press(key: string, init: KeyboardEventInit = {}) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
+    await settle()
+  }
+  async function tabTo(el: HTMLElement, init: KeyboardEventInit = {}) {
+    await press('Tab', init)
+    el.focus()
+    await settle()
+  }
+  /** The rail's scroll as the browser dispatches it once the column moved; jsdom neither lays out nor scrolls. */
+  async function scrollRail() {
+    column().dispatchEvent(new Event('scroll'))
+    await settle()
+  }
+  /** Places the column's box and the element's, as the browser would lay them out. */
+  function layOut(el: Element, top: number) {
+    vi.spyOn(column(), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 288, 400))
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(8, top, 24, 24))
+  }
+
+  it('a handle reached by Tab keeps its tip and description through the scroll that brings it into view', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    expect(tips()).toEqual([HANDLE_TIP])
+
+    await scrollRail()
+
+    expect(tips()).toEqual([HANDLE_TIP])
+    expect(described(handle(w, 44))).toBe(HANDLE_TIP)
+  })
+
+  it('Run now reached by Tab keeps its tip through the scroll that brings it into view', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+
+    await scrollRail()
+
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+    expect(described(runNow(w))).toBe('Run now (stops the current reply)')
+  })
+
+  it('keeps the tip of a handle the scroll leaves on the column\'s bottom edge, and closes it a pixel past', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    layOut(handle(w, 44), 476)
+
+    await scrollRail()
+    expect(tips()).toEqual([HANDLE_TIP])
+
+    layOut(handle(w, 44), 477)
+    await scrollRail()
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('Escape closes a handle\'s kept tip, which stays shut through a later scroll until focus leaves and comes back', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    await scrollRail()
+    expect(tips()).toEqual([HANDLE_TIP])
+
+    await press('Escape')
+    expect(tips()).toEqual([])
+    expect(handle(w, 44).getAttribute('aria-describedby')).toBeNull()
+    expect(document.activeElement).toBe(handle(w, 44))
+
+    await scrollRail()
+    expect(tips()).toEqual([])
+
+    await tabTo(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').element as HTMLElement)
+    await tabTo(handle(w, 44), { shiftKey: true })
+    expect(tips()).toEqual([HANDLE_TIP])
+  })
+
+  it('a wheel that scrolls the rail closes the focused handle\'s tip, and focus stays', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    await scrollRail()
+    expect(tips()).toEqual([HANDLE_TIP])
+
+    column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('a wheel that scrolls the rail closes a focused Run now\'s tip, and focus stays', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    await scrollRail()
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+
+    column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('a touch that scrolls the rail closes a focused Run now\'s tip', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+
+    w.find('[data-item-id="44"] [data-testid="queue-item-text"]').element
+      .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+  })
+
+  it('a key that scrolls the rail, such as PageDown, closes a focused Run now\'s tip', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+
+    await press('PageDown')
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('a handle\'s tip the pointer opened closes when the rail scrolls', async () => {
+    const w = await mountQueue({ attach: true })
+    handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
+
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+  })
+})
+
 describe('ChatQueueSection: its clock', () => {
   /** Each Intl.DateTimeFormat made while `act` runs: a list redrawn each second makes 2 to 4 per item. */
   async function formattersMadeWhile(act: () => Promise<void>) {
