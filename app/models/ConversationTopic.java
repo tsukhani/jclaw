@@ -39,7 +39,10 @@ public class ConversationTopic extends Model {
     @Column(name = "through_message_id", nullable = false)
     public Long throughMessageId;
 
-    /** {@code "providerName/modelId"} that wrote its heading last. */
+    /**
+     * {@code "providerName/modelId"} that wrote its heading last, or {@link services.ConversationTopics#FOLDED_BY} for the
+     * topic of a backlog's older exchanges, which no model read.
+     */
     @Column(nullable = false, length = 255)
     public String model;
 

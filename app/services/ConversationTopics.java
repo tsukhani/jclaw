@@ -70,6 +70,16 @@ public final class ConversationTopics {
     public static final int HEADING_CHARS = 120;
     /** The heading of a part with no words in its prompts or replies, once its model named none (D36 allows no renaming). */
     public static final String UNTITLED = "Untitled topic";
+    /**
+     * Ended exchanges past this many parts' worth, as a conversation first shown long after it began has, are read for
+     * their newest this many parts only: the older ones become one topic headed {@link #FOLDED}, so one backlog costs at
+     * most this many model calls whatever its length.
+     */
+    public static final int BACKLOG_PARTS = 10;
+    /** The heading of a backlog's older exchanges, which no model reads or continues. */
+    public static final String FOLDED = "Earlier messages (not summarized)";
+    /** {@link #FOLDED}'s topic's model: JClaw wrote it, and every model's {@code provider/model} label has a slash. */
+    public static final String FOLDED_BY = "jclaw";
     /** How many conversations' shown outlines are remembered, as the chat remembers its last 200 (D42). */
     private static final int SHOWN_KEPT = 200;
     private static final String CATEGORY = "outline";
@@ -166,8 +176,9 @@ public final class ConversationTopics {
      * Starts summarizing {@code conversationId}'s due parts on a thread of its own when one is due and none runs yet;
      * {@code shown} when a chat shows its outline (D41's threshold, which only the chat measures). Until a chat has shown
      * it, or a topic exists, a conversation is not summarized: the short ones that never show an outline cost nothing,
-     * and one first shown long after it began is backfilled then, five exchanges a call (D32). The clock is read here,
-     * so a caller's frozen clock decides what the thread summarizes.
+     * and one first shown long after it began is backfilled then, five exchanges a call (D32), its newest
+     * {@link #BACKLOG_PARTS} parts only. The clock is read here, so a caller's frozen clock decides what the thread
+     * summarizes.
      *
      * @return true when it started
      */
@@ -335,10 +346,14 @@ public final class ConversationTopics {
     /**
      * What is left to summarize: the rows after the last topic, as the exchanges that have ended.
      *
+     * @param through the row the part due starts after: the last topic's, or the last folded exchange's
+     * @param folded  how many of the oldest ended exchanges go under {@link #FOLDED}, a topic not yet stored up to
+     *                {@code through}; 0 when they make {@link #BACKLOG_PARTS} parts or fewer
+     * @param ended   the ended exchanges after {@code through}
      * @param next    the exchanges of the part due now, or null when none is
      * @param quietAt when D32's quiet minutes close the part not yet due, or null when none waits for them
      */
-    record Plan(@Nullable LastTopic last, long through, List<Exchange> ended, @Nullable List<Exchange> next,
+    record Plan(@Nullable LastTopic last, long through, int folded, List<Exchange> ended, @Nullable List<Exchange> next,
                 @Nullable Instant quietAt) {}
 
     record LastTopic(long id, String heading) {}
@@ -352,21 +367,28 @@ public final class ConversationTopics {
     static @Nullable Plan plan(Long conversationId, Instant now) {
         var em = JPA.em();
         if (em.find(Conversation.class, conversationId) == null) return null;
-        List<Object[]> newest = em.createQuery("SELECT t.id, t.heading, t.throughMessageId FROM ConversationTopic t"
+        List<Object[]> newest = em.createQuery("SELECT t.id, t.heading, t.throughMessageId, t.model FROM ConversationTopic t"
                         + " WHERE t.conversation.id = :c ORDER BY t.throughMessageId DESC, t.id DESC", Object[].class)
                 .setParameter("c", conversationId)
                 .setMaxResults(2)
                 .getResultList();
-        if (newest.isEmpty() && !SHOWN.contains(conversationId)) return new Plan(null, 0L, List.of(), null, null);
+        if (newest.isEmpty() && !SHOWN.contains(conversationId)) return new Plan(null, 0L, 0, List.of(), null, null);
         if (!newest.isEmpty()) OUTLINED.add(conversationId);
         long through = newest.isEmpty() ? 0L : (Long) newest.getFirst()[2];
         LastTopic last = null;
         // D33 and D37: a topic whose rows were all deleted stays stored, never shown, so no part continues it or rewrites
-        // the heading of the closed topic before it; the next part starts a topic of its own.
-        if (!newest.isEmpty() && hasRows(conversationId, newest.size() > 1 ? (Long) newest.get(1)[2] : 0L, through)) {
+        // the heading of the closed topic before it; the next part starts a topic of its own, as it does after a fold.
+        if (!newest.isEmpty() && !FOLDED_BY.equals(newest.getFirst()[3])
+                && hasRows(conversationId, newest.size() > 1 ? (Long) newest.get(1)[2] : 0L, through)) {
             last = new LastTopic((Long) newest.getFirst()[0], (String) newest.getFirst()[1]);
         }
         var ended = endedExchanges(conversationId, through);
+        int folded = Math.max(0, ended.size() - BACKLOG_PARTS * PART_EXCHANGES);
+        if (folded > 0) {
+            through = ended.get(folded - 1).lastId();
+            last = null;
+            ended = ended.subList(folded, ended.size());
+        }
         List<Exchange> due = null;
         Instant quietAt = null;
         if (ended.size() >= PART_EXCHANGES) due = ended.subList(0, PART_EXCHANGES);
@@ -381,7 +403,7 @@ public final class ConversationTopics {
         var failure = FAILED.get(conversationId);
         if (ended.size() < QUIET_EXCHANGES && failure != null) FAILED.remove(conversationId, failure);
         boolean retryWaits = failure != null && now.isBefore(failure.at().plus(RETRY_AFTER));
-        return new Plan(last, through, ended, retryWaits ? null : due, quietAt);
+        return new Plan(last, through, folded, ended, retryWaits ? null : due, quietAt);
     }
 
     private static boolean hasRows(Long conversationId, long after, long upTo) {
@@ -437,7 +459,10 @@ public final class ConversationTopics {
 
     private record Request(Agent agent, String channel, SummaryModels models, List<ChatMessage> messages) {}
 
-    /** One part: the model's answer stored as a new topic or as the last one extended. False when it failed. */
+    /**
+     * One part: the model's answer stored as a new topic or as the last one extended, after the plan's folded exchanges
+     * as {@link #FOLDED}'s topic. False when it failed.
+     */
     private static boolean summarize(Long conversationId, Plan plan, List<Exchange> part, Started started) {
         long lastId = part.getLast().lastId();
         var request = Tx.run(() -> {
@@ -459,6 +484,15 @@ public final class ConversationTopics {
             fail(conversationId, request, failure(conversationId, Unavailable.NONE, started.now(), plan.through(), false),
                     "no model can write its headings");
             return false;
+        }
+        // Stored ahead of the call, so a part that fails is asked again after the fold, not after the whole backlog.
+        if (plan.folded() > 0) {
+            if (Tx.run(() -> store(conversationId, null, new Heading(false, FOLDED), plan.through(), FOLDED_BY)) == null) {
+                return false;
+            }
+            EventLogger.info(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
+                    "Outlined %d exchange%s of conversation %d as one topic of earlier messages with no model call, leaving the newest %d to its model"
+                            .formatted(plan.folded(), plan.folded() == 1 ? "" : "s", conversationId, plan.ended().size()));
         }
         long start = System.nanoTime();
         String answer;

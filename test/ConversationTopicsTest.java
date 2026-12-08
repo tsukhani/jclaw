@@ -46,6 +46,9 @@ class ConversationTopicsTest extends UnitTest {
 
     private static final String NO_LAST_TOPIC =
             "There is no last topic: these are the conversation's first exchanges, so they start a new topic.";
+    private static final String NO_TOPIC_TO_CONTINUE = "There is no last topic to continue: these exchanges start a new topic.";
+    private static final String FOLDED = "Earlier messages (not summarized)";
+    private static final String FOLDED_BY = "jclaw";
 
     private TopicModelStub stub;
     private final List<Long> conversations = new ArrayList<>();
@@ -316,6 +319,116 @@ class ConversationTopicsTest extends UnitTest {
 
         assertEquals(List.of(topic("Rotating the bot token", seeded.lastIdOf(5), stub.compaction)),
                 topics(seeded.conversationId()));
+    }
+
+    // ─── A backlog's bound ─────────────────────────────────────────────
+
+    @Test
+    void aBacklogOfTenPartsIsReadFiveExchangesACallWithNothingFolded() {
+        var seeded = seed(withCompactionModel(), longAgo(), 50);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(fives(NO_LAST_TOPIC, 1, 50), stub.contents(stub.compaction, 1));
+        assertEquals(defaultTopics(seeded, 1, 50), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void oneExchangePastTenPartsIsFoldedAloneAndTheNewestTenPartsAreRead() {
+        var seeded = seed(withCompactionModel(), longAgo(), 51);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(fives(NO_TOPIC_TO_CONTINUE, 2, 51), stub.contents(stub.compaction, 1));
+        var stored = new ArrayList<>(List.of(new StoredTopic(FOLDED, seeded.lastIdOf(1), FOLDED_BY)));
+        stored.addAll(defaultTopics(seeded, 2, 51));
+        assertEquals(stored, topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aBacklogOfElevenPartsFoldsTheOldestUnderAHeadingNoModelWritesOrContinues() {
+        var start = longAgo();
+        var seeded = seed(withCompactionModel(), start, 55);
+        stub.answer(stub.compaction, "{\"continues\": true, \"heading\": \"Rotating the bot token\"}");
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        var sent = new ArrayList<>(fives(NO_TOPIC_TO_CONTINUE, 6, 55));
+        sent.set(1, "The last topic's heading: Rotating the bot token" + exchanges(11, 15));
+        assertEquals(sent, stub.contents(stub.compaction, 1));
+        var stored = new ArrayList<>(List.of(new StoredTopic(FOLDED, seeded.lastIdOf(5), FOLDED_BY),
+                topic("Rotating the bot token", seeded.lastIdOf(10), stub.compaction)));
+        stored.addAll(defaultTopics(seeded, 11, 55));
+        assertEquals(stored, topics(seeded.conversationId()));
+
+        var outline = Tx.run(() -> ConversationOutline.of(Conversation.findById(seeded.conversationId())));
+        var shown = new ArrayList<>(List.of(FOLDED + " 1-10", "Rotating the bot token 11-20"));
+        for (int row = 21; row < 110; row += 10) shown.add("A topic " + row + "-" + (row + 9));
+        assertEquals(shown, outline.topics().stream().map(t -> t.heading() + " " + t.from() + "-" + t.to()).toList());
+        var prompts = new ArrayList<String>();
+        for (int n = 1; n <= 55; n++) prompts.add("Prompt " + n);
+        assertEquals(prompts, outline.prompts().stream().map(ConversationOutline.Prompt::line).toList());
+
+        long lastReply = 0;
+        for (int n = 56; n <= 60; n++) lastReply = append(seeded.conversationId(), start.plusSeconds(200L + 2L * n), n);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), false));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(11, stub.requests(stub.compaction).size(), "the exchanges after the backlog are one part");
+        assertEquals("The last topic's heading: A topic" + exchanges(56, 60), stub.contents(stub.compaction, 1).getLast());
+        assertEquals(topic("A topic", lastReply, stub.compaction), topics(seeded.conversationId()).getLast());
+    }
+
+    @Test
+    void aBacklogOfManyTimesTenPartsAfterATopicCallsTheModelTenTimes() {
+        var seeded = seed(withCompactionModel(), longAgo(), 402);
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(3)));
+
+        var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
+                && seeded.agentName().equals(e.agentId()), _ -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+
+        assertEquals(fives(NO_TOPIC_TO_CONTINUE, 353, 402), stub.contents(stub.compaction, 1));
+        var stored = new ArrayList<>(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(3), "seeded"),
+                new StoredTopic(FOLDED, seeded.lastIdOf(352), FOLDED_BY)));
+        stored.addAll(defaultTopics(seeded, 353, 402));
+        assertEquals(stored, topics(seeded.conversationId()));
+        var lines = new ArrayList<String>();
+        lines.add("INFO Outlined 349 exchanges of conversation %d as one topic of earlier messages with no model call, leaving the newest 50 to its model"
+                .formatted(seeded.conversationId()));
+        for (int i = 0; i < 10; i++) {
+            lines.add("INFO Outlined 5 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                    .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction)));
+        }
+        assertEquals(lines, logged.stream().map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList());
+    }
+
+    @Test
+    void aFoldStaysWhenItsFirstPartNamesNoHeadingAndTheRetryStillStartsATopicOfItsOwn() {
+        var start = longAgo();
+        var seeded = seed(withCompactionModel(), start, 55);
+        stub.answer(stub.compaction, "\n");
+        Consumer<Integer> askAt = hour -> AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
+                () -> {
+                    assertTrue(ConversationTopics.nudge(seeded.conversationId(), true), "a part is due at hour " + hour);
+                    awaitSummary(seeded.conversationId());
+                });
+
+        askAt.accept(1);
+        assertEquals(List.of(new StoredTopic(FOLDED, seeded.lastIdOf(5), FOLDED_BY)), topics(seeded.conversationId()));
+        askAt.accept(2);
+
+        var sent = new ArrayList<>(List.of(NO_TOPIC_TO_CONTINUE + exchanges(6, 10)));
+        sent.addAll(fives(NO_TOPIC_TO_CONTINUE, 6, 55));
+        assertEquals(sent, stub.contents(stub.compaction, 1));
+        var stored = new ArrayList<>(List.of(new StoredTopic(FOLDED, seeded.lastIdOf(5), FOLDED_BY)));
+        stored.addAll(defaultTopics(seeded, 6, 55));
+        assertEquals(stored, topics(seeded.conversationId()));
     }
 
     @Test
@@ -1100,6 +1213,22 @@ class ConversationTopicsTest extends UnitTest {
                     .append("\nAssistant: Reply ").append(i);
         }
         return out.toString();
+    }
+
+    /** What the model is sent for each part of five from exchange {@code from} to {@code to}, the first opened by {@code opening}. */
+    private static List<String> fives(String opening, int from, int to) {
+        var out = new ArrayList<String>();
+        for (int n = from; n <= to; n += 5) {
+            out.add((n == from ? opening : "The last topic's heading: A topic") + exchanges(n, n + 4));
+        }
+        return out;
+    }
+
+    /** The default answer's topic for each part of five from exchange {@code from} to {@code to}. */
+    private List<StoredTopic> defaultTopics(Seeded seeded, int from, int to) {
+        var out = new ArrayList<StoredTopic>();
+        for (int n = from + 4; n <= to; n += 5) out.add(topic("A topic", seeded.lastIdOf(n), stub.compaction));
+        return out;
     }
 
     private static void attach(Message message, String name) {
