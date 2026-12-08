@@ -7,10 +7,12 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.MessageRole;
+import models.TaskRun;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.CredentialMask;
 import services.EventLogger;
+import services.Tx;
 import services.caption.CaptionRouter;
 import services.printing.PrintFormatNegotiator;
 import utils.AppClock;
@@ -273,11 +275,14 @@ public final class ToolImages {
      * Writes {@code bytes} as {@code file}, a new file directly in {@link #FOLDER} of {@code agentName}'s workspace,
      * making the folder first. The workspace and the folder are each opened relative to the one above and never through
      * a link, and the file is made through the folder's handle: a command in the workspace that swaps a link in at the
-     * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced.
+     * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced. A file
+     * named for a task run that is gone by the time it is written is deleted again: a fire keeps running until its next
+     * check after its task is deleted, and the deletion's sweep has already passed.
      *
      * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
-     *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; or when
-     *                     the file system cannot open a folder relative to another
+     *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; when the
+     *                     file system cannot open a folder relative to another; or when {@code file} is named for a
+     *                     task run that no longer exists
      */
     public static void write(String agentName, String file, byte[] bytes) throws IOException {
         var name = file.startsWith(FOLDER + "/") ? file.substring(FOLDER.length() + 1) : "";
@@ -292,11 +297,33 @@ public final class ToolImages {
         }
         // A SecureDirectoryStream cannot make a folder; opening it below refuses a link or a FIFO put here after this.
         Files.createDirectories(workspace.resolve(FOLDER));
-        try (var folder = openFolder(workspace);
-             var channel = folder.newByteChannel(Path.of(name), Set.of(StandardOpenOption.CREATE_NEW,
-                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
-            var buffer = ByteBuffer.wrap(bytes);
-            while (buffer.hasRemaining()) channel.write(buffer);
+        try (var folder = openFolder(workspace)) {
+            var path = Path.of(name);
+            try (var channel = folder.newByteChannel(path, Set.of(StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
+                var buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) channel.write(buffer);
+            }
+            // Read after the write: a deletion that commits before the read leaves no run to find, and one that
+            // commits after it sweeps the folder once committed, finding the file.
+            var taskRunId = TakenIn.TASK_RUN.idOf(name);
+            if (taskRunId != null && taskRunGone(taskRunId)) {
+                try {
+                    folder.deleteFile(path);
+                } catch (NoSuchFileException _) {
+                    // The deletion's sweep took it first.
+                }
+                throw new IOException("its task run was deleted");
+            }
+        }
+    }
+
+    /** Whether task run {@code id} no longer exists; a read that fails keeps the image, whose run most likely does. */
+    private static boolean taskRunGone(long id) {
+        try {
+            return Tx.run(() -> TaskRun.count("id = ?1", id)) == 0;
+        } catch (RuntimeException _) {
+            return false;
         }
     }
 

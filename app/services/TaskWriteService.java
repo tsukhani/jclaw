@@ -241,6 +241,7 @@ public final class TaskWriteService {
         final String taskIdParam = "taskId";
 
         var em = JPA.em();
+        cancelFiresAfterCommit(taskId);
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
@@ -266,5 +267,18 @@ public final class TaskWriteService {
         // Last, so a constraint failure in any DB work above aborts before the
         // non-transactional index is touched.
         LuceneIndexer.removeAll(LuceneIndexer.Scope.TASK_RUN_MESSAGE, transcriptIds);
+    }
+
+    /**
+     * Cancels each fire of task {@code taskId} in flight on this JVM once the caller's transaction commits, so it stops
+     * at its next check rather than running on, and saving images, for a run that is gone. Once it commits, not before:
+     * a delete that rolls back leaves its fire running, and the fire's cancellation finds its run gone and writes
+     * nothing, rather than racing the delete to write to its row. Call it before the runs go: they are found through
+     * the task.
+     */
+    public static void cancelFiresAfterCommit(Long taskId) {
+        var runIds = JPA.em().createQuery("SELECT r.id FROM TaskRun r WHERE r.task.id = :taskId", Long.class)
+                .setParameter("taskId", taskId).getResultList();
+        if (!runIds.isEmpty()) Tx.afterCommit(() -> runIds.forEach(TaskRunRegistry::requestCancel));
     }
 }

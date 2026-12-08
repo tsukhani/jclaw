@@ -33,10 +33,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * JF-854: an image a tool saved in a task run's turn goes when that task run is deleted, by every route that deletes
- * one, and at no other time, as JF-848 has a conversation's go with the conversation.
+ * one, and at no other time, as JF-848 has a conversation's go with the conversation. JF-862: one saved after its task
+ * run was deleted is not kept.
  */
 class ToolImageTaskRunDeletionTest extends FunctionalTest {
 
@@ -247,6 +250,47 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
             Files.deleteIfExists(workspace.resolve(ToolImages.FOLDER));
             deleteTree(elsewhere);
         }
+    }
+
+    @Test
+    void anImageSavedForATaskRunAlreadyDeletedIsNotKeptWhileOneForARunStillThereIs() throws IOException {
+        var agent = agent();
+        var deletedTask = task(agent, Task.Status.ACTIVE);
+        var gone = run(deletedTask, TaskRun.Status.RUNNING, 0);
+        var live = run(task(agent, Task.Status.ACTIVE), TaskRun.Status.RUNNING, 0);
+        assertIsOk(DELETE("/api/tasks/" + deletedTask));
+        var png = ToolImagesTest.png(4, 3);
+
+        var received = new AtomicReference<ToolImages.Received>();
+        var events = EventLogger.captureForTest(() -> received.set(ToolContext.withScope(null, gone,
+                () -> ToolImages.save(agent, "shots-snap", png, "image/png"))));
+        var kept = savedImage(agent, live);
+
+        assertEquals(new ToolImages.Received(
+                List.of("[Tool image could not be read: it could not be saved in your workspace]"), List.of()),
+                received.get());
+        assertEquals(List.of(kept), filesIn(agent));
+        var warnings = events.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message)
+                .toList();
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(Pattern.matches(Pattern.quote("A tool image could not be saved as " + ToolImages.FOLDER
+                + "/shots-snap-") + "\\d{13}-\\d+" + Pattern.quote("-t" + gone + ".png: its task run was deleted"),
+                warnings.getFirst()), warnings.getFirst());
+    }
+
+    @Test
+    void aScreenshotWrittenForATaskRunAlreadyDeletedIsRefusedAndNotKept() throws IOException {
+        var agent = agent();
+        var task = task(agent, Task.Status.ACTIVE);
+        var gone = run(task, TaskRun.Status.RUNNING, 0);
+        var file = ToolContext.withScope(null, gone, ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/tasks/" + task));
+        var png = ToolImagesTest.png(4, 3);
+
+        var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, png));
+
+        assertEquals("its task run was deleted", refused.getMessage());
+        assertEquals(List.of(), filesIn(agent));
     }
 
     // --- helpers ---

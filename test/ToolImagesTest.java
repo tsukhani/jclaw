@@ -7,6 +7,8 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
+import models.Task;
+import models.TaskRun;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -77,9 +79,16 @@ class ToolImagesTest extends UnitTest {
     static final Duration FIFO_WAIT = Duration.ofSeconds(10);
 
     private final List<String> agentNames = new ArrayList<>();
+    private final List<Long> savedAgentIds = new ArrayList<>();
 
     @AfterEach
     void deleteWorkspaces() throws IOException {
+        for (var id : savedAgentIds) {
+            Tx.run(() -> {
+                Agent saved = Agent.findById(id);
+                if (saved != null) AgentService.delete(saved);
+            });
+        }
         for (var name : agentNames) deleteDir(AgentService.workspacePath(name));
     }
 
@@ -357,13 +366,14 @@ class ToolImagesTest extends UnitTest {
     @Test
     void anImageSavedInATaskRunsTurnIsNamedForThatTaskRun() throws IOException {
         var agent = agent();
+        var run = taskRun();
 
-        var received = AppClock.callWith(CLOCK, () -> ToolContext.withScope(null, 42L,
+        var received = AppClock.callWith(CLOCK, () -> ToolContext.withScope(null, run,
                 () -> ToolImages.save(agent, "shots-snap", pngUnchecked(2, 2), "image/png")));
 
         var file = onlySavedFile(agent);
-        assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/shots-snap-" + NOW + "-") + "\\d+-t42\\.png",
-                file), file);
+        assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/shots-snap-" + NOW + "-") + "\\d+"
+                + Pattern.quote("-t" + run + ".png"), file), file);
         assertEquals(List.of("[Tool image saved in your workspace: " + file + "]"), received.lines());
     }
 
@@ -371,7 +381,8 @@ class ToolImagesTest extends UnitTest {
     void everyNameAToolSavesUnderNamesItsTurnsConversationOrTaskRunAndNoNameSavedOutsideBothDoes() throws IOException {
         record Turn(@Nullable Long conversationId, @Nullable Long taskRunId) {}
         var read = new LinkedHashMap<Turn, List<List<@Nullable Long>>>();
-        for (var turn : List.of(new Turn(7L, null), new Turn(null, 7L), new Turn(null, null))) {
+        var run = taskRun();
+        for (var turn : List.of(new Turn(7L, null), new Turn(null, run), new Turn(null, null))) {
             var names = new ArrayList<String>();
             names.add(AppClock.callWith(CLOCK, () -> ToolContext.withScope(turn.conversationId(), turn.taskRunId(),
                     ToolImages::screenshotFile)));
@@ -391,7 +402,7 @@ class ToolImagesTest extends UnitTest {
         }
 
         assertEquals(Collections.nCopies(8, Arrays.asList(7L, null)), read.get(new Turn(7L, null)));
-        assertEquals(Collections.nCopies(8, Arrays.asList(null, 7L)), read.get(new Turn(null, 7L)));
+        assertEquals(Collections.nCopies(8, Arrays.asList(null, run)), read.get(new Turn(null, run)));
         assertEquals(Collections.nCopies(8, Arrays.asList(null, null)), read.get(new Turn(null, null)));
     }
 
@@ -1106,6 +1117,29 @@ class ToolImagesTest extends UnitTest {
         agent.name = "jf828-" + UUID.randomUUID().toString().substring(0, 8);
         agentNames.add(agent.name);
         return agent;
+    }
+
+    /** A task run in the database, as the run of a turn that saves an image is: one named for a run that is gone goes. */
+    private Long taskRun() {
+        return Tx.run(() -> {
+            var owner = AgentService.create("jf862-" + UUID.randomUUID().toString().substring(0, 8), "openrouter",
+                    "gpt-4.1");
+            agentNames.add(owner.name);
+            savedAgentIds.add(owner.id);
+            var task = new Task();
+            task.agent = owner;
+            task.name = "jf862-task";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.Status.ACTIVE;
+            task.scheduledAt = AppClock.now();
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = AppClock.now();
+            run.status = TaskRun.Status.RUNNING;
+            run.save();
+            return run.id;
+        });
     }
 
     /** {@code ToolImages.addRound} is the executor's, package-private. */
