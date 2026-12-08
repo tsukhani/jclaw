@@ -120,7 +120,7 @@ class MainFenceSignalFilterTest extends UnitTest {
     }
 
     @Test
-    void theOtherSignallingSyscallsAreRefusedASigquitForJclawsPidAlone() {
+    void theOtherSignalingSyscallsAreRefusedASigquitForJclawsPidAlone() {
         for (var abi : ABIS) {
             var p = program(abi);
             assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.sigqueueinfo(), PID, SIGQUIT), abi.toString());
