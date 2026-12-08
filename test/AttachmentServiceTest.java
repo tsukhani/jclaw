@@ -260,7 +260,58 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         assertFalse(AttachmentService.anyAudio(null));
     }
 
+    // ── discarding a dropped request's files (JF-792) ───────────────
+
+    @Test
+    void discardStagedDeletesTheNamedFilesWithOrWithoutAnExtensionAndNoOthers() throws Exception {
+        var named = stageFile("a.txt", new byte[]{1});
+        var bare = stageFile("noextension", new byte[]{2});
+        var other = stageFile("b.txt", new byte[]{3});
+
+        AttachmentService.discardStaged(agent.name, List.of(file(named), file(bare)));
+
+        assertEquals(List.of(other + ".txt"), staged());
+    }
+
+    @Test
+    void discardStagedOfABlankOrMissingIdDeletesNothing() throws Exception {
+        Files.write(stagingDir.resolve(".keep"), new byte[]{1});
+        Files.write(stagingDir.resolve("null.txt"), new byte[]{2});
+
+        AttachmentService.discardStaged(agent.name, List.of(file(""), file(" "), file(null)));
+
+        assertEquals(List.of(".keep", "null.txt"), staged());
+    }
+
+    @Test
+    void discardStagedOfNoFilesLeavesTheFolderAsItWas() throws Exception {
+        var kept = stageFile("a.txt", new byte[]{1});
+
+        AttachmentService.discardStaged(agent.name, List.of());
+
+        assertEquals(List.of(kept + ".txt"), staged());
+    }
+
+    @Test
+    void discardStagedWithNoStagingFolderMakesNone() throws Exception {
+        Files.delete(stagingDir);
+
+        AttachmentService.discardStaged(agent.name, List.of(file(UUID.randomUUID().toString())));
+
+        assertFalse(Files.exists(stagingDir));
+    }
+
     // ── helpers ────────────────────────────────────────────────────
+
+    private static AttachmentService.Input file(String attachmentId) {
+        return new AttachmentService.Input(attachmentId, "f.txt", "text/plain", 1L, MessageAttachment.KIND_FILE);
+    }
+
+    private List<String> staged() throws java.io.IOException {
+        try (var files = Files.list(stagingDir)) {
+            return files.map(f -> f.getFileName().toString()).sorted().toList();
+        }
+    }
 
     /** Stage a file with the given content; return the uuid for finalize. */
     private String stageFile(String filename, byte[] bytes) throws Exception {

@@ -40,6 +40,7 @@ public final class AttachmentService {
 
     /** Workspace-relative prefix for a conversation's attachment directory ({@code attachments/{conversationId}}). */
     private static final String ATTACHMENTS_DIR = "attachments/";
+    private static final String STAGING_DIR = "attachments/staging";
 
     private AttachmentService() {}
 
@@ -86,7 +87,7 @@ public final class AttachmentService {
         if (input.attachmentId() == null || input.attachmentId().isBlank()) {
             throw new IllegalArgumentException("attachmentId is required");
         }
-        var stagingDir = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
+        var stagingDir = AgentService.acquireWorkspacePath(agent.name, STAGING_DIR);
         var stagedFile = findStagedFile(stagingDir, input.attachmentId())
                 .orElseThrow(() -> new IllegalStateException(
                         "No staged attachment found for id " + input.attachmentId()
@@ -409,16 +410,32 @@ public final class AttachmentService {
     private static Optional<Path> findStagedFile(Path stagingDir, String uuid) {
         if (!Files.isDirectory(stagingDir)) return Optional.empty();
         try (var stream = Files.list(stagingDir)) {
-            return stream
-                    .filter(p -> {
-                        var name = p.getFileName().toString();
-                        return name.equals(uuid)
-                                || name.startsWith(uuid + ".");
-                    })
-                    .findFirst();
+            return stream.filter(p -> isStagedAs(p, uuid)).findFirst();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to list staging dir: " + e.getMessage(), e);
         }
+    }
+
+    private static boolean isStagedAs(Path file, String uuid) {
+        var name = file.getFileName().toString();
+        return name.equals(uuid) || name.startsWith(uuid + ".");
+    }
+
+    /**
+     * Delete the staged files of a request that will never run, which nothing else would clear (JF-792). An id names one
+     * request's files only: every stager mints a fresh UUID per file, and the chat page uploads afresh for each send.
+     */
+    public static void discardStaged(String agentName, List<Input> inputs) throws IOException {
+        // A blank id would match every dotfile in the folder, and a null one every file named "null.*".
+        var ids = inputs.stream().map(Input::attachmentId).filter(id -> id != null && !id.isBlank()).toList();
+        if (ids.isEmpty()) return;
+        var stagingDir = AgentService.acquireWorkspacePath(agentName, STAGING_DIR);
+        if (!Files.isDirectory(stagingDir)) return;
+        List<Path> staged;
+        try (var stream = Files.list(stagingDir)) {
+            staged = stream.filter(p -> ids.stream().anyMatch(id -> isStagedAs(p, id))).toList();
+        }
+        for (var file : staged) Files.deleteIfExists(file);
     }
 
     public static boolean anyImage(List<Input> inputs) {

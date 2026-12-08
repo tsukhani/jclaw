@@ -1,0 +1,473 @@
+import agents.DangerousActionGate;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import models.MessageAttachment;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.AttachmentService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
+import services.ConversationQueue.Restored;
+import services.Tx;
+import slash.Commands;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
+
+/**
+ * JF-792: a request that leaves the queue without running takes the files staged for it out of the agent's
+ * {@code attachments/staging} folder, whichever way it was dropped; the files of the requests still waiting or running
+ * stay where their turn finds them.
+ */
+class DroppedRequestUploadsTest extends FunctionalTest {
+
+    private static final String QUEUE_FULL = "Not queued: 20 messages are waiting. Cancel or run one first.";
+
+    private final List<Long> conversations = new ArrayList<>();
+    private final List<String> agents = new ArrayList<>();
+    private final List<Path> uploads = new ArrayList<>();
+
+    /** A file staged for a request, under the name the folder holds it by. */
+    private record Staged(AttachmentService.Input input, JsonObject sent) {
+        String leaf() {
+            return input.attachmentId() + ".txt";
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        conversations.forEach(ConversationQueue::forgetForTest);
+        agents.forEach(name -> deleteTree(AgentService.workspacePath(name)));
+        uploads.forEach(DroppedRequestUploadsTest::deleteTree);
+    }
+
+    // ── Chat's Queue panel ──
+
+    @Test
+    void cancellingAWaitingRequestDeletesItsUploadsAndNoOtherRequestsFiles() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b1 = upload(convo, "b1.txt");
+        var b2 = upload(convo, "b2.txt");
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        waits(convo, "B", b1, b2);
+        waits(convo, "C", c);
+        assertEquals(leaves(running, b1, b2, c), staged(convo));
+
+        assertBody("{\"result\":\"done\"}", DELETE(queuePath(convo) + "/" + itemId(convo, "B")));
+
+        assertEquals(leaves(running, c), staged(convo));
+        assertEquals(List.of("C"), waitingTexts(convo));
+    }
+
+    @Test
+    void clearAllDeletesTheUploadsOfEveryWaitingRequestAPausedOneIncludedAndKeepsTheRunningOnes() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        waits(convo, "B", b);
+        waits(convo, "C", c);
+        ConversationQueue.setPaused(convo.id, itemId(convo, "C"), true);
+
+        assertBody("{\"changed\":2}", DELETE(queuePath(convo)));
+
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(), waitingTexts(convo));
+    }
+
+    // ── A Chat send at the limit (D6) ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send"})
+    void aChatSendRefusedWithTwentyWaitingDeletesItsOwnUploadsOnly(String route) {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var first = upload(convo, "first.txt");
+        busy(convo, "A", running);
+        waits(convo, "Msg 1", first);
+        for (int i = 2; i <= 20; i++) waits(convo, "Msg " + i);
+        var refused1 = upload(convo, "refused-1.txt");
+        var refused2 = upload(convo, "refused-2.txt");
+
+        var response = POST(route, "application/json", send(convo, "one more", refused1, refused2));
+
+        assertError(409, "queue_full", QUEUE_FULL, response);
+        assertEquals(leaves(running, first), staged(convo));
+        assertEquals(20, waitingTexts(convo).size());
+    }
+
+    @Test
+    void aChatSendWithNineteenWaitingQueuesAndKeepsItsUploadsForItsTurn() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        busy(convo, "A", running);
+        for (int i = 1; i <= 19; i++) waits(convo, "Msg " + i);
+        var sent = upload(convo, "sent.txt");
+
+        var response = POST("/api/chat/turn", "application/json", send(convo, "the twentieth", sent));
+
+        assertIsOk(response);
+        assertEquals("queued", JsonParser.parseString(getContent(response)).getAsJsonObject().get("status").getAsString());
+        assertEquals(leaves(running, sent), staged(convo));
+        var last = QueueSnapshots.waiting(convo.id).getLast();
+        assertEquals("the twentieth", last.text());
+        assertEquals(List.of(sent.input()), last.attachments());
+    }
+
+    // ── /queue clear ──
+
+    @Test
+    void queueClearInChatDeletesTheUploadsOfEveryRequestItDrops() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        waits(convo, "B", b);
+        waits(convo, "C", c);
+
+        var response = POST("/api/chat/send", "application/json", send(convo, "/queue clear"));
+
+        assertIsOk(response);
+        assertEquals("Dropped 2 waiting messages.",
+                JsonParser.parseString(getContent(response)).getAsJsonObject().get("response").getAsString());
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    @Test
+    void aGroupMembersQueueClearDeletesTheUploadsOfTheirOwnMessagesOnly() {
+        var group = "-1001234567";
+        var convo = seed("telegram", group);
+        var running = stageAsChannel(convo);
+        var adaOne = stageAsChannel(convo);
+        var beaTwo = stageAsChannel(convo);
+        var adaThree = stageAsChannel(convo);
+        as("B", () -> busy(convo, "bea running", running));
+        as("A", () -> waits(convo, "ada one", adaOne));
+        as("B", () -> waits(convo, "bea two", beaTwo));
+        as("A", () -> waits(convo, "ada three", adaThree));
+
+        var reply = DangerousActionGate.withSender("A", () -> Commands.execute(Commands.Command.QUEUE, convo.agent,
+                "telegram", group, convo, "clear", false).responseText());
+
+        assertEquals("Dropped 2 waiting messages.", reply);
+        assertEquals(leaves(running, beaTwo), staged(convo));
+        assertEquals(List.of("bea two"), waitingTexts(convo));
+    }
+
+    // ── A full Telegram, Slack or WhatsApp line (JF-245) ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aFullChannelLineDropsItsOldestMessageWithItsUploads(String channel) {
+        var convo = seed(channel, "peer-792");
+        var running = stageAsChannel(convo);
+        busy(convo, "running", running);
+        var waiting = new ArrayList<Staged>();
+        for (int i = 1; i <= 20; i++) {
+            var file = stageAsChannel(convo);
+            waiting.add(file);
+            waits(convo, "Msg " + i, file);
+        }
+        assertEquals(leaves(running, waiting), staged(convo), "twenty may wait: nothing is dropped yet");
+
+        var newest = stageAsChannel(convo);
+        waits(convo, "Msg 21", newest);
+
+        var kept = new ArrayList<>(waiting.subList(1, 20));
+        kept.add(running);
+        kept.add(newest);
+        assertEquals(leaves(kept), staged(convo));
+        assertEquals("Msg 2", waitingTexts(convo).getFirst());
+    }
+
+    @Test
+    void aRestartOverAChannelLinesLimitDropsTheOldestRestoredMessageWithItsUploads() {
+        var convo = seed("telegram", "peer-792");
+        var restored = new ArrayList<Restored>();
+        var files = new ArrayList<Staged>();
+        for (int i = 1; i <= 22; i++) {
+            var file = stageAsChannel(convo);
+            files.add(file);
+            restored.add(new Restored(message(convo, "R" + i, file), false, Instant.parse("2026-12-07T09:38:26Z")));
+        }
+
+        var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored);
+
+        assertEquals("R1", started.message().text(), "the first runs");
+        var kept = new ArrayList<>(files);
+        kept.remove(1);
+        assertEquals(leaves(kept), staged(convo), "R2, the oldest waiting past the limit, goes with its file");
+        assertEquals("R3", waitingTexts(convo).getFirst());
+    }
+
+    // ── Voice, and a deleted conversation ──
+
+    @Test
+    void aVoiceStopDropsTheWaitingUtterancesWithTheirAudio() {
+        var convo = seed("voice", "admin");
+        var running = stageAsChannel(convo);
+        var next = stageAsChannel(convo);
+        busy(convo, "A", running);
+        waits(convo, "B", next);
+
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "voice"));
+
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    @Test
+    void aBargeInDropsTheReplacedUtteranceWithItsAudio() {
+        var convo = seed("voice", "admin");
+        var running = stageAsChannel(convo);
+        var replaced = stageAsChannel(convo);
+        var other = stageAsChannel(convo);
+        busy(convo, "A", running);
+        var flag = new AtomicBoolean();
+        var waiter = new ConversationQueue.Waiter(flag, _ -> { }, () -> { });
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "voice", "admin", convo.agent, false,
+                List.of(replaced.input()), waiter)));
+        waits(convo, "C", other);
+
+        assertTrue(ConversationQueue.dropWaiting(convo.id, flag));
+
+        assertEquals(leaves(running, other), staged(convo));
+    }
+
+    @Test
+    void deletingTheConversationDeletesTheUploadsOfItsWaitingRequests() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        waits(convo, "B", b);
+        waits(convo, "C", c);
+        ConversationQueue.setPaused(convo.id, itemId(convo, "C"), true);
+
+        assertIsOk(DELETE("/api/conversations/" + convo.id));
+
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    // ── A request that runs ──
+
+    @Test
+    void aRequestHandedOnToRunKeepsItsUploadsForItsTurn() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var c = upload(convo, "c.txt");
+        busy(convo, "A", running);
+        waits(convo, "B", b);
+        waits(convo, "C", c);
+
+        var handed = ConversationQueue.drain(convo.id);
+
+        assertEquals(List.of("B"), handed.stream().map(QueuedMessage::text).toList());
+        assertEquals(List.of(b.input()), handed.getFirst().attachments());
+        assertEquals(leaves(running, b, c), staged(convo));
+    }
+
+    @Test
+    void droppingARequestWhoseUploadIsAlreadyGoneLeavesTheOtherFilesAlone() {
+        var convo = seed("web", "admin");
+        var running = upload(convo, "running.txt");
+        busy(convo, "A", running);
+        waits(convo, "B");
+        var gone = new AttachmentService.Input(UUID.randomUUID().toString(), "gone.txt", "text/plain", 3,
+                MessageAttachment.KIND_FILE);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("C", "web", "admin", convo.agent,
+                List.of(gone))));
+
+        assertBody("{\"changed\":2}", DELETE(queuePath(convo)));
+
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    // ── helpers ──
+
+    /** {@code modelProvider} names no configured provider: a request handed on fails before reaching any model. */
+    private Conversation seed(String channelType, String peerId) {
+        var name = "jf792-" + UUID.randomUUID().toString().substring(0, 8);
+        agents.add(name);
+        var convo = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = name;
+            agent.modelProvider = "jf792-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var c = new Conversation();
+            c.agent = agent;
+            c.channelType = channelType;
+            c.peerId = peerId;
+            c.save();
+            return c;
+        });
+        conversations.add(convo.id);
+        return convo;
+    }
+
+    /** A file staged through Chat's upload route, as the page stages one ahead of its send. */
+    private Staged upload(Conversation convo, String filename) {
+        try {
+            var dir = Files.createTempDirectory("jf792-upload");
+            uploads.add(dir);
+            var file = dir.resolve(filename);
+            Files.writeString(file, "contents of " + filename);
+            var params = new HashMap<String, String>();
+            params.put("agentId", String.valueOf(convo.agent.id));
+            var files = new HashMap<String, File>();
+            files.put("files", file.toFile());
+            var response = POST("/api/chat/upload", params, files);
+            assertIsOk(response);
+            var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files")
+                    .get(0).getAsJsonObject();
+            return new Staged(new AttachmentService.Input(sent.get("attachmentId").getAsString(),
+                    sent.get("originalFilename").getAsString(), sent.get("mimeType").getAsString(),
+                    sent.get("sizeBytes").getAsLong(), sent.get("kind").getAsString()), sent);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** A file staged as the Telegram, Slack and WhatsApp downloaders and the voice overlay stage one. */
+    private static Staged stageAsChannel(Conversation convo) {
+        var id = UUID.randomUUID().toString();
+        var bytes = ("inbound " + id).getBytes(StandardCharsets.UTF_8);
+        try {
+            var dir = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging");
+            Files.createDirectories(dir);
+            Files.write(dir.resolve(id + ".txt"), bytes);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new Staged(new AttachmentService.Input(id, "inbound.txt", "text/plain", bytes.length,
+                MessageAttachment.KIND_FILE), new JsonObject());
+    }
+
+    private static QueuedMessage message(Conversation convo, String text, Staged... files) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false,
+                Stream.of(files).map(Staged::input).toList());
+    }
+
+    /** {@code text} takes the conversation as a running turn does, on a flag the test holds. */
+    private static void busy(Conversation convo, String text, Staged... files) {
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, message(convo, text, files), new AtomicBoolean()) >= 0);
+    }
+
+    private static void waits(Conversation convo, String text, Staged... files) {
+        assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, text, files)), text + " waits");
+    }
+
+    private static void as(String sender, Runnable body) {
+        DangerousActionGate.withSender(sender, () -> {
+            body.run();
+            return null;
+        });
+    }
+
+    private static String send(Conversation convo, String text, Staged... files) {
+        var body = new JsonObject();
+        body.addProperty("agentId", convo.agent.id);
+        body.addProperty("conversationId", convo.id);
+        body.addProperty("message", text);
+        var attachments = new JsonArray();
+        for (var file : files) attachments.add(file.sent());
+        if (files.length > 0) body.add("attachments", attachments);
+        return body.toString();
+    }
+
+    /** What the agent's staging folder holds, by name. */
+    private static List<String> staged(Conversation convo) {
+        var dir = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging");
+        if (!Files.isDirectory(dir)) return List.of();
+        try (var files = Files.list(dir)) {
+            return files.map(p -> p.getFileName().toString()).sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static List<String> leaves(Staged... files) {
+        return leaves(List.of(files));
+    }
+
+    private static List<String> leaves(Staged running, Collection<Staged> others) {
+        var all = new ArrayList<>(others);
+        all.add(running);
+        return leaves(all);
+    }
+
+    private static List<String> leaves(Collection<Staged> files) {
+        return files.stream().map(Staged::leaf).sorted().toList();
+    }
+
+    private static List<String> waitingTexts(Conversation convo) {
+        return QueueSnapshots.waiting(convo.id).stream().map(QueuedMessage::text).toList();
+    }
+
+    private static long itemId(Conversation convo, String text) {
+        return ConversationQueue.snapshot(convo.id, convo.channelType).pending().stream()
+                .filter(p -> p.text().equals(text)).findFirst().orElseThrow().id();
+    }
+
+    private static String queuePath(Conversation convo) {
+        return "/api/conversations/" + convo.id + "/queue";
+    }
+
+    private static void assertBody(String expected, Http.Response response) {
+        assertIsOk(response);
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(getContent(response)));
+    }
+
+    private static void assertError(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(code, body.get("code").getAsString());
+        assertEquals(message, body.get("message").getAsString());
+    }
+
+    private static void deleteTree(Path root) {
+        if (!Files.exists(root)) return;
+        try (var paths = Files.walk(root)) {
+            for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

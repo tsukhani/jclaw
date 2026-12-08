@@ -17,6 +17,7 @@ import services.voice.VoiceOverlays;
 import utils.AppClock;
 import utils.GsonHolder;
 
+import java.io.IOException;
 import java.lang.reflect.Type;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -362,7 +363,7 @@ public class ConversationQueue {
 
     /**
      * Returned by {@link #tryAcquireOwnership} when a Chat send found {@link #MAX_QUEUE_SIZE} requests waiting in a web
-     * conversation: nothing was queued and nothing dropped (JF-228 D6).
+     * conversation: nothing was queued and nothing dropped (JF-228 D6), and the files staged for the send are deleted.
      */
     public static final long QUEUE_FULL = -2L;
 
@@ -414,6 +415,7 @@ public class ConversationQueue {
         // + a batched DB flush) happen AFTER releasing it, mirroring the "Message queued"
         // log below — never hold the ingress lock across that I/O.
         boolean droppedOverflow = false;
+        boolean refused = false;
         var dropped = new ArrayList<Waiting>();
         @Nullable RuntimeException storeFailure = null;
         long acquired = NOT_ACQUIRED;
@@ -445,7 +447,7 @@ public class ConversationQueue {
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
             } else if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
-                return QUEUE_FULL;
+                refused = true;
             } else {
                 markQueued(message);
                 // A web conversation never drops a waiting request (D6): a Chat send is refused above, and anything else
@@ -466,6 +468,10 @@ public class ConversationQueue {
             }
         }
 
+        if (refused) {
+            discardStaged(message);
+            return QUEUE_FULL;
+        }
         dropWaiters(conversationId, dropped);
         // Queued too: every tab open on the conversation re-reads its queue and shows the message waiting (JF-202).
         announceBusy(conversationId, true);
@@ -1271,6 +1277,7 @@ public class ConversationQueue {
      * and {@link #evictIdle} takes it from there. Each dropped message ends as the drain ends one on finding the
      * conversation gone: a sender waiting on it is told its turn ended, with nothing stopped, so the voice overlay
      * listens again (JF-702), and the notice a wake was to read is released, so its result is still sent on (JF-206).
+     * The files staged for it are deleted.
      */
     public static void forgetDeleted(Collection<Long> conversationIds) {
         var dropped = new HashMap<Long, List<Waiting>>();
@@ -1607,8 +1614,8 @@ public class ConversationQueue {
 
     /**
      * Outside the state lock: each {@link Waiter} on a message that will never run learns its turn ended, its cancel
-     * flag set first when {@code canceled}, and the notice a wake was to read is
-     * {@link BackgroundCompletion#release released}.
+     * flag set first when {@code canceled}, the notice a wake was to read is {@link BackgroundCompletion#release
+     * released}, and the files staged for it are deleted.
      */
     private static void endUnrun(Long conversationId, Collection<Waiting> unrun, boolean canceled) {
         for (var waiting : unrun) {
@@ -1620,6 +1627,18 @@ public class ConversationQueue {
             }
             var notice = message.notice();
             if (notice != null) BackgroundCompletion.release(conversationId, notice);
+            discardStaged(message);
+        }
+    }
+
+    /** Outside the state lock: only a message's own turn moves its staged files, so one that never runs deletes them. */
+    private static void discardStaged(QueuedMessage message) {
+        if (message.attachments().isEmpty()) return;
+        try {
+            AttachmentService.discardStaged(message.agent().name, message.attachments());
+        } catch (IOException | RuntimeException e) {
+            EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
+                    "Could not delete the staged files of a message that will not run: " + e.getMessage());
         }
     }
 
