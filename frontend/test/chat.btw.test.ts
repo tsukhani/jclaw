@@ -775,6 +775,23 @@ describe('the rail\'s word to the frame while a chat opens (JF-818)', () => {
     expect(frame(component).outline.value).toMatchObject(held)
   })
 
+  it('docks the rail for a request the Queue reads after By the way and Background read empty, ahead of the held outline', async () => {
+    const { component, reads } = await openWithOutline()
+
+    await reads.btw.answer(noThread)
+    await reads.work.answer(noWork)
+    expect(frame(component).outline.value).toMatchObject(held)
+    expect(frame(component).rail.value).toMatchObject({ reachable: false, mode: 'hidden', shown: false })
+
+    await reads.queue.answer({ ...idleWebQueue, queueSize: 1, pending: [
+      { id: 51, text: 'Compare these two configs', attachmentNames: [], position: 1, paused: false, queuedAt: '2026-12-05T07:39:05Z' },
+    ] })
+
+    expect(frame(component).rail.value).toMatchObject({ reachable: true, mode: 'docked', shown: true })
+    expect(frame(component).outline.value).toMatchObject(held)
+    expect(component.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['51'])
+  })
+
   it('docks the held outline as soon as the Queue, Background and By the way have all read empty', async () => {
     const { component, reads } = await openWithOutline()
 

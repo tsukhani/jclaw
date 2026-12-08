@@ -452,7 +452,9 @@ describe('Chat page — a Telegram, Slack or WhatsApp conversation\'s Queue (JF-
       setResponseStatus(event, 500)
       return { type: 'error', code: 'internal_error', message: 'An unexpected error occurred.', template: null }
     })
-    registerEndpoint('/api/conversations/5/background-work', () => new Promise(() => {}))
+    // The rail's other sections read empty, so only the Queue's silence can hold the outline.
+    registerEndpoint('/api/conversations/5/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', running: [], ended: [] }))
+    registerEndpoint('/api/conversations/5/btw', () => ({ limit: 20, exchanges: [] }))
     const page = await openConversation(5, 784)
     const frame = (page.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
 
