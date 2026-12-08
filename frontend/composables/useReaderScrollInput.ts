@@ -21,9 +21,11 @@ export interface ReaderScrollInput {
   forget: () => void
 }
 
+/** The keys that can scroll the page, unless a text field takes them, or for Space a button. */
+export const SCROLL_KEYS: ReadonlySet<string> = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
+
 export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScrollInput {
   const READER_INPUT_MS = 600
-  const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
   let readerInputAt = Number.NEGATIVE_INFINITY
   // Held on the scroller's own box (its scrollbar, its margins) or with the middle button: a drag, which can outlast the
   // moment; held on a row, the reader may drag a selection that carries the scroller along.

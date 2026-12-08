@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import { SCROLL_KEYS } from '~/composables/useReaderScrollInput'
 
 // A running count of input that can scroll the page: a scroll with none since a trigger's focus is that focus's own.
 let inputs = 0
@@ -11,9 +12,12 @@ function track() {
   const count = () => {
     inputs += 1
   }
-  for (const type of ['keydown', 'pointerdown', 'touchstart', 'wheel']) {
+  for (const type of ['pointerdown', 'touchstart', 'wheel']) {
     window.addEventListener(type, count, { capture: true, passive: true })
   }
+  window.addEventListener('keydown', (e) => {
+    if (SCROLL_KEYS.has(e.key)) count()
+  }, { capture: true, passive: true })
   window.addEventListener('focus', (e) => {
     focused = { el: e.target, inputs }
   }, true)
@@ -26,10 +30,10 @@ function inView(el: Element, scroller: Node) {
 }
 
 /**
- * Keeps a tooltip open through the scroll its trigger's keyboard focus causes. reka 2.11 and 2.12 close a tip on any
- * scroll of an element holding its trigger, so a control that Tab scrolls into view lost the tip its focus had just
- * opened. Any other scroll still closes it: one after a wheel, touch, pointer press or key, or one that leaves the
- * trigger outside the scrolled element's box.
+ * Keeps a tooltip open through the scroll its trigger's keyboard focus causes: reka closes a tip on any scroll of an
+ * element holding its trigger, which would close the tip a Tab's own scroll-into-view opens. Any other scroll still
+ * closes it: one after a wheel, touch, pointer press or scroll key, or one that leaves the trigger outside the scrolled
+ * element's box.
  *
  * Call it in setup, before the tooltip's content can mount, so its scroll listener runs ahead of reka's; drop each
  * `update:open` that `heldOpen` returns true for.

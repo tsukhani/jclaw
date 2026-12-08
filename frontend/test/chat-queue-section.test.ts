@@ -1675,6 +1675,11 @@ describe('ChatQueueSection: a tip through the scroll its Tab causes (JF-733)', (
   const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element as HTMLElement
   const runNow = (w: Wrapper) => button(w, 'Run now: Then open a JF ticket for…').element as HTMLElement
   const column = () => document.querySelector<HTMLElement>('[data-testid="chat-rail-section-queue"]')!
+  let restoreFocusVisible: () => void
+  beforeEach(() => {
+    restoreFocusVisible = stubFocusVisible()
+  })
+  afterEach(() => restoreFocusVisible())
 
   async function press(key: string, init: KeyboardEventInit = {}) {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
@@ -1806,6 +1811,49 @@ describe('ChatQueueSection: a tip through the scroll its Tab causes (JF-733)', (
     await scrollRail()
 
     expect(tips()).toEqual([])
+  })
+
+  it.each([
+    { name: 'Shift', key: 'Shift' },
+    { name: 'Ctrl+C', key: 'c', ctrlKey: true },
+  ])('a key that scrolls nothing, $name, leaves a focused Run now\'s tip open through a later scroll that keeps it in view', async ({ key, ctrlKey }) => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+
+    await press(key, { ctrlKey })
+    await scrollRail()
+
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+    expect(described(runNow(w))).toBe('Run now (stops the current reply)')
+  })
+
+  it('a handle the pointer opened loses its tip to a rail scroll while focus sits on Run now', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
+
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('a handle a script focused after a pointer press loses the tip the pointer then opened to a rail scroll', async () => {
+    const w = await mountQueue({ attach: true })
+    w.find('[data-item-id="44"] [data-testid="queue-item-text"]').element
+      .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+    handle(w, 44).focus()
+    await settle()
+    expect(tips()).toEqual([])
+    handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
+
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(handle(w, 44))
   })
 })
 
