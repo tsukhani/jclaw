@@ -14,7 +14,7 @@ import java.util.List;
  * java:S1192 counts repeats per file, so it never saw these — the same media type was
  * hand-written in a dozen files without a single flag.
  */
-class HttpKeysTest extends UnitTest {
+class HttpKeysConformanceTest extends UnitTest {
 
     /** Quoted forms that must come from {@link HttpKeys} instead of being retyped. */
     private static final List<String> CENTRALIZED = List.of(

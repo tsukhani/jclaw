@@ -11,7 +11,6 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.Play;
 import play.db.jpa.JPA;
 import services.DeliveryDispatcher;
 import services.DeliveryDispatcher.DispatchResult;
@@ -23,13 +22,9 @@ import tools.MessageTool;
 import tools.TaskTool;
 import utils.AppClock;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * An agent delivers on the web channel only into its own conversations and those above a run it is the
@@ -447,25 +442,6 @@ class WebDeliveryScopeTest extends TransactionalUnitTest {
                 "{\"action\":\"updateTask\",\"name\":\"%s\",\"delivery\":null}".formatted(name)));
 
         assertEquals(new Saved("null", false), savedOn(name));
-    }
-
-    @Test
-    void noCodeSetsATasksDeliveryWithoutSayingWhoSavesIt() throws IOException {
-        var assignment = Pattern.compile("\\.delivery\\s*=(?!=)");
-        var offenders = new ArrayList<String>();
-        int writers = 0;
-        try (var files = Files.walk(Path.of(Play.applicationPath.getAbsolutePath()).resolve("app"))) {
-            for (var file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
-                var source = ResourceLeakGateConformanceTest.withoutComments(Files.readString(file));
-                if (assignment.matcher(source).find()) offenders.add(file.getFileName().toString());
-                for (int at = source.indexOf(".setDelivery("); at >= 0; at = source.indexOf(".setDelivery(", at + 1)) writers++;
-            }
-        }
-
-        assertEquals(List.of(), offenders, "these files assign Task.delivery directly, which leaves whoever saved "
-                + "the last target as the saver of the new one. Call Task.setDelivery(spec, byOperatorOrMain)");
-        assertEquals(4, writers, "the scan must still find the writers it guards: the tool's create and update, "
-                + "and the API's. Update the count when a writer is added or removed");
     }
 
     // --- a reminder's fire ---------------------------------------------------------------

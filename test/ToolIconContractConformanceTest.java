@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  * covers keys no native registration reaches — the {@code Tool} interface
  * default, and the MCP adapters that only register once a server connects.
  */
-class ToolIconContractTest extends UnitTest {
+class ToolIconContractConformanceTest extends UnitTest {
 
     private static final String DICTIONARY = "frontend/utils/tool-icons.ts";
 

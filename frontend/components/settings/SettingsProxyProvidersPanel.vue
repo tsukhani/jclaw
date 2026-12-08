@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Proxy Providers settings panel (JCLAW-1323). The web_scrape.proxy.* keys stay the only stored state: a
 // preset composes them from its own fields and parses them back, and DataImpulse keeps a login and password
-// per plan (JCLAW-1334). WebScrapeSettingsTest requires each fixed key's literal in this file.
+// per plan (JCLAW-1334). WebScrapeSettingsRowsConformanceTest requires each fixed key's literal in this file.
 import { ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
 import {
   composeDataImpulse,

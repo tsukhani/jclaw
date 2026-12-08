@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Web Scraping settings panel: every web_scrape.* key the tool and its sitemap seeder read, except the
-// proxy's, which Proxy Providers composes. WebScrapeSettingsTest fails when a key in app/ is in neither.
+// proxy's, which Proxy Providers composes. WebScrapeSettingsRowsConformanceTest fails when a key in app/ is in neither.
 import {
   CheckIcon,
   PencilIcon,

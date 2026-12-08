@@ -2,7 +2,7 @@
  * Frontend half of the tool-icon contract whose authoritative half is
  * {@code ToolRegistry.Tool#icon()} on the JVM.
  *
- * Every key the backend can emit must have an entry here. `ToolIconContractTest`
+ * Every key the backend can emit must have an entry here. `ToolIconContractConformanceTest`
  * enumerates the live registry and fails the build when one is missing — three
  * hand-synced copies of this dictionary previously drifted, and the agent detail
  * page rendered an empty box for `brain` and `printer`.

@@ -7,7 +7,7 @@ import { toolIconFor, toolIconClassFor } from '~/utils/tool-icons'
  * The regression these cover: the agent detail page used to return null for a
  * key it didn't know, and `<component :is="null">` renders nothing, so `memory`
  * and `printer` appeared as empty boxes. Resolution must therefore be total.
- * Which keys exist is enforced JVM-side by ToolIconContractTest.
+ * Which keys exist is enforced JVM-side by ToolIconContractConformanceTest.
  */
 describe('toolIconFor', () => {
   it('resolves the keys that previously rendered blank', () => {
