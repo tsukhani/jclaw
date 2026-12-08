@@ -147,7 +147,6 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
         }
     }
 
-    /** The result's image parts, in order. */
     public List<ImagePart> imageParts() {
         if (!(raw.get(FIELD_CONTENT) instanceof JsonArray parts)) return List.of();
         var images = new ArrayList<ImagePart>();

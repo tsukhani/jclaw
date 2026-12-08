@@ -447,7 +447,7 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
     }
 
     /**
-     * Race-fix follow-up: if the child finished between spawn returning
+     * If the child finished between spawn returning
      * {status:RUNNING} and yield's findById acquiring the row, there's no
      * yield semantics to install — the async-finalize VT has either already
      * posted the announce or is about to. Either way, the parent's suspend

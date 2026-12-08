@@ -179,7 +179,6 @@ public final class ToolImages {
             return new Received(allLines, allImages);
         }
 
-        /** {@code text} followed by these lines. */
         public String appendTo(String text) {
             if (lines.isEmpty()) return text;
             var joined = String.join("\n", lines);

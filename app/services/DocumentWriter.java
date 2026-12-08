@@ -60,7 +60,7 @@ import java.util.List;
  * the markdown; POI XWPF handles DOCX; {@link MarkdownPdf} lays out PDF over
  * Apache PDFBox from the same parsed document.
  *
- * <p>XLSX and PPTX are explicitly out of scope for this iteration — their
+ * <p>XLSX and PPTX are out of scope — their
  * natural input is structured data, not markdown.
  */
 public class DocumentWriter {

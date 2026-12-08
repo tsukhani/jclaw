@@ -37,7 +37,6 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
          * first, as an inline child does whose parent is stopped.
          */
         STOPPED,
-        /** The turn failed. */
         FAILED,
         /** The notice a wake's turn was to read had been withdrawn: its agent read it inline, so the turn ran nothing. */
         WITHDRAWN

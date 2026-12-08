@@ -33,8 +33,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
- * Per-LLM-round tool-call orchestrators. Extracted from
- * {@link AgentRunner} as part of JCLAW-299. Two sibling entry points:
+ * Per-LLM-round tool-call orchestrators. Two sibling entry points:
  * {@link #callWithToolLoop} drives the synchronous (non-streaming)
  * path; {@link #handleToolCallsStreaming} drives the streaming path's
  * tool-call recursion. Both detect a JCLAW-273 yield in the round's
@@ -827,8 +826,7 @@ public final class ToolCallLoopRunner {
      * helper). Every field is invariant across the recursion; only the
      * genuinely-varying {@code messages}, {@code toolCalls}, {@code priorContent},
      * and {@code round} stay as method parameters. Mirrors the
-     * {@code ParallelToolExecutor.DispatchContext} record pattern, collapsing what
-     * was a 17-positional-parameter recursion.
+     * {@code ParallelToolExecutor.DispatchContext} record pattern.
      *
      * <p>{@code collectedImages} is the JCLAW-104 turn-scope image accumulator —
      * the SAME list threads through every recursion level so images captured in an
@@ -1359,7 +1357,6 @@ public final class ToolCallLoopRunner {
         return null;
     }
 
-    /** Why {@code retry}, a synthesis retry on {@code provider}, did not answer: its failure, or what it returned. */
     private static void logUnanswered(StreamingTurnContext ctx, LlmProvider provider, LlmProvider.StreamAccumulator retry) {
         var error = retry.error();
         EventLogger.warn("llm", ctx.agent().name, null, error != null

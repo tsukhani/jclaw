@@ -113,7 +113,6 @@ public final class TurnRouting {
         return decision;
     }
 
-    /** What the router is asked for this turn: what {@code prior} left, this turn's message and its attachments. */
     public static ModelRouter.RouteRequest routeRequest(PriorTurn prior, String userMessage,
                                                         @Nullable List<AttachmentService.Input> attachments) {
         // A turn cannot switch models part way, so pictures a tool took last turn ask for vision for this one.

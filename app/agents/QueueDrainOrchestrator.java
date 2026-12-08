@@ -11,8 +11,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Post-turn conversation-queue draining + ownership-release machinery.
- * Extracted from {@link AgentRunner} as part of JCLAW-299. The two
+ * Post-turn conversation-queue draining + ownership-release machinery. The two
  * operations here cooperate to make sure that, no matter how a turn
  * terminates (normal complete, error, cancel, or exception), the
  * conversation's queue lock is released exactly once and any messages

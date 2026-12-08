@@ -409,7 +409,7 @@ final class StreamingAgentRunner {
      * {@link LatencyTrace#end()} after the caller's onComplete/onError handler
      * returns (i.e. after the final SSE frame, Telegram edit, etc. is delivered).
      * Invoking the caller's handler first ensures the mark captures the
-     * post-delivery timestamp, matching the pre-refactor web behavior.
+     * post-delivery timestamp.
      *
      * <p>Also handles the conversation-queue early release. The terminal
      * callbacks (onComplete / onError / onCancel) call

@@ -66,7 +66,6 @@ public final class StreamedMediaRetry {
                 imagesNative && !imagesDowngraded && model != null && model.supportsVision());
     }
 
-    /** The images this turn's tools returned for the model. */
     ToolImages toolImages() {
         return toolImages;
     }

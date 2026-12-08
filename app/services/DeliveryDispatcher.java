@@ -157,7 +157,7 @@ public final class DeliveryDispatcher {
 
     /** Parse and dispatch a combined {@code channel:target} string — matches
      *  the format the {@link models.Task#delivery} column stores. Returns
-     *  {@code CHANNEL_UNSUPPORTED} when the spec doesn't contain a colon.
+     *  {@code FAILED_DELIVERY} when the spec doesn't contain a colon.
      *  Web specs may carry the target {@link Conversation} id (so a task
      *  fires-back to a specific chat, not just the agent's most-recent
      *  conversation); see {@link #dispatchWeb(Agent, String, String, boolean, boolean)}. */

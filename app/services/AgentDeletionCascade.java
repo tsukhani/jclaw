@@ -33,10 +33,9 @@ import java.util.stream.Gatherers;
 /**
  * Deletion-cascade collaborator for agents (JCLAW-728), extracted from {@link AgentService#delete}.
  * The DB-level {@code ON DELETE CASCADE} (JCLAW-542) removes every FK-linked child when the root
- * Agent row goes, but five resources live outside the FK graph and need an explicit sweep over the
- * sub-agent subtree. This class owns that out-of-band teardown across the five subsystems it used to
- * be feature-envious of — memory store, native-SQL config rows, the external Lucene index (four
- * scopes), and the filesystem workspace — then triggers the single cascading root delete.
+ * Agent row goes, but what lives outside the FK graph needs an explicit sweep over the sub-agent
+ * subtree. This class owns that out-of-band teardown, listed on {@link #delete}, then triggers the
+ * single cascading root delete.
  *
  * <p>Coordinates with the FK/cascade design (JCLAW-540): introduces <b>no new DB-level cascades</b>.
  * It only reaches the stores the DB cascade structurally cannot (external index, string-keyed config,
@@ -69,19 +68,24 @@ public final class AgentDeletionCascade {
      * channel bindings, skill/tool configs, tool-approval grants, and
      * notifications — in one statement whose delete order the database computes.
      *
-     * <p>Seven resources live outside the FK graph and are still cleaned up by an
-     * explicit walk over the subtree, since {@code ON DELETE CASCADE} governs only
-     * rows in FK-linked tables:
+     * <p>What lives outside the FK graph is cleaned up by an explicit walk over the
+     * subtree, since {@code ON DELETE CASCADE} governs only rows in FK-linked tables:
      * <ul>
      *   <li>the on-disk workspace directory of each agent;</li>
      *   <li>{@code agent.{name}.*} config rows (keyed by a string LIKE, not an FK);</li>
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
      *       routed through {@link MemoryStoreFactory};</li>
+     *   <li>the Lucene docs of the subtree's subagent runs and tasks, whose {@code @PostRemove} the cascade never
+     *       fires;</li>
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
+     *   <li>each agent's knowledge graph, once the delete commits;</li>
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
      *   <li>Hibernate's second-level cache of the rows the cascade deletes ({@link #CASCADE_CACHED_TYPES});</li>
+     *   <li>the tool images of each conversation and task run the delete takes;</li>
+     *   <li>the commands the subtree's conversations and root workspaces left running;</li>
+     *   <li>the running commands' secret grants, checked once the delete commits;</li>
      *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, what
      *       {@link ConversationTopics} keeps of its outline and the {@link ConversationQueue} line, its paused requests
      *       included, of each conversation the delete takes, another agent's child of one included, once the delete

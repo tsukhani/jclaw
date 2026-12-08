@@ -1202,7 +1202,6 @@ public final class HarnessSandbox {
             }
         }
 
-        /** Adds {@code path} to {@code readOnly} unless an entry already holds it, dropping the entries it holds. */
         private static void keep(Set<Path> readOnly, Path path) {
             if (readOnly.stream().anyMatch(path::startsWith)) return;
             readOnly.removeIf(entry -> entry.startsWith(path));
@@ -1411,7 +1410,6 @@ public final class HarnessSandbox {
         return emptied;
     }
 
-    /** Opens {@code name} in {@code parent} without following a link, empties it ({@link #emptyFolder}) and removes it. */
     private static boolean removeFolder(SecureDirectoryStream<Path> parent, Path name, int depth) {
         try (var folder = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS)) {
             if (!emptyFolder(folder, depth - 1)) return false;
@@ -2200,7 +2198,6 @@ public final class HarnessSandbox {
         return List.copyOf(owned);
     }
 
-    /** {@code process <pid> (<program>)}, the program being the file name of {@code argv0}, or no program where empty. */
     private static String processNamed(long pid, String argv0) {
         var program = argv0.substring(argv0.lastIndexOf('/') + 1);
         return program.isEmpty() ? "process " + pid : "process " + pid + " (" + program + ")";
@@ -2307,7 +2304,6 @@ public final class HarnessSandbox {
         return true;
     }
 
-    /** 4 or 8, the word size the ELF class of the program at {@code exe} gives. */
     private static int wordBytes(Path exe) throws IOException {
         byte[] header;
         try (var in = Files.newInputStream(exe)) {
@@ -2399,8 +2395,9 @@ public final class HarnessSandbox {
 
     /**
      * What a test puts in place of the sandbox for {@link #wrapCustomAgentShell}, {@link #wrapMainFence},
-     * {@link #wrapScript} and {@link #wrapJclawEdit} alone: the binary ({@link #PASSTHROUGH}, the argv unwrapped) or
-     * the readiness probe ({@link #unavailable}).
+     * {@link #wrapMcpServer}, {@link #wrapScript} and {@link #wrapJclawEdit}, and for the {@link #jclawEditOnLinux} and
+     * {@link #jclawEditUnavailable} checks, alone: the binary ({@link #PASSTHROUGH}, the argv unwrapped) or the
+     * readiness probe ({@link #unavailable}).
      */
     public record CustomAgentOverride(boolean passthrough, @Nullable String unavailableReason) {
         public static final CustomAgentOverride NONE = new CustomAgentOverride(false, null);
@@ -3159,7 +3156,6 @@ public final class HarnessSandbox {
         return folder.toString().replace(".", "\\.");
     }
 
-    /** {@code (literal …)} for {@code path} and each folder above it but the root. */
     private static void appendSelfAndAncestors(StringBuilder sb, Path path) {
         for (var p = path; p.getParent() != null; p = p.getParent()) {
             sb.append(" (literal \"").append(escapeSeatbelt(p.toString())).append("\")");

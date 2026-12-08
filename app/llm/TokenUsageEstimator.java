@@ -73,7 +73,6 @@ public final class TokenUsageEstimator {
             return new TokenCount(0, encodingName, modelMatched);
         }
 
-        /** This count less what its images cost. */
         public TokenCount withoutImages() {
             return imageTokens == 0 ? this : new TokenCount(tokens - imageTokens, encodingName, modelMatched);
         }
@@ -99,7 +98,6 @@ public final class TokenUsageEstimator {
             this(messageTokens, toolTokens, promptTokens, encodingName, modelMatched, toolTokens);
         }
 
-        /** This estimate less what its images cost. */
         public ChatRequestTokens withoutImages() {
             return imageTokens == 0 ? this : new ChatRequestTokens(messageTokens - imageTokens, toolTokens,
                     promptTokens - imageTokens, encodingName, modelMatched, fixedTokens);

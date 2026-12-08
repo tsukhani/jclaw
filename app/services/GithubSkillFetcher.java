@@ -166,7 +166,6 @@ public final class GithubSkillFetcher {
     /** A file in the repository tree, with the size the tree gives it (0 when it gives none). */
     private record Blob(String path, long size) {}
 
-    /** Recursive tree of blobs (files) for the branch. */
     private static List<Blob> repoBlobs(String owner, String repo, String branch) throws IOException {
         var body = getString(apiBase() + "/repos/" + owner + "/" + repo + "/git/trees/" + branch + "?recursive=1");
         var json = JsonParser.parseString(body).getAsJsonObject();

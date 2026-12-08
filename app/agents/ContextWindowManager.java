@@ -767,10 +767,6 @@ public final class ContextWindowManager {
      */
     static final int DEFAULT_TOOL_TRUNCATE_PRESERVE_RECENT = 4;
 
-    /**
-     * Outcome of a truncation pass: the rebuilt messages list, the running adjusted estimate, and the line that
-     * reports it.
-     */
     private record TruncationOutcome(List<ChatMessage> messages, int adjustedEstimate, String summary) {
         void report(Agent agent) {
             EventLogger.warn("llm", agent.name, null, summary);

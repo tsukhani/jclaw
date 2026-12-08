@@ -874,7 +874,6 @@ public final class SkillVaultConverter {
             return !found.isEmpty() && coversAll(text, found);
         }
 
-        /** Whether {@code path} is an XML file named as values files are, holding a credential. */
         private static boolean isXmlValuesFile(String path, String text) {
             return !isTemplate(path) && SkillValueFiles.isNamedXmlValuesFile(path)
                     && SkillKeyFinder.flagsACredential(text, Source.XML, List.of());

@@ -37,7 +37,8 @@ import java.util.regex.Pattern;
 
 /**
  * The operator's store of skill secrets (JF-323): what the Secrets panel lists, writes and deletes. Only
- * {@link #usable}, for a command's grant, and {@link #jarOf}, for the secrets proxy, return a value. Every method takes
+ * {@link #usable}, for a command's grant, and {@link #jarOf} and {@link #updateJar}, for the secrets proxy, return a
+ * value. Every method takes
  * the agent that owns the workspace, so a subagent's skill resolves to its root's. A secret may be a cookie jar
  * (JF-376), which the proxy keeps for its hosts: it adds the jar's cookies to their requests and stores each
  * {@code Set-Cookie} they send through {@link #updateJar}.

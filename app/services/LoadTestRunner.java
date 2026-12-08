@@ -798,7 +798,6 @@ public final class LoadTestRunner {
         return body.toString();
     }
 
-    /** Run one turn for a worker and record it in the run's metrics. */
     private static void runTurn(int workerIdx, int t, WorkerCtx ctx, TurnDriver driver, long conversationId) {
         var body = turnBody(ctx.agentId(), ctx.messageFor().apply(t), conversationId);
         long t0 = System.nanoTime();

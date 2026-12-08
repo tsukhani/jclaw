@@ -144,7 +144,7 @@ public final class TelegramReactionNotifier {
      * text-reassembly / media-group lanes.
      *
      * <p>Detection is {@link TelegramInboundParser#isForwarded}, the parser's own
-     * test; the parser's {@code carriesOutsideText} then judges whether a forward's
+     * test; the parser's {@code forwardsOutsideText} then judges whether a forward's
      * text is someone else's (JF-717). Public so default-package tests can assert
      * the detection contract.
      */

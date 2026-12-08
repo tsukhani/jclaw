@@ -101,7 +101,7 @@ public final class LoosenedServerPrograms {
     /** How many links one path's lookup is followed through, as the kernel's own limit on macOS and Linux. */
     private static final int LINK_DEPTH = 32;
 
-    /** execvp's search path where the environment has none, on macOS and in glibc alike. */
+    /** execvp's search path where the environment has none: macOS's {@code _PATH_DEFPATH}. */
     private static final String DEFAULT_PATH = "/usr/bin:/bin";
 
     private static final Set<String> NPM_RUNNERS = Set.of("npx", "npm");
@@ -475,7 +475,6 @@ public final class LoosenedServerPrograms {
         return collector.projectFiles.stream().filter(kept::contains).toList();
     }
 
-    /** Each of {@code watched} that is there, with its {@link #identity}. */
     private static Map<Path, String> found(List<Path> watched) {
         var found = new LinkedHashMap<Path, String>();
         for (var path : watched) {
@@ -518,7 +517,6 @@ public final class LoosenedServerPrograms {
                 : String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.getLast();
     }
 
-    /** The runner variables that give a process {@code folder}'s caches, tools and Pythons. */
     private static Map<String, String> ownRunnerFiles(Path folder) {
         return Map.of("npm_config_cache", folder.resolve("npm").toString(), "UV_CACHE_DIR", folder.resolve("uv").toString(),
                 "UV_TOOL_DIR", folder.resolve("uv-tools").toString(),
@@ -735,7 +733,6 @@ public final class LoosenedServerPrograms {
         return new UvOption(UvOption.Kind.VALUE, option, rest.substring(rest.startsWith("=") ? 1 : 0));
     }
 
-    /** {@code path} where it is absolute, else null. */
     private static @Nullable String absolute(@Nullable String path) {
         return path != null && path.startsWith("/") ? path : null;
     }
@@ -1329,7 +1326,6 @@ public final class LoosenedServerPrograms {
             return folders;
         }
 
-        /** {@code names} in {@code folder} and every folder above it, so far as each folder is there. */
         private void projectFiles(Path folder, List<Map.Entry<String, Shape>> names) {
             for (var at = folder; at != null; at = at.getParent()) {
                 if (!Files.isDirectory(at)) continue;
@@ -1455,7 +1451,6 @@ public final class LoosenedServerPrograms {
             return parent != null && Files.isWritable(parent);
         }
 
-        /** A path, absolute and normalized: as given, or against {@code base}. */
         private static @Nullable Path pathOf(String value, Path base) {
             try {
                 var path = Path.of(value);
@@ -1571,7 +1566,6 @@ public final class LoosenedServerPrograms {
             }
         }
 
-        /** {@code key}'s value in the npmrc {@code file}, or null. */
         private static @Nullable String npmrcValue(Path file, String key) {
             if (!Files.isRegularFile(file)) return null;
             try {

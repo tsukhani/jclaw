@@ -85,7 +85,6 @@ public class PendingInbound extends Model {
                 .setParameter("ids", ids).getSingleResult();
     }
 
-    /** A stored request's place in line and pause. */
     public record LinePlace(int order, boolean paused) {}
 
     /** Store each row's place and pause; a row already consumed is simply not there to update. */

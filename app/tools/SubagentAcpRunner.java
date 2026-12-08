@@ -104,7 +104,7 @@ final class SubagentAcpRunner {
          *  the operator's own web chat or voice mode — the same boundary {@link #enforceChannelApproval}
          *  uses. JCLAW-1021: a parentless run records no origin, and an unrecorded origin is
          *  not the operator, so the untrusted-only sandbox mode
-         *  ({@code subagent.acp.sandbox=untrusted}) now confines it too. */
+         *  ({@code subagent.acp.sandbox=untrusted}) confines it too. */
         private static boolean sandboxTrustedOrigin(Long runId) {
             return ChannelOriginTrust.isOperatorOrigin(
                     DangerousActionGate.effectiveOrigin(parentConversationId(runId)));

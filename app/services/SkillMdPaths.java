@@ -33,7 +33,8 @@ final class SkillMdPaths {
 
     /**
      * {@code md} with each of {@code fileMoves} (old path to new) and {@code folderMoves} (old {@code folder/} to new)
-     * rewritten in its code and link targets. Adds to {@code named} each old path or folder it rewrote.
+     * rewritten in its code, link targets and {@code license} line. Adds to {@code named} each old path or folder it
+     * rewrote.
      */
     static String rewrite(String md, Map<String, String> fileMoves, Map<String, String> folderMoves, String skillFolder,
                           Set<String> named) {
@@ -51,7 +52,10 @@ final class SkillMdPaths {
         return out.append(md, at, md.length()).toString();
     }
 
-    /** The fenced code blocks, inline code spans and link targets of {@code md}, in order and apart. */
+    /**
+     * The fenced code blocks, inline code spans, link targets and {@code license} value of {@code md}, in order and
+     * apart.
+     */
     private static List<Region> regions(String md) {
         var out = new ArrayList<Region>();
         var fenced = new ArrayList<Region>();

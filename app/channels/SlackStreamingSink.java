@@ -432,8 +432,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      * persisted out-of-band and the generating tool tells the model NOT to link
      * them in prose (a fabricated URL would render broken on the web transport),
      * so {@link #uploadLinkedFiles}, which only sees text links, never sends them,
-     * while the web UI still renders them from the DB/SSE. Each file is resolved to
-     * disk in a short JPA transaction and uploaded outside it. Slack renders each
+     * while the web UI still renders them from the DB/SSE. Slack renders each
      * file by type natively, so there's no per-kind routing as on Telegram.
      */
     private void deliverGeneratedAttachments() {

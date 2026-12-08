@@ -68,7 +68,6 @@ public final class SideQuestion {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern JSON_ARGUMENTS = Pattern.compile("\"(arguments|parameters|input)\"\\s*:");
 
-    /** What one side question came to. */
     public sealed interface Outcome permits Answered, Unanswered {}
 
     /** The question and its answer, which {@link SideThreads} now holds. */

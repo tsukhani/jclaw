@@ -17,8 +17,7 @@ import java.util.ArrayDeque;
  * boundaries surface through a {@link Listener} so {@code VoiceController} owns
  * only the WebSocket and turn lifecycle.
  *
- * <p>This is the server-side endpointing that replaces the old client energy
- * VAD: the browser now just streams frames, and the server decides where turns
+ * <p>Endpointing is server-side: the browser just streams frames, and the server decides where turns
  * begin and end. A short pre-roll ring preserves the utterance onset (the
  * windows consumed while detecting speech-start), so nothing is clipped.
  *

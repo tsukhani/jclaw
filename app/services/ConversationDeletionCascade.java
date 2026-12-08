@@ -10,7 +10,7 @@ import java.util.stream.Gatherers;
 /**
  * Deletion-cascade collaborator for conversations, extracted from
  * {@link ConversationService#deleteByIds} (JCLAW-829) and mirroring the
- * established {@link AgentDeletionCascade} pattern. A Conversation delete now
+ * established {@link AgentDeletionCascade} pattern. A Conversation delete
  * carries {@code ON DELETE CASCADE} for its FK-linked children (JCLAW-542), but
  * four things live outside the FK graph and need an explicit sweep over the
  * subagent-child subtree before the root rows go:

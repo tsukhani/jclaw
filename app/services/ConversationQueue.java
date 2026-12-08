@@ -962,7 +962,6 @@ public class ConversationQueue {
         return OperatorStop.STOPPED;
     }
 
-    /** What a stop's release did with the conversation: the messages it handed on, at which generation, and dropped. */
     private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
 
     /**

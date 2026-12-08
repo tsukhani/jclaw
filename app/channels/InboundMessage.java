@@ -7,8 +7,7 @@ import java.util.List;
 
 /**
  * Generic inbound shape consumed by {@link controllers.WebhookTelegramController}
- * and {@link TelegramPollingRunner}. Extracted from {@code TelegramChannel} in
- * JCLAW-151; produced by {@link TelegramInboundParser#parseUpdate(Update)}.
+ * and {@link TelegramPollingRunner}; produced by {@link TelegramInboundParser#parseUpdate(Update)}.
  *
  * @param chatId       Telegram chat id (used as the conversation peer key)
  * @param chatType     Telegram Bot API chat.type string ({@code "private"}
