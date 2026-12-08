@@ -5,13 +5,12 @@ import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import models.EventLog;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import play.mvc.Controller;
 import play.mvc.With;
+import services.EventLogQuery;
 import utils.ApiResponses;
-import utils.JpqlFilter;
 
 import java.time.Instant;
 import java.util.List;
@@ -39,23 +38,12 @@ public class ApiLogsController extends Controller {
     public static void list(String category, String level, String agentId, String channel,
                             String since, String until, String search,
                             Integer limit, Integer offset) {
-        var filter = new JpqlFilter()
-                .eq("category", category)
-                .eq("level", level)
-                .eq("agentId", agentId)
-                .eq("channel", channel)
-                .gte("timestamp", parseInstantFilter("since", since))
-                .lte("timestamp", parseInstantFilter("until", until))
-                .like("LOWER(message)", search != null && !search.isBlank() ? "%" + search.toLowerCase() + "%" : null);
-
-        var where = filter.toWhereClause();
-        var query = where.isEmpty() ? "ORDER BY timestamp DESC" : where + " ORDER BY timestamp DESC";
-
         int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, 500) : 100;
         int effectiveOffset = (offset != null && offset >= 0) ? offset : 0;
 
-        var jpql = EventLog.find(query, filter.params());
-        List<EventLog> events = jpql.from(effectiveOffset).fetch(effectiveLimit);
+        var filter = new EventLogQuery.Filter(category, level, agentId, channel,
+                parseInstantFilter("since", since), parseInstantFilter("until", until), search);
+        var events = EventLogQuery.page(filter, effectiveLimit, effectiveOffset);
 
         var entries = events.stream().map(e -> new LogEntry(
                 e.id,

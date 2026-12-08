@@ -2,12 +2,21 @@ import com.google.gson.JsonParser;
 import models.EventLog;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.EventLogQuery;
+import services.EventLogQuery.Filter;
+import services.EventLogQuery.Plan;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 class ApiLogsControllerTest extends FunctionalTest {
 
@@ -129,6 +138,208 @@ class ApiLogsControllerTest extends FunctionalTest {
         assertTrue(getContent(GET("/api/logs/categories")).contains("\"MCP_CAT_FILTER_TEST\""));
         var body = getContent(GET("/api/logs?category=MCP_CAT_FILTER_TEST"));
         assertTrue(body.contains("mcp filter entry"), "filtering by a listed category returns its events: " + body);
+    }
+
+    private static final Instant BASE = Instant.parse("2026-01-01T00:00:00Z");
+    private static final String COMMON = "JF902_COMMON";
+    private static final String RARE = "JF902_RARE";
+    private static final String AGENT = "jf902-agent";
+
+    record Seeded(long id, String category, String level, Instant at, String agentId, String channel, String message) {}
+
+    private static Seeded seed(String category, String level, Instant at, String agentId, String channel,
+                               String message) {
+        var e = new EventLog();
+        e.timestamp = at;
+        e.level = level;
+        e.category = category;
+        e.agentId = agentId;
+        e.channel = channel;
+        e.message = message;
+        e.save();
+        return new Seeded(e.id, category, level, at, agentId, channel, message);
+    }
+
+    /**
+     * 100 events of one category, two to each second so every second is a timestamp tie, with ten WARN and one
+     * ERROR among them, and two ERROR events of a second category tied at one instant: 2 of 102 events, under 2%.
+     */
+    private static List<Seeded> seedCommonAndRare() {
+        return Tx.run(() -> {
+            var out = new ArrayList<Seeded>();
+            for (int i = 0; i < 100; i++) {
+                var level = i == 41 ? "ERROR" : i % 10 == 0 ? "WARN" : "INFO";
+                out.add(seed(COMMON, level, BASE.plusSeconds(i / 2), i % 3 == 0 ? AGENT : null,
+                        i % 4 == 0 ? "web" : null, "event " + i + (i % 7 == 0 ? " Needle" : "")));
+            }
+            out.add(seed(RARE, "ERROR", BASE.plusSeconds(20), null, null, "rare one"));
+            out.add(seed(RARE, "ERROR", BASE.plusSeconds(20), null, null, "rare two"));
+            return out;
+        });
+    }
+
+    /** The seeded events a filter matches, newest first, the higher id first where timestamps tie. */
+    private static List<Long> newestFirst(List<Seeded> seeded, Predicate<Seeded> filter) {
+        return seeded.stream().filter(filter)
+                .sorted(Comparator.comparing(Seeded::at).reversed()
+                        .thenComparing(Comparator.comparingLong(Seeded::id).reversed()))
+                .map(Seeded::id).toList();
+    }
+
+    /** The ids {@code /api/logs} returns for a query, keeping only the seeded ones: other classes log too. */
+    private static List<Long> listedIds(String query, List<Seeded> seeded) {
+        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toSet());
+        var resp = GET("/api/logs?" + query);
+        assertIsOk(resp);
+        var ids = new ArrayList<Long>();
+        JsonParser.parseString(getContent(resp)).getAsJsonObject().getAsJsonArray("events")
+                .forEach(e -> ids.add(e.getAsJsonObject().get("id").getAsLong()));
+        return ids.stream().filter(mine::contains).toList();
+    }
+
+    /** Count the table now, so the next request picks its plan from these counts and not older ones. */
+    private static EventLogQuery.Counts refreshedCounts() {
+        return Tx.run(EventLogQuery::refreshCounts);
+    }
+
+    private static Filter categoryAndLevel(String category, String level) {
+        return new Filter(category, level, null, null, null, null, null);
+    }
+
+    /** The seeded ids one page holds, read by the given plan. */
+    private static List<Long> pageIds(Filter filter, int limit, int offset, Plan plan, List<Seeded> seeded) {
+        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toSet());
+        return Tx.run(() -> EventLogQuery.page(filter, limit, offset, plan).stream()
+                .map(e -> e.id).filter(mine::contains).toList());
+    }
+
+    @Test
+    void aCommonCategoryListsNewestFirstWithTheHigherIdFirstOnATie() {
+        login();
+        var seeded = seedCommonAndRare();
+        assertEquals(Plan.TIMESTAMP_INDEX, EventLogQuery.planFor(refreshedCounts(), COMMON, null));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON)),
+                listedIds("category=" + COMMON + "&limit=500", seeded));
+    }
+
+    @Test
+    void aRareCategoryListsNewestFirstWithTheHigherIdFirstOnATie() {
+        login();
+        var seeded = seedCommonAndRare();
+        assertEquals(Plan.DATABASE_CHOICE, EventLogQuery.planFor(refreshedCounts(), RARE, null));
+        var expected = newestFirst(seeded, s -> s.category().equals(RARE));
+        assertEquals(List.of(seeded.get(101).id(), seeded.get(100).id()), expected);
+        assertEquals(expected, listedIds("category=" + RARE + "&limit=500", seeded));
+    }
+
+    @Test
+    void aLevelListsNewestFirstWithTheHigherIdFirstOnATie() {
+        login();
+        var seeded = seedCommonAndRare();
+        assertEquals(newestFirst(seeded, s -> s.level().equals("WARN")), listedIds("level=WARN&limit=500", seeded));
+        assertEquals(newestFirst(seeded, s -> s.level().equals("ERROR")), listedIds("level=ERROR&limit=500", seeded));
+    }
+
+    @Test
+    void aCategoryAndLevelTogetherListNewestFirst() {
+        login();
+        var seeded = seedCommonAndRare();
+        var counts = refreshedCounts();
+        assertEquals(Plan.TIMESTAMP_INDEX, EventLogQuery.planFor(counts, COMMON, "INFO"));
+        assertEquals(Plan.DATABASE_CHOICE, EventLogQuery.planFor(counts, COMMON, "ERROR"));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON) && s.level().equals("INFO")),
+                listedIds("category=" + COMMON + "&level=INFO&limit=500", seeded));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON) && s.level().equals("ERROR")),
+                listedIds("category=" + COMMON + "&level=ERROR&limit=500", seeded));
+    }
+
+    @Test
+    void aCommonCategoryCombinesWithEveryOtherFilter() {
+        login();
+        var seeded = seedCommonAndRare();
+        assertEquals(Plan.TIMESTAMP_INDEX, EventLogQuery.planFor(refreshedCounts(), COMMON, null));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON) && AGENT.equals(s.agentId())),
+                listedIds("category=" + COMMON + "&agentId=" + AGENT + "&limit=500", seeded));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON) && "web".equals(s.channel())),
+                listedIds("category=" + COMMON + "&channel=web&limit=500", seeded));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON) && s.message().contains("Needle")),
+                listedIds("category=" + COMMON + "&search=needle&limit=500", seeded));
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON)
+                        && !s.at().isBefore(BASE.plusSeconds(10)) && !s.at().isAfter(BASE.plusSeconds(30))),
+                listedIds("category=" + COMMON + "&since=" + BASE.plusSeconds(10) + "&until=" + BASE.plusSeconds(30)
+                        + "&limit=500", seeded));
+    }
+
+    @Test
+    void pagesOfACommonCategoryJoinUpAcrossTimestampTies() {
+        login();
+        var seeded = seedCommonAndRare();
+        assertEquals(Plan.TIMESTAMP_INDEX, EventLogQuery.planFor(refreshedCounts(), COMMON, null));
+        var paged = new ArrayList<Long>();
+        for (int offset = 0; offset < 100; offset += 3) {
+            paged.addAll(listedIds("category=" + COMMON + "&limit=3&offset=" + offset, seeded));
+        }
+        assertEquals(newestFirst(seeded, s -> s.category().equals(COMMON)), paged);
+    }
+
+    @Test
+    void bothPlansReadTheSamePagesForEveryFilter() {
+        var seeded = seedCommonAndRare();
+        var since = BASE.plusSeconds(10);
+        var until = BASE.plusSeconds(30);
+        var filters = List.of(
+                categoryAndLevel(COMMON, null),
+                categoryAndLevel(RARE, null),
+                categoryAndLevel(null, "WARN"),
+                categoryAndLevel(COMMON, "WARN"),
+                categoryAndLevel(COMMON, "ERROR"),
+                new Filter(COMMON, null, null, null, null, null, "NEEDLE"),
+                new Filter(COMMON, null, AGENT, "web", since, until, null));
+        var expectations = List.<Predicate<Seeded>>of(
+                s -> s.category().equals(COMMON),
+                s -> s.category().equals(RARE),
+                s -> s.level().equals("WARN"),
+                s -> s.category().equals(COMMON) && s.level().equals("WARN"),
+                s -> s.category().equals(COMMON) && s.level().equals("ERROR"),
+                s -> s.category().equals(COMMON) && s.message().contains("Needle"),
+                s -> s.category().equals(COMMON) && AGENT.equals(s.agentId()) && "web".equals(s.channel())
+                        && !s.at().isBefore(since) && !s.at().isAfter(until));
+        for (int f = 0; f < filters.size(); f++) {
+            var expected = newestFirst(seeded, expectations.get(f));
+            assertFalse(expected.isEmpty(), "the fixture holds events for " + filters.get(f));
+            for (var plan : Plan.values()) {
+                assertEquals(expected, pageIds(filters.get(f), 500, 0, plan, seeded), plan + " " + filters.get(f));
+                var paged = new ArrayList<Long>();
+                for (int offset = 0; offset < 100; offset += 3) {
+                    paged.addAll(pageIds(filters.get(f), 3, offset, plan, seeded));
+                }
+                assertEquals(expected, paged, "pages of 3, " + plan + " " + filters.get(f));
+            }
+        }
+    }
+
+    @Test
+    void theCountsHoldEachCategoryAtEachLevel() {
+        seedCommonAndRare();
+        var counts = refreshedCounts();
+        assertEquals(89, counts.matching(COMMON, "INFO"));
+        assertEquals(10, counts.matching(COMMON, "WARN"));
+        assertEquals(1, counts.matching(COMMON, "ERROR"));
+        assertEquals(100, counts.matching(COMMON, null));
+        assertEquals(2, counts.matching(RARE, null));
+        assertEquals(0, counts.matching(RARE, "INFO"));
+    }
+
+    @Test
+    void theTimestampIndexPlanWalksTheIndexInsteadOfSortingTheCategory() {
+        var sql = EventLogQuery.timestampIndexSql(categoryAndLevel(COMMON, null));
+        var plan = Tx.run(() -> (String) JPA.em().createNativeQuery("EXPLAIN " + sql)
+                .setParameter(1, COMMON).getSingleResult()).replaceAll("\\s+", " ");
+        // H2 prints the ORDER BY as select-list positions, which follow the schema's column order.
+        assertEquals("FROM \"PUBLIC\".\"EVENT_LOG\" USE INDEX (\"IDX_EVENT_LOG_TIMESTAMP\")"
+                        + " /* PUBLIC.IDX_EVENT_LOG_TIMESTAMP */ WHERE \"CATEGORY\" = ?1",
+                plan.substring(plan.indexOf("FROM "), plan.indexOf(" ORDER BY ")));
+        assertEquals("DESC /* index sorted: 1 of 2 columns */", plan.substring(plan.lastIndexOf("DESC")));
     }
 
     @Test
