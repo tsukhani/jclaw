@@ -62,15 +62,18 @@ public final class TurnFrames {
     }
 
     /**
-     * {@code init} as a conversation's watchers get it, carrying when the turn started, for a view that joins it late,
-     * and the turn's id, which the page's Stop names ({@link services.ConversationQueue#ownerTurn}, JF-226); a turn
-     * that owned no conversation as it began has none.
+     * {@code init} as a conversation's watchers get it, carrying when the turn started, for a view that joins it late;
+     * the turn's id, which the page's Stop names ({@link services.ConversationQueue#ownerTurn}, JF-226), and which a
+     * turn that owned no conversation as it began lacks; and the id of the message the turn saved as its request, which
+     * the page's reply bubble pairs by, since rows saved after it can sort above the bubble (JF-942), and which a turn
+     * that saved none lacks.
      */
     public static Map<String, Object> init(Agent agent, Conversation conversation, Instant startedAt,
-                                           @Nullable Long turn) {
+                                           @Nullable Long turn, @Nullable Long messageId) {
         var initData = new HashMap<>(init(agent, conversation));
         initData.put("startedAt", startedAt.toString());
         if (turn != null) initData.put("turn", turn);
+        if (messageId != null) initData.put("messageId", messageId);
         return initData;
     }
 

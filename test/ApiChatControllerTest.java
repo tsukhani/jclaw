@@ -1124,11 +1124,13 @@ class ApiChatControllerTest extends FunctionalTest {
                 model.release();
                 var heard = ConversationTurnStreamTest.data(sink.awaitData(COMPLETE_REPLY));
                 var init = JsonParser.parseString(heard.getFirst()).getAsJsonObject();
-                assertEquals(java.util.Set.of("type", "conversationId", "startedAt", "turn"), init.keySet());
+                assertEquals(java.util.Set.of("type", "conversationId", "startedAt", "turn", "messageId"), init.keySet());
                 assertEquals("init", init.get("type").getAsString());
                 assertEquals(chat.conversationId(), init.get("conversationId").getAsLong());
                 assertDoesNotThrow(() -> Instant.parse(init.get("startedAt").getAsString()));
                 assertEquals(owner, init.get("turn").getAsLong(), "the id of the turn that owned the conversation");
+                assertEquals(userMessageIds(chat.conversationId()), List.of(init.get("messageId").getAsLong()),
+                        "the id of the message the turn saved, which the page's reply bubble pairs by (JF-942)");
                 assertEquals(TURN_REPLY, JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content").getAsString());
                 assertEquals(1, heard.stream().filter(ApiChatControllerTest::isTerminal).count(), "one terminal: " + heard);
             } finally {
@@ -2454,9 +2456,9 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     /**
-     * Frames as JSON trees, with what differs between two runs of one turn set aside: the conversation id and the turn's,
-     * the first token's and the turn's start stamps, a status's timings (dropped, since a zero one is left out) and
-     * every other number it reports, token counts and context size alike.
+     * Frames as JSON trees, with what differs between two runs of one turn set aside: the conversation id, the turn's
+     * and its message's, the first token's and the turn's start stamps, a status's timings (dropped, since a zero one is
+     * left out) and every other number it reports, token counts and context size alike.
      */
     private static List<JsonElement> normalized(List<String> frames) {
         var trees = new java.util.ArrayList<JsonElement>();
@@ -2470,6 +2472,7 @@ class ApiChatControllerTest extends FunctionalTest {
             }
             if (tree.has("conversationId")) tree.addProperty("conversationId", 0);
             if (tree.has("turn")) tree.addProperty("turn", 0);
+            if (tree.has("messageId")) tree.addProperty("messageId", 0);
             var content = tree.get("content");
             if ("status".equals(tree.get("type").getAsString()) && content.getAsString().startsWith("{")) {
                 tree.add("content", measuresSetAside(JsonParser.parseString(content.getAsString())));
@@ -2592,6 +2595,14 @@ class ApiChatControllerTest extends FunctionalTest {
         return Tx.run(() -> {
             List<models.Conversation> rows = models.Conversation.find("agent.id = ?1 ORDER BY id", agentId).fetch();
             return rows.stream().map(c -> c.id).toList();
+        });
+    }
+
+    private static List<Long> userMessageIds(long conversationId) {
+        return Tx.run(() -> {
+            List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
+                    conversationId, "user").fetch();
+            return rows.stream().map(m -> m.id).toList();
         });
     }
 

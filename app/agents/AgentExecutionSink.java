@@ -83,6 +83,11 @@ public interface AgentExecutionSink {
      */
     void appendUserMessage(String content, @Nullable List<AttachmentService.Input> attachments);
 
+    /** The id of the row {@link #appendUserMessage} saved last; null when it saved none or keeps no conversation rows. */
+    default @Nullable Long savedRequestId() {
+        return null;
+    }
+
     /**
      * Persist a request the operator steered into this turn (JF-205). The default saves what the model is sent as a
      * plain user message; {@link ConversationSink} also records its form and the operator's own words.

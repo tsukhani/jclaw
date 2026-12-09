@@ -399,6 +399,8 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertEquals(List.of("init", "status", "tool_call", "complete"), heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
         assertEquals(normalized(List.of(json(TurnFrames.init(convo.agent, convo)))), normalized(heard.subList(0, 1)));
         assertDoesNotThrow(() -> Instant.parse(field(heard.get(0), "startedAt")));
+        assertEquals(String.valueOf(savedRequestId(convo.id)), field(heard.get(0), "messageId"),
+                "the id of the message the turn saved, which the page's reply bubble pairs by (JF-942)");
         assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(1));
         assertEquals("datetime", field(heard.get(2), "name"));
         unsubscribe.run();
@@ -1079,9 +1081,11 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
                 assertDoesNotThrow(() -> Instant.parse(tree.get("startedAt").getAsString()));
                 tree.remove("startedAt");
             }
-            if (tree.has("turn")) {
-                assertTrue(tree.get("turn").getAsLong() > 0, "a turn id: " + tree);
-                tree.remove("turn");
+            for (var id : new String[] {"turn", "messageId"}) {
+                if (tree.has(id)) {
+                    assertTrue(tree.get(id).getAsLong() > 0, "an id: " + tree);
+                    tree.remove(id);
+                }
             }
             trees.add(tree);
         }
@@ -1119,6 +1123,14 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     private static String type(String frame) {
         return field(frame, "type");
+    }
+
+    private static long savedRequestId(Long conversationId) {
+        return SeparateTx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2", conversationId, "user").fetch();
+            assertEquals(1, rows.size(), "one request saved: " + rows.size());
+            return rows.getFirst().id;
+        });
     }
 
     private static String field(String frame, String name) {

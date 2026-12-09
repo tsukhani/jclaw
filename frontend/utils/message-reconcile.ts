@@ -22,9 +22,10 @@ import type { Message, MessageAttachment, ToolCall } from '~/types/api'
  *
  * Algorithm: build a per-role LIFO stack of unpaired server ids. Sent messages
  * pair first, back to front, each with the latest saved row holding its words.
- * Reply bubbles below a saved message then pair front to back, each with its
- * turn's reply ({@link replyIndex}); any other row pops the latest server id
- * of its role. Server rows whose ids are already present locally are excluded
+ * A reply bubble whose init frame named the message its turn saved takes that
+ * turn's reply, wherever it sits (JF-942). The other reply bubbles below a saved
+ * message then pair front to back, each with its turn's reply ({@link
+ * replyIndex}); any other row pops the latest server id of its role. Server rows whose ids are already present locally are excluded
  * from the stacks up front so they can't be re-stolen.
  *
  * Earlier versions walked both lists backwards in lockstep and broke on the
@@ -106,11 +107,18 @@ export function backfillServerIds(local: Message[], fresh: Message[], held: Read
   // no shown row holds, so a later turn's bubble passes the earlier turns' replies by, and none takes a later reply.
   const turns = turnsOf([...local, ...fresh])
   const replies = idsByRole.get('assistant') ?? []
+  // A bubble that knows its turn's saved message takes that turn's reply or none, wherever later rows have sorted it.
+  for (const L of local) {
+    if (L.id || typeof L._answers !== 'number') continue
+    const own = ownReply(L._answers, turns)
+    const at = own === undefined ? -1 : replies.indexOf(own)
+    if (at >= 0) pair(L, replies, at)
+  }
   const unanchored: Message[] = []
   let start: number | undefined
   for (const L of local) {
     if (L.role === 'user') start = L.id
-    if (L.id || !L.role || L.role === 'user') continue
+    if (L.id || !L.role || L.role === 'user' || typeof L._answers === 'number') continue
     if (L.role !== 'assistant' || typeof start !== 'number') unanchored.push(L)
     else {
       const at = replyIndex(replies, start, turns)
@@ -145,14 +153,44 @@ function turnsOf(rows: Message[]): Turns {
  * The index in `free` of the reply of the first turn from saved row `start` on whose reply is in `free`. A turn whose
  * reply a shown row holds, or that failed and saved none, belongs to another bubble; the last turn ends the search.
  */
-function replyIndex(free: number[], start: number, { starts, replies }: Turns): number {
+function replyIndex(free: number[], start: number, turns: Turns): number {
   for (let from = start; ;) {
-    const next = starts.find(s => s > from) ?? Infinity
-    const reply = replies.findLast(id => id > from && id < next)
+    const reply = ownReply(from, turns)
     const at = reply === undefined ? -1 : free.indexOf(reply)
-    if (at >= 0 || next === Infinity) return at
+    const next = turns.starts.find(s => s > from)
+    if (at >= 0 || next === undefined) return at
     from = next
   }
+}
+
+/** The latest assistant row of the turn saved message `start` began, which is its reply once it ends. */
+function ownReply(start: number, { starts, replies }: Turns): number | undefined {
+  const next = starts.find(s => s > start) ?? Infinity
+  return replies.findLast(id => id > start && id < next)
+}
+
+/**
+ * Settles the bubbles that know their turn's saved message once the rest have paired (JF-942). The open bubble's
+ * reply, saved before a stream slower than the turn brought its frames, is held back, so the bubble is its one copy
+ * until it takes the reply's id at the turn's end; a round still carrying tool calls shows, as any does mid-turn. An
+ * ended bubble whose reply a shown row already holds gives way to that row.
+ */
+function settleKnownTurns(shown: Message[], fresh: Message[], pairable: (m: Message) => boolean) {
+  const streaming = new Set<number>()
+  const superseded = new Set<Message>()
+  const turns = turnsOf([...shown, ...fresh])
+  const shownIds = new Set(shown.map(m => m.id))
+  const freshById = indexFreshById(fresh)
+  for (const bubble of shown) {
+    if (typeof bubble.id === 'number' || bubble._local || typeof bubble._answers !== 'number') continue
+    const reply = ownReply(bubble._answers, turns)
+    if (reply === undefined) continue
+    if (shownIds.has(reply)) {
+      if (pairable(bubble)) superseded.add(bubble)
+    }
+    else if (!pairable(bubble) && !freshById.get(reply)?.toolCalls?.length) streaming.add(reply)
+  }
+  return { streaming, superseded }
 }
 
 /** Whether `saved` holds the words `sent` was typed with; a reply's stored text carries its quoted block first (JCLAW-1299). */
@@ -330,8 +368,9 @@ export interface MergedRows {
  * ({@link backfillServerIds}). The rows with a server id go in id order, the order the messages endpoint's cursor
  * reads return, so a row that commits below a shown one lands where a reload puts it, each the shown copy where one
  * exists. A `_local` row, which nothing pairs with, stays after the saved row it followed; the other rows still
- * without an id, which wait on their save or stream, come last, in their order. A row the window does not hold keeps
- * its place.
+ * without an id, which wait on their save or stream, come last, in their order, but for an ended bubble whose reply a
+ * shown row holds, and the reply of the open bubble's turn stays out until the bubble takes it ({@link
+ * settleKnownTurns}). A row the window does not hold keeps its place.
  */
 export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: Message) => boolean = () => true): MergedRows {
   const unpaired = shown.filter(m => typeof m.id !== 'number')
@@ -344,10 +383,11 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
     const claimed = waiting.filter(w => w.content === s.content && Boolean(w._quote) === Boolean(s._quote)).length
     if (copies.length > claimed) held.add(copies.at(-1)!.id!)
   }
-  // A held copy is no other row's to pair with.
-  const kept = held.size ? fresh.filter(r => !held.has(r.id!)) : fresh
   backfillServerIds(shown.filter(m => typeof m.id === 'number' || (!m._local && !m._sending && pairable(m))), fresh, held)
   const backfilled = unpaired.some(m => typeof m.id === 'number')
+  const { streaming, superseded } = settleKnownTurns(shown, fresh, pairable)
+  // A held copy is no other row's to pair with.
+  const kept = held.size || streaming.size ? fresh.filter(r => !held.has(r.id!) && !streaming.has(r.id!)) : fresh
   const window = reconcileWindow(shown, kept)
   const byId = new Map<number, Message>()
   const localAfter = new Map<number | null, Message[]>()
@@ -359,7 +399,7 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
       before = m.id
     }
     else if (m._local) localAfter.set(before, [...localAfter.get(before) ?? [], m])
-    else unsaved.push(m)
+    else if (!superseded.has(m)) unsaved.push(m)
   }
   for (const m of window.rows) byId.set(m.id!, m)
   const rows = [...localAfter.get(null) ?? []]

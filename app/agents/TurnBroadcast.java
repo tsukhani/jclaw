@@ -42,6 +42,7 @@ public final class TurnBroadcast {
     private volatile ConversationTurnStream.@Nullable Turn turn;
     private volatile @Nullable Instant startedAt;
     private volatile @Nullable Long ownerTurn;
+    private volatile @Nullable Long request;
     private volatile @Nullable Long conversationId;
     private volatile long generation;
 
@@ -154,13 +155,19 @@ public final class TurnBroadcast {
         }
     }
 
+    /** The id of the message the turn saved as its request, which its {@link #init} names; before that init. */
+    public void requestSaved(@Nullable Long messageId) {
+        request = messageId;
+    }
+
     public void init(Agent agent, Conversation conversation) {
         if (!owns) return;
         // Set before acquired opens the turn; a queued turn's init, which only its tab gets, has none.
         var started = startedAt;
         var turnId = ownerTurn;
+        var messageId = request;
         frame(() -> TurnFrames.json(started == null ? TurnFrames.init(agent, conversation)
-                        : TurnFrames.init(agent, conversation, started, turnId)),
+                        : TurnFrames.init(agent, conversation, started, turnId, messageId)),
                 ConversationTurnStream.Turn::publishInit, tab != null);
     }
 

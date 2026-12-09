@@ -659,6 +659,8 @@ export interface Message {
   _sending?: boolean
   /** Client-only: a bubble its turn's stop ended, which shows what streamed until the row the stop saved replaces it. */
   _stopped?: boolean
+  /** Client-only: on a turn's bubble, the id of the message its turn saved as it began, from the init frame. */
+  _answers?: number
   /** Client-only: whether the thinking/reasoning bubble is collapsed for this message. */
   thinkingCollapsed?: boolean
   /** Client-only: whether the tool-calls block is collapsed for this message (JCLAW-170). */

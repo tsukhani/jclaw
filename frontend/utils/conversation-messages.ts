@@ -43,13 +43,17 @@ export const NEW_ROWS_LOOKBACK_MS = 60_000
 
 /**
  * The cursor to fetch a shown conversation's new rows after: its newest settled row at least {@link
- * NEW_ROWS_LOOKBACK_MS} older than its newest row, so the rows hydrate as in a full reload and a late commit is not
- * skipped; else just before its oldest row, so the whole shown window is fetched again; null when nothing is shown.
+ * NEW_ROWS_LOOKBACK_MS} older than its newest row, and older than the message a reply bubble's turn saved, so the rows
+ * hydrate as in a full reload and neither a late commit nor that bubble's reply is skipped; else just before its oldest
+ * row, so the whole shown window is fetched again; null when nothing is shown.
  */
 export function newRowsCursor(shown: Message[]): number | null {
   const saved = shown.filter(m => typeof m.id === 'number' && Number.isFinite(Date.parse(m.createdAt)))
   const horizon = Math.max(...saved.map(m => Date.parse(m.createdAt))) - NEW_ROWS_LOOKBACK_MS
-  const settled = settledRowId(saved.filter(m => Date.parse(m.createdAt) <= horizon))
+  // A bubble's reply stays out of the shown rows until it pairs, however long ago it was saved (JF-942).
+  const turnStart = Math.min(...shown.filter(m => typeof m.id !== 'number' && !m._local && typeof m._answers === 'number')
+    .map(m => m._answers!))
+  const settled = settledRowId(saved.filter(m => Date.parse(m.createdAt) <= horizon && m.id! < turnStart))
   return settled ?? beforeOldestRow(shown)
 }
 

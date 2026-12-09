@@ -677,7 +677,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       dropTurn()
       messages.value = messages.value.filter(m => m !== stale)
     }
-    const bubble: StreamingMessage = { _key: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString() }
+    const bubble: StreamingMessage = { _key: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString(),
+      ...(typeof event.messageId === 'number' ? { _answers: event.messageId } : {}) }
     turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null }
     shownTurnId = turn.turnId
     inits++

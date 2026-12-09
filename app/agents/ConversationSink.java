@@ -72,6 +72,7 @@ public class ConversationSink implements AgentExecutionSink {
      * made.
      */
     private volatile boolean discarding;
+    private volatile @Nullable Long savedRequestId;
     private final AtomicInteger droppedRows = new AtomicInteger();
 
     public ConversationSink(Conversation conversation) {
@@ -216,8 +217,14 @@ public class ConversationSink implements AgentExecutionSink {
             warnSkipped("user");
             return;
         }
-        ConversationService.appendUserMessage(managed, content, attachments, PendingInbound.earliestArrival(pendingIds));
+        savedRequestId = ConversationService.appendUserMessage(managed, content, attachments,
+                PendingInbound.earliestArrival(pendingIds)).id;
         PendingInbound.deleteByIds(pendingIds);
+    }
+
+    @Override
+    public @Nullable Long savedRequestId() {
+        return savedRequestId;
     }
 
     @Override

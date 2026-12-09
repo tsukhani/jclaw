@@ -1019,6 +1019,7 @@ public class AgentRunner {
                 sink.appendUserMessage(userMessage, attachments);
                 sink.appendAssistantMessage(TurnRouting.ROUTER_UNAVAILABLE_ERROR, null);
             });
+            broadcast.requestSaved(sink.savedRequestId());
             broadcast.init(agent, conversation);
             return new RunResult(TurnRouting.ROUTER_UNAVAILABLE_ERROR,
                     Tx.run(() -> ConversationService.findById(conversationId)));
@@ -1048,6 +1049,7 @@ public class AgentRunner {
         var preparedOpt = AgentPromptPreparer.prepareSyncData(agent, userMessage, attachments, conversationId, sink,
                 trace);
         // After the user row commits, as a streamed turn's init is, so a watcher that reloads on it sees the row.
+        broadcast.requestSaved(sink.savedRequestId());
         broadcast.init(agent, conversation);
 
         if (preparedOpt.isEmpty()) {

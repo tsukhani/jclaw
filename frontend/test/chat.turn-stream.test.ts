@@ -260,6 +260,58 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(times(component, 'Fetched the page.')).toBe(1)
   })
 
+  it('late stream: a drained turn whose reply was saved before its frames came shows that reply once, in its bubble until the turn ends (JF-942)', async () => {
+    const rows = [row(1, 'user', 'earlier'), row(2, 'assistant', 'Earlier reply.')]
+    serveConversation(5, rows)
+    serveQueue(5, { busy: true, stoppable: true })
+    const { component, stream } = await openConversation(5)
+
+    rows.push(row(3, 'user', 'the drained message'), row(4, 'assistant', 'Drained reply.'))
+    stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), messageId: 3 })
+    stream.send({ type: 'token', content: 'Drained reply.' })
+    await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2, 3, undefined]))
+    await vi.waitFor(() => expect(times(component, 'Drained reply.')).toBe(1))
+
+    setQueue(5, { busy: false, stoppable: false })
+    stream.send({ type: 'complete', content: 'Drained reply.' })
+    await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2, 3, 4]))
+    expect(shown(component)).toEqual(['user: earlier', 'assistant: Earlier reply.', 'user: the drained message',
+      'assistant: Drained reply.'])
+    expect(times(component, 'Drained reply.')).toBe(1)
+  })
+
+  it('late stream: a reply bubble whose turn and the next one both ended before its frames came keeps its own reply, and the next turn shows its reply once (JF-942)', async () => {
+    const rows = [row(1, 'user', 'earlier')]
+    serveConversation(5, rows)
+    serveQueue(5)
+    serveTurnStart(() => {
+      rows.push(row(2, 'user', 'ONE'))
+      setQueue(5, { busy: true, stoppable: true })
+      return { status: 'started', conversationId: 5 }
+    })
+    const { component, stream } = await openConversation(5)
+    const ids = () => vmOf(component).messages.map(m => m.id)
+
+    await type(component, 'ONE')
+    rows.push(row(3, 'assistant', 'One.'), row(4, 'user', 'TWO'), row(5, 'assistant', 'Two.'))
+    stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), messageId: 2 })
+    stream.send({ type: 'token', content: 'One.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 4, 5, undefined]))
+    stream.send({ type: 'complete', content: 'One.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    const transcript = ['user: earlier', 'user: ONE', 'assistant: One.', 'user: TWO', 'assistant: Two.']
+    expect(shown(component)).toEqual(transcript)
+
+    stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), messageId: 4 })
+    stream.send({ type: 'token', content: 'Two.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5, undefined]))
+    setQueue(5, { busy: false, stoppable: false })
+    stream.send({ type: 'complete', content: 'Two.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    expect(shown(component)).toEqual(transcript)
+    expect(times(component, 'Two.')).toBe(1)
+  })
+
   it('channel turn: a Telegram conversation opened in Chat renders live, without Stop', async () => {
     serveConversation(8, [row(1, 'user', 'from telegram')])
     serveQueue(8, { busy: true, stoppable: false })

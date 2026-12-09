@@ -746,6 +746,7 @@ final class StreamingAgentRunner {
         sinkRef[0] = sink;
         if (!skipsUserAppend(turn.ownership())) saveRequest(turn, conversation.id, generation, sink);
 
+        broadcast.requestSaved(sink.savedRequestId());
         cb.onInit().accept(conversation);
         if (admission != null) admission.complete(AgentRunner.TurnStart.started(conversation.id));
         return Optional.of(conversation);

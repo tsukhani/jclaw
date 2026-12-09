@@ -76,6 +76,33 @@ describe('newRowsCursor', () => {
     expect(newRowsCursor(shown)).toBe(2)
   })
 
+  describe('with a reply bubble that knows the message its turn saved (JF-942)', () => {
+    // Reply 4 is held back from the shown rows while the bubble streams; the newest settled row behind the horizon is 6.
+    const shown = [
+      row(1, 'user', 'q', 0),
+      row(2, 'assistant', 'a', 10),
+      row(3, 'user', 'q2', 20),
+      row(5, 'user', 'q3', 40),
+      row(6, 'assistant', 'c', 50),
+      row(7, 'user', 'q4', 200),
+      row(8, 'assistant', 'd', 300),
+    ]
+
+    it('starts before that message, so the reply held back while it streamed is read again', () => {
+      expect(newRowsCursor(shown)).toBe(6)
+      expect(newRowsCursor([...shown, row(undefined, 'assistant', 'b, streamed late', null, { _answers: 3 })])).toBe(2)
+    })
+
+    it('starts where it would without the bubble once the bubble failed, since a failed one pairs with nothing', () => {
+      expect(newRowsCursor([...shown, row(undefined, 'assistant', 'The provider is down.', null, { _answers: 3, _local: true })]))
+        .toBe(6)
+    })
+
+    it('starts before every shown row when nothing settled is older than that message', () => {
+      expect(newRowsCursor([...shown, row(undefined, 'assistant', 'a, streamed late', null, { _answers: 1 })])).toBe(0)
+    })
+  })
+
   it('falls back to just before the oldest shown row when nothing settled is that old, then to nothing', () => {
     expect(newRowsCursor([row(40, 'user', 'q', 0), row(41, 'assistant', 'a', 30)])).toBe(39)
     expect(newRowsCursor([row(40, 'user', 'q', 0), row(41, 'assistant', null, 90, { toolCalls: [] })])).toBe(39)

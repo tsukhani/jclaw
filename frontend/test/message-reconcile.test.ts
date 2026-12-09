@@ -680,6 +680,80 @@ describe('mergeNewRows', () => {
     expect(merged.rows.map(r => [r.id, r.content])).toEqual([[2, 'ONE'], [3, 'One.'], [5, 'Two.'], [undefined, 'TWO']])
   })
 
+  describe('a bubble that knows the saved message its turn answers (JF-942)', () => {
+    const texts = (rows: Message[]) => rows.map(r => [r.id, r.content])
+    const exec = (id: string) => [{ id, type: 'function', function: { name: 'exec', arguments: '{}' } }] as unknown as ToolCall[]
+
+    it('holds back its turn\'s reply while it streams, and takes that reply once the turn ends', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'Two.', _answers: 4 })
+      const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const open = mergeNewRows([m({ id: 3, role: 'assistant', content: 'One.' }), bubble], fresh, r => r !== bubble)
+
+      expect(texts(open.rows)).toEqual([[3, 'One.'], [4, 'TWO'], [undefined, 'Two.']])
+      expect(open.additions.map(r => r.id)).toEqual([4])
+      expect(open.held).toBe(false)
+
+      const closed = mergeNewRows(open.rows, fresh)
+
+      expect(texts(closed.rows)).toEqual([[3, 'One.'], [4, 'TWO'], [5, 'Two.']])
+      expect(closed.rows[2]).toBe(bubble)
+    })
+
+    it('holds back only its own turn\'s reply, and shows a later turn\'s', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.', _answers: 2 })
+      const fresh = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
+        m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const open = mergeNewRows([m({ id: 2, role: 'user', content: 'ONE' }), bubble], fresh, r => r !== bubble)
+
+      expect(texts(open.rows)).toEqual([[2, 'ONE'], [4, 'TWO'], [5, 'Two.'], [undefined, 'One.']])
+    })
+
+    it('shows a round its turn saved with tool calls while it streams', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: '', _answers: 4 })
+      const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: null, toolCalls: exec('tc1') }),
+        m({ id: 6, role: 'tool', content: 'done', toolResults: 'tc1' } as Partial<Message>)]
+
+      const open = mergeNewRows([bubble], fresh, r => r !== bubble)
+
+      expect(open.rows.map(r => r.id)).toEqual([4, 5, 6, undefined])
+    })
+
+    it('takes its own turn\'s reply though the next turn\'s message and reply sorted above it', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.', _answers: 2 })
+      const shown = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 4, role: 'user', content: 'TWO' }),
+        m({ id: 5, role: 'assistant', content: 'Two.' }), bubble]
+      const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }), m({ id: 4, role: 'user', content: 'TWO' }),
+        m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const merged = mergeNewRows(shown, fresh)
+
+      expect(texts(merged.rows)).toEqual([[2, 'ONE'], [3, 'One.'], [4, 'TWO'], [5, 'Two.']])
+      expect(merged.rows[1]).toBe(bubble)
+    })
+
+    it('gives way, once its turn ends, to a shown row that already holds its reply', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'Two.', _answers: 4 })
+      const saved = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const merged = mergeNewRows([...saved, bubble], saved.map(r => ({ ...r })))
+
+      expect(texts(merged.rows)).toEqual([[4, 'TWO'], [5, 'Two.']])
+      expect(merged.changed).toBe(true)
+    })
+
+    it('stays, taking no later turn\'s reply, while its own turn has saved none', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.', _answers: 2 })
+      const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const merged = mergeNewRows([m({ id: 2, role: 'user', content: 'ONE' }), bubble], fresh)
+
+      expect(texts(merged.rows)).toEqual([[2, 'ONE'], [4, 'TWO'], [5, 'Two.'], [undefined, 'One.']])
+      expect(bubble.id).toBeUndefined()
+    })
+  })
+
   it('changes nothing, and keeps every shown row, when the window holds what is shown', () => {
     const shown = [m({ id: 1, role: 'user', content: 'go' }), m({ id: 2, role: 'assistant', content: 'Done.' })]
 
