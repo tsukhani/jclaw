@@ -42,7 +42,12 @@ final class SkillKeyFinder {
          * Any other file, as a template, a SOAP request with no prolog or an XML translation is: several words there
          * get a check.
          */
-        DATA
+        DATA,
+        /**
+         * A file of {@code [section]}s, as an INI file or an Ansible inventory is, read as {@link #DATA} but for the
+         * values an inventory's host line sets, which end where Ansible's split of the line ends them.
+         */
+        OPTIONS
     }
 
     /** A key at {@code [start, end)} of the text, on line {@code line} (1-based). */
@@ -185,8 +190,9 @@ final class SkillKeyFinder {
     /**
      * A range of the text: {@code [start, end)}. Not {@code exact} when it is a whole line the redactor changed but
      * whose masks could not be placed: all of it is then taken as the key. {@code bounded} when it is an XML element's
-     * whole text, which the element's tags end where the value ends, {@code element} then being the name the element
-     * gives it as a name reaching SKILL.md, or null when it gives none. {@code phrase} when that text is several words
+     * whole text, which the element's tags end where the value ends, or a value an inventory's host line sets, which
+     * its quotes or the space after it end, {@code element} then being the name the element or the variable gives it
+     * as a name reaching SKILL.md, or null when it gives none. {@code phrase} when an element's text is several words
      * in a data file not known as XML: no value JClaw replaces, but one a check names. {@code value}: the value an
      * element's text holds when comments, instructions or CDATA sections in it are not part of it, else null.
      */
@@ -221,8 +227,33 @@ final class SkillKeyFinder {
         } else {
             var aligned = text.contains(MASK) ? null : align(text, redacted);
             masked = aligned != null ? aligned : maskedLines(text);
+            if (source == Source.OPTIONS) masked = withHostVariables(text, masked);
         }
         return withElements(text, masked, source);
+    }
+
+    /**
+     * {@code masked} with each run that is the whole value a host line's variable sets bounded, as the quoted
+     * {@code correct horse battery} of {@code web1 ansible_password="correct horse battery"} is: Ansible reads the
+     * quotes' whole text as the value, so its words are the value's, not prose the mask ran into.
+     */
+    private static List<Span> withHostVariables(String text, List<Span> masked) {
+        var out = new ArrayList<Span>(masked.size());
+        int lineStart = -1;
+        List<SkillValueFiles.HostVariable> variables = null;
+        for (var span : masked) {
+            int start = text.lastIndexOf('\n', Math.max(0, span.start() - 1)) + 1;
+            if (start != lineStart) {
+                lineStart = start;
+                int end = text.indexOf('\n', span.start());
+                variables = SkillValueFiles.hostVariables(text.substring(start, end < 0 ? text.length() : end));
+            }
+            boolean whole = span.exact() && variables != null && variables.stream()
+                    .anyMatch(v -> start + v.start() == span.start() && start + v.end() == span.end());
+            out.add(whole ? new Span(span.start(), span.end(), true, true, false, besideName(text, span.start()), null)
+                    : span);
+        }
+        return out;
     }
 
     /**
@@ -281,7 +312,7 @@ final class SkillKeyFinder {
             case CODE -> oneWord && QUOTES.indexOf(run.charAt(0)) < 0
                     && QUOTES.indexOf(run.charAt(run.length() - 1)) < 0 ? Reading.VALUE : Reading.NONE;
             case DOCUMENT -> oneWord && !CONCATENATION.matcher(run).matches() ? Reading.VALUE : Reading.NONE;
-            case DATA -> {
+            case DATA, OPTIONS -> {
                 if (CONCATENATION.matcher(run).matches()) yield Reading.NONE;
                 yield oneWord ? Reading.VALUE : Reading.PHRASE;
             }
@@ -525,7 +556,7 @@ final class SkillKeyFinder {
      * key's shape is a value unless it is plainly a placeholder, and so is a URL whose name {@code beside} it says it
      * is a credential, as a webhook's does when the URL carries a token. A run starting with a brace or a bracket is
      * structure only when it parses as such, since a password can start with one. {@code bounded}: the run is an XML
-     * element's whole text.
+     * element's whole text, or the whole value a host line's variable sets.
      */
     static boolean isAValue(String raw, @Nullable String beside, boolean bounded) {
         var v = stripEdges(raw);
@@ -536,7 +567,8 @@ final class SkillKeyFinder {
         if (isStructure(trimmed) || HEADER_NAME.matcher(v).matches()) return false;
         if (URL.matcher(v).matches()) return holdsAKeyRun(v) || namesASecret(beside, v);
         // A key is one word; a run with a space in it is the prose a header's mask runs on into, but an XML file's
-        // element text ends where its tags do, so there a passphrase of several words is one.
+        // element text ends where its tags do, and a host line's quoted value at its quote, so there a passphrase of
+        // several words is one.
         if ((!bounded && v.chars().anyMatch(Character::isWhitespace)) || CODE.matcher(v).find()
                 || HOST.matcher(v).matches()) {
             return false;

@@ -754,7 +754,8 @@ public final class SkillVaultConverter {
             if (SkillValueFiles.isXml(path, text)) return isTranslation(path) ? Source.DATA : Source.XML;
             var kind = kind(path);
             if (kind == Kind.CODE) return Source.CODE;
-            return kind == Kind.AS_IS && !SkillValueFiles.isDocument(path) ? Source.DATA : Source.DOCUMENT;
+            if (kind != Kind.AS_IS || SkillValueFiles.isDocument(path)) return Source.DOCUMENT;
+            return SkillValueFiles.isSectioned(path) ? Source.OPTIONS : Source.DATA;
         }
 
         /**

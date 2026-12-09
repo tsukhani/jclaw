@@ -2110,6 +2110,102 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A credential an inventory's host line sets unquoted, as {@code web1 ansible_password=…} does, is one word, as
+     * Ansible splits the line: it is replaced in place, and the host, its other variables and the file's groups stay.
+     */
+    @Test
+    void anInventoryHostLinesUnquotedCredentialIsReplacedInPlace() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_host=10.0.0.5 ansible_password=%s ansible_port=2222\n"
+                + "web2.example.com\n\n[db]\n10.0.0.6:2222 ansible_user=dbadmin db_token=%s\n\n[web:vars]\n"
+                + "ansible_user=deploy\n";
+        var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory.formatted("Tr0ub4dor3web", "Tr0ub4dor3tok"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 2)"),
+                new Declared("DB_TOKEN", SECRET, "tools/inventory.ini (line 6)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/inventory.ini", "keys-replaced", List.of("ANSIBLE_PASSWORD", "DB_TOKEN"),
+                null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n"
+                + "DB_TOKEN=   # From tools/inventory.ini (line 6)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD", "$DB_TOKEN")), written(converted));
+    }
+
+    /**
+     * A credential an inventory's host line sets in quotes is the quotes' whole text, as Ansible splits the line, so a
+     * password of several words is replaced in place, in double quotes or single, and the quotes stay around its name.
+     */
+    @Test
+    void anInventoryHostLinesQuotedCredentialOfSeveralWordsIsReplacedInPlace() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_user=deploy ansible_become_password=\"%s\" ansible_port=2222\n"
+                + "web2.example.com ansible_password='%s'\nweb3.example.com\n\n[web:vars]\nansible_connection=ssh\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/inventory.ini", inventory.formatted("correct horse battery", "battery staple horse"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ANSIBLE_BECOME_PASSWORD", SECRET, "tools/inventory.ini (line 2)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/inventory.ini", "keys-replaced",
+                List.of("ANSIBLE_BECOME_PASSWORD", "ANSIBLE_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "ANSIBLE_BECOME_PASSWORD=   # From tools/inventory.ini (line 2)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 3)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_BECOME_PASSWORD", "$ANSIBLE_PASSWORD")),
+                written(converted));
+    }
+
+    /**
+     * Variables a host line sets that hold no credential leave the inventory as it is: an address, a port, a user, a
+     * key file's path, a quoted phrase beside no credential's name and a reference to an Ansible Vault variable.
+     */
+    @Test
+    void anInventoryHostLinesVariablesHoldingNoCredentialLeaveItUnchanged() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_host=10.0.0.5 ansible_port=2222 ansible_user=deploy\n"
+                + "web2.example.com ansible_ssh_private_key_file=~/.ssh/deploy.pem motd=\"welcome to web two\"\n"
+                + "10.0.0.7:2222 ansible_become_password=\"{{ vault_become_password }}\" # from the vault\n\n"
+                + "[db]\ndb1.example.com\n";
+        var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/inventory.ini", inventory), written(converted));
+    }
+
+    /**
+     * A password a host line sets that JClaw cannot tell from a word, as a group's variables can set one, takes the
+     * inventory to the vault whole, its hosts and groups with it, while one it can tell is replaced in place.
+     */
+    @Test
+    void anInventoryHostLinesPasswordOfOneWordTakesItToTheVaultWhole() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_password=%s ansible_port=2222  # staging\nweb2.example.com\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", inventory.formatted("hunter"),
+                "tools/inventory.ini", inventory.formatted("hunter2"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts.ini (the whole file)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts.ini", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/inventory.ini", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
      * An XML file named config or settings holds values only when an element in it names a credential, as Maven's
      * settings.xml does: a Jenkins job's config.xml or an Android settings.xml holding none stays as it is, while a
      * config.xml holding a password goes to the vault whole.

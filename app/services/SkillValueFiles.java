@@ -61,6 +61,15 @@ final class SkillValueFiles {
      */
     private static final Pattern BARE_OPTION = Pattern.compile("\\w[\\w.-]{0,127}+(?::\\d{1,5}+)?+");
     /**
+     * A variable an inventory's host line sets, as {@code ansible_port=2222} or {@code ansible_password="a b c"}:
+     * Ansible splits the line as a shell would, so a value is one word or the whole text of its quotes.
+     */
+    private static final Pattern HOST_VARIABLE = Pattern.compile(
+            "([A-Za-z_]\\w{0,127}+)=(?:\"([^\"]*+)\"|'([^']*+)'|([^\\s\"']*+))");
+    /** A host with variables set on its line, and the comment Ansible allows after them. */
+    private static final Pattern HOST_LINE = Pattern.compile(
+            BARE_OPTION.pattern() + "((?:\\s++" + HOST_VARIABLE.pattern() + ")++)\\s*+(?:#.*+)?+");
+    /**
      * The stems of the files of named values comment 17431 names (config.json, settings.yaml), alone or before a
      * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
      */
@@ -291,7 +300,8 @@ final class SkillValueFiles {
         return !SecretRedactor.redactShapes(key).equals(key) || SkillKeyFinder.holdsAKeyRun(key) || UUID.matcher(key).find();
     }
 
-    private static boolean isSectioned(String path) {
+    /** Whether {@code path} names a file of {@code [section]}s: an INI file, an option file, an inventory or TOML. */
+    static boolean isSectioned(String path) {
         var lower = lowerOriginal(path);
         return SECTIONED_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
@@ -399,7 +409,8 @@ final class SkillValueFiles {
     /**
      * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
      * {@code sections}, a section header, is no such line. In an INI-family file at {@code path}, a {@code ;} starts
-     * a comment too and an option a section names alone is a flag. A key two sections share is named with its
+     * a comment too and an option a section names alone is a flag, as is a host an inventory's section names with
+     * variables set on its line, each of them a value. A key two sections share is named with its
      * section in front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
      */
     private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, String path) {
@@ -425,13 +436,40 @@ final class SkillValueFiles {
                 continue;
             }
             var m = ASSIGNMENT.matcher(line);
-            if (!m.matches()) return null;
+            if (!m.matches()) {
+                var hostVariables = ini && section != null
+                        ? hostVariables(indentedFlags ? trimmed : line.stripTrailing()) : null;
+                if (hostVariables == null) return null;
+                flags = true;
+                for (var v : hostVariables) found.add(new Assignment(section, v.name(), v.value()));
+                continue;
+            }
             boolean colon = m.group(2).equals(":");
             if (colon && (colons == Colons.NONE || colons == Colons.VALUED && m.group(3).isEmpty())) return null;
             found.add(new Assignment(section, m.group(1), unquote(m.group(3))));
         }
         if (found.isEmpty()) return null;
         return new Parsed(named(found), flags);
+    }
+
+    /** A variable a host line sets: its name, and its value, which runs from {@code start} to {@code end} of the line. */
+    record HostVariable(String name, String value, int start, int end) {}
+
+    /**
+     * The variables {@code line} sets when it is an inventory's host line, as
+     * {@code web1 ansible_port=2222 ansible_password="a b c"} is, in order; null when it is no such line, or is a
+     * {@code NAME=value} line, as {@code export PASSWORD="a b"} is.
+     */
+    static @Nullable List<HostVariable> hostVariables(String line) {
+        var host = HOST_LINE.matcher(line);
+        if (!host.matches() || ASSIGNMENT.matcher(line).matches()) return null;
+        var out = new ArrayList<HostVariable>();
+        var v = HOST_VARIABLE.matcher(line).region(host.start(1), host.end(1));
+        while (v.find()) {
+            int group = v.start(2) >= 0 ? 2 : v.start(3) >= 0 ? 3 : 4;
+            out.add(new HostVariable(v.group(1), v.group(group), v.start(group), v.end(group)));
+        }
+        return out;
     }
 
     /** Each of {@code found} by its name, its section's in front where two sections share its key. */
