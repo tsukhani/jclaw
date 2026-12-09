@@ -172,8 +172,9 @@ function ownReply(start: number, { starts, replies }: Turns): number | undefined
 /**
  * Settles the bubbles that know their turn's saved message once the rest have paired (JF-942). The open bubble's
  * reply, saved before a stream slower than the turn brought its frames, is held back, so the bubble is its one copy
- * until it takes the reply's id at the turn's end; a round still carrying tool calls shows, as any does mid-turn. An
- * ended bubble whose reply a shown row already holds gives way to that row.
+ * until it takes the reply's id at the turn's end; a round still carrying tool calls shows, as any does mid-turn. A
+ * bubble whose reply a shown row already holds gives way to that row: an ended one, and an open one once that reply
+ * is final, as when a merge showed it before the turn's late frames opened the bubble.
  */
 function settleKnownTurns(shown: Message[], fresh: Message[], pairable: (m: Message) => boolean) {
   const streaming = new Set<number>()
@@ -185,10 +186,13 @@ function settleKnownTurns(shown: Message[], fresh: Message[], pairable: (m: Mess
     if (typeof bubble.id === 'number' || bubble._local || typeof bubble._answers !== 'number') continue
     const reply = ownReply(bubble._answers, turns)
     if (reply === undefined) continue
+    const open = !pairable(bubble)
+    // The fetched copy, not the shown one: hydrating hangs a turn's earlier calls on its final reply too.
+    const final = !freshById.get(reply)?.toolCalls?.length
     if (shownIds.has(reply)) {
-      if (pairable(bubble)) superseded.add(bubble)
+      if (!open || (final && freshById.has(reply))) superseded.add(bubble)
     }
-    else if (!pairable(bubble) && !freshById.get(reply)?.toolCalls?.length) streaming.add(reply)
+    else if (open && final) streaming.add(reply)
   }
   return { streaming, superseded }
 }
@@ -368,9 +372,9 @@ export interface MergedRows {
  * ({@link backfillServerIds}). The rows with a server id go in id order, the order the messages endpoint's cursor
  * reads return, so a row that commits below a shown one lands where a reload puts it, each the shown copy where one
  * exists. A `_local` row, which nothing pairs with, stays after the saved row it followed; the other rows still
- * without an id, which wait on their save or stream, come last, in their order, but for an ended bubble whose reply a
- * shown row holds, and the reply of the open bubble's turn stays out until the bubble takes it ({@link
- * settleKnownTurns}). A row the window does not hold keeps its place.
+ * without an id, which wait on their save or stream, come last, in their order, but for a bubble whose reply a shown
+ * row holds, and the reply of the open bubble's turn stays out until the bubble takes it ({@link settleKnownTurns}).
+ * A row the window does not hold keeps its place.
  */
 export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: Message) => boolean = () => true): MergedRows {
   const unpaired = shown.filter(m => typeof m.id !== 'number')

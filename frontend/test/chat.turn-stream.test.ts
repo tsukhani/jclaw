@@ -304,7 +304,10 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), messageId: 4 })
     stream.send({ type: 'token', content: 'Two.' })
-    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5, undefined]))
+    await vi.waitFor(() => expect(progressLine(component).exists()).toBe(true))
+    // The reply TWO's late frames replay is already shown, so its bubble steps aside rather than show it again.
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    expect(times(component, 'Two.')).toBe(1)
     setQueue(5, { busy: false, stoppable: false })
     stream.send({ type: 'complete', content: 'Two.' })
     await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))

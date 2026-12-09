@@ -743,6 +743,26 @@ describe('mergeNewRows', () => {
       expect(merged.changed).toBe(true)
     })
 
+    it('steps aside while it streams for a shown row that already holds its turn\'s final reply', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: 'Two.', _answers: 4 })
+      const saved = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+      const merged = mergeNewRows([...saved, bubble], saved.map(r => ({ ...r })), r => r !== bubble)
+
+      expect(texts(merged.rows)).toEqual([[4, 'TWO'], [5, 'Two.']])
+      expect(merged.changed).toBe(true)
+    })
+
+    it('stays while it streams when its turn\'s newest shown row is a round still carrying tool calls', () => {
+      const bubble = m({ _key: 'bubble', role: 'assistant', content: '', _answers: 4 })
+      const saved = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: null, toolCalls: exec('tc1') }),
+        m({ id: 6, role: 'tool', content: 'done', toolResults: 'tc1' } as Partial<Message>)]
+
+      const merged = mergeNewRows([...saved, bubble], saved.map(r => ({ ...r })), r => r !== bubble)
+
+      expect(merged.rows.map(r => r.id ?? r._key)).toEqual([4, 5, 6, 'bubble'])
+    })
+
     it('stays, taking no later turn\'s reply, while its own turn has saved none', () => {
       const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.', _answers: 2 })
       const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
