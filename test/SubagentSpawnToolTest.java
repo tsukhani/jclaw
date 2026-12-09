@@ -28,6 +28,9 @@ import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -61,13 +64,29 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void teardown() {
+    void teardown() throws InterruptedException {
         if (llmServer != null) {
             llmServer.stop(0);
             llmServer = null;
         }
         CircuitBreakers.remove(LlmResilience.breakerName("spawn-provider"));
         EventLogger.clear();
+        // The registry outlives the class, so every later class in this JVM counts a run left in it, as
+        // ApiSystemControllerTest's restart preflight does (JF-914).
+        var left = awaitRegistryEmpty();
+        left.forEach(SubagentRegistry::unregister);
+        assertEquals(Set.of(), left, "a test unregisters every subagent run it registers");
+    }
+
+    /** A spawned child unregisters in its thread's {@code finally}, which can land just after its test returns. */
+    private static Set<Long> awaitRegistryEmpty() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        var left = SubagentRegistry.activeRunIds();
+        while (!left.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+            left = SubagentRegistry.activeRunIds();
+        }
+        return left;
     }
 
     @Test
@@ -2880,6 +2899,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                     }
                 }
             } finally {
+                services.SubagentRegistry.unregister(run.id);
                 exitCleanly.countDown();
             }
         });
@@ -2930,87 +2950,93 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         // Register without flipping the flag → still a no-op.
         var fut = new java.util.concurrent.CompletableFuture<Void>();
         services.SubagentRegistry.register(run.id, fut);
-        agents.AgentRunner.checkSubagentCancel(convReload);
+        var registered = new ArrayList<>(List.of(run.id));
+        try {
+            agents.AgentRunner.checkSubagentCancel(convReload);
 
-        // Drive kill(): flag flips, entry stays in the map (canonical
-        // cleanup is the VT's unregister), DB row goes KILLED. After the
-        // DB write, the checkpoint's RUNNING-status filter excludes the
-        // row — so the checkpoint no longer finds a target run id and is
-        // a no-op. The runner observes cancellation via the Future
-        // cancellation on its awaiting caller, OR via the next checkpoint
-        // BEFORE the DB write commits. The race is window-bounded but
-        // tightly so (the DB write is the only thing between flag-flip
-        // and entry-still-in-map). To test the throw deterministically,
-        // we exercise the in-between state by seeding KILLED ourselves
-        // would not work — the filter would skip. Instead: leave the row
-        // RUNNING, flip the flag via a parallel kill that we intercept
-        // before its DB write… too racy. Pragmatic alternative: assert
-        // the checkpoint observes flag=true through the registry by
-        // forcing kill() to operate against a runId whose row we've
-        // already pre-flipped (since the DB-write is no-op when status
-        // is already non-RUNNING). Skip that contrivance: the simpler
-        // direct assertion is that with a RUNNING row + flag=true, the
-        // checkpoint throws. We can achieve that by registering a Future
-        // and bypassing kill()'s DB write — by calling kill on a row that
-        // doesn't exist for the DB-write but does in our Conversation
-        // lookup.
-        //
-        // Best route: register the Future, then directly call the registry's
-        // internal flag-set via a kill on a SubagentRun whose status we
-        // pin to RUNNING in the same Tx as the kill (the kill primitive
-        // re-reads status inside its Tx, so we need to outrace it). This
-        // is fragile. Instead we cover the throw path indirectly: the
-        // synchronous spawn path's CancellationException catch (exercised
-        // by killFlipsCancelFlagAndStatusToKilled), combined with the
-        // checkpoint's between-rounds placement, gives the same observable
-        // behavior — the runner bails or the future-await bails, both lead
-        // to KILLED-row-intact. Assert what we CAN deterministically: with
-        // a RUNNING row, no registration, no flag → checkpoint is a no-op,
-        // and the registry's isCancelled returns false.
-        assertFalse(services.SubagentRegistry.isCancelled(run.id),
-                "isCancelled is false before kill");
-        agents.AgentRunner.checkSubagentCancel(convReload); // no-op
+            // Drive kill(): flag flips, entry stays in the map (canonical
+            // cleanup is the VT's unregister), DB row goes KILLED. After the
+            // DB write, the checkpoint's RUNNING-status filter excludes the
+            // row — so the checkpoint no longer finds a target run id and is
+            // a no-op. The runner observes cancellation via the Future
+            // cancellation on its awaiting caller, OR via the next checkpoint
+            // BEFORE the DB write commits. The race is window-bounded but
+            // tightly so (the DB write is the only thing between flag-flip
+            // and entry-still-in-map). To test the throw deterministically,
+            // we exercise the in-between state by seeding KILLED ourselves
+            // would not work — the filter would skip. Instead: leave the row
+            // RUNNING, flip the flag via a parallel kill that we intercept
+            // before its DB write… too racy. Pragmatic alternative: assert
+            // the checkpoint observes flag=true through the registry by
+            // forcing kill() to operate against a runId whose row we've
+            // already pre-flipped (since the DB-write is no-op when status
+            // is already non-RUNNING). Skip that contrivance: the simpler
+            // direct assertion is that with a RUNNING row + flag=true, the
+            // checkpoint throws. We can achieve that by registering a Future
+            // and bypassing kill()'s DB write — by calling kill on a row that
+            // doesn't exist for the DB-write but does in our Conversation
+            // lookup.
+            //
+            // Best route: register the Future, then directly call the registry's
+            // internal flag-set via a kill on a SubagentRun whose status we
+            // pin to RUNNING in the same Tx as the kill (the kill primitive
+            // re-reads status inside its Tx, so we need to outrace it). This
+            // is fragile. Instead we cover the throw path indirectly: the
+            // synchronous spawn path's CancellationException catch (exercised
+            // by killFlipsCancelFlagAndStatusToKilled), combined with the
+            // checkpoint's between-rounds placement, gives the same observable
+            // behavior — the runner bails or the future-await bails, both lead
+            // to KILLED-row-intact. Assert what we CAN deterministically: with
+            // a RUNNING row, no registration, no flag → checkpoint is a no-op,
+            // and the registry's isCancelled returns false.
+            assertFalse(services.SubagentRegistry.isCancelled(run.id),
+                    "isCancelled is false before kill");
+            agents.AgentRunner.checkSubagentCancel(convReload); // no-op
 
-        // Now kill: flag set, row KILLED. The checkpoint queries
-        // status=RUNNING so it won't find this row, but the registry flag
-        // is still observable.
-        services.SubagentRegistry.kill(run.id, "test");
-        assertTrue(services.SubagentRegistry.isCancelled(run.id),
-                "isCancelled must be true after kill, even though the row is now KILLED");
+            // Now kill: flag set, row KILLED. The checkpoint queries
+            // status=RUNNING so it won't find this row, but the registry flag
+            // is still observable.
+            services.SubagentRegistry.kill(run.id, "test");
+            assertTrue(services.SubagentRegistry.isCancelled(run.id),
+                    "isCancelled must be true after kill, even though the row is now KILLED");
 
-        // Re-create a RUNNING row pointing at the SAME childConversation —
-        // this mimics the live state where the runner is mid-round, the
-        // operator kills the row (which flips the flag on the still-active
-        // registry entry — but for THIS test we want the row to still
-        // appear RUNNING from the checkpoint's view). We do that by seeding
-        // a fresh RUNNING row.
-        var runStillRunning = Tx.run(() -> {
-            var r = new SubagentRun();
-            r.parentAgent = parent;
-            r.childAgent = child;
-            r.parentConversation = parentConvForRun;
-            r.childConversation = childConv;
-            r.status = SubagentRun.Status.RUNNING;
-            r.save();
-            return r;
-        });
-        var fut2 = new java.util.concurrent.CompletableFuture<Void>();
-        services.SubagentRegistry.register(runStillRunning.id, fut2);
-        // Manually flip via a kill on a row whose subsequent KILLED stamp
-        // we'll undo before the checkpoint, simulating the race window.
-        services.SubagentRegistry.kill(runStillRunning.id, "race");
-        Tx.run(() -> {
-            var r = (SubagentRun) SubagentRun.findById(runStillRunning.id);
-            r.status = SubagentRun.Status.RUNNING; // simulate pre-DB-commit state
-            r.save();
-        });
-        JPA.em().clear();
-        var convForRace = (Conversation) Conversation.findById(childConv.id);
-        var thrown = assertThrows(agents.RunCancelledException.class,
-                () -> agents.AgentRunner.checkSubagentCancel(convForRace),
-                "checkpoint must throw when a RUNNING row's registry flag is set");
-        assertEquals(runStillRunning.id, thrown.runId(),
-                "exception carries the canceled run id");
+            // Re-create a RUNNING row pointing at the SAME childConversation —
+            // this mimics the live state where the runner is mid-round, the
+            // operator kills the row (which flips the flag on the still-active
+            // registry entry — but for THIS test we want the row to still
+            // appear RUNNING from the checkpoint's view). We do that by seeding
+            // a fresh RUNNING row.
+            var runStillRunning = Tx.run(() -> {
+                var r = new SubagentRun();
+                r.parentAgent = parent;
+                r.childAgent = child;
+                r.parentConversation = parentConvForRun;
+                r.childConversation = childConv;
+                r.status = SubagentRun.Status.RUNNING;
+                r.save();
+                return r;
+            });
+            var fut2 = new java.util.concurrent.CompletableFuture<Void>();
+            services.SubagentRegistry.register(runStillRunning.id, fut2);
+            registered.add(runStillRunning.id);
+            // Manually flip via a kill on a row whose subsequent KILLED stamp
+            // we'll undo before the checkpoint, simulating the race window.
+            services.SubagentRegistry.kill(runStillRunning.id, "race");
+            Tx.run(() -> {
+                var r = (SubagentRun) SubagentRun.findById(runStillRunning.id);
+                r.status = SubagentRun.Status.RUNNING; // simulate pre-DB-commit state
+                r.save();
+            });
+            JPA.em().clear();
+            var convForRace = (Conversation) Conversation.findById(childConv.id);
+            var thrown = assertThrows(agents.RunCancelledException.class,
+                    () -> agents.AgentRunner.checkSubagentCancel(convForRace),
+                    "checkpoint must throw when a RUNNING row's registry flag is set");
+            assertEquals(runStillRunning.id, thrown.runId(),
+                    "exception carries the canceled run id");
+        } finally {
+            registered.forEach(SubagentRegistry::unregister);
+        }
     }
 
     @Test
