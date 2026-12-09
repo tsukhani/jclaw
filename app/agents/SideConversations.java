@@ -76,7 +76,8 @@ public final class SideConversations {
      * One side as its parent's Side list shows it.
      *
      * @param at     when it started running, was answered, or failed, ISO-8601
-     * @param reason why it failed, the failed-turn template's first line; null in the other states
+     * @param reason why it failed: the failed turn's {@link utils.ErrorTemplate#whatBroke()}, or {@link #NO_REPLY},
+     *               {@link #STOPPED} or {@link #COULD_NOT_START}; null in the other states
      */
     public record Side(long id, String title, State state, String at, @Nullable String reason) {}
 
@@ -172,11 +173,11 @@ public final class SideConversations {
                 var copy = new RowCopy(side, workspace, new HashMap<>());
                 Message last = null;
                 // The parent's next turn quotes the user's summarized words beside the summary (JF-418): the side keeps
-                // the rows it would quote, at their own times, so they sit behind the side's floor as they do there.
+                // the rows it would quote, so they sit behind the side's floor as they do there.
                 if (!segments.isEmpty()) {
                     var quote = AgentPromptPreparer.userQuote(parent);
                     for (var row : SessionCompactor.quotedUserMessages(parent, quote).reversed()) {
-                        last = copy.keepingTime(row);
+                        last = copy.of(row);
                         side.messageCount++;
                     }
                 }
@@ -231,8 +232,9 @@ public final class SideConversations {
     }
 
     /**
-     * Copies the parent's rows into {@code into}, each with copies of its uploads and of the tool images it names, which
-     * deleting the parent would otherwise take from the side ({@code images} maps each image's name to its copy's).
+     * Copies the parent's rows into {@code into}, each dated as its row is and with copies of its uploads and of the
+     * tool images it names, which deleting the parent would otherwise take from the side ({@code images} maps each
+     * image's name to its copy's).
      */
     private record RowCopy(Conversation into, Path workspace, Map<String, String> images) {
 
@@ -261,12 +263,7 @@ public final class SideConversations {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            return row;
-        }
-
-        /** {@link #of}, dated as {@code from} is rather than now. */
-        Message keepingTime(Message from) {
-            var row = of(from);
+            // The column is not updatable, and a new row's @PrePersist dates it now.
             JPA.em().createQuery("UPDATE Message m SET m.createdAt = :at WHERE m.id = :id")
                     .setParameter("at", from.createdAt)
                     .setParameter("id", row.id)

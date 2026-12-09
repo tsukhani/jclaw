@@ -22,6 +22,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.NotificationBus;
 import services.SessionCompactor;
+import services.TimezoneResolver;
 import services.Tx;
 import slash.Commands;
 import utils.AppClock;
@@ -33,6 +34,7 @@ import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -59,6 +61,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     @BeforeEach
     void setUp() {
+        CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
@@ -66,6 +69,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     @AfterEach
     void tearDown() throws IOException {
+        CompactionDefaults.reset();
         SideConversations.forget(sides);
         for (var name : toolImageAgents) {
             var folder = AgentService.workspacePath(name).resolve(ToolImages.FOLDER);
@@ -185,9 +189,18 @@ class ApiSideConversationsTest extends FunctionalTest {
             });
             assertEquals(List.of(summary + " | " + upload.coversFrom() + " | " + upload.coversTo() + " | summary-model"),
                     segments);
-            var system = requests.getFirst().getAsJsonArray("messages").get(0).getAsJsonObject().get("content")
-                    .getAsString();
-            assertTrue(system.contains(summary), "the side's prompt reads the parent's summary");
+            var zone = TimezoneResolver.appZone();
+            var minute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone);
+            var askedAt = Tx.run(() -> {
+                Message asked = Message.find("conversation.id = ?1 AND content = ?2", chat.conversationId(), ASKED)
+                        .first();
+                return asked.createdAt;
+            });
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n["
+                            + minute.format(askedAt) + ", " + zone.getId() + "]\n> " + ASKED + "\n\n"
+                            + SessionCompactor.PRIOR_SUMMARY_HEADER + "\n\n[Turns from " + minute.format(upload.coversFrom())
+                            + " to " + minute.format(upload.coversTo()) + ", " + zone.getId() + "]\n\n" + summary,
+                    summaryPart(system(requests.getFirst())), "the side's prompt quotes and reads the parent's summary");
             var copied = Tx.run(() -> {
                 List<MessageAttachment> rows = MessageAttachment.find("message.conversation.id = ?1", sideId).fetch();
                 return rows;
@@ -206,6 +219,24 @@ class ApiSideConversationsTest extends FunctionalTest {
                     "the parent keeps its own file");
             assertEquals(java.util.Arrays.asList(null, null, null), inheritedUsage(sideId),
                     "the parent's replies were paid for there, not again here");
+        }
+    }
+
+    @Test
+    void aSidesCopiedRowsKeepTheTimesTheirRowsWereSentAtAndItsHistoryOpensWhereTheParentsDoes() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            seedSummaryAndUpload(chat, "They rotated the bot token and registered the webhook again.");
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            var parent = sentAt(chat.conversationId(), Long.MAX_VALUE);
+            long through = Tx.run(() -> Conversation.<Conversation>findById(sideId).sideInheritedThrough);
+            assertEquals(List.of(parent.get(0), parent.get(2), parent.get(3)), sentAt(sideId, through),
+                    "the quoted user row and the rows after the summary, each at the time it was sent");
+            assertEquals(floor(chat.conversationId()), floor(sideId));
         }
     }
 
@@ -273,22 +304,18 @@ class ApiSideConversationsTest extends FunctionalTest {
     void aSideCarriesOnlyTheRowsTheParentsNextTurnWouldLoad() throws Exception {
         try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
             var chat = seed(model);
-            try {
-                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
-                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
-                var whole = sideOf(chat.conversationId());
-                awaitIdle(whole);
-                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "1");
-                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
-                var cut = sideIds(chat.conversationId()).getLast();
-                sides.add(cut);
-                awaitIdle(cut);
+            ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var whole = sideOf(chat.conversationId());
+            awaitIdle(whole);
+            ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "1");
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var cut = sideIds(chat.conversationId()).getLast();
+            sides.add(cut);
+            awaitIdle(cut);
 
-                assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(whole));
-                assertEquals(List.of("assistant " + ANSWERED), inherited(cut), "a limit of one leaves the oldest out");
-            } finally {
-                CompactionDefaults.reset();
-            }
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(whole));
+            assertEquals(List.of("assistant " + ANSWERED), inherited(cut), "a limit of one leaves the oldest out");
         }
     }
 
@@ -517,23 +544,19 @@ class ApiSideConversationsTest extends FunctionalTest {
             LlmReplyFixture.send(exchange, completion(SIDE_REPLY));
         })) {
             var chat = seed(model);
-            try {
-                assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, running)))
-                        .get("status").getAsString());
-                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
-                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, running)))
+                    .get("status").getAsString());
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
+            ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
 
-                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
-                var sideId = sideOf(chat.conversationId());
-                awaitIdle(sideId);
-                model.release();
-                awaitIdle(chat.conversationId());
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            model.release();
+            awaitIdle(chat.conversationId());
 
-                assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(sideId),
-                        "the running turn's request took none of the limit's two places");
-            } finally {
-                CompactionDefaults.reset();
-            }
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(sideId),
+                    "the running turn's request took none of the limit's two places");
         }
     }
 
@@ -969,6 +992,19 @@ class ApiSideConversationsTest extends FunctionalTest {
     private static List<String> loaded(long conversationId) {
         return Tx.run(() -> ConversationService.loadRecentMessages(ConversationService.findById(conversationId)).stream()
                 .map(m -> m.role + " " + (m.content == null ? "" : m.content)).toList());
+    }
+
+    /** {@code conversationId}'s rows up to {@code throughId}, as "role text @ the time it was sent". */
+    private static List<String> sentAt(long conversationId, long throughId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND id <= ?2 ORDER BY id", conversationId, throughId)
+                    .fetch();
+            return rows.stream().map(m -> m.role + " " + m.content + " @ " + m.createdAt).toList();
+        });
+    }
+
+    private static Instant floor(long conversationId) {
+        return Tx.run(() -> Conversation.<Conversation>findById(conversationId).compactionSince);
     }
 
     private static List<String> inheritedUsage(long sideId) {

@@ -1513,8 +1513,6 @@ public class ApiConversationsController extends Controller {
         map.put("userPromptCount", userPromptCount);
         var checklist = CheckListTool.storedItems(c.checklist);
         if (checklist != null) map.put("checklist", checklist);
-        // A side conversation (JF-233): its parent, for the chat's banner and the list's "Side of", and its last
-        // inherited row, which the chat heads with "Started from".
         if (sideOf != null) {
             map.put("sideOf", sideOf);
             map.put("sideInheritedThrough", c.sideInheritedThrough);
