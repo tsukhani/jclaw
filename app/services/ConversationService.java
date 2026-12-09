@@ -432,7 +432,9 @@ public class ConversationService {
     /**
      * A request the operator steered into a running turn (JF-205 D15): what the model is sent, the Ask's framing
      * included, so the next turn's prompt begins as this turn's did, with its form as the kind and the operator's own
-     * words under {@code text} in its metadata, which the transcript shows.
+     * words under {@code text} in its metadata, which the transcript shows. A request that waited with a kind of its own
+     * keeps that kind's metadata instead, whose {@code text} is what its bubble shows: a side conversation's included
+     * answer keeps its side and the answer alone, so the transcript shows it under both labels (JF-692).
      */
     public static Message appendSteeredMessage(Conversation conversation, ConversationQueue.Steered steered) {
         var msg = new Message();
@@ -440,7 +442,9 @@ public class ConversationService {
         msg.content = steered.form().content(steered.text());
         msg.receivedAt = steered.queuedAt();
         msg.messageKind = steered.form().messageKind;
-        msg.metadata = GsonHolder.GSON.toJson(Map.of("text", steered.text()));
+        var kind = steered.kind();
+        msg.metadata = kind != null && kind.metadata() != null
+                ? kind.metadata() : GsonHolder.GSON.toJson(Map.of("text", steered.text()));
         return append(conversation, msg);
     }
 

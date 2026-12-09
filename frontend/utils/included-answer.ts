@@ -1,7 +1,8 @@
 /**
  * A side conversation's answer the operator included in its parent (JF-692, D22): a USER row of kind `side_answer`,
  * whose content is what the model was sent, the answer under a line naming the side, and whose metadata names the side
- * and holds the answer alone, which the transcript shows under a link to the side (M1-64).
+ * and holds the answer alone, which the transcript shows under a link to the side (M1-64). Steered into a running reply,
+ * its row takes the steer's kind and keeps this metadata, so it shows both labels (JF-205's and M1-64).
  */
 export interface IncludedAnswer {
   sideId: number
@@ -12,8 +13,10 @@ export interface IncludedAnswer {
 /** SideConversations.MESSAGE_KIND_INCLUDED. */
 export const INCLUDED_KIND = 'side_answer'
 
+const KINDS = new Set([INCLUDED_KIND, 'steer_redirect', 'steer_ask'])
+
 export function includedOf(msg: { messageKind?: string | null, metadata?: unknown, content?: string | null }): IncludedAnswer | null {
-  if (msg.messageKind !== INCLUDED_KIND) return null
+  if (!msg.messageKind || !KINDS.has(msg.messageKind)) return null
   const meta = msg.metadata as { sideId?: unknown, title?: unknown, text?: unknown } | null | undefined
   if (typeof meta?.sideId !== 'number') return null
   return {

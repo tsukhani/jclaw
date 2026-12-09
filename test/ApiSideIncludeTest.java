@@ -1,8 +1,11 @@
 import agents.SideConversations;
+import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.PendingInbound;
@@ -38,6 +41,7 @@ class ApiSideIncludeTest extends FunctionalTest {
     private static final String OLD_ANSWER = "The deploy hook, I think.";
     private static final String ANSWER = "Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.";
     private static final String FRAMED = "From side conversation \u201c" + TITLE + "\u201d:\n\n" + ANSWER;
+    private static final String NOOP = "jf692_noop";
     private final List<Long> used = new ArrayList<>();
 
     @BeforeEach
@@ -308,6 +312,46 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void anIncludedAnswerSteeredIntoTheRunningReplyIsSavedAsARedirectHoldingItsSideAndTheAnswerAlone()
+            throws Exception {
+        steerIncludedAnswer(ConversationQueue.SteerForm.REDIRECT, FRAMED);
+    }
+
+    @Test
+    void anIncludedAnswerAskedDuringTheRunningReplyIsSavedAsAnAskHoldingItsSideAndTheAnswerAlone() throws Exception {
+        steerIncludedAnswer(ConversationQueue.SteerForm.ASK, ConversationQueue.SteerForm.ASK.content(FRAMED));
+    }
+
+    @Test
+    void anIncludedAnswerStoppedWhileItRunsAndQueuedAgainIsSavedAgainAsAnIncludedAnswer() throws Exception {
+        try (var model = HeldModel.held()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the included answer's turn never called the model");
+            var turn = queue(parent).getAsJsonObject("running").get("turn").getAsLong();
+            assertBody("{\"stopped\":true}", POST("/api/conversations/" + parent.id + "/stop", "application/json",
+                    "{\"turn\":" + turn + "}"));
+            model.release();
+            awaitIdle(parent.id);
+            var interrupted = queue(parent).getAsJsonArray("interrupted");
+            assertEquals(1, interrupted.size(), "the stop listed the included answer as interrupted");
+            var entry = interrupted.get(0).getAsJsonObject().get("id").getAsLong();
+
+            assertBody("{\"result\":\"started\"}", POST("/api/conversations/" + parent.id + "/queue/interrupted/"
+                    + entry + "/requeue", "application/json", "{}"));
+            awaitIdle(parent.id);
+
+            var rows = savedRows(parent.id, FRAMED);
+            assertEquals(2, rows.size(), "the stopped request's row, and the one its run again saved");
+            for (var row : rows) assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(row));
+            var shown = transcript(parent.id);
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY),
+                    shown.subList(shown.size() - 2, shown.size()));
+        }
+    }
+
+    @Test
     void anIncludedAnswerSentAgainWhileTheParentIsBusyWaitsInItsLineUnderItsLabel() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
@@ -451,6 +495,69 @@ class ApiSideIncludeTest extends FunctionalTest {
     // --- helpers ---
 
     private record Side(long id, String title) {}
+
+    /**
+     * Includes the side's answer while the parent's reply holds on its first model call, which then calls a tool, and
+     * steers it in as {@code form}: the next call reads {@code sent}, and the row the join saves is of that form, with
+     * the side's metadata, whose text is the answer alone.
+     */
+    private void steerIncludedAnswer(ConversationQueue.SteerForm form, String sent) throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        ToolRegistryFixture.withTools(List.of(noopTool()), () -> {
+            try (var model = new HeldModel((held, exchange, request) -> {
+                requests.add(request);
+                if (!wire(request).contains("tool ok")) {
+                    held.awaitRelease();
+                    LlmReplyFixture.send(exchange, toolCall());
+                } else {
+                    LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
+                }
+            })) {
+                var parent = seedParent(model.provider);
+                var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+                assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(parent,
+                        "Summarize the incident."))).get("status").getAsString());
+                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
+                assertBody("{\"result\":\"queued\"}", include(parent, side));
+                var read = queue(parent);
+                var item = read.getAsJsonArray("pending").get(0).getAsJsonObject().get("id").getAsLong();
+                var turn = read.getAsJsonObject("running").get("turn").getAsLong();
+
+                assertBody("{\"result\":\"steered\"}", POST("/api/conversations/" + parent.id + "/queue/" + item
+                        + "/steer", "application/json", "{\"form\":\"%s\",\"turn\":%d}".formatted(form.wire, turn)));
+                model.release();
+                awaitIdle(parent.id);
+
+                assertEquals(2, requests.size(), "the steer made no model call of its own");
+                var second = wire(requests.get(1));
+                assertEquals("user " + sent, second.getLast());
+                assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user Summarize the incident.",
+                        "assistant ", "tool ok", "user " + sent, "assistant " + HeldModel.REPLY), transcript(parent.id));
+                var row = savedRow(parent.id, sent);
+                assertEquals(kind(form.messageKind, metadata(side, ANSWER)), kindOf(row));
+                assertEquals(0, queue(parent).getAsJsonArray("pending").size(), "the steered answer left the line");
+            }
+        });
+    }
+
+    private static ToolRegistry.Tool noopTool() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return NOOP; }
+            @Override public String description() { return "Does nothing, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) { return "ok"; }
+        };
+    }
+
+    private static String toolCall() {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
+                {"id":"call_noop","type":"function","function":{"name":"%s","arguments":"{}"}}]},
+                "finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(NOOP);
+    }
 
     /** An agent on {@code provider} and its web conversation holding one exchange. */
     private Conversation seedParent(String provider) {
@@ -614,9 +721,36 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertIsOk(response);
         for (var element : JsonParser.parseString(getContent(response)).getAsJsonArray()) {
             var row = element.getAsJsonObject();
-            if (row.has("content") && content.equals(row.get("content").getAsString())) return row;
+            if (row.get("content") instanceof JsonPrimitive text && content.equals(text.getAsString())) return row;
         }
         throw new AssertionError("no row holds " + content);
+    }
+
+    /** Every saved row of the conversation holding {@code content}, oldest first, as the messages read returns them. */
+    private static List<JsonObject> savedRows(long conversationId, String content) {
+        var response = GET("/api/conversations/" + conversationId + "/messages");
+        assertIsOk(response);
+        var rows = new ArrayList<JsonObject>();
+        for (var element : JsonParser.parseString(getContent(response)).getAsJsonArray()) {
+            var row = element.getAsJsonObject();
+            if (row.get("content") instanceof JsonPrimitive text && content.equals(text.getAsString())) rows.add(row);
+        }
+        return rows;
+    }
+
+    private static JsonObject kind(String messageKind, JsonObject metadata) {
+        var kind = new JsonObject();
+        kind.addProperty("messageKind", messageKind);
+        kind.add("metadata", metadata);
+        return kind;
+    }
+
+    /** A read row's kind and metadata, JSON null for either it lacks. */
+    private static JsonObject kindOf(JsonObject row) {
+        var kind = new JsonObject();
+        kind.add("messageKind", row.get("messageKind"));
+        kind.add("metadata", row.get("metadata"));
+        return kind;
     }
 
     private static PendingInbound storedRow(long conversationId) {

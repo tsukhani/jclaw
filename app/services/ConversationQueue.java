@@ -2114,8 +2114,18 @@ public class ConversationQueue {
         NOT_YOURS
     }
 
-    /** A request a turn took at a model boundary, with what its USER row needs (JF-205). */
-    public record Steered(String text, SteerForm form, Instant queuedAt, @Nullable Long pendingId) {}
+    /**
+     * A request a turn took at a model boundary, with what its USER row needs (JF-205).
+     *
+     * @param kind the kind it waited with, as a side conversation's included answer does (JF-692); null for a plain
+     *             request
+     */
+    public record Steered(String text, SteerForm form, Instant queuedAt, @Nullable Long pendingId,
+                          Message.@Nullable Kind kind) {
+        public Steered(String text, SteerForm form, Instant queuedAt, @Nullable Long pendingId) {
+            this(text, form, queuedAt, pendingId, null);
+        }
+    }
 
     /**
      * Steer one waiting request into the running turn (JF-205): it joins that turn as a user message after the turn's
@@ -2182,7 +2192,7 @@ public class ConversationQueue {
                     .toList();
             if (joining.isEmpty()) return List.of();
             taken = joining.stream().map(w -> new Steered(w.message.text(), Objects.requireNonNull(w.steer),
-                    w.queuedAt, w.message.pendingId())).toList();
+                    w.queuedAt, w.message.pendingId(), w.message.kind())).toList();
             boolean written;
             try {
                 written = write.test(taken);

@@ -113,6 +113,35 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(bubble.findAll('li').map(li => li.html())).toEqual(['<li><strong>deploy</strong></li>', '<li><code>post</code></li>'])
   })
 
+  it.each([
+    ['steer_redirect', 'Redirected the reply', ''],
+    ['steer_ask', 'Asked during the reply', 'The operator asked this while you were working.\n\nQuestion: '],
+  ])('an included answer saved as %s shows its form\'s label and its side\'s link above the answer alone', async (kind, label, framing) => {
+    const c = await mountSuspended(ChatMessage, { props: props(included({ messageKind: kind,
+      content: `${framing}From side conversation “Find which certbot hook reloads nginx”:\n\n${INCLUDED_ANSWER}` })) })
+
+    const labels = c.findAll('p').filter(p => ['steered-label', 'included-label'].includes(p.attributes('data-testid') ?? ''))
+    expect(labels.map(p => [p.attributes('data-testid'), p.text()])).toEqual([
+      ['steered-label', label],
+      ['included-label', 'Included from side conversation “Find which certbot hook reloads nginx” (opens in a new tab)'],
+    ])
+    expect(labels.map(p => p.classes())).toEqual([['flex', 'justify-end', 'mb-1'], ['flex', 'justify-end', 'mb-1']])
+    expect(c.find('[data-testid="included-label"] a').attributes('href')).toBe('/chat?conversation=9306')
+    expect(c.find('[data-testid="included-text"]').html()).toContain(`<p>${INCLUDED_ANSWER}</p>`)
+    expect(c.find('[data-testid="included-text"]').text()).toBe(INCLUDED_ANSWER)
+    expect(c.find('[data-testid="steered-text"]').exists()).toBe(false)
+    expect(c.text()).not.toContain('From side conversation “')
+    expect(c.text()).not.toContain('The operator asked this')
+  })
+
+  it('a steered row whose metadata names no side shows no side link', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 4, role: 'user', messageKind: 'steer_redirect',
+      content: 'Only staging?', metadata: { text: 'Only staging?', title: 'Hooks' } } as Partial<Message>)) })
+
+    expect(c.find('[data-testid="included-label"]').exists()).toBe(false)
+    expect(c.find('[data-testid="steered-text"]').text()).toBe('Only staging?')
+  })
+
   it('shows an included row whose metadata names no side as the request it is', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(included({ metadata: null } as Partial<Message>)) })
 

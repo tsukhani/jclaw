@@ -445,6 +445,40 @@ describe('useChatMessageActions — an included side answer', () => {
     expect(api.actionError.value).toBe('20 messages are waiting.')
   })
 
+  it('copyMessage on an included answer steered into a reply copies the answer, not what the model was sent', async () => {
+    const { api } = await mountActions()
+    await api.copyMessage({ ...included(), messageKind: 'steer_ask',
+      content: `The operator asked this while you were working.\n\nQuestion: From side conversation “${TITLE}”:\n\n${ANSWER}` })
+    expect(writeText).toHaveBeenCalledWith(ANSWER)
+  })
+
+  it('regenerateMessage with only a steered included answer left sends its answer again as any steered request, '
+    + 'not through the server, which sends only an included answer\'s own row', async () => {
+    requeue(() => ({ result: 'started' }))
+    unregister.push(registerEndpoint('/api/conversations/5/messages/20', {
+      method: 'DELETE',
+      handler: () => {
+        deleted.push(20)
+        return {}
+      },
+    }))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
+      { ...included(), messageKind: 'steer_redirect' },
+      msg({ id: 22, role: 'assistant', content: 'So the deploy hook reloads it.' }),
+    ])
+    const input = ref('')
+    const sendMessage = vi.fn()
+    const { api } = await mountActions({ messages, input, sendMessage })
+
+    await api.regenerateMessage(messages.value[2]!)
+
+    expect([deleted, requeues]).toEqual([[22, 20], []])
+    expect(messages.value.map(m => m.id)).toEqual([7])
+    expect(input.value).toBe(ANSWER)
+    expect(sendMessage).toHaveBeenCalledOnce()
+  })
+
   it('regenerateMessage sends nothing again when the reply cannot be deleted', async () => {
     requeue(() => ({ result: 'started' }))
     unregister.push(registerEndpoint('/api/conversations/5/messages/22', {

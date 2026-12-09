@@ -44,6 +44,14 @@ public class InterruptedRequest extends Model {
     @Column(columnDefinition = "TEXT")
     public String attachments;
 
+    /** The kind its USER row is saved with, as a side's included answer's is (JF-692 D22); null for a plain request. */
+    @Column(name = "message_kind")
+    public String messageKind;
+
+    /** The metadata JSON its USER row is saved with beside {@link #messageKind}. */
+    @Column(columnDefinition = "TEXT")
+    public String metadata;
+
     /** The request that took its place; null when a plain Stop stopped it (D2). */
     @Column(name = "interrupted_for", columnDefinition = "TEXT")
     public String interruptedFor;

@@ -3,6 +3,7 @@ package services;
 import com.google.gson.reflect.TypeToken;
 import models.Conversation;
 import models.InterruptedRequest;
+import models.Message;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import utils.GsonHolder;
@@ -107,6 +108,10 @@ public final class InterruptedRequests {
             row.peerId = message.peerId();
             row.text = message.text();
             row.attachments = message.attachments().isEmpty() ? null : GsonHolder.GSON.toJson(message.attachments());
+            if (message.kind() != null) {
+                row.messageKind = message.kind().messageKind();
+                row.metadata = message.kind().metadata();
+            }
             row.interruptedFor = interruptedFor == null ? null : wordsOf(interruptedFor);
             row.markerMessageId = markerId;
             row.save();
@@ -205,7 +210,8 @@ public final class InterruptedRequests {
             if (restaged.missing() != null) return new Requeued(Requeue.FILE_MISSING, restaged.missing());
             var files = restaged.files();
             var message = new ConversationQueue.QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false,
-                    files, null, false, null);
+                    files, null, false, null, null, null,
+                    row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata));
             var takeFailure = new AtomicReference<RuntimeException>();
             var result = ConversationQueue.queueAgain(conversationId, message, () -> {
                 try {
