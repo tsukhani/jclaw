@@ -25,6 +25,8 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * How a background completion reaches the chat that started it: an async subagent or coding run ending, a task
@@ -47,12 +49,27 @@ public final class BackgroundCompletion {
     private static final Set<String> NOTICE_KINDS = Set.of(SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,
             TaskRunReports.MESSAGE_KIND_RESULT, ScrapeJobService.MESSAGE_KIND_COMPLETE);
 
-    // Notices saved and not yet taken, by conversation. Kept in memory: a restart drops the wakes too, and every notice
-    // left is then an ordinary row.
+    // Notices saved and not yet moved to the end by their turn, by conversation. Kept in memory: a restart drops the
+    // wakes too, and every notice left is then an ordinary row.
     private static final ConcurrentHashMap<Long, Set<Long>> HELD = new ConcurrentHashMap<>();
+    // The held notices a turn has taken and is moving to the end, which no release or withdraw reaches. Changed only
+    // inside HELD's compute for the notice's conversation, so a take and a release or withdraw never both win.
+    private static final Set<Long> TAKING = ConcurrentHashMap.newKeySet();
+    // Takes finished, each counted before its notice stops being held (JF-821).
+    private static final AtomicLong TAKES_FINISHED = new AtomicLong();
     private static final ConcurrentHashMap<Long, Runnable> UNREAD_DELIVERIES = new ConcurrentHashMap<>();
 
+    private static final ScopedValue<Runnable> WHILE_TAKING_FOR_TEST = ScopedValue.newInstance();
+
     private BackgroundCompletion() {}
+
+    /**
+     * Run {@code body} with {@code whileTaking} run by each {@link #take} it makes, once the notice is taken and before
+     * its move to the end commits, so a test can run a compaction in between.
+     */
+    public static <T> T callWithTakeHookForTest(Runnable whileTaking, Supplier<T> body) {
+        return ScopedValue.where(WHILE_TAKING_FOR_TEST, whileTaking).call(body::get);
+    }
 
     /** Whether {@link #WAKE_KEY} is on: a completion nobody waited for wakes its agent as one waited for does. */
     public static boolean wakesOnEveryCompletion() {
@@ -111,18 +128,40 @@ public final class BackgroundCompletion {
 
     /**
      * The woken turn's first step, which owns the conversation: notice {@code noticeId} moves after every row saved
-     * so far. False when it was withdrawn, and the turn has nothing to read.
+     * so far. False when it was withdrawn, and the turn has nothing to read. Call outside a transaction: the notice
+     * stays held until its move commits, since a compaction that found it unheld before then would summarize it where
+     * it was saved, and the turn would read it there and again at the end (JF-821).
      */
     static boolean take(Long conversationId, Long noticeId) {
-        if (!unhold(conversationId, noticeId)) return false;
+        if (!claim(conversationId, noticeId)) return false;
         UNREAD_DELIVERIES.remove(noticeId);
         try {
+            if (WHILE_TAKING_FOR_TEST.isBound()) WHILE_TAKING_FOR_TEST.get().run();
             Tx.run(() -> moveToEnd(noticeId));
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Notice %d in conversation %d is read where it was saved: %s"
                     .formatted(noticeId, conversationId, e.getMessage()));
+        } finally {
+            TAKES_FINISHED.incrementAndGet();
+            HELD.computeIfPresent(conversationId, (_, ids) -> {
+                TAKING.remove(noticeId);
+                return without(ids, noticeId);
+            });
         }
         return true;
+    }
+
+    /**
+     * {@code read}'s result, run again until no take finishes while it runs. A read that loaded a notice's row before
+     * its take's move committed and then found the notice unheld would put it in a summary where it was saved, while
+     * its turn reads it at the end (JF-821). Call outside a transaction, so a second run reads the rows afresh.
+     */
+    public static <T> T readBetweenTakes(Supplier<T> read) {
+        while (true) {
+            long before = TAKES_FINISHED.get();
+            var result = read.get();
+            if (TAKES_FINISHED.get() == before) return result;
+        }
     }
 
     /**
@@ -224,16 +263,30 @@ public final class BackgroundCompletion {
         return HELD.getOrDefault(conversationId, Set.of());
     }
 
+    /** Take held notice {@code noticeId} for its turn, which leaves it held: false when it is not held, or taken. */
+    private static boolean claim(Long conversationId, Long noticeId) {
+        var claimed = new AtomicBoolean();
+        HELD.computeIfPresent(conversationId, (_, ids) -> {
+            if (ids.contains(noticeId)) claimed.set(TAKING.add(noticeId));
+            return ids;
+        });
+        return claimed.get();
+    }
+
     private static boolean unhold(Long conversationId, Long noticeId) {
         var removed = new AtomicBoolean();
         HELD.computeIfPresent(conversationId, (_, ids) -> {
-            if (!ids.contains(noticeId)) return ids;
+            if (!ids.contains(noticeId) || TAKING.contains(noticeId)) return ids;
             removed.set(true);
-            var rest = new HashSet<>(ids);
-            rest.remove(noticeId);
-            return rest.isEmpty() ? null : Set.copyOf(rest);
+            return without(ids, noticeId);
         });
         return removed.get();
+    }
+
+    private static @Nullable Set<Long> without(Set<Long> ids, Long id) {
+        var rest = new HashSet<>(ids);
+        rest.remove(id);
+        return rest.isEmpty() ? null : Set.copyOf(rest);
     }
 
     private static int moveToEnd(Long id) {

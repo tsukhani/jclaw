@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: forty-four methods `app/` may never call, enforced by
+holds them too: forty-six methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -78,6 +78,10 @@ reads a query and reports each query's row count, so a test sees a rebuild page 
 `CompressionMetrics.callWithRebuildProbeForTest` reports each read of the compression rollup's reconcile, once its query
 has run and again once its groups are set right, so a test sees which kind and hours each read covered and can write
 beside it (JF-907).
+`BackgroundCompletion.callWithTakeHookForTest` runs a hook in each take of a background notice, once the notice is taken
+and before its move to the end commits, and `SessionCompactor.callWithPlanHookForTest` one in each compaction plan, once
+it has read the newest rows and before it reads which notices are held, so a test lands a compaction or a take in
+either gap (JF-821).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

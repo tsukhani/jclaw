@@ -687,6 +687,35 @@ class BackgroundCompletionTest extends UnitTest {
                 "the woken turn reads the notice last, where its take moved it");
     }
 
+    // A notice stays held until its take's move commits, so no compaction summarizes it where it was saved (JF-821), and
+    // only its take unholds it: a withdraw then would leave its turn nothing to read, and a release would send it on.
+    @Test
+    void aNoticeBeingTakenStaysHeldAndNeitherAWithdrawNorAReleaseReachesIt() throws Exception {
+        var chat = chat("taking");
+        var notice = post(chat, "Scrape job 8 finished: 2 of 2 pages read.");
+        var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
+        take.setAccessible(true);
+        var whileTaking = new ArrayList<Object>();
+
+        var taken = BackgroundCompletion.callWithTakeHookForTest(() -> {
+            whileTaking.add(BackgroundCompletion.untaken(chat.conversationId()));
+            whileTaking.add(BackgroundCompletion.withdraw(chat.conversationId(), notice));
+            BackgroundCompletion.release(chat.conversationId(), notice);
+            whileTaking.add(BackgroundCompletion.untaken(chat.conversationId()));
+        }, () -> {
+            try {
+                return take.invoke(null, chat.conversationId(), notice);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        assertEquals(true, taken);
+        assertEquals(List.of(Set.of(notice), false, Set.of(notice)), whileTaking,
+                "held while it is taken, and the withdraw and the release each refused");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "unheld once its move commits");
+    }
+
     // ==================== helpers ====================
 
     /** {@code write} in a transaction whose connection reads committed rows only, as every one on the live database does. */

@@ -40,6 +40,7 @@ import utils.AppClock;
 import utils.LlmErrorTemplates.Remedy;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -52,6 +53,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -1582,6 +1584,87 @@ class SessionCompactorTest extends TransactionalUnitTest {
         for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
         expected.add("user: " + NOTICE);
         assertEquals(expected, shown(turnMessages(conv.id)), "its turn reads the notice last, after every row");
+    }
+
+    // A woken turn takes its notice, then moves it after every row in a transaction of its own, while a background
+    // compaction can plan on another thread (JF-821). Each runs here on a thread holding no transaction, as it does live.
+    @Test
+    void aCompactionPlannedBetweenATakeAndItsMoveLeavesTheNoticeOutAndItsTurnReadsItOnceLast() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = seedAroundANotice(conv);
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+        var result = new AtomicReference<SessionCompactor.CompactionResult>();
+
+        try {
+            var taken = onAThreadOfItsOwn(() -> BackgroundCompletion.callWithTakeHookForTest(
+                    () -> result.set(SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                        seen.add(msgs.getLast());
+                        return asSummary("summary without the notice");
+                    })),
+                    () -> takeNotice(conv.id, notice.id)));
+
+            assertTrue(taken, "test precondition: the notice was held");
+            assertTrue(result.get().compacted(), result.get().skipReason());
+            assertTakenNoticeReadOnceLast(conv, rows, seen);
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+    }
+
+    @Test
+    void aTakeFinishedWhileAPlanReadsItsRowsHasThePlanReadAgainAndItsTurnReadsTheNoticeOnceLast() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = seedAroundANotice(conv);
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+        var taken = new AtomicReference<Boolean>();
+
+        try {
+            var result = onAThreadOfItsOwn(() -> SessionCompactor.callWithPlanHookForTest(() -> {
+                if (taken.get() == null) taken.set(onAThreadOfItsOwn(() -> takeNotice(conv.id, notice.id)));
+            }, () -> SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                seen.add(msgs.getLast());
+                return asSummary("summary without the notice");
+            })));
+
+            assertEquals(true, taken.get(), "test precondition: the notice was held when the plan read its rows");
+            assertTrue(result.compacted(), result.skipReason());
+            assertTakenNoticeReadOnceLast(conv, rows, seen);
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+    }
+
+    /** The held notice, posted between four early rows and 25 later ones, a millisecond apart and all committed. */
+    private static Message seedAroundANotice(Conversation conv) {
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 4, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 25, "Later");
+        });
+        commitAndReopen();
+        return notice.get();
+    }
+
+    /**
+     * The one summary {@code seen} took {@code rows}, as {@link #seedAroundANotice} saved them, up to the kept tail but
+     * for the notice, and the turn reads the tail, then the notice once, last.
+     */
+    private static void assertTakenNoticeReadOnceLast(Conversation conv, List<MessageSnapshot> rows,
+                                                      List<ChatMessage> seen) {
+        assertEquals(NOTICE, rows.get(4).content().replaceFirst(" x+$", ""), "test precondition: row 4 is the notice");
+        var summarized = new ArrayList<>(rows.subList(0, 4));
+        summarized.addAll(rows.subList(5, 21));
+        assertEquals(List.of(transcript(summarized, 0, 20, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                "the summary takes every row before the kept tail but the notice");
+        commitAndReopen();
+        var expected = new ArrayList<String>();
+        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        expected.add("user: " + NOTICE);
+        assertEquals(expected, shown(turnMessages(conv.id)), "the woken turn reads the notice once, after every row");
     }
 
     // A chunk ending on the turn's prompt moves the held notice onto that floor, where it sorts ahead of the prompt
@@ -3849,6 +3932,27 @@ class SessionCompactorTest extends TransactionalUnitTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** {@code body}'s result, run on a platform thread that holds no transaction, so each {@code Tx.run} commits. */
+    private static <T> T onAThreadOfItsOwn(Supplier<T> body) {
+        var result = new AtomicReference<T>();
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofPlatform().start(() -> {
+            try {
+                result.set(body.get());
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        try {
+            assertTrue(thread.join(Duration.ofSeconds(60)), "the thread ended within 60 s");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        return result.get();
     }
 
     private static void millisecondsApart(Runnable seeding) {

@@ -491,7 +491,8 @@ public final class SessionCompactor {
         @Nullable Instant floor = null;
         while (calls < maxCalls) {
             final boolean first = calls == 0;
-            var planOpt = Tx.run(() -> buildPlan(conversationId, force, callTokens, first));
+            var planOpt = BackgroundCompletion.readBetweenTakes(
+                    () -> Tx.run(() -> buildPlan(conversationId, force, callTokens, first)));
             if (planOpt.isEmpty()) {
                 if (first) return CompactionResult.skipped(NO_CUT_REASON);
                 reachedTail = true;
@@ -1731,6 +1732,16 @@ public final class SessionCompactor {
                           MessageSnapshot firstKept, boolean turnsOwnHistory, boolean last, int skipped,
                           List<UserRow> userRows, Set<Long> held, @Nullable Instant floor) {}
 
+    private static final ScopedValue<Runnable> AFTER_PLAN_ROWS_FOR_TEST = ScopedValue.newInstance();
+
+    /**
+     * Run {@code body} with {@code afterRows} run by each plan it builds, once the plan has read the newest rows and
+     * before it reads which notices are held, so a test can finish a notice's take in between.
+     */
+    public static <T> T callWithPlanHookForTest(Runnable afterRows, Supplier<T> body) {
+        return ScopedValue.where(AFTER_PLAN_ROWS_FOR_TEST, afterRows).call(body::get);
+    }
+
     /**
      * The row at {@code index} of a plan's {@code toSummarize} that the user wrote, {@code asWritten} in their own
      * words: a request steered into a turn as an Ask is stored inside the framing the model was sent (JF-205), which a
@@ -1753,6 +1764,7 @@ public final class SessionCompactor {
         int limit = ConversationService.effectiveHistoryLimit(conv);
         long total = ConversationService.countSinceFloor(conv);
         var recent = ConversationService.loadRecentMessages(conv);
+        if (AFTER_PLAN_ROWS_FOR_TEST.isBound()) AFTER_PLAN_ROWS_FOR_TEST.get().run();
         var held = BackgroundCompletion.untaken(conversationId);
         var floor = ConversationService.historyFloor(conv);
         if (firstCall && total <= limit) {
