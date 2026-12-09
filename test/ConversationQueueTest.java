@@ -6,6 +6,7 @@ import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -2204,7 +2205,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theBusyChangeGoesOutOverTheEventStreamInTheShapeThePageReads() {
+    void theBusyChangeReachesTheOutlinesListenerAndNoEventClient() {
+        // No tab reads it: a chat page reads its queue on the conversation stream's cue (JF-208).
         long convId = 16010L;
         var lines = new CopyOnWriteArrayList<String>();
         var unsubscribe = services.NotificationBus.subscribe(line -> {
@@ -2212,62 +2214,20 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 lines.add(line);
             }
         });
-        long gen;
+        List<Map<String, Object>> heard;
         try {
-            gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
-            // A client's copy goes out on the bus's dispatcher, after the acquire returns.
+            heard = BusyAnnouncements.heardWhile(convId, () -> {
+                long gen = ConversationQueue.tryAcquireOwnership(convId,
+                        new QueuedMessage("A", "web", "admin", agent), null);
+                ConversationQueue.releaseOwnership(convId, gen);
+            });
             services.NotificationBus.awaitDetachedForTest();
         } finally {
             unsubscribe.run();
         }
 
-        assertEquals(List.of(com.google.gson.JsonParser.parseString(
-                        "{\"type\":\"conversation.busy\",\"data\":{\"conversationId\":" + convId + ",\"busy\":true}}")),
-                lines.stream().map(line -> {
-                    assertTrue(line.startsWith("data: ") && line.endsWith("\n\n"), line);
-                    return com.google.gson.JsonParser.parseString(line.substring("data: ".length()).strip());
-                }).toList());
-        ConversationQueue.releaseOwnership(convId, gen);
-    }
-
-    @Test
-    void neitherTheAcquireNorTheReleaseWaitsForAnEventClientWhoseWritesBlock() throws Exception {
-        long convId = 16011L;
-        var unblock = new CountDownLatch(1);
-        var lines = new CopyOnWriteArrayList<String>();
-        var unsubscribe = services.NotificationBus.subscribe(line -> {
-            if (!line.contains("\"conversationId\":" + convId + ",") && !line.contains("\"conversationId\":" + convId + "}")) {
-                return;
-            }
-            try {
-                unblock.await();
-                lines.add(line);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        long callerMs;
-        try {
-            long start = System.nanoTime();
-            long gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
-            ConversationQueue.releaseOwnership(convId, gen);
-            callerMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            unblock.countDown();
-            services.NotificationBus.awaitDetachedForTest();
-        } finally {
-            unblock.countDown();
-            unsubscribe.run();
-        }
-
-        assertTrue(callerMs < services.NotificationBus.LISTENER_TIMEOUT_MS / 2,
-                "the acquire and release waited " + callerMs + " ms on a blocked client");
-        assertEquals(List.of(
-                        com.google.gson.JsonParser.parseString(
-                                "{\"type\":\"conversation.busy\",\"data\":{\"conversationId\":" + convId + ",\"busy\":true}}"),
-                        com.google.gson.JsonParser.parseString(
-                                "{\"type\":\"conversation.busy\",\"data\":{\"conversationId\":" + convId + ",\"busy\":false}}")),
-                lines.stream().map(line -> com.google.gson.JsonParser.parseString(
-                        line.substring("data: ".length()).strip())).toList());
+        assertEquals(List.of(BusyAnnouncements.busy(convId, true), BusyAnnouncements.busy(convId, false)), heard);
+        assertEquals(List.of(), lines);
     }
 
     private static List<String> texts(List<QueuedMessage> messages) {

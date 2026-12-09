@@ -176,6 +176,54 @@ describe('Chat page — what the conversation stream cues', () => {
     expect(component.text().split('No provider is configured for this agent.')).toHaveLength(2)
   })
 
+  it('reads once more after the merge in flight, however many rows cues arrive meanwhile', async () => {
+    const rows = [row(1, 'user', 'import the sheet')]
+    let gate: Promise<void> | undefined
+    const asked = serveConversation(5, rows, () => gate)
+    serveQueue(5)
+    const component = await openConversation(5)
+    const reads = asked.length
+    let release!: () => void
+    gate = new Promise((resolve) => {
+      release = resolve
+    })
+
+    rows.push(row(2, 'assistant', 'Read 40 rows.'))
+    streamOn(5).cue('rows')
+    await vi.waitFor(() => expect(asked).toHaveLength(reads + 1))
+    rows.push(row(3, 'assistant', 'Wrote 40 rows.'))
+    for (let i = 0; i < 4; i++) streamOn(5).cue('rows')
+    gate = undefined
+    release()
+
+    await vi.waitFor(() => expect(component.text()).toContain('Wrote 40 rows.'))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(asked.slice(reads)).toEqual([{ after: '0', limit: '500' }, { after: '0', limit: '500' }])
+    expect(component.text().split('Read 40 rows.')).toHaveLength(2)
+    expect(component.text().split('Wrote 40 rows.')).toHaveLength(2)
+  })
+
+  // AC: a row already shown shows an attachment the server marks deleted as deleted, at a read that covers the row.
+  it('shows a picture on a row already shown as deleted once a rows cue reads that row again', async () => {
+    const picture = { uuid: 'pic-1', originalFilename: 'chart.png', mimeType: 'image/png', sizeBytes: 10, kind: 'IMAGE', generated: true }
+    const rows: Array<Row & { attachments?: unknown[] }> = [
+      row(1, 'user', 'draw the chart'),
+      { ...row(2, 'assistant', 'Here is the chart.'), attachments: [picture] },
+    ]
+    serveConversation(5, rows)
+    serveQueue(5)
+    const component = await openConversation(5)
+    await vi.waitFor(() => expect(component.text()).toContain('chart.png'))
+    expect(component.text()).not.toContain('deleted from workspace')
+
+    rows[1] = { ...rows[1]!, attachments: [{ ...picture, deleted: true }] }
+    rows.push(row(3, 'assistant', 'The chart is saved.'))
+    streamOn(5).cue('rows')
+
+    await vi.waitFor(() => expect(component.text()).toContain('deleted from workspace'))
+    expect(component.text().split('chart.png')).toHaveLength(2)
+  })
+
   it('fetches nothing on a rows cue while a turn streams, and shows the cued row once the turn ends', async () => {
     const rows = [row(1, 'user', 'earlier')]
     const asked = serveConversation(5, rows)

@@ -75,6 +75,30 @@ class NotificationBusTest extends UnitTest {
         Assertions.assertEquals(1, heard.get());
     }
 
+    @Test
+    void anEventForTheListenersAloneReachesEachListenerBeforeItReturnsAndNoClient() {
+        var type = "test.listeners-only-" + System.nanoTime();
+        var heard = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var thrown = new java.util.concurrent.atomic.AtomicInteger();
+        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
+            if (!t.equals(type)) return;
+            thrown.incrementAndGet();
+            throw new IllegalStateException("listener failure");
+        }));
+        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
+            if (t.equals(type)) heard.add(d.get("conversationId").toString());
+        }));
+        var sent = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        subscribe(type, sent::add);
+
+        NotificationBus.publishToListeners(type, Map.of("conversationId", 41));
+        NotificationBus.awaitDetachedForTest();
+
+        Assertions.assertEquals(java.util.List.of("41"), heard);
+        Assertions.assertEquals(1, thrown.get(), "a listener that throws reaches no caller");
+        Assertions.assertEquals(java.util.List.of(), sent);
+    }
+
     // --- the caller never waits on an SSE client ---
 
     @Test

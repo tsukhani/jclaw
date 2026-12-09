@@ -195,7 +195,10 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         ConversationQueue.drain(convo.id);
     }
 
-    /** The {@code conversation.busy} payloads every open tab rereads its queue on, heard while {@code write} runs. */
+    /**
+     * The {@code conversation.busy} payloads published while {@code write} runs: each goes out with the conversation
+     * stream's queue cue, on which every open tab reads its queue again.
+     */
     private static List<Map<String, Object>> cuedBy(Conversation convo, Supplier<Http.Response> write) {
         var response = new AtomicReference<Http.Response>();
         var heard = BusyAnnouncements.heardWhile(convo.id, () -> response.set(write.get()));

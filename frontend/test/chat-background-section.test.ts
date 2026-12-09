@@ -10,14 +10,21 @@ import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
 import { resetBackgroundWorkMemory, useChatBackgroundWork, type BackgroundItem } from '~/composables/useChatBackgroundWork'
 import { bgEnded, bgItem, crawl, digest, hook, research } from './background-work-fixtures'
 import { serveConversation } from './conversation-endpoint'
+import { FakeEventSource, fakeConversationStreams } from './conversation-stream'
 
 /**
  * The Activity rail's Background section (JF-207, M1-53..M1-58, M1-73), mounted on the real composable with GET
  * /api/conversations/601/background-work and each kind's Stop endpoint registered, as the chat page drives it.
  */
 
+const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }> }))
 vi.mock('~/composables/useEventBus', () => ({
-  useEventBus: () => ({ on: () => {}, off: () => {}, onEvent: () => {}, onOpen: () => {} }),
+  useEventBus: () => ({
+    on: () => {},
+    off: () => {},
+    onEvent: (type: string, handler: (data: unknown, type: string) => void) => bus.handlers.push({ type, handler }),
+    onOpen: () => {},
+  }),
 }))
 
 // The section counts an ended row's ten seconds only while the row is in view, which jsdom never reports by itself.
@@ -88,6 +95,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.stubGlobal('IntersectionObserver', IntersectionObserverStub)
   observers.length = 0
+  bus.handlers.length = 0
   localStorage.clear()
   resetBackgroundWorkMemory()
   serve([])
@@ -511,6 +519,37 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
 
     await chevron().trigger('click')
     expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-detail"]').exists()).toBe(false)
+  })
+
+  // Over HTTP/1.1 a browser opens six connections to a host, and a chat tab holds two for as long as it is open.
+  it('holds no connection open for the transcripts of running subagents it shows, and reads one only when the bus names its conversation', async () => {
+    fakeConversationStreams()
+    const at = '2026-12-05T07:39:30Z'
+    const firstAsked = serveConversation(6031, [{ id: 1, role: 'assistant', content: 'Searching.', createdAt: at }])
+    const secondRows = [{ id: 1, role: 'assistant', content: 'Reading.', createdAt: at }]
+    const secondAsked = serveConversation(6051, secondRows)
+    serve([{ ...research, childConversationId: 6031 },
+      bgItem({ kind: 'SUBAGENT', id: 42, name: 'summarize', childConversationId: 6051, childAgentId: 93 })])
+    const w = await mountSection()
+    const linesOf = (key: string) => row(w, key).findAll('[data-testid="chat-background-detail"] ol > li')
+      .map(li => li.findAll('span').map(s => s.text()))
+
+    await row(w, 'SUBAGENT#41').find('[data-testid="chat-background-expand"]').trigger('click')
+    await row(w, 'SUBAGENT#42').find('[data-testid="chat-background-expand"]').trigger('click')
+    await vi.waitFor(() => expect([linesOf('SUBAGENT#41'), linesOf('SUBAGENT#42')])
+      .toEqual([[['Reply', 'Searching.']], [['Reply', 'Reading.']]]))
+    expect(FakeEventSource.all).toEqual([])
+
+    secondRows.push({ id: 2, role: 'assistant', content: 'Found it.', createdAt: at })
+    for (const { type, handler } of bus.handlers) {
+      if (type === 'subagentrun.rows') handler({ runId: 42, childConversationId: 6051 }, type)
+    }
+
+    await vi.waitFor(() => expect(linesOf('SUBAGENT#42')).toEqual([['Reply', 'Reading.'], ['Reply', 'Found it.']]))
+    expect(linesOf('SUBAGENT#41')).toEqual([['Reply', 'Searching.']])
+    expect(firstAsked.map(q => q.offset)).toEqual(['0'])
+    expect(secondAsked.map(q => q.after ?? `offset ${q.offset}`)).toEqual(['offset 0', '0'])
+    expect(FakeEventSource.all).toEqual([])
   })
 
   it('expands a coding run to its steps', async () => {

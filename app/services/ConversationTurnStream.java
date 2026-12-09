@@ -329,7 +329,8 @@ public final class ConversationTurnStream {
     /**
      * Cue the views of {@code conversationId} that rows were saved there outside every turn's frames, once the ambient
      * transaction commits, so no view is told of a row it cannot read yet; a rollback cues nothing. A turn's own rows
-     * need none: its frames carry them, and a view reads its saved rows when it ends. Never throws.
+     * need none: its frames carry them, and a view reads its saved rows when it ends. A running subagent's own
+     * conversation also tells the transcript open on it ({@link SubagentRegistry#childRowsSaved}). Never throws.
      */
     public static void rowsSaved(Long conversationId) {
         try {
@@ -338,6 +339,7 @@ public final class ConversationTurnStream {
             EventLogger.warn("turn-stream", "Conversation %d's views were not told of its new rows: %s"
                     .formatted(conversationId, e.getMessage()));
         }
+        SubagentRegistry.childRowsSaved(conversationId);
     }
 
     /** Cue the views of {@code conversationId} that its queue changed, so each reads it again. Never throws. */

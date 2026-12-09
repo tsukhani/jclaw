@@ -358,6 +358,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   let newChat: NewChat = { latest: null, created: null, left: false }
   // This tab's /compact until its answer comes, which the bus may end first.
   let compactSend: CompactSend | null = null
+  // The merge a rows cue started, and whether another came while it ran: a child writing into a conversation nothing
+  // owns cues every commit, and each merge reads a window that can span a whole run of tool rounds.
+  let cueMerge: Promise<void> | null = null
+  let cuedAgain = false
 
   const stream = useConversationStream({ onFrame: dispatchFrame, onOpen: () => void settleIfIdle(), onGiveUp: giveUpTurn })
   watch(stream.up, (up) => {
@@ -426,6 +430,25 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     contextTrim.value = null
     queueFull.value = false
     trimmedAhead = false
+  }
+
+  /** One merge at a time for rows cues, and one more after it for all the cues that came while it ran. */
+  function mergeOnRowsCue() {
+    if (cueMerge) {
+      cuedAgain = true
+      return
+    }
+    cueMerge = (async () => {
+      try {
+        do {
+          cuedAgain = false
+          await mergeRows()
+        } while (cuedAgain && !turn)
+      }
+      finally {
+        cueMerge = null
+      }
+    })()
   }
 
   /** Every merge: the open bubble and a send not yet answered pair with nothing, and a bubble drops a call a saved row shows. */
@@ -903,7 +926,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       return
     }
     if (event.type === 'rows') {
-      if (!turn) void mergeRows()
+      if (!turn) mergeOnRowsCue()
       return
     }
     // A compaction runs in the turn's prologue, ahead of its init, so its frames belong to no bubble.

@@ -48,9 +48,14 @@ public class NotificationBus {
     /** JCLAW-1206: a SubagentRun terminal status committed; same payload as
      *  {@link #BUS_SUBAGENT_RUN_STARTED}. */
     public static final String BUS_SUBAGENT_RUN_ENDED = "subagentrun.ended";
-    /** A conversation's queue went from idle to busy or back, or a message joined its queue (JF-202), which
-     *  {@link ConversationTopics} reads a turn's end from; a chat page reads its queue on the conversation stream's
-     *  cue instead ({@link ConversationTurnStream#queueChanged}). Payload carries {@code conversationId} and
+    /** Rows were saved in the own conversation of a subagent run still running (JF-208), so a transcript open on it
+     *  reads them ({@link SubagentRegistry#childRowsSaved}). Payload carries {@code runId} and
+     *  {@code childConversationId}. */
+    public static final String BUS_SUBAGENT_RUN_ROWS = "subagentrun.rows";
+    /** A conversation's queue went from idle to busy or back, or a message joined, left or moved in its queue
+     *  (JF-202), which {@link ConversationTopics} reads a turn's end from. Published to the {@link #subscribeEvents}
+     *  listeners alone ({@link #publishToListeners}): a chat page reads its queue on the conversation stream's cue
+     *  instead ({@link ConversationTurnStream#queueChanged}). Payload carries {@code conversationId} and
      *  {@code busy}; two threads' transitions can arrive out of order. */
     public static final String BUS_CONVERSATION_BUSY = "conversation.busy";
     /** An item of a conversation's background work started, changed or ended (JF-207). Payload carries
@@ -141,6 +146,14 @@ public class NotificationBus {
         } catch (RuntimeException e) {
             Logger.warn(e, "NotificationBus: publishing %s failed", type);
         }
+    }
+
+    /**
+     * Tell only the {@link #subscribeEvents} listeners, before this returns: for an event no browser reads, which would
+     * otherwise go to every open tab. A failure is logged and never reaches the caller.
+     */
+    public static void publishToListeners(String type, Map<String, Object> data) {
+        notifyEventListeners(type, data);
     }
 
     private static void notifyEventListeners(String type, Map<String, Object> data) {

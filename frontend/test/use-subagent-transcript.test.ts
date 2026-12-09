@@ -1,15 +1,53 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, ref, watch } from 'vue'
 import type { Message, MessageAttachment } from '~/types/api'
 import type { SubagentRunStatus } from '~/utils/subagent-status'
 import { hydrateToolCalls } from '~/utils/tool-calls'
 import { useSubagentTranscript, type UseSubagentTranscript } from '~/composables/useSubagentTranscript'
-import { fakeConversationStreams, openStreamsOn, streamOn } from './conversation-stream'
+import { FakeEventSource, fakeConversationStreams } from './conversation-stream'
+
+// The tab's /api/events client: the test hands it events and reconnects, as the server and the browser would.
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
+  opens: [] as Array<() => void>,
+}))
+vi.mock('~/composables/useEventBus', async () => {
+  const { getCurrentInstance, onUnmounted } = await import('vue')
+  const removeOnUnmount = <T>(list: T[], item: T) => {
+    if (getCurrentInstance()) onUnmounted(() => list.splice(list.indexOf(item), 1))
+  }
+  return {
+    useEventBus: () => ({
+      on: () => {},
+      off: () => {},
+      onEvent: (type: string, handler: (data: unknown, type: string) => void) => {
+        const entry = { type, handler }
+        bus.handlers.push(entry)
+        removeOnUnmount(bus.handlers, entry)
+      },
+      onOpen: (handler: () => void) => {
+        bus.opens.push(handler)
+        removeOnUnmount(bus.opens, handler)
+      },
+    }),
+  }
+})
+
+function emit(type: string, data: unknown) {
+  for (const { type: on, handler } of [...bus.handlers]) if (on === type) handler(data, type)
+}
+
+/** The bus event the server sends each time rows commit in a running subagent's own conversation. */
+function rowsSaved(childConversationId: number) {
+  emit('subagentrun.rows', { runId: 7, childConversationId })
+}
 
 beforeEach(() => {
   fakeConversationStreams()
+  bus.handlers.length = 0
+  bus.opens.length = 0
 })
 
 afterEach(() => {
@@ -26,8 +64,13 @@ function callRow(id: number, callId: string, o: Record<string, unknown> = {}): R
   return row(id, { content: null, toolCalls: [{ id: callId, function: { name: 'web_search', arguments: '{}' } }], ...o })
 }
 
-function resultRow(id: number, callId: string): Row {
-  return row(id, { role: 'tool', content: `${callId} result`, toolResults: callId })
+function resultRow(id: number, callId: string, o: Record<string, unknown> = {}): Row {
+  return row(id, { role: 'tool', content: `${callId} result`, toolResults: callId, ...o })
+}
+
+/** `seconds` after the run began, as a row's createdAt. */
+function at(seconds: number): string {
+  return new Date(Date.parse('2026-09-13T00:00:00Z') + seconds * 1000).toISOString()
 }
 
 function image(uuid: string): MessageAttachment {
@@ -36,11 +79,16 @@ function image(uuid: string): MessageAttachment {
 
 // Each test serves its own conversation id: the transcript cache is module-level by design.
 function serve(convoId: number, initial: Row[]) {
-  const server = { rows: [...initial], asked: [] as string[], gate: null as Promise<void> | null }
+  const server = { rows: [...initial], asked: [] as string[], gate: null as Promise<void> | null, failing: false }
   registerEndpoint(`/api/conversations/${convoId}/messages`, async (event) => {
     if (server.gate) await server.gate
-    const { getQuery } = await import('h3')
+    const { getQuery, setResponseStatus } = await import('h3')
     const query = getQuery(event) as Record<string, string>
+    if (server.failing) {
+      server.asked.push(`failed ${query.after ?? query.offset}`)
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal', message: 'boom' }
+    }
     // The endpoint's paging: 200 rows unless asked, 500 at most, oldest first, by offset or after a message id.
     const limit = Math.min(Number(query.limit) || 200, 500)
     if (query.after != null) {
@@ -104,16 +152,19 @@ describe('useSubagentTranscript', () => {
     wrapper.unmount()
   })
 
-  it('opens no stream for a run that has ended', async () => {
-    serve(102, [row(1)])
-    const { api, wrapper } = await mountTranscript(102, 'COMPLETED')
+  // Each panel's own stream would hold one of the six connections a browser opens to a host over HTTP/1.1 for as long
+  // as its run lasts: a few open panels and a chat tab would leave no connection for a fetch.
+  it.each(['RUNNING', 'COMPLETED'] as const)('opens no connection of its own for a run that is %s', async (status) => {
+    const convo = status === 'RUNNING' ? 102 : 1102
+    serve(convo, [row(1)])
+    const { api, wrapper } = await mountTranscript(convo, status)
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
 
-    expect(openStreamsOn(102)).toEqual([])
+    expect(FakeEventSource.all).toEqual([])
     wrapper.unmount()
   })
 
-  it('reads the rows saved since the last read on a frame that follows a save, keeping the rows already shown', async () => {
+  it('reads the rows saved since its last read when the bus says its child conversation saved rows, keeping the rows already shown', async () => {
     const server = serve(103, [row(1)])
     const { api, wrapper } = await mountTranscript(103, 'RUNNING')
     await vi.waitFor(() => expect(ids(api)).toEqual([1]))
@@ -121,68 +172,52 @@ describe('useSubagentTranscript', () => {
     first.thinkingCollapsed = false
 
     server.rows.push(callRow(2, 'c1'), resultRow(3, 'c1'))
-    streamOn(103).send({ type: 'tool_call', id: 'c1', name: 'web_search', arguments: '{}', resultText: 'c1 result' })
+    rowsSaved(103)
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3]))
-    expect(server.asked).toEqual(['offset 0', 'after 1'])
+    expect(server.asked).toEqual(['offset 0', 'after 0'])
     expect(api.messages.value[0]).toBe(first)
     expect(first.thinkingCollapsed).toBe(false)
     wrapper.unmount()
   })
 
-  it.each(['init', 'complete', 'error', 'stopped', 'rows'])('reads the rows saved since the last read on a %s frame', async (type) => {
-    const convo = 104 + ['init', 'complete', 'error', 'stopped', 'rows'].indexOf(type) * 1000
-    const server = serve(convo, [row(1)])
-    const { api, wrapper } = await mountTranscript(convo, 'RUNNING')
-    await vi.waitFor(() => expect(ids(api)).toEqual([1]))
-
-    server.rows.push(row(2))
-    streamOn(convo).send({ type })
-
-    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2]))
-    expect(server.asked).toEqual(['offset 0', 'after 1'])
-    wrapper.unmount()
-  })
-
-  it('reads nothing on a frame no save precedes', async () => {
-    const server = serve(105, [row(1)])
-    const { api, wrapper } = await mountTranscript(105, 'RUNNING')
+  it('reads nothing on rows another conversation saved, or on any other bus event', async () => {
+    const server = serve(104, [row(1)])
+    const { api, wrapper } = await mountTranscript(104, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
 
-    for (const type of ['token', 'reasoning', 'status', 'queue']) streamOn(105).send({ type, content: 'x' })
+    server.rows.push(row(2))
+    rowsSaved(1104)
+    emit('subagentrun.started', { runId: 7, childConversationId: 104 })
+    emit('conversation.background_work', { conversationId: 104 })
+    emit('subagentrun.rows', null)
     await settle()
 
     expect(server.asked).toEqual(['offset 0'])
+    expect(ids(api)).toEqual([1])
     wrapper.unmount()
   })
 
-  it('reads the rows saved while the stream was away once it opens again', async () => {
+  it('reads the rows saved while the bus was away once it connects again, while the run is running', async () => {
     const server = serve(106, [row(1)])
-    const { api, wrapper } = await mountTranscript(106, 'RUNNING')
+    const { api, status, wrapper } = await mountTranscript(106, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
 
     server.rows.push(row(2))
-    streamOn(106).open()
-
+    for (const reopen of bus.opens) reopen()
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2]))
-    expect(server.asked).toEqual(['offset 0', 'after 1'])
+    expect(server.asked).toEqual(['offset 0', 'after 0'])
+
+    status.value = 'COMPLETED'
+    await vi.waitFor(() => expect(server.asked).toHaveLength(3))
+    // An ended run had its last read when it ended.
+    for (const reopen of bus.opens) reopen()
+    await settle()
+    expect(server.asked).toEqual(['offset 0', 'after 0', 'offset 0'])
     wrapper.unmount()
   })
 
-  it('reads the whole transcript again on a resync, which says frames were lost', async () => {
-    const server = serve(107, [row(1)])
-    const { api, wrapper } = await mountTranscript(107, 'RUNNING')
-    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
-
-    server.rows.push(row(2))
-    streamOn(107).send({ type: 'resync' })
-
-    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2]))
-    expect(server.asked).toEqual(['offset 0', 'offset 0'])
-    wrapper.unmount()
-  })
-
-  it('reads once more after a read in flight, however many frames arrived meanwhile', async () => {
+  it('reads once more after a read in flight, however many events arrived meanwhile', async () => {
     const server = serve(108, [row(1)])
     const { api, wrapper } = await mountTranscript(108, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
@@ -192,16 +227,45 @@ describe('useSubagentTranscript', () => {
     })
 
     server.rows.push(callRow(2, 'c1'))
-    streamOn(108).send({ type: 'tool_call', id: 'c1', name: 'web_search', arguments: '{}', resultText: null })
+    rowsSaved(108)
     await flushPromises()
     server.rows.push(resultRow(3, 'c1'), callRow(4, 'c2'), resultRow(5, 'c2'))
-    for (let i = 0; i < 3; i++) streamOn(108).send({ type: 'tool_call', id: 'c2', name: 'web_search', arguments: '{}', resultText: null })
+    for (let i = 0; i < 3; i++) rowsSaved(108)
     server.gate = null
     release()
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3, 4, 5]))
     await settle()
-    expect(server.asked).toEqual(['offset 0', 'after 1', 'after 5'])
+    expect(server.asked).toEqual(['offset 0', 'after 0', 'after 0'])
+    wrapper.unmount()
+  })
+
+  it('runs a read asked just as the one in flight finishes, from a watcher that waits a tick on what that read changed', async () => {
+    const server = serve(118, [row(1)])
+    const status = ref<SubagentRunStatus>('RUNNING')
+    let api!: UseSubagentTranscript
+    let retried: Promise<void> | null = null
+    const wrapper = await mountSuspended(defineComponent({
+      setup() {
+        api = useSubagentTranscript(118, status)
+        watch(api.revision, async (now) => {
+          if (now !== 2) return
+          await Promise.resolve()
+          server.rows.push(row(3))
+          retried = api.retry()
+        })
+        return () => h('div')
+      },
+    }))
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+
+    server.rows.push(row(2))
+    rowsSaved(118)
+    await vi.waitFor(() => expect(retried).not.toBeNull())
+    await retried
+
+    expect(server.asked).toEqual(['offset 0', 'after 0', 'offset 0'])
+    expect(ids(api)).toEqual([1, 2, 3])
     wrapper.unmount()
   })
 
@@ -225,7 +289,7 @@ describe('useSubagentTranscript', () => {
 
     for (const [i, saved] of steps.entries()) {
       server.rows.push(...saved)
-      streamOn(109).send(i === 5 ? { type: 'complete', content: 'Here are all three.' } : { type: 'tool_call' })
+      rowsSaved(109)
       await vi.waitFor(() => expect(ids(api)).toEqual(server.rows.map(r => r.id)))
       expect(placed(api.messages.value), `after step ${i + 1}`).toEqual(placed(reload(server.rows)))
     }
@@ -234,53 +298,131 @@ describe('useSubagentTranscript', () => {
       '8: c1=c1 result, c2=c2 result, c3=c3 result | a1, a3',
       '10: c4=c4 result | a4',
     ])
-    expect(server.asked).toEqual(['offset 0', ...steps.map((_, i) => `after ${steps.slice(0, i).flat().at(-1)?.id ?? 1}`)])
+    expect(server.asked).toEqual(['offset 0', ...steps.map(() => 'after 0')])
     wrapper.unmount()
   })
 
-  it('shows an attachment the server marks deleted as deleted on a row already shown, once a read brings it', async () => {
+  it('reads from the newest row a minute older than its newest, so a row that commits below one already read shows in its place', async () => {
+    const server = serve(119, [
+      row(1, { role: 'user', content: 'go', createdAt: at(0) }),
+      callRow(2, 'c1', { createdAt: at(100) }),
+      resultRow(3, 'c1', { createdAt: at(130) }),
+      callRow(5, 'c2', { createdAt: at(160) }),
+    ])
+    const { api, wrapper } = await mountTranscript(119, 'RUNNING')
+    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3, 5]))
+
+    // Row 4 was saved before row 5 and committed after it, as a message sent into the child can race its own round.
+    server.rows.splice(3, 0, row(4, { role: 'user', content: 'and this', createdAt: at(159) }))
+    server.rows.push(resultRow(6, 'c2', { createdAt: at(170) }))
+    rowsSaved(119)
+
+    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3, 4, 5, 6]))
+    expect(server.asked).toEqual(['offset 0', 'after 2'])
+    expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['exactly a minute', 60_000, 'after 2'],
+    ['a millisecond under a minute', 59_999, 'after 1'],
+  ])('starts its read at a row %s older than the newest, and not at a newer one', async (_, gap, asked) => {
+    const convo = 120 + gap
+    const newest = 100_000 + gap
+    const server = serve(convo, [
+      row(1, { createdAt: at(0) }),
+      row(2, { createdAt: new Date(Date.parse(at(0)) + 100_000).toISOString() }),
+      row(3, { createdAt: new Date(Date.parse(at(0)) + newest).toISOString() }),
+    ])
+    const { api, wrapper } = await mountTranscript(convo, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+
+    rowsSaved(convo)
+
+    await vi.waitFor(() => expect(server.asked).toHaveLength(2))
+    expect(server.asked[1]).toBe(asked)
+    wrapper.unmount()
+  })
+
+  it('shows an attachment the server marks deleted as deleted on a row already shown, at the next read that covers it', async () => {
     const server = serve(110, [row(1, { role: 'user', content: 'draw a cat' }), row(2, { content: 'Here it is.', attachments: [image('cat')] })])
-    const { api, status, wrapper } = await mountTranscript(110, 'RUNNING')
+    const { api, wrapper } = await mountTranscript(110, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
     const reply = api.messages.value[1]!
     const revision = api.revision.value
+
+    server.rows[1] = { ...server.rows[1]!, attachments: [{ ...image('cat'), deleted: true }] }
+    server.rows.push(callRow(3, 'c1'))
+    rowsSaved(110)
+
+    await vi.waitFor(() => expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }]))
+    expect(api.messages.value[1]).toBe(reply)
+    expect(api.revision.value).toBe(revision + 1)
+    expect(server.asked).toEqual(['offset 0', 'after 0'])
+    wrapper.unmount()
+  })
+
+  it('shows an attachment the server marks deleted as deleted on a row already shown, once the run has ended', async () => {
+    const server = serve(1110, [row(1, { role: 'user', content: 'draw a cat' }), row(2, { content: 'Here it is.', attachments: [image('cat')] })])
+    const { api, status, wrapper } = await mountTranscript(1110, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    const reply = api.messages.value[1]!
 
     server.rows[1] = { ...server.rows[1]!, attachments: [{ ...image('cat'), deleted: true }] }
     status.value = 'COMPLETED'
 
     await vi.waitFor(() => expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }]))
     expect(api.messages.value[1]).toBe(reply)
-    expect(api.revision.value).toBe(revision + 1)
     wrapper.unmount()
   })
 
-  it('reads the whole transcript once more when the run ends, and closes the stream', async () => {
+  it('keeps the rows it shows when a read the bus asked for fails, says so, and reads again on the next event', async () => {
+    const server = serve(121, [row(1), row(2)])
+    const { api, wrapper } = await mountTranscript(121, 'RUNNING')
+    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2]))
+    const shown = api.messages.value
+
+    server.failing = true
+    server.rows.push(row(3))
+    rowsSaved(121)
+    await vi.waitFor(() => expect(api.failed.value).toBe(true))
+    expect(api.messages.value).toBe(shown)
+    expect(ids(api)).toEqual([1, 2])
+    expect(api.loaded.value).toBe(true)
+
+    server.failing = false
+    rowsSaved(121)
+    await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3]))
+    expect(api.failed.value).toBe(false)
+    // $fetch tries a GET that answers 500 once more before it throws.
+    expect(server.asked).toEqual(['offset 0', 'failed 0', 'failed 0', 'after 0'])
+    wrapper.unmount()
+  })
+
+  it('reads the whole transcript once more when the run ends', async () => {
     const server = serve(111, [row(1)])
     const { api, status, wrapper } = await mountTranscript(111, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
-    const stream = streamOn(111)
 
     server.rows.push(row(2))
     status.value = 'COMPLETED'
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2]))
     expect(server.asked).toEqual(['offset 0', 'offset 0'])
-    expect(stream.closed).toBe(true)
-    expect(openStreamsOn(111)).toEqual([])
     wrapper.unmount()
   })
 
-  it('closes the stream on unmount, and reads nothing after', async () => {
+  it('reads nothing once unmounted, whatever the bus says', async () => {
     const server = serve(112, [row(1)])
     const { api, wrapper } = await mountTranscript(112, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
-    const stream = streamOn(112)
+    const handler = bus.handlers.find(h => h.type === 'subagentrun.rows')!.handler
 
     wrapper.unmount()
-    stream.send({ type: 'tool_call' })
+    handler({ runId: 7, childConversationId: 112 }, 'subagentrun.rows')
+    rowsSaved(112)
     await settle()
 
-    expect(stream.closed).toBe(true)
     expect(server.asked).toEqual(['offset 0'])
   })
 
@@ -294,7 +436,9 @@ describe('useSubagentTranscript', () => {
     const second = await mountTranscript(113, 'RUNNING')
     expect(second.api.loaded.value).toBe(true)
     await vi.waitFor(() => expect(ids(second.api)).toEqual([1, 2]))
-    expect(openStreamsOn(113)).toHaveLength(1)
+    server.rows.push(row(3))
+    rowsSaved(113)
+    await vi.waitFor(() => expect(ids(second.api)).toEqual([1, 2, 3]))
     second.wrapper.unmount()
   })
 

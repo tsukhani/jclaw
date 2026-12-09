@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setResponseStatus } from 'h3'
 import ChatBackgroundDetail from '~/components/chat/background/ChatBackgroundDetail.vue'
 import type { BackgroundItem, BackgroundRow } from '~/composables/useChatBackgroundWork'
@@ -104,6 +104,44 @@ describe('ChatBackgroundDetail — a subagent run\'s transcript', () => {
     expect(w.find('[data-testid="chat-background-detail-retry"]').exists()).toBe(false)
     // The Retry that held focus is gone, so focus moves on to the box's next control rather than the page.
     expect(document.activeElement).toBe(w.find('[data-testid="chat-background-open-run"]').element)
+  })
+
+  it('keeps its lines and offers no Retry when a read the bus asked for fails, and reads again on the next', async () => {
+    const rows = [{ id: 1, role: 'assistant', content: 'Searching.', createdAt: '2026-12-05T07:39:30Z' }]
+    let fail = false
+    let failures = 0
+    registerEndpoint('/api/conversations/9106/messages', async (event) => {
+      if (fail) {
+        failures++
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal', message: 'boom' }
+      }
+      const { getQuery } = await import('h3')
+      const after = Number(getQuery(event).after ?? -1)
+      return rows.filter(r => r.id > after)
+    })
+    const w = await mountDetail({ ...research, childConversationId: 9106 })
+    await vi.waitFor(() => expect(lines(w)).toEqual([['Reply', 'Searching.']]))
+    const rowsSaved = () => {
+      for (const { type, handler } of bus.handlers) {
+        if (type === 'subagentrun.rows') handler({ runId: 41, childConversationId: 9106 }, type)
+      }
+    }
+
+    fail = true
+    rows.push({ id: 2, role: 'assistant', content: 'Found it.', createdAt: '2026-12-05T07:39:40Z' })
+    rowsSaved()
+    // $fetch tries a GET that answers 500 once more before it throws.
+    await vi.waitFor(() => expect(failures).toBe(2))
+    await flushPromises()
+    expect(lines(w)).toEqual([['Reply', 'Searching.']])
+    expect(w.find('[data-testid="chat-background-detail-retry"]').exists()).toBe(false)
+    expect(note(w).exists()).toBe(false)
+
+    fail = false
+    rowsSaved()
+    await vi.waitFor(() => expect(lines(w)).toEqual([['Reply', 'Searching.'], ['Reply', 'Found it.']]))
+    expect(w.find('[data-testid="chat-background-detail-retry"]').exists()).toBe(false)
   })
 
   it('shows only the latest 50 lines of a longer transcript', async () => {

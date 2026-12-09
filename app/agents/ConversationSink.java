@@ -11,6 +11,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 
 import java.util.ArrayList;
@@ -148,6 +149,7 @@ public class ConversationSink implements AgentExecutionSink {
             Tx.run(writes);
             // Unfenced and not the owner: a child inside a conversation nothing owns, whose rows no turn's frames carry.
             if (!ownsTurn) ConversationTurnStream.rowsSaved(conversation.id);
+            else SubagentRegistry.childRowsSaved(conversation.id);
             return true;
         }
         Runnable fencedWrites = () -> {
@@ -157,6 +159,8 @@ public class ConversationSink implements AgentExecutionSink {
         if (!discarding && (reply
                 ? ConversationQueue.commitReplyIfOwner(conversation.id, generation, turnCancel, fencedWrites)
                 : ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel, fencedWrites))) {
+            // Outside commitIfOwner's lock, since the bus's own listeners run on this thread.
+            SubagentRegistry.childRowsSaved(conversation.id);
             return true;
         }
         discarding = true;

@@ -86,6 +86,12 @@ public final class SubagentRegistry {
 
     private static final Map<Long, Entry> ACTIVE = new ConcurrentHashMap<>();
 
+    /**
+     * The own conversation of each subagent run still running, mapped to the run, for {@link #childRowsSaved}. An inline
+     * run's is its parent's, and a coding run's transcript is its steps, so neither is here.
+     */
+    private static final Map<Long, Long> RUNNING_CHILDREN = new ConcurrentHashMap<>();
+
     /** Each run another run is waiting on, mapped to the waiting run, while it waits (JCLAW-1564). */
     private static final Map<Long, Long> WAITING_ON = new ConcurrentHashMap<>();
 
@@ -350,6 +356,7 @@ public final class SubagentRegistry {
      *  call this — concurrent kills would race. */
     public static void clear() {
         ACTIVE.clear();
+        RUNNING_CHILDREN.clear();
         HARNESS_PROCS.clear();
         HARNESS_CLOSERS.clear();
         YIELD_TIMEOUTS.keySet().forEach(SubagentRegistry::cancelYieldTimeout);
@@ -635,8 +642,40 @@ public final class SubagentRegistry {
         data.put("status", run.status.name());
         data.put("label", run.label);
         NotificationBus.publishDetachedAfterCommit(type, data);
+        trackRunningChild(run);
         BackgroundWork.announce(run);
         if (NotificationBus.BUS_SUBAGENT_RUN_ENDED.equals(type)) publishCodingRunDone(run);
+    }
+
+    /** Keep {@link #RUNNING_CHILDREN} as {@code run}'s status says, once the write that set it commits. */
+    private static void trackRunningChild(SubagentRun run) {
+        Long runId = run.id;
+        Long childId = run.childConversation.id;
+        boolean own = run.parentConversation == null || !childId.equals(run.parentConversation.id);
+        boolean tracked = own && run.status == SubagentRun.Status.RUNNING
+                && BackgroundWork.kindOf(run) == BackgroundWork.Kind.SUBAGENT;
+        try {
+            Tx.afterCommit(() -> {
+                if (tracked) RUNNING_CHILDREN.put(childId, runId);
+                else RUNNING_CHILDREN.remove(childId, runId);
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn("subagent", "Run %d's transcript was not %s: %s"
+                    .formatted(runId, tracked ? "followed" : "let go", e.getMessage()));
+        }
+    }
+
+    /**
+     * Tell a transcript open on a running subagent's own conversation that rows were saved there, once they commit
+     * ({@link NotificationBus#BUS_SUBAGENT_RUN_ROWS}); any other conversation tells nothing. On the bus rather than the
+     * conversation's own stream: a panel holding a stream for as long as its run lasts takes one of the six connections
+     * a browser opens to a host over HTTP/1.1, which a few panels and a chat tab use up. Never throws.
+     */
+    public static void childRowsSaved(Long conversationId) {
+        var runId = RUNNING_CHILDREN.get(conversationId);
+        if (runId == null) return;
+        NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_SUBAGENT_RUN_ROWS,
+                Map.of("runId", runId, "childConversationId", conversationId));
     }
 
     /**

@@ -1530,13 +1530,13 @@ public class ConversationQueue {
     /**
      * Announce a change the caller made under the state lock (the conversation taken or given up, or a message queued),
      * only once it has let the lock go, since the bus's own listeners run on this thread: {@link
-     * NotificationBus#BUS_CONVERSATION_BUSY}, which the outline's listener reads, and the conversation stream's queue
-     * cue, on which every tab open on the conversation reads its queue again. Neither waits on a client: every turn
-     * takes and gives up its conversation, and its thread must not wait on an SSE client. Neither throws, so a caller
-     * always reaches the release of what it acquired.
+     * NotificationBus#BUS_CONVERSATION_BUSY}, which only the outline's listener reads, and the conversation stream's
+     * queue cue, on which every tab open on the conversation reads its queue again. Neither waits on a client: every
+     * turn takes and gives up its conversation, and its thread must not wait on an SSE client. Neither throws, so a
+     * caller always reaches the release of what it acquired.
      */
     private static void announceBusy(Long conversationId, boolean busy) {
-        NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_BUSY,
+        NotificationBus.publishToListeners(NotificationBus.BUS_CONVERSATION_BUSY,
                 Map.of("conversationId", conversationId, "busy", busy));
         ConversationTurnStream.queueChanged(conversationId);
     }
