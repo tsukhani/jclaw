@@ -12,11 +12,17 @@ export interface SteeredMessage {
 const LABELS = { redirect: 'Redirected the reply', ask: 'Asked during the reply' } as const
 
 export function steeredOf(msg: { messageKind?: string | null, metadata?: unknown, content?: string | null }): SteeredMessage | null {
-  const form = msg.messageKind === 'steer_redirect' ? 'redirect' : msg.messageKind === 'steer_ask' ? 'ask' : null
+  const form = formOf(msg.messageKind)
   if (!form) return null
   const meta = msg.metadata as { text?: unknown } | null | undefined
   const text = typeof meta?.text === 'string' ? meta.text : (msg.content ?? '')
   return { form, label: LABELS[form], text }
+}
+
+function formOf(kind: string | null | undefined): SteeredMessage['form'] | null {
+  if (kind === 'steer_redirect') return 'redirect'
+  if (kind === 'steer_ask') return 'ask'
+  return null
 }
 
 /** The words a message's Copy, Reply and Edit & resubmit act on: for a steered row the operator's, never the framing. */

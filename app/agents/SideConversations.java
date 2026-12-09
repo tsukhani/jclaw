@@ -171,32 +171,16 @@ public final class SideConversations {
                 var segments = SessionCompaction.findLive(parent);
                 for (var segment : segments) copySegment(segment, side);
                 var copy = new RowCopy(side, workspace, new HashMap<>());
-                Message last = null;
-                // The parent's next turn quotes the user's summarized words beside the summary (JF-418): the side keeps
-                // the rows it would quote, so they sit behind the side's floor as they do there.
-                if (!segments.isEmpty()) {
-                    var quote = AgentPromptPreparer.userQuote(parent);
-                    for (var row : SessionCompactor.quotedUserMessages(parent, quote).reversed()) {
-                        last = copy.of(row);
-                        side.messageCount++;
-                    }
-                }
-                // The running turn's request and what it has saved so far are its, not yet the conversation's. Read
-                // again after the rows: a turn that took the parent meanwhile may have put its request among them.
-                var rows = ConversationService.loadRecentMessagesBefore(parent, ConversationQueue.runningSince(parentId));
-                var forkAt = ConversationQueue.runningSince(parentId);
-                Message firstLoaded = null;
-                for (var row : rows) {
-                    if (forkAt != null && !row.createdAt.isBefore(forkAt)) break;
-                    last = copy.of(row);
-                    if (firstLoaded == null) firstLoaded = last;
-                    side.messageCount++;
-                }
+                var quoted = segments.isEmpty() ? null : copyQuoted(parent, side, copy);
+                var loaded = copyBeforeRunningTurn(parentId, parent, side, copy);
+                var firstLoaded = loaded.first();
                 // A floor, as the parent has one: a history that opens past it on a tool call then leads with the note a
                 // provider needs before an assistant row (JF-236), and the quote reads the rows behind it.
                 if (parent.compactionSince != null) {
                     side.compactionSince = firstLoaded != null ? firstLoaded.createdAt : AppClock.now();
                 }
+                var lastLoaded = loaded.last();
+                var last = lastLoaded != null ? lastLoaded : quoted;
                 side.sideInheritedThrough = last != null ? last.id : null;
                 side.save();
                 return new Started(side.id, side.preview, false);
@@ -205,6 +189,42 @@ public final class SideConversations {
             if (made[0] != null) discardFiles(agent.name, workspace, made[0]);
             throw e;
         }
+    }
+
+    /**
+     * Copies the rows of the user's summarized words that the parent's next turn quotes beside the summary (JF-418), so
+     * they sit behind the side's floor as they do there; returns the last copy, or null when it copied none.
+     */
+    private static @Nullable Message copyQuoted(Conversation parent, Conversation side, RowCopy copy) {
+        Message last = null;
+        var quote = AgentPromptPreparer.userQuote(parent);
+        for (var row : SessionCompactor.quotedUserMessages(parent, quote).reversed()) {
+            last = copy.of(row);
+            side.messageCount++;
+        }
+        return last;
+    }
+
+    /** The first and the last row a side copied from before its parent's running turn; null where it copied none. */
+    private record Loaded(@Nullable Message first, @Nullable Message last) {}
+
+    /**
+     * Copies the parent's rows from before its running turn, whose request and what it has saved so far are its, not
+     * yet the conversation's. Read again after the rows: a turn that took the parent meanwhile may have put its request
+     * among them.
+     */
+    private static Loaded copyBeforeRunningTurn(long parentId, Conversation parent, Conversation side, RowCopy copy) {
+        var rows = ConversationService.loadRecentMessagesBefore(parent, ConversationQueue.runningSince(parentId));
+        var forkAt = ConversationQueue.runningSince(parentId);
+        Message first = null;
+        Message last = null;
+        for (var row : rows) {
+            if (forkAt != null && !row.createdAt.isBefore(forkAt)) break;
+            last = copy.of(row);
+            if (first == null) first = last;
+            side.messageCount++;
+        }
+        return new Loaded(first, last);
     }
 
     private static void discardFiles(String agentName, Path workspace, long sideId) {

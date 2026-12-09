@@ -240,7 +240,7 @@ describe('Chat page — what the conversation stream cues', () => {
     rows.push(row(3, 'system', 'A background task finished.'))
     stream.cue('rows')
     for (let i = 0; i < 5; i++) await flushPromises()
-    expect(asked.length).toBe(reads)
+    expect(asked).toHaveLength(reads)
 
     rows.push(row(4, 'assistant', 'Working on it is done.'))
     stream.send({ type: 'complete', content: 'Working on it is done.' })

@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -251,7 +252,9 @@ public final class ConversationOutline {
         var out = new HashMap<Long, Content>();
         for (var r : rows) {
             var words = ConversationService.steeredWords((String) r[3], (String) r[4]);
-            var text = words != null ? words.substring(0, Math.min(words.length(), chars)) : r[1] == null ? "" : (String) r[1];
+            var text = words != null
+                    ? words.substring(0, Math.min(words.length(), chars))
+                    : Objects.requireNonNullElse((String) r[1], "");
             boolean cut = words != null ? words.length() > chars : r[2] != null && ((Number) r[2]).longValue() > chars;
             if (cut && Character.isHighSurrogate(text.charAt(text.length() - 1))) text = text.substring(0, text.length() - 1);
             out.put((Long) r[0], new Content(text, cut));

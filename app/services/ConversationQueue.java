@@ -388,6 +388,13 @@ public class ConversationQueue {
             return ownerTurn != 0 && waiting.steerTurn == ownerTurn ? waiting.steer : null;
         }
 
+        /** The Steer {@code waiting} shows: its form, or missed once the reply it was to join is saved; null for none. */
+        @Nullable String steerWire(Waiting waiting) {
+            var form = steerOf(waiting);
+            if (form == null) return null;
+            return ownerReplySaved ? STEER_MISSED : form.wire;
+        }
+
         /**
          * Why {@code waiting} cannot be steered into the running turn: it carries files, or the turn answers no request
          * of the operator's (a subagent's result) or one trusted otherwise (JF-205); null when it can, or nothing runs.
@@ -1758,12 +1765,10 @@ public class ConversationQueue {
                 var waiting = state.pending.get(at);
                 if (!waiting.listed()) continue;
                 var message = waiting.message;
-                var form = state.steerOf(waiting);
                 var refusal = web ? state.steerRefusal(waiting) : null;
                 views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
                         waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
-                        form == null ? null : state.ownerReplySaved ? STEER_MISSED : form.wire,
-                        refusal == null ? null : refusal.wire));
+                        state.steerWire(waiting), refusal == null ? null : refusal.wire));
             }
             @Nullable RunningView running = null;
             var owner = state.ownerMessage;
@@ -2048,8 +2053,11 @@ public class ConversationQueue {
     }
 
     /** Saved in each Ask's USER row, which later turns replay, so a new wording reaches only the Asks steered after it. */
-    static final String ASK_FRAMING = "The operator asked this while you were working. Answer it, then carry on with the "
-            + "task you were doing from where you left off, without restarting, changing or dropping it.\n\nQuestion: %s";
+    static final String ASK_FRAMING = """
+            The operator asked this while you were working. Answer it, then carry on with the task you were doing \
+            from where you left off, without restarting, changing or dropping it.
+
+            Question: %s""";
 
     /** Why a waiting request cannot join the running turn (JF-205). */
     public enum SteerRefusal {

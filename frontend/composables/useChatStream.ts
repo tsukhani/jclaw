@@ -914,6 +914,31 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     })()
   }
 
+  /** Applies a status frame whose content belongs to no bubble's text; false for one the bubble shows. */
+  function applyStatusCue(content: string): boolean {
+    // A compaction runs in the turn's prologue, ahead of its init, so its frames belong to no bubble.
+    if (content.startsWith('{"compaction"')) {
+      applyCompactionFrame(content)
+      return true
+    }
+    // A request steered into the turn is saved between its tool rows and its reply (JF-205): read it now, so it shows
+    // above the reply still streaming, in every tab watching the turn.
+    if (content.startsWith('{"steered"')) {
+      const open = turn
+      const savedText = streamContent.value.length
+      void mergeRows().then(() => {
+        if (open && turn === open) dropTextSavedRowsShow(open.bubble, savedText)
+      })
+      return true
+    }
+    // A trim comes from the prologue too, or from a resend mid-turn, and shows by the composer, not in the bubble.
+    if (content.startsWith('{"contextTrim"')) {
+      applyTrimFrame(content)
+      return true
+    }
+    return false
+  }
+
   function dispatchFrame(event: TurnFrame, eventId: string) {
     if (event.type === 'init') {
       handleStreamInitEvent(event, eventId)
@@ -933,26 +958,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       if (!turn) mergeOnRowsCue()
       return
     }
-    // A compaction runs in the turn's prologue, ahead of its init, so its frames belong to no bubble.
-    if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"compaction"')) {
-      applyCompactionFrame(event.content)
-      return
-    }
-    // A request steered into the turn is saved between its tool rows and its reply (JF-205): read it now, so it shows
-    // above the reply still streaming, in every tab watching the turn.
-    if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"steered"')) {
-      const open = turn
-      const savedText = streamContent.value.length
-      void mergeRows().then(() => {
-        if (open && turn === open) dropTextSavedRowsShow(open.bubble, savedText)
-      })
-      return
-    }
-    // A trim comes from the prologue too, or from a resend mid-turn, and shows by the composer, not in the bubble.
-    if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"contextTrim"')) {
-      applyTrimFrame(event.content)
-      return
-    }
+    if (event.type === 'status' && typeof event.content === 'string' && applyStatusCue(event.content)) return
     const m = turn?.bubble
     if (!m) return
     switch (event.type) {

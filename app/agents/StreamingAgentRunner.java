@@ -716,13 +716,7 @@ final class StreamingAgentRunner {
         }
         if (turn.ownership() instanceof TurnOwnership.Acquire
                 && (generation == ConversationQueue.NOT_ACQUIRED || generation == ConversationQueue.INTERRUPTING)) {
-            if (admission != null && generation == ConversationQueue.INTERRUPTING) {
-                admission.complete(AgentRunner.TurnStart.interrupting(conversation.id));
-            } else if (admission != null) {
-                // Read after the enqueue, so the turn ahead may have taken the message already: it is next either way.
-                int position = Math.max(1, ConversationQueue.getQueueSize(conversation.id));
-                admission.complete(AgentRunner.TurnStart.queued(conversation.id, position));
-            }
+            if (admission != null) admission.complete(waitingStart(conversation.id, generation));
             terminal.queuing();
             cb.onInit().accept(conversation);
             cb.onComplete().accept(AgentRunner.QUEUED_MESSAGE_RESPONSE);
@@ -750,6 +744,14 @@ final class StreamingAgentRunner {
         cb.onInit().accept(conversation);
         if (admission != null) admission.complete(AgentRunner.TurnStart.started(conversation.id));
         return Optional.of(conversation);
+    }
+
+    /** What the caller of a request left waiting hears: that it waits on an interrupt, or its place in the queue. */
+    private static AgentRunner.TurnStart waitingStart(long conversationId, long generation) {
+        if (generation == ConversationQueue.INTERRUPTING) return AgentRunner.TurnStart.interrupting(conversationId);
+        // Read after the enqueue, so the turn ahead may have taken the message already: it is next either way.
+        int position = Math.max(1, ConversationQueue.getQueueSize(conversationId));
+        return AgentRunner.TurnStart.queued(conversationId, position);
     }
 
     /**

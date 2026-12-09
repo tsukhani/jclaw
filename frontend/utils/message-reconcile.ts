@@ -107,13 +107,28 @@ export function backfillServerIds(local: Message[], fresh: Message[], held: Read
   // no shown row holds, so a later turn's bubble passes the earlier turns' replies by, and none takes a later reply.
   const turns = turnsOf([...local, ...fresh])
   const replies = idsByRole.get('assistant') ?? []
-  // A bubble that knows its turn's saved message takes that turn's reply or none, wherever later rows have sorted it.
+  pairKnownTurns(local, replies, turns, pair)
+  for (const L of pairBelowSaved(local, replies, turns, pair).toReversed()) {
+    const list = idsByRole.get(L.role!)
+    if (list?.length) pair(L, list, list.length - 1)
+  }
+  return mutated
+}
+
+type Pair = (L: Message, list: number[], at: number) => void
+
+/** A bubble that knows its turn's saved message takes that turn's reply or none, wherever later rows have sorted it. */
+function pairKnownTurns(local: Message[], replies: number[], turns: Turns, pair: Pair) {
   for (const L of local) {
     if (L.id || typeof L._answers !== 'number') continue
     const own = ownReply(L._answers, turns)
     const at = own === undefined ? -1 : replies.indexOf(own)
     if (at >= 0) pair(L, replies, at)
   }
+}
+
+/** Pairs each reply bubble below a saved message; returns the bubbles left, which pair by role from the newest. */
+function pairBelowSaved(local: Message[], replies: number[], turns: Turns, pair: Pair): Message[] {
   const unanchored: Message[] = []
   let start: number | undefined
   for (const L of local) {
@@ -125,11 +140,7 @@ export function backfillServerIds(local: Message[], fresh: Message[], held: Read
       if (at >= 0) pair(L, replies, at)
     }
   }
-  for (const L of unanchored.toReversed()) {
-    const list = idsByRole.get(L.role!)
-    if (list?.length) pair(L, list, list.length - 1)
-  }
-  return mutated
+  return unanchored
 }
 
 interface Turns {

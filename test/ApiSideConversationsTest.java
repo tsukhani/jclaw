@@ -202,10 +202,8 @@ class ApiSideConversationsTest extends FunctionalTest {
                             + SessionCompactor.PRIOR_SUMMARY_HEADER + "\n\n[Turns from " + minute.format(upload.coversFrom())
                             + " to " + minute.format(upload.coversTo()) + ", " + zone.getId() + "]\n\n" + summary,
                     summaryPart(system(requests.getFirst())), "the side's prompt quotes and reads the parent's summary");
-            var copied = Tx.run(() -> {
-                List<MessageAttachment> rows = MessageAttachment.find("message.conversation.id = ?1", sideId).fetch();
-                return rows;
-            });
+            List<MessageAttachment> copied =
+                    Tx.run(() -> MessageAttachment.find("message.conversation.id = ?1", sideId).fetch());
             assertEquals(1, copied.size());
             var copy = copied.getFirst();
             assertNotEquals(upload.uuid(), copy.uuid);

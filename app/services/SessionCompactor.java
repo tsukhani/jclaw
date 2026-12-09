@@ -1647,11 +1647,7 @@ public final class SessionCompactor {
             for (int i = 0; i < page.size() && room > 0; i++) {
                 var m = (Message) page.get(i);
                 if (!usersOwnWords(m)) continue;
-                // The preview's handle names the stored row, so a shortened steered Ask keeps its framing's head.
-                var preview = quote.previewChars() > 0
-                        ? ToolResultPruner.preview(m.content, m.content.length(), quote.previewChars()) : null;
-                var words = ConversationService.operatorWords(m);
-                var text = (preview != null ? preview : words != null ? words : m.content).strip();
+                var text = quotedText(m, quote).strip();
                 long tokens = Math.max(1, text.length() / 4);
                 if (tokens > room) {
                     text = cutMiddle(text, (int) Math.min(Integer.MAX_VALUE, room * 4));
@@ -1663,6 +1659,18 @@ public final class SessionCompactor {
             if (page.size() < VERBATIM_PAGE) break;
         }
         return picked;
+    }
+
+    /**
+     * What a quote shows of {@code m}: its preview where the quote shortens rows, else the operator's own words. The
+     * preview's handle names the stored row, so a shortened steered Ask keeps its framing's head.
+     */
+    private static String quotedText(Message m, UserQuote quote) {
+        var preview = quote.previewChars() > 0
+                ? ToolResultPruner.preview(m.content, m.content.length(), quote.previewChars()) : null;
+        if (preview != null) return preview;
+        var words = ConversationService.operatorWords(m);
+        return words != null ? words : m.content;
     }
 
     /**

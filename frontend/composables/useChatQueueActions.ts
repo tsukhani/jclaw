@@ -152,10 +152,13 @@ export function steerNote(item: QueuedMessageView): QueueItemNote | null {
 
 /** M1-13, F20: who started a running reply the operator didn't, which is why its Steers are unavailable. */
 export function startedByLine(origin: RunningOrigin): string {
-  const { kind, name } = origin
-  if (kind === 'task') return `Started by ${name ? `the task “${name}”` : 'a task'}, not by you`
-  if (kind === 'subagent') return `Started by ${name ? `the subagent “${name}”` : 'a subagent'}, not by you`
-  return `Started by ${name ? `the scrape of ${name}` : 'a scrape'}, not by you`
+  return `Started by ${starter(origin)}, not by you`
+}
+
+function starter({ kind, name }: RunningOrigin): string {
+  if (kind === 'task') return name ? `the task “${name}”` : 'a task'
+  if (kind === 'subagent') return name ? `the subagent “${name}”` : 'a subagent'
+  return name ? `the scrape of ${name}` : 'a scrape'
 }
 
 /** Why Steer is unavailable on it (D16, F20, F21, F24); undefined when it is offered. */

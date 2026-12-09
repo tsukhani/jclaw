@@ -30,5 +30,6 @@ public abstract class ServingStartJob extends Job<Void> {
         start();
     }
 
+    /** The job's work, which may throw what Play's {@link Job#doJob()} may: a scheduler's start throws checked ones. */
     protected abstract void start() throws Exception;
 }

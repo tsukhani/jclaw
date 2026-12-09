@@ -1067,7 +1067,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     rows.push(row(2, 'user', 'again'))
     const reads = asked.length
     streamOn(5).cue('rows')
-    await vi.waitFor(() => expect(asked.length).toBe(reads + 1))
+    await vi.waitFor(() => expect(asked).toHaveLength(reads + 1))
     for (let i = 0; i < 5; i++) await flushPromises()
     expect(shown(component)).toEqual(['user: long job', 'user: again'])
     answer()
@@ -1906,7 +1906,7 @@ describe('Chat page — a long tool-only turn (JF-208)', () => {
     for (let i = 0; i < 5; i++) await flushPromises()
 
     expect(rows).toHaveLength(275)
-    expect(asked.length).toBe(reads)
+    expect(asked).toHaveLength(reads)
     expect(component.findAll('button[title$="tool calls"]').map(b => b.text().replace(/\s+/g, ' ').trim()))
       .toEqual([`${ROUNDS} tool calls`])
 
