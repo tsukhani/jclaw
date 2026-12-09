@@ -35,7 +35,6 @@ public final class Certifier {
     public static final String SECOND_RUN_FAILED = "second run did not certify";
     public static final String LABELS_NEED_FIXING = "labels need fixing";
     public static final String NEEDS_SPOT_CHECK = "a single run needs its spot-check";
-    public static final double SPOT_CHECK_SHARE = 0.10;
 
     public static final String CLASS_CERTIFIED = "certified";
     public static final String PROVISIONAL = "provisional";
