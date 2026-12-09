@@ -785,7 +785,8 @@ public final class ConversationTopics {
 
     /**
      * The part's rows after {@code through} up to {@code lastId}: id, role, kind, run, the content's start, tool calls. A
-     * prompt's words are read through {@link #promptTexts}, since a quote ahead of them can fill this start.
+     * request's words are read through {@link ConversationOutline#contents}, since a quote ahead of them can fill this
+     * start.
      */
     private static List<Object[]> partRows(Long conversationId, long through, long lastId) {
         return JPA.em().createQuery("SELECT m.id, m.role, m.messageKind, m.subagentRunId,"
@@ -808,9 +809,11 @@ public final class ConversationTopics {
     private static OwnHeading ownHeading(Long conversationId, long through, long lastId) {
         var rows = partRows(conversationId, through, lastId);
         var ids = rows.stream().filter(ConversationTopics::isPrompt).map(r -> (Long) r[0]).toList();
-        var prompts = promptTexts(ids);
+        var prompts = ConversationOutline.contents(ids);
         for (var id : ids) {
-            var heading = clean(ConversationOutline.line(prompts.getOrDefault(id, "")));
+            var content = prompts.get(id);
+            if (content == null || content.side() != null) continue;
+            var heading = clean(ConversationOutline.line(ConversationOutline.words(content.text())));
             if (!heading.isEmpty()) return new OwnHeading(heading, "its first prompt");
         }
         var files = ConversationOutline.attachmentNames(ids);
@@ -826,13 +829,6 @@ public final class ConversationTopics {
         return new OwnHeading(UNTITLED, "a fixed heading");
     }
 
-    /** The operator's words in each prompt, read on past a long quote, which can fill the part {@link #partRows} reads. */
-    private static Map<Long, String> promptTexts(List<Long> promptIds) {
-        var out = new LinkedHashMap<Long, String>();
-        ConversationOutline.contents(promptIds).forEach((id, content) -> out.put(id, ConversationOutline.words(content.text())));
-        return out;
-    }
-
     // An inline child's rows and the server's own rows are not the reply's words.
     private static boolean isReply(Object[] row) {
         return row[3] == null && MessageRole.ASSISTANT.value.equals(row[1]);
@@ -841,18 +837,18 @@ public final class ConversationTopics {
     /** The part's rows after {@code through} up to {@code lastId}, cut down as D31's estimate A sends them. */
     static List<String> transcript(Long conversationId, long through, long lastId) {
         var rows = partRows(conversationId, through, lastId);
-        var ids = rows.stream().filter(ConversationTopics::isPrompt).map(r -> (Long) r[0]).toList();
-        var prompts = promptTexts(ids);
+        var ids = rows.stream().filter(ConversationTopics::isRequest).map(r -> (Long) r[0]).toList();
+        var requests = ConversationOutline.contents(ids);
         var files = ConversationOutline.attachmentNames(ids);
         var out = new ArrayList<String>();
         ExchangeText exchange = null;
         for (var r : rows) {
             long id = (Long) r[0];
-            if (opensExchange(r) || (exchange == null && isPrompt(r))) {
+            if (opensExchange(r) || (exchange == null && isRequest(r))) {
                 if (exchange != null) out.add(exchange.text());
-                exchange = new ExchangeText(promptWords(prompts.getOrDefault(id, ""), files.getOrDefault(id, List.of())));
+                exchange = new ExchangeText(opening(requests.get(id), files.getOrDefault(id, List.of())));
             } else if (exchange != null) {
-                if (isPrompt(r)) exchange.steered(cut(prompts.getOrDefault(id, ""), PROMPT_CHARS));
+                if (isRequest(r)) exchange.steered(joining(requests.get(id)));
                 else exchange.add(r);
             }
         }
@@ -864,32 +860,62 @@ public final class ConversationTopics {
         return ConversationOutline.isPrompt(row[1], row[2], row[3]);
     }
 
-    /** A prompt that starts an exchange: a request steered into a reply joins the exchange of the turn it joined. */
-    private static boolean opensExchange(Object[] row) {
-        return isPrompt(row) && !ConversationOutline.isSteered(row[2]);
+    /** A row the transcript gives as a request: a prompt, or a side conversation's answer the operator included. */
+    private static boolean isRequest(Object[] row) {
+        return isPrompt(row) || ConversationOutline.isIncluded(row[1], row[2], row[3]);
     }
 
-    private static String promptWords(String text, List<String> files) {
-        var words = cut(text, PROMPT_CHARS);
-        return files.isEmpty() ? words : (words + " [attached: " + String.join(", ", files) + "]").strip();
+    /** A request that starts an exchange: one steered into a reply joins the exchange of the turn it joined. */
+    private static boolean opensExchange(Object[] row) {
+        return isRequest(row) && !ConversationOutline.isSteered(row[2]);
+    }
+
+    /** The line an exchange opens with: the operator's words and files, or the side's answer they included. */
+    private static String opening(ConversationOutline.@Nullable Content request, List<String> files) {
+        var side = sideLine(request);
+        if (side != null) return side;
+        var words = cut(wordsOf(request), PROMPT_CHARS);
+        if (!files.isEmpty()) words = (words + " [attached: " + String.join(", ", files) + "]").strip();
+        return "User: " + (words.isEmpty() ? "(no text)" : words);
+    }
+
+    /** The line a request steered into the exchange's reply adds; null for one with no words. */
+    private static @Nullable String joining(ConversationOutline.@Nullable Content request) {
+        var side = sideLine(request);
+        if (side != null) return side;
+        var words = cut(wordsOf(request), PROMPT_CHARS);
+        return words.isEmpty() ? null : "User: " + words;
     }
 
     /**
-     * One exchange as the model reads it: the prompt, the requests steered into its reply, the start of the reply, and
-     * the reply's tools by name only.
+     * A side conversation's answer the operator included (JF-692), under the line the parent's model read it under, so
+     * the summary model never takes the side's words for theirs.
+     */
+    private static @Nullable String sideLine(ConversationOutline.@Nullable Content request) {
+        return request == null || request.side() == null ? null
+                : "From side conversation \u201c" + request.side() + "\u201d: " + cut(wordsOf(request), PROMPT_CHARS);
+    }
+
+    private static String wordsOf(ConversationOutline.@Nullable Content request) {
+        return request == null ? "" : ConversationOutline.words(request.text());
+    }
+
+    /**
+     * One exchange as the model reads it: the request that opened it, those steered into its reply, the start of the
+     * reply, and the reply's tools by name only.
      */
     private static final class ExchangeText {
-        private final String prompt;
+        private final String opening;
         private final List<String> steered = new ArrayList<>();
         private final StringBuilder reply = new StringBuilder();
         private final Set<String> tools = new LinkedHashSet<>();
 
-        ExchangeText(String prompt) {
-            this.prompt = prompt;
+        ExchangeText(String opening) {
+            this.opening = opening;
         }
 
-        void steered(String words) {
-            if (!words.isEmpty()) steered.add(words);
+        void steered(@Nullable String line) {
+            if (line != null) steered.add(line);
         }
 
         void add(Object[] row) {
@@ -909,8 +935,8 @@ public final class ConversationTopics {
         }
 
         String text() {
-            var text = new StringBuilder("User: ").append(prompt.isEmpty() ? "(no text)" : prompt);
-            for (var words : steered) text.append("\nUser: ").append(words);
+            var text = new StringBuilder(opening);
+            for (var line : steered) text.append('\n').append(line);
             var said = cut(reply.toString(), REPLY_CHARS);
             if (!said.isEmpty()) text.append("\nAssistant: ").append(said);
             if (!tools.isEmpty()) text.append("\nTools used: ").append(String.join(", ", tools));

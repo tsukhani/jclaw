@@ -145,10 +145,14 @@ class CheckListToolTest extends TransactionalUnitTest {
                 new ConversationQueue.Steered(line, ConversationQueue.SteerForm.REDIRECT, Instant.now(), null, included));
         ConversationService.appendSteeredMessage(conversation,
                 new ConversationQueue.Steered(line, ConversationQueue.SteerForm.ASK, Instant.now(), null, included));
+        var stored = conversation.checklist;
 
-        assertNotNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
+        assertEquals("\n" + CheckListTool.REMINDER_HEADING + "\n"
+                        + "The checklist call that set this list is no longer in the conversation above. Its current state:\n"
+                        + "- [completed] Run tests\n- [in progress] Fixing the parser\n",
+                CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
                 "a side's words are not a message the operator sent");
-        assertNotNull(reload().checklist);
+        assertEquals(stored, reload().checklist);
     }
 
     @Test

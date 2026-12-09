@@ -104,9 +104,9 @@ public final class SideConversations {
         STARTED,
         /** {@link ConversationQueue#MAX_QUEUE_SIZE} requests already wait in the parent (D6). Nothing changed. */
         FULL,
-        /** No side of that conversation has that id. */
+        /** No side of that conversation has that id, or it was deleted before its answer was marked included. */
         NOT_A_SIDE,
-        /** It runs, failed, or has no answer yet. Nothing changed. */
+        /** It runs, failed, or has no answer yet, or took a new prompt since. Nothing changed. */
         NO_ANSWER,
         /** Its latest answer is already included, or another tab included it first. Nothing changed. */
         ALREADY_INCLUDED,
@@ -280,6 +280,15 @@ public final class SideConversations {
      * it, as its answer may carry that text.
      */
     public static Include include(long parentId, long sideId) {
+        var outcome = includeLatest(parentId, sideId);
+        // The side took a new prompt after its answer was read: read it again, so only its latest answer goes, or none
+        // while it has none.
+        if (outcome != null) return outcome;
+        return Objects.requireNonNullElse(includeLatest(parentId, sideId), Include.NO_ANSWER);
+    }
+
+    /** An Include of the answer read now; null when the side holds a newer row by the time it is marked. */
+    private static @Nullable Include includeLatest(long parentId, long sideId) {
         var found = Tx.run(() -> answerToInclude(parentId, sideId));
         if (!(found instanceof Answer answer)) return ((Refused) found).why();
         var metadata = new LinkedHashMap<String, Object>();
@@ -290,16 +299,18 @@ public final class SideConversations {
                 ChannelType.WEB.value, answer.peerId(), answer.agent(), false, List.of(), null, false, null, null,
                 null, new Message.Kind(MESSAGE_KIND_INCLUDED, GsonHolder.GSON.toJson(metadata)));
         var markFailure = new AtomicReference<RuntimeException>();
+        var mark = new AtomicReference<Mark>();
         var marked = new AtomicBoolean();
         InterruptedRequests.Requeue queued;
         try {
             queued = ConversationQueue.queueAgain(parentId, request, () -> {
                 try {
-                    if (!markIncluded(sideId, answer.messageId())) return false;
+                    mark.set(markIncluded(parentId, sideId, answer.messageId()));
                 } catch (RuntimeException e) {
                     markFailure.set(e);
                     return false;
                 }
+                if (mark.get() != Mark.MARKED) return false;
                 marked.set(true);
                 // In memory only, so the turn that runs it finds the mark: the parent's row is the one its running turn
                 // holds while it builds the prompt, a wait this lock must not take. Written once the lock is let go.
@@ -321,7 +332,11 @@ public final class SideConversations {
             case QUEUED -> Include.QUEUED;
             case STARTED -> Include.STARTED;
             case FULL -> Include.FULL;
-            default -> Include.ALREADY_INCLUDED;
+            default -> switch (Objects.requireNonNull(mark.get())) {
+                case GONE -> Include.NOT_A_SIDE;
+                case NEWER -> null;
+                case MARKED, ALREADY -> Include.ALREADY_INCLUDED;
+            };
         };
         if (outcome == Include.QUEUED || outcome == Include.STARTED) {
             if (answer.readOutside()) persistReadOutsideContent(parentId, answer.agent());
@@ -378,21 +393,29 @@ public final class SideConversations {
 
     private record NotSent(Again why) implements ToSend {}
 
-    /** The included answer {@code messageId} as its request is queued again, or why it is not; in the caller's transaction. */
+    /**
+     * The included answer {@code messageId} as its request is queued again, or why it is not; in the caller's
+     * transaction. One steered into a reply goes again as an included answer, under the line naming its side, as a
+     * plain steered request goes again without its Ask's framing.
+     */
     private static ToSend includedToSend(long parentId, long messageId) {
         Message row = Message.findById(messageId);
         if (row == null || row.conversation == null || !Long.valueOf(parentId).equals(row.conversation.id)) {
             return new NotSent(Again.NOT_FOUND);
         }
-        if (!MessageRole.USER.value.equals(row.role) || !MESSAGE_KIND_INCLUDED.equals(row.messageKind)
-                || row.content == null) {
+        var included = ConversationService.includedAnswer(row.messageKind, row.metadata);
+        boolean steered = !MESSAGE_KIND_INCLUDED.equals(row.messageKind);
+        if (!MessageRole.USER.value.equals(row.role) || included == null || row.content == null
+                || (steered && included.text() == null)) {
             return new NotSent(Again.NOT_INCLUDED);
         }
         if (Message.count("conversation.id = ?1 AND id > ?2", parentId, messageId) > 0) {
             return new NotSent(Again.NOT_NEWEST);
         }
         var parent = row.conversation;
-        return new Included(row.content, new Message.Kind(row.messageKind, row.metadata), parent.agent, parent.peerId);
+        var content = steered ? INCLUDED_FRAME.formatted(included.title(), included.text()) : row.content;
+        return new Included(content, new Message.Kind(MESSAGE_KIND_INCLUDED, row.metadata), parent.agent,
+                parent.peerId);
     }
 
     /** Writes the parent's outside-text mark an Include noted; a failure leaves it in memory for the next write. */
@@ -435,16 +458,34 @@ public final class SideConversations {
                 ConversationService.hasReadOutsideContent(sideId), side.sideIncludedThrough, side.sideIncludedAt);
     }
 
+    /** What marking a side's answer included found. */
+    private enum Mark {
+        MARKED,
+        /** Another Include of that answer marked it first. */
+        ALREADY,
+        /** The side was deleted since its answer was read. */
+        GONE,
+        /** The side holds a row newer than that answer, so it is no longer the latest (D22). */
+        NEWER
+    }
+
     /**
-     * Under the parent's queue lock, before its request waits: marks {@code answerId} included unless it already is,
-     * which refuses the second of two Includes of one answer that both found it answered.
+     * Under the parent's queue lock, before its request waits: marks {@code answerId} included while it is still the
+     * side's latest row and not yet marked, which refuses the second of two Includes of one answer that both found it
+     * answered.
      */
-    private static boolean markIncluded(long sideId, long answerId) {
-        return Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = :answer,"
-                        + " c.sideIncludedAt = :at WHERE c.id = :id"
-                        + " AND (c.sideIncludedThrough IS NULL OR c.sideIncludedThrough <> :answer)")
-                .setParameter("answer", answerId).setParameter("at", AppClock.now()).setParameter("id", sideId)
-                .executeUpdate() > 0);
+    private static Mark markIncluded(long parentId, long sideId, long answerId) {
+        return Tx.run(() -> {
+            Conversation side = Conversation.findById(sideId);
+            if (side == null || !Long.valueOf(parentId).equals(side.sideOfId)) return Mark.GONE;
+            var last = latestRow(side);
+            if (last == null || !last.id.equals(answerId)) return Mark.NEWER;
+            return JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = :answer,"
+                            + " c.sideIncludedAt = :at WHERE c.id = :id"
+                            + " AND (c.sideIncludedThrough IS NULL OR c.sideIncludedThrough <> :answer)")
+                    .setParameter("answer", answerId).setParameter("at", AppClock.now()).setParameter("id", sideId)
+                    .executeUpdate() > 0 ? Mark.MARKED : Mark.ALREADY;
+        });
     }
 
     /** Puts back what {@link #markIncluded} replaced, unless another Include has marked the side since. */

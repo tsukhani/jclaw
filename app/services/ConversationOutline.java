@@ -1,5 +1,6 @@
 package services;
 
+import agents.SideConversations;
 import channels.QuotedReply;
 import models.Conversation;
 import models.MessageRole;
@@ -102,10 +103,17 @@ public final class ConversationOutline {
 
     /**
      * Whether a row of this role, kind and inline run is one of the operator's prompts: a request, or one they steered
-     * into a running reply.
+     * into a running reply, unless it holds a side conversation's answer they included ({@link Content#side()}), which
+     * only its metadata tells.
      */
     static boolean isPrompt(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
         return MessageRole.USER.value.equals(role) && (kind == null || isSteered(kind)) && subagentRunId == null;
+    }
+
+    /** Whether a row of this role, kind and inline run is a side conversation's answer queued as a request (JF-692). */
+    static boolean isIncluded(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
+        return MessageRole.USER.value.equals(role) && SideConversations.MESSAGE_KIND_INCLUDED.equals(kind)
+                && subagentRunId == null;
     }
 
     /** Whether a row of this kind was steered into a running turn (JF-205), so it joined that turn's exchange. */
@@ -141,8 +149,8 @@ public final class ConversationOutline {
             var u = userRows.get(i);
             long id = (Long) u[0];
             var content = contents.get(id);
-            // Deleted since the rows were read.
-            if (content == null) continue;
+            // Deleted since the rows were read, or a side's answer steered in: the operator did not write it.
+            if (content == null || content.side() != null) continue;
             var names = files.getOrDefault(id, List.of());
             var words = words(content.text());
             if (words.isEmpty() && names.isEmpty()) continue;
@@ -217,8 +225,13 @@ public final class ConversationOutline {
         return out;
     }
 
-    /** The part of a prompt read, and whether more of it was left unread. */
-    record Content(String text, boolean cut) {}
+    /**
+     * The part of a prompt read, and whether more of it was left unread.
+     *
+     * @param side the side conversation's title when the row holds its answer the operator included, the answer alone
+     *             then being {@code text}; null for the operator's own words
+     */
+    record Content(String text, boolean cut, @Nullable String side) {}
 
     /** Each prompt's start, read on past a quoted reply's quote so the operator's words after it are read too. */
     static Map<Long, Content> contents(List<Long> messageIds) {
@@ -241,7 +254,8 @@ public final class ConversationOutline {
     /**
      * The first {@code chars} characters of each message's content, never ending on half a surrogate pair. For a request
      * steered into a reply they are the operator's words, which its metadata keeps: an Ask's content is the framing the
-     * model was sent around them.
+     * model was sent around them. For a side conversation's included answer they are the answer, without the line
+     * naming the side.
      */
     private static Map<Long, Content> read(List<Long> messageIds, int chars) {
         List<Object[]> rows = JPA.em().createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content),"
@@ -251,13 +265,15 @@ public final class ConversationOutline {
                 .getResultList();
         var out = new HashMap<Long, Content>();
         for (var r : rows) {
-            var words = ConversationService.steeredWords((String) r[3], (String) r[4]);
+            var included = ConversationService.includedAnswer((String) r[3], (String) r[4]);
+            var words = included != null && included.text() != null ? included.text()
+                    : ConversationService.steeredWords((String) r[3], (String) r[4]);
             var text = words != null
                     ? words.substring(0, Math.min(words.length(), chars))
                     : Objects.requireNonNullElse((String) r[1], "");
             boolean cut = words != null ? words.length() > chars : r[2] != null && ((Number) r[2]).longValue() > chars;
             if (cut && Character.isHighSurrogate(text.charAt(text.length() - 1))) text = text.substring(0, text.length() - 1);
-            out.put((Long) r[0], new Content(text, cut));
+            out.put((Long) r[0], new Content(text, cut, included != null ? included.title() : null));
         }
         return out;
     }

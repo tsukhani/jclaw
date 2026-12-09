@@ -167,6 +167,44 @@ class ApiConversationOutlineTest extends FunctionalTest {
                 ConversationOutline.preview(framed), List.of()), prompts.get(1));
     }
 
+    @Test
+    void aSideConversationsIncludedAnswerIsNoPromptWhetherQueuedOrSteeredIntoAReply() {
+        var seeded = seed(
+                user("Check the three nginx configs, then summarise them."),
+                included(null, "Ferries", "The ferries stop in October."),
+                included(ConversationQueue.SteerForm.REDIRECT, "Certbot", "Only the deploy hook reloads nginx."),
+                included(ConversationQueue.SteerForm.ASK, "Staging", "Staging serves from the old pool."),
+                assistant("Noted."),
+                user("Then rotate the token"));
+
+        var outline = outline(seeded.conversationId());
+
+        var ids = seeded.messageIds();
+        assertEquals(6, outline.get("rows").getAsInt());
+        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the three nginx configs, then summarise them.",
+                        "Check the three nginx configs, then summarise them.", List.of()),
+                prompt(ids.get(5), 6, 5, "Then rotate the token", "Then rotate the token", List.of())),
+                objects(outline.getAsJsonArray("prompts")));
+    }
+
+    /**
+     * A side conversation's answer the operator included (JF-692): queued, its row of the included kind holding the line
+     * naming the side; steered in as {@code form}, of the steer's kind; either way with the side in its metadata.
+     */
+    private static Consumer<Message> included(ConversationQueue.SteerForm form, String title, String answer) {
+        return m -> {
+            var framed = "From side conversation \u201c" + title + "\u201d:\n\n" + answer;
+            m.role = MessageRole.USER.value;
+            m.content = form == null ? framed : form.content(framed);
+            m.messageKind = form == null ? "side_answer" : form.messageKind;
+            var metadata = new JsonObject();
+            metadata.addProperty("sideId", 4242);
+            metadata.addProperty("title", title);
+            metadata.addProperty("text", answer);
+            m.metadata = metadata.toString();
+        };
+    }
+
     /** A request the operator steered into the running reply, saved as the turn saves one (JF-205). */
     private static Consumer<Message> steered(ConversationQueue.SteerForm form, String words, Instant queuedAt) {
         return m -> {

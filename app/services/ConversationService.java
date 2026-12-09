@@ -479,10 +479,36 @@ public class ConversationService {
      */
     public static boolean operatorWrote(@Nullable String messageKind, @Nullable String metadata) {
         if (messageKind == null) return true;
-        if (ConversationQueue.SteerForm.ofKind(messageKind) == null) return false;
+        return ConversationQueue.SteerForm.ofKind(messageKind) != null && includedAnswer(messageKind, metadata) == null;
+    }
+
+    /**
+     * A side conversation's answer the operator included (JF-692), as its row's metadata keeps it.
+     *
+     * @param text the answer alone, without the line naming the side; null when the metadata lost it
+     */
+    public record IncludedAnswer(long sideId, String title, @Nullable String text) {}
+
+    /**
+     * The side conversation's answer a USER row of {@code messageKind} holds, queued or steered into a turn (JF-692):
+     * its metadata names the side by a numeric id. Null for any other row.
+     */
+    public static @Nullable IncludedAnswer includedAnswer(@Nullable String messageKind, @Nullable String metadata) {
+        if (!SideConversations.MESSAGE_KIND_INCLUDED.equals(messageKind)
+                && ConversationQueue.SteerForm.ofKind(messageKind) == null) {
+            return null;
+        }
         var object = jsonObject(metadata);
-        return object == null || !(object.get(SideConversations.INCLUDED_SIDE_ID) instanceof JsonPrimitive id
-                && id.isNumber());
+        if (object == null || !(object.get(SideConversations.INCLUDED_SIDE_ID) instanceof JsonPrimitive id
+                && id.isNumber())) {
+            return null;
+        }
+        var title = stringAt(object, "title");
+        return new IncludedAnswer(id.getAsLong(), title != null ? title : "", stringAt(object, "text"));
+    }
+
+    private static @Nullable String stringAt(JsonObject object, String key) {
+        return object.get(key) instanceof JsonPrimitive value && value.isString() ? value.getAsString() : null;
     }
 
     private static @Nullable JsonObject jsonObject(@Nullable String json) {

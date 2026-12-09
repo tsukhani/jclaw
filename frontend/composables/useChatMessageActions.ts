@@ -162,9 +162,9 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
    * calls sendMessage() with the user's original text so the backend runs a
    * fresh turn against the pre-existing conversation history.
    *
-   * An included side answer is sent again by the server from its own row instead, after the rows below it are deleted,
-   * so the request keeps its kind and the transcript its label (JF-692): Chat's send would save it as the operator's words.
-   * One steered into a reply goes as any steered request does: the server sends again only a row of the included kind.
+   * An included side answer, queued or steered into a reply, is sent again by the server from its own row instead,
+   * after the rows below it are deleted, so the request keeps its kind and the transcript its label (JF-692): Chat's send
+   * would save the answer alone as the operator's words.
    */
   async function regenerateMessage(msg: Message) {
     if (streaming.value) return
@@ -175,7 +175,7 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     if (userIdx < 0) return
     const request = messages.value[userIdx]!
     actionError.value = null
-    if (convoId && request.id && !isSteered(request) && includedOf(request)) {
+    if (convoId && request.id && includedOf(request)) {
       if (!(await deleteServerMessagesFrom(convoId, userIdx + 1))) return
       const sent = await attempt(() => $fetch(`/api/conversations/${convoId}/messages/${request.id}/requeue`, { method: 'POST' }))
       if (!sent) {

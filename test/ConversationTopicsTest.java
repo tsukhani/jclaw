@@ -1,4 +1,5 @@
 import channels.QuotedReply;
+import com.google.gson.JsonObject;
 import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
 import llm.routing.TaskClass;
@@ -592,6 +593,56 @@ class ConversationTopicsTest extends UnitTest {
 
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
         assertEquals(0, stub.requests(stub.compaction).size());
+    }
+
+    @Test
+    void aSideConversationsIncludedAnswerReachesTheModelAsTheSidesWordsQueuedAsAnExchangeOrSteeredIntoOne() {
+        var seeded = seed(withCompactionModel(), longAgo(), 0,
+                user("Check the three nginx configs, then summarise them."),
+                m -> {
+                    m.role = MessageRole.ASSISTANT.value;
+                    m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}";
+                },
+                m -> {
+                    m.role = MessageRole.TOOL.value;
+                    m.content = "three files";
+                },
+                included(ConversationQueue.SteerForm.REDIRECT, "Certbot", "Only the deploy hook reloads nginx."),
+                included(ConversationQueue.SteerForm.ASK, "Staging", "Staging serves from the old pool."),
+                assistant("Staging is fine."),
+                included(null, "Ferries", "The ferries stop in " + "o".repeat(ConversationTopics.PROMPT_CHARS)),
+                assistant("Noted."));
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        var ferries = ("The ferries stop in " + "o".repeat(ConversationTopics.PROMPT_CHARS))
+                .substring(0, ConversationTopics.PROMPT_CHARS) + "…";
+        assertEquals(List.of(NO_LAST_TOPIC
+                + "\n\nExchange 1\nUser: Check the three nginx configs, then summarise them."
+                + "\nFrom side conversation \u201cCertbot\u201d: Only the deploy hook reloads nginx."
+                + "\nFrom side conversation \u201cStaging\u201d: Staging serves from the old pool."
+                + "\nAssistant: Staging is fine.\nTools used: exec"
+                + "\n\nExchange 2\nFrom side conversation \u201cFerries\u201d: " + ferries
+                + "\nAssistant: Noted."), stub.contents(stub.compaction, 1));
+    }
+
+    /**
+     * A side conversation's answer the operator included (JF-692): queued, its row of the included kind holding the line
+     * naming the side; steered in as {@code form}, of the steer's kind; either way with the side in its metadata.
+     */
+    private static Consumer<Message> included(ConversationQueue.SteerForm form, String title, String answer) {
+        return m -> {
+            var framed = "From side conversation \u201c" + title + "\u201d:\n\n" + answer;
+            m.role = MessageRole.USER.value;
+            m.content = form == null ? framed : form.content(framed);
+            m.messageKind = form == null ? "side_answer" : form.messageKind;
+            var metadata = new JsonObject();
+            metadata.addProperty("sideId", 4242);
+            metadata.addProperty("title", title);
+            metadata.addProperty("text", answer);
+            m.metadata = metadata.toString();
+        };
     }
 
     /** A request the operator steered into the running reply, saved as the turn saves one (JF-205). */

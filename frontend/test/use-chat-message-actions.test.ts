@@ -452,8 +452,10 @@ describe('useChatMessageActions — an included side answer', () => {
     expect(writeText).toHaveBeenCalledWith(ANSWER)
   })
 
-  it('regenerateMessage with only a steered included answer left sends its answer again as any steered request, '
-    + 'not through the server, which sends only an included answer\'s own row', async () => {
+  // Chat's send would save the answer as the operator's words, without the line naming its side: the server sends it
+  // again from its row as an included answer, the Ask's framing dropped as a plain steered request's is.
+  it.each(['steer_redirect', 'steer_ask'])('regenerateMessage with only an included answer left that was steered in '
+    + 'as %s has the server send it again from its row, under its label', async (kind) => {
     requeue(() => ({ result: 'started' }))
     unregister.push(registerEndpoint('/api/conversations/5/messages/20', {
       method: 'DELETE',
@@ -464,7 +466,7 @@ describe('useChatMessageActions — an included side answer', () => {
     }))
     const messages = shallowRef<Message[]>([
       msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
-      { ...included(), messageKind: 'steer_redirect' },
+      { ...included(), messageKind: kind },
       msg({ id: 22, role: 'assistant', content: 'So the deploy hook reloads it.' }),
     ])
     const input = ref('')
@@ -473,10 +475,11 @@ describe('useChatMessageActions — an included side answer', () => {
 
     await api.regenerateMessage(messages.value[2]!)
 
-    expect([deleted, requeues]).toEqual([[22, 20], []])
+    expect([deleted, requeues]).toEqual([[22], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7])
-    expect(input.value).toBe(ANSWER)
-    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(input.value).toBe('')
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(api.actionError.value).toBeNull()
   })
 
   it('regenerateMessage sends nothing again when the reply cannot be deleted', async () => {

@@ -22,6 +22,7 @@ import services.ConversationService;
 import services.NotificationBus;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JF-692 over HTTP: Include queues a side conversation's latest answer in its parent's line as the operator's request,
@@ -312,6 +314,59 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void anIncludedAnswerRedirectedIntoAReplyIsSentAgainAsAnIncludedAnswerUnderItsLine() throws Exception {
+        sendSteeredIncludedAnswerAgain(ConversationQueue.SteerForm.REDIRECT);
+    }
+
+    @Test
+    void anIncludedAnswerAskedDuringAReplyIsSentAgainAsAnIncludedAnswerWithoutTheAsksFraming() throws Exception {
+        sendSteeredIncludedAnswerAgain(ConversationQueue.SteerForm.ASK);
+    }
+
+    @Test
+    void anIncludeWhoseSideIsDeletedWhileItWaitsForTheLineIsNotFoundAndQueuesNothing() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+
+        var outcome = includeWhileTheLineIsHeld(parent, side,
+                () -> Tx.run(() -> ConversationService.deleteByIds(List.of(side.id()))));
+
+        assertEquals(SideConversations.Include.NOT_A_SIDE, outcome);
+        assertEquals(List.of(), pendingTexts(parent));
+        assertEquals(new JsonArray(), sides(parent));
+    }
+
+    @Test
+    void anIncludeWhoseSideAnswersAgainWhileItWaitsForTheLineIncludesTheNewerAnswer() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER);
+        busyWith(parent, 0);
+
+        var outcome = includeWhileTheLineIsHeld(parent, side,
+                () -> append(side, "user Check the deploy folder too.", "assistant " + ANSWER));
+
+        assertEquals(SideConversations.Include.QUEUED, outcome);
+        assertEquals(List.of(FRAMED), pendingTexts(parent), "only the side's latest answer goes (D22)");
+        assertEquals(List.of("included"), states(parent));
+    }
+
+    @Test
+    void anIncludeWhoseSideTakesANewPromptWhileItWaitsForTheLineHasNoAnswerToIncludeAndQueuesNothing()
+            throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+
+        var outcome = includeWhileTheLineIsHeld(parent, side, () -> append(side, "user Check the deploy folder too."));
+
+        assertEquals(SideConversations.Include.NO_ANSWER, outcome);
+        assertEquals(List.of(), pendingTexts(parent));
+        assertNull(Tx.run(() -> Conversation.<Conversation>findById(side.id()).sideIncludedThrough),
+                "the answer it read is not marked included");
+    }
+
+    @Test
     void anIncludedAnswerSteeredIntoTheRunningReplyIsSavedAsARedirectHoldingItsSideAndTheAnswerAlone()
             throws Exception {
         steerIncludedAnswer(ConversationQueue.SteerForm.REDIRECT, FRAMED);
@@ -538,6 +593,53 @@ class ApiSideIncludeTest extends FunctionalTest {
                 assertEquals(0, queue(parent).getAsJsonArray("pending").size(), "the steered answer left the line");
             }
         });
+    }
+
+    /**
+     * Regenerate on the reply to an included answer steered in as {@code form}, once that reply is deleted: the same
+     * answer runs again as an included answer, under the line naming its side, with the Ask's framing gone, as a plain
+     * steered request goes again without it.
+     */
+    private void sendSteeredIncludedAnswerAgain(ConversationQueue.SteerForm form) throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return HeldModel.replyCompletion();
+        })) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            long steered = Tx.run(() -> ConversationService.appendSteeredMessage(Conversation.findById(parent.id),
+                    new ConversationQueue.Steered(FRAMED, form, Instant.now(), null,
+                            new Message.Kind("side_answer", metadata(side, ANSWER).toString()))).id);
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, steered));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
+                    wire(requests.getFirst()).subList(1, 4));
+            var again = savedRow(parent.id, FRAMED);
+            assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(again));
+        }
+    }
+
+    /**
+     * Includes {@code side}'s answer on a thread of its own, which reads the answer and then waits for the parent's
+     * line while this test holds it, runs {@code meanwhile}, then lets the Include go on; returns what it did.
+     */
+    private static SideConversations.Include includeWhileTheLineIsHeld(Conversation parent, Side side,
+                                                                       Runnable meanwhile) throws Exception {
+        var outcome = new AtomicReference<SideConversations.Include>();
+        Thread thread;
+        synchronized (queueState(parent)) {
+            thread = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
+            awaitAtTheLine(thread);
+            meanwhile.run();
+        }
+        thread.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(thread.isAlive(), "the Include never ended");
+        return outcome.get();
     }
 
     private static ToolRegistry.Tool noopTool() {
