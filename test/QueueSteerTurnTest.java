@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
 import agents.ToolRegistry;
+import agents.TurnBroadcast;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -196,6 +197,37 @@ class QueueSteerTurnTest extends UnitTest {
         assertEquals(List.of("null", "null", "null", "steer_redirect {\"text\":\"" + STEERED + "\"}", "null"),
                 kinds(convo.id));
         assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").pending());
+    }
+
+    @Test
+    void aRedirectSteeredIntoATurnStreamingToItsRequestJoinsItsSecondCallAndTellsThatRequestToReadIt()
+            throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("Staging only, then."))));
+        var requestFrames = new CopyOnWriteArrayList<String>();
+        // POST /api/chat/stream: the turn also streams to the request that sent it.
+        AgentRunner.runStreamingToTab(convo.agent, convo.id, convo.peerId, TASK, new AtomicBoolean(false),
+                noCallbacks(), new TurnBroadcast.Tab(frame -> requestFrames.add(new String(frame, StandardCharsets.UTF_8))),
+                null, null);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            queue(convo, STEERED);
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(convo, 5);
+
+        assertEquals(2, bodies.size(), "the steer made no model call of its own");
+        assertEquals(userMessage(STEERED), lastMessage(bodies.get(1)));
+        assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "user: " + STEERED,
+                "assistant: Staging only, then."), rows(convo.id));
+        assertEquals("steer_redirect {\"text\":\"" + STEERED + "\"}", kinds(convo.id).get(3));
+        assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").pending());
+        assertEquals(1, requestFrames.stream().filter(f -> f.contains("{\\\"steered\\\":1}")).count(),
+                "the request's own stream is told to read the steered row");
     }
 
     @Test
