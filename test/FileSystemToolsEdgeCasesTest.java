@@ -151,8 +151,11 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
         var mainAgent = AgentService.create("main", "openrouter", "gpt-4.1");
         var mainWs = AgentService.workspacePath("main");
         for (var name : BuiltInSkills.NAMES) {
-            Files.createDirectories(mainWs.resolve("skills").resolve(name));
-            var probe = mainWs.resolve("skills").resolve(name).resolve("guard-probe.txt");
+            var skillDir = mainWs.resolve("skills").resolve(name);
+            // A skill folder without its SKILL.md makes main's next seed of that skill fail (JF-915).
+            var made = !Files.exists(skillDir);
+            Files.createDirectories(skillDir);
+            var probe = skillDir.resolve("guard-probe.txt");
             try {
                 var result = tool.execute(fileAction("writeFile", "skills/" + name + "/guard-probe.txt", "main can write"),
                         mainAgent);
@@ -160,6 +163,7 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
                 assertEquals("main can write", Files.readString(probe), name);
             } finally {
                 Files.deleteIfExists(probe);
+                if (made) Files.deleteIfExists(skillDir);
             }
         }
     }
