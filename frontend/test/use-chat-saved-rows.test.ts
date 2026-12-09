@@ -262,6 +262,26 @@ describe('useChatSavedRows', () => {
     expect(reply().toolCalls!.map(tc => tc.id)).toEqual(['c1'])
   })
 
+  it('shows each message with its own words when one queued behind a turn is saved before that turn\'s message pairs (JF-939)', async () => {
+    const at = '2026-12-09T10:08:33Z'
+    serveConversation(9, [
+      { id: 1, role: 'assistant', content: 'Earlier.', createdAt: at },
+      { id: 2, role: 'user', content: 'Reply with just the word ONE.', createdAt: at },
+      { id: 3, role: 'assistant', content: 'ONE', createdAt: at },
+      { id: 4, role: 'user', content: 'Reply with just the word TWO.', createdAt: at },
+    ])
+    const one = msg({ _key: 'one', content: 'Reply with just the word ONE.', createdAt: at })
+    const bubble = msg({ _key: 'bubble', role: 'assistant', content: 'ONE', createdAt: at })
+    const messages = shallowRef<Message[]>([msg({ id: 1, role: 'assistant', content: 'Earlier.', createdAt: at }), one, bubble])
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(9) })
+
+    await api.mergeSavedRows()
+
+    expect(messages.value.map(m => [m.id, m.content])).toEqual([[1, 'Earlier.'], [2, 'Reply with just the word ONE.'],
+      [3, 'ONE'], [4, 'Reply with just the word TWO.']])
+    expect(messages.value[1]).toBe(one)
+  })
+
   it('merges the rows a streaming turn asks for, leaving its bubble unpaired and last', async () => {
     const bubble = msg({ _key: 'bubble', role: 'assistant', content: 'Working on it' })
     const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' }), bubble])

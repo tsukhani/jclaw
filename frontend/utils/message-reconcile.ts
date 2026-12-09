@@ -13,12 +13,15 @@ import type { Message, MessageAttachment, ToolCall } from '~/types/api'
  *
  * Pair id-less local rows with their server-side counterparts by role,
  * mutating local rows to carry the server id, so subsequent id-membership
- * checks dedupe correctly.
+ * checks dedupe correctly. A sent message pairs only with a saved row holding
+ * its words: by role alone it took the row of a message queued behind it and
+ * saved before it paired, and showed its own words there (JF-939).
  *
  * Algorithm: build a per-role LIFO stack of unpaired server ids, then walk
  * local rows back to front and pop the latest matching-role server id off
- * the stack. Server rows whose ids are already present locally are excluded
- * from the stacks up front so they can't be re-stolen.
+ * the stack, for a sent message the latest holding its words. Server rows
+ * whose ids are already present locally are excluded from the stacks up
+ * front so they can't be re-stolen.
  *
  * Earlier versions walked both lists backwards in lockstep and broke on the
  * first role mismatch — that fell over when the server list contained
@@ -81,7 +84,9 @@ export function backfillServerIds(local: Message[], fresh: Message[]): boolean {
     if (!L || L.id || !L.role) continue
     const list = idsByRole.get(L.role)
     if (!list?.length) continue
-    L.id = list.pop()!
+    const at = L.role === 'user' ? list.findLastIndex(id => holdsWordsOf(freshById.get(id)!, L)) : list.length - 1
+    if (at < 0) continue
+    L.id = list.splice(at, 1)[0]!
     const R = freshById.get(L.id)
     if (R?.truncated) L.truncated = true
     // A reply's stored text carries its quoted block (JCLAW-1299); render that rather than the client copy.
@@ -93,6 +98,12 @@ export function backfillServerIds(local: Message[], fresh: Message[]): boolean {
     mutated = true
   }
   return mutated
+}
+
+/** Whether `saved` holds the words `sent` was typed with; a reply's stored text carries its quoted block first (JCLAW-1299). */
+function holdsWordsOf(saved: Message, sent: Message): boolean {
+  if (!sent._quote) return (saved.content ?? '') === (sent.content ?? '')
+  return splitQuotedReply(saved.content)?.reply === (sent.content ?? '')
 }
 
 /**
@@ -274,7 +285,7 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
   const held = new Set<number>()
   for (const s of shown.filter(m => m._sending && !m._local).reverse()) {
     const copies = fresh.filter(r => typeof r.id === 'number' && r.role === 'user' && !taken.has(r.id) && !held.has(r.id)
-      && (s._quote ? splitQuotedReply(r.content)?.reply : r.content) === s.content)
+      && holdsWordsOf(r, s))
     const claimed = waiting.filter(w => w.content === s.content && Boolean(w._quote) === Boolean(s._quote)).length
     if (copies.length > claimed) held.add(copies.at(-1)!.id!)
   }

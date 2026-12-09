@@ -119,10 +119,45 @@ describe('backfillServerIds', () => {
     expect(local[0]!._quote).toBeUndefined()
   })
 
-  it('leaves a row sent without a quote as typed', () => {
+  it('pairs a sent message with the saved row holding its words, not a newer message saved after it (JF-939)', () => {
+    const local = [m({ role: 'user', content: 'first' })]
+    const fresh = [m({ id: 4, role: 'user', content: 'first' }), m({ id: 5, role: 'assistant', content: 'Done.' }),
+      m({ id: 6, role: 'user', content: 'second' })]
+
+    expect(backfillServerIds(local, fresh)).toBe(true)
+    expect(local[0]).toEqual({ id: 4, role: 'user', content: 'first' })
+  })
+
+  it('pairs a sent message with no saved copy of its words with nothing, leaving it as typed', () => {
     const local = [m({ role: 'user', content: 'hi' })]
-    backfillServerIds(local, [m({ id: 7, role: 'user', content: 'hi (server)' })])
-    expect(local[0]!.content).toBe('hi')
+
+    expect(backfillServerIds(local, [m({ id: 7, role: 'user', content: 'hi (server)' })])).toBe(false)
+    expect(local[0]).toEqual({ role: 'user', content: 'hi' })
+  })
+
+  it('pairs a message sent with files only, its text empty, with a saved row holding no text', () => {
+    const local = [m({ role: 'user', content: '' })]
+
+    backfillServerIds(local, [m({ id: 4, role: 'user', content: null }), m({ id: 6, role: 'user', content: 'second' })])
+
+    expect(local[0]!.id).toBe(4)
+  })
+
+  it('pairs two sent messages with the same words with their saved rows in the order they were sent', () => {
+    const local = [m({ _key: 'a', role: 'user', content: 'ok' }), m({ _key: 'b', role: 'user', content: 'ok' })]
+
+    backfillServerIds(local, [m({ id: 4, role: 'user', content: 'ok' }), m({ id: 5, role: 'user', content: 'ok' })])
+
+    expect(local.map(r => r.id)).toEqual([4, 5])
+  })
+
+  it('pairs a quoted send with its stored row, not a newer row with the same words and no quote', () => {
+    const local = [m({ role: 'user', content: 'yes', _quote: { kind: 'assistant', text: 'Earlier.' } })]
+    const stored = '[Replying to the agent]\n> Earlier.\n\nyes'
+
+    backfillServerIds(local, [m({ id: 4, role: 'user', content: stored }), m({ id: 5, role: 'user', content: 'yes' })])
+
+    expect(local[0]).toEqual({ id: 4, role: 'user', content: stored })
   })
 
   it('makes a stopped bubble the row its stop saved, as a reload shows it (JF-217)', () => {
@@ -515,6 +550,21 @@ describe('mergeNewRows', () => {
     expect(ids(merged.rows)).toEqual([1, 2, 'sent'])
     expect(merged.rows[1]).toBe(waiting)
     expect(merged.held).toBe(false)
+  })
+
+  it('shows a message queued behind a turn with its own words when it is saved before that turn\'s message pairs (JF-939)', () => {
+    const one = m({ _key: 'one', role: 'user', content: 'ONE' })
+    const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.' })
+    const shown = [m({ id: 1, role: 'assistant', content: 'Earlier.' }), one, bubble]
+    const fresh = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
+      m({ id: 4, role: 'user', content: 'TWO' })]
+
+    const merged = mergeNewRows(shown, fresh)
+
+    expect(merged.rows.map(r => [r.id, r.content])).toEqual([[1, 'Earlier.'], [2, 'ONE'], [3, 'One.'], [4, 'TWO']])
+    expect(merged.rows[1]).toBe(one)
+    expect(merged.rows[2]).toBe(bubble)
+    expect(merged.additions.map(r => r.id)).toEqual([4])
   })
 
   it('changes nothing, and keeps every shown row, when the window holds what is shown', () => {
