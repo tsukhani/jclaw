@@ -710,7 +710,7 @@ public final class Commands {
         if (prompt == null || prompt.isBlank()) return new Result(current, SideConversations.USAGE, Command.SIDE);
         if (current == null) return new Result(null, SideConversations.NO_CONVERSATION, Command.SIDE);
         if (!ChannelType.WEB.value.equals(current.channelType)) {
-            return new Result(current, SideConversations.NOT_CHATS_OWN.formatted(current.channelType), Command.SIDE);
+            return new Result(current, SideConversations.NOT_CHATS_OWN, Command.SIDE);
         }
         var started = SideConversations.start(agent, current, prompt.strip(), peerId);
         if (started == null) return new Result(current, SideConversations.GONE, Command.SIDE);

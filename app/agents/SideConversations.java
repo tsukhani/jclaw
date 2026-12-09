@@ -9,6 +9,7 @@ import models.MessageRole;
 import models.SessionCompaction;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.AgentService;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -20,6 +21,7 @@ import utils.ChannelErrorTemplates;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -34,7 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * the same agent whose first turn answers the prompt beside the parent's, with the same tools. It starts from a copy
  * of the parent's compacted view at the fork (M1 D20), so it keeps working once the parent is deleted or compacts
  * again: the live summary segments, then the rows the parent's next turn would load, up to the turn running there,
- * each with its uploads. Nothing it does is written into the parent. Each runs at once, with its own queue (D19).
+ * each with its uploads and the tool images it names, and the parent's outside-content mark. Nothing it does is
+ * written into the parent. Each runs at once, with its own queue (D19).
  */
 public final class SideConversations {
 
@@ -46,8 +50,8 @@ public final class SideConversations {
             + "tools, and nothing it does is written here.";
     public static final String NO_CONVERSATION = "Send a message first: `/side` starts from a conversation, and this "
             + "one has none yet.";
-    public static final String NOT_CHATS_OWN = "A side conversation starts from one of Chat's own conversations, and "
-            + "this one is a %s conversation.";
+    public static final String NOT_CHATS_OWN = "A side conversation starts only from one of Chat's own conversations, "
+            + "and this one began outside Chat.";
     public static final String GONE = "This conversation was deleted, so no side conversation started.";
     public static final String STARTED = "Started a side conversation. It runs beside this one, and the Side list in "
             + "the Queue panel opens it.";
@@ -57,7 +61,7 @@ public final class SideConversations {
     /** A side's failure reason when nothing more is known: its last turn saved no reply. */
     public static final String NO_REPLY = "It ended without a reply.";
     public static final String STOPPED = "It was stopped before it finished.";
-    private static final String COULD_NOT_START = "Its first turn could not start.";
+    public static final String COULD_NOT_START = "Its first turn could not start. Open it to send the prompt again.";
 
     /** The states a side shows in its parent's Side list (D25); Included is JF-692's. */
     public enum State {
@@ -92,7 +96,6 @@ public final class SideConversations {
     public static @Nullable Started start(Agent agent, Conversation parent, String prompt, String peerId) {
         var side = fork(agent, parent.id, prompt, peerId);
         if (side == null) return null;
-        if (ConversationService.hasReadOutsideContent(parent.id)) ConversationService.markReadOutsideContent(side.id());
         var start = AgentRunner.startStreaming(agent, side.id(), peerId, prompt, callbacks(agent, parent.id, side.id()),
                 null, null).join();
         boolean running = start.outcome() == AgentRunner.TurnStart.Outcome.STARTED
@@ -144,8 +147,8 @@ public final class SideConversations {
     }
 
     private static @Nullable Started fork(Agent agent, long parentId, String prompt, String peerId) {
-        var forkAt = ConversationQueue.runningSince(parentId);
         var made = new Long[1];
+        var workspace = AgentService.workspacePath(agent.name);
         try {
             return Tx.run(() -> {
                 var parent = ConversationService.findById(parentId);
@@ -160,12 +163,18 @@ public final class SideConversations {
                 side.thinkingModeOverride = parent.thinkingModeOverride;
                 // A parent held to a task's tool list holds its sides to it as well.
                 side.enabledToolNames = parent.enabledToolNames;
+                // In the transaction that copies the rows, which may hold the outside text that marked the parent.
+                if (ConversationService.hasReadOutsideContent(parent.id)) ConversationService.markReadOutsideContent(side.id);
                 for (var segment : SessionCompaction.findLive(parent)) copySegment(segment, side);
+                // The running turn's request and what it has saved so far are its, not yet the conversation's. Read
+                // again after the rows: a turn that took the parent meanwhile may have put its request among them.
+                var rows = ConversationService.loadRecentMessagesBefore(parent, ConversationQueue.runningSince(parentId));
+                var forkAt = ConversationQueue.runningSince(parentId);
+                var copy = new RowCopy(side, workspace, new HashMap<>());
                 Long last = null;
-                for (var row : ConversationService.loadRecentMessages(parent)) {
-                    // The running turn's request and what it has saved so far are its, not yet the conversation's.
+                for (var row : rows) {
                     if (forkAt != null && !row.createdAt.isBefore(forkAt)) break;
-                    last = copyRow(row, side).id;
+                    last = copy.of(row).id;
                     side.messageCount++;
                 }
                 side.sideInheritedThrough = last;
@@ -173,8 +182,19 @@ public final class SideConversations {
                 return new Started(side.id, side.preview, false);
             });
         } catch (RuntimeException e) {
-            if (made[0] != null) AttachmentService.deleteConversationAttachments(agent.name, made[0]);
+            if (made[0] != null) discardFiles(agent.name, workspace, made[0]);
             throw e;
+        }
+    }
+
+    private static void discardFiles(String agentName, Path workspace, long sideId) {
+        AttachmentService.deleteConversationAttachments(agentName, sideId);
+        try {
+            ToolImages.deleteTaken(workspace, ToolImages.TakenIn.CONVERSATION, Set.of(sideId));
+        } catch (IOException e) {
+            EventLogger.warn("tool", agentName, ChannelType.WEB.value,
+                    "The image copies of side conversation %d, which did not start, were not deleted: %s"
+                            .formatted(sideId, e.getMessage()));
         }
     }
 
@@ -191,31 +211,43 @@ public final class SideConversations {
         copy.save();
     }
 
-    private static Message copyRow(Message from, Conversation into) {
-        var row = new Message();
-        row.conversation = into;
-        row.subagentRunId = from.subagentRunId;
-        row.role = from.role;
-        row.content = from.content;
-        row.toolCalls = from.toolCalls;
-        row.toolResults = from.toolResults;
-        row.toolResultStructured = from.toolResultStructured;
-        row.reasoning = from.reasoning;
-        row.roundText = from.roundText;
-        row.messageKind = from.messageKind;
-        row.metadata = from.metadata;
-        // The parent's replies were paid for there: a copy of their usage would count each twice in the costs.
-        row.usageJson = null;
-        row.truncated = from.truncated;
-        row.receivedAt = from.receivedAt;
-        row.save();
-        if (from.attachments == null) return row;
-        try {
-            for (var attachment : from.attachments) AttachmentService.copyInto(attachment, row).save();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+    /**
+     * Copies the parent's rows into {@code into}, each with copies of its uploads and of the tool images it names, which
+     * deleting the parent would otherwise take from the side ({@code images} maps each image's name to its copy's).
+     */
+    private record RowCopy(Conversation into, Path workspace, Map<String, String> images) {
+
+        Message of(Message from) {
+            var row = new Message();
+            row.conversation = into;
+            row.subagentRunId = from.subagentRunId;
+            row.role = from.role;
+            row.toolCalls = from.toolCalls;
+            row.reasoning = from.reasoning;
+            row.messageKind = from.messageKind;
+            row.metadata = from.metadata;
+            // The parent's replies were paid for there: a copy of their usage would count each twice in the costs.
+            row.usageJson = null;
+            row.truncated = from.truncated;
+            row.receivedAt = from.receivedAt;
+            try {
+                row.content = imagesCopied(from.content);
+                row.toolResults = imagesCopied(from.toolResults);
+                row.toolResultStructured = imagesCopied(from.toolResultStructured);
+                row.roundText = imagesCopied(from.roundText);
+                row.save();
+                if (from.attachments != null) {
+                    for (var attachment : from.attachments) AttachmentService.copyInto(attachment, row).save();
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return row;
         }
-        return row;
+
+        private @Nullable String imagesCopied(@Nullable String text) throws IOException {
+            return ToolImages.copyConversationImages(text, workspace, into.id, images);
+        }
     }
 
     private static AgentRunner.StreamingCallbacks callbacks(Agent agent, long parentId, long sideId) {

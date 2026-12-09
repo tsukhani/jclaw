@@ -279,10 +279,12 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const noRoom = (slot: ChatShellSlot) => tooShort.value
     && placeSlots(width.value, [...arrival.value.filter(s => s !== slot), slot], s => s === slot || wants(s))[slot] === 'none'
 
-  // The breakdown reads in the rail's section order, not in the order the sections' fetches answered.
+  // The breakdown reads in the rail's section order, not in the order the sections' fetches answered. A source named
+  // `<section>.<part>` (`queue.sides`) counts a part of a section, and reads after the section's own count.
   const sectionRank = (source: string) => {
-    const i = (RAIL_SECTIONS as readonly string[]).indexOf(source)
-    return i < 0 ? RAIL_SECTIONS.length : i
+    const [section, part] = source.split('.')
+    const i = (RAIL_SECTIONS as readonly string[]).indexOf(section ?? '')
+    return (i < 0 ? RAIL_SECTIONS.length : i) + (part ? 0.5 : 0)
   }
   const items = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`
   // With two kinds the visible number is their sum, so the sum leads the name (WCAG 2.5.3).

@@ -677,6 +677,16 @@ public class ConversationService {
     }
 
     /**
+     * {@link #loadRecentMessages} as a turn starting at {@code before} read them: the rows since are left out before the
+     * limit counts, so a long turn running there pushes none of the earlier rows out. Null is no cut.
+     */
+    public static List<Message> loadRecentMessagesBefore(Conversation conversation, @Nullable Instant before) {
+        if (before == null) return loadRecentMessages(conversation);
+        return Message.findRecentBefore(conversation, effectiveHistoryLimit(conversation), historyFloor(conversation),
+                before).reversed();
+    }
+
+    /**
      * The floor {@link #loadRecentMessages} loads from: the later of {@link Conversation#contextSince} and
      * {@link Conversation#compactionSince}, or null when neither is set.
      */

@@ -150,6 +150,44 @@ describe('Side conversations in Chat (JF-233)', () => {
     await vi.waitFor(() => expect(words(component, '[data-testid="chat-progress-announcer"]')).toBe(`Side conversation started: ${PROMPT}`))
   })
 
+  it('opens the closed rail on a /side\'s outcome where the rail is an overlay, so the outcome is not only announced', async () => {
+    serveTurnStart(() => {
+      sides = [{ id: SIDE, title: PROMPT, state: 'running', at: new Date().toISOString(), reason: null }]
+      return { status: 'command', conversationId: PARENT, content: STARTED, saved: false, side: { id: SIDE, title: PROMPT, running: true } }
+    })
+    const component = await openChat(PARENT, 390)
+    await vi.waitFor(() => expect(sideReads).toBe(1))
+    expect(component.find('#chat-rail-panel-overlay').exists()).toBe(false)
+
+    await send(component, `/side ${PROMPT}`)
+
+    await vi.waitFor(() => expect(component.find('#chat-rail-panel-overlay [data-testid="queue-side-link"]').exists()).toBe(true),
+      { timeout: 3000 })
+    expect(sideItems(component)).toEqual([`${SIDE} running`])
+  })
+
+  it('leaves the rail closed when the next message was begun before a /side\'s answer, and counts the running side on its toggle', async () => {
+    const page: { component?: VueWrapper } = {}
+    serveTurnStart(() => {
+      sides = [{ id: SIDE, title: PROMPT, state: 'running', at: new Date().toISOString(), reason: null }]
+      const composer = page.component!.find<HTMLTextAreaElement>('#chat-message-input')
+      composer.element.value = 'And the Slack ones?'
+      void composer.trigger('input')
+      return { status: 'command', conversationId: PARENT, content: STARTED, saved: false, side: { id: SIDE, title: PROMPT, running: true } }
+    })
+    const component = await openChat(PARENT, 390)
+    page.component = component
+    await vi.waitFor(() => expect(sideReads).toBe(1))
+
+    await send(component, `/side ${PROMPT}`)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-rail-badge"]').exists()).toBe(true), { timeout: 3000 })
+    expect(component.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(component.find('[data-testid="chat-rail-badge"]').text()).toBe('1')
+    expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 1 side conversation running')
+    expect(component.find<HTMLTextAreaElement>('#chat-message-input').element.value).toBe('And the Slack ones?')
+  })
+
   it('lists the sides a conversation already has when it opens, and follows them as the server says they change', async () => {
     sides = [
       { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
@@ -172,13 +210,13 @@ describe('Side conversations in Chat (JF-233)', () => {
   it('leaves /side in a channel\'s conversation to the server, which answers it in the transcript, and lists no sides', async () => {
     serveQueue(PARENT, 'telegram')
     const bodies = serveTurnStart(() => ({ status: 'command', conversationId: PARENT,
-      content: 'A side conversation starts from one of Chat\'s own conversations, and this one is a telegram conversation.', saved: false }))
+      content: 'A side conversation starts only from one of Chat\'s own conversations, and this one began outside Chat.', saved: false }))
     const component = await openChat(PARENT)
     await vi.waitFor(() => expect(sideReads).toBe(1))
 
     await send(component, `/side ${PROMPT}`)
 
-    await vi.waitFor(() => expect(transcript(component)).toContain('this one is a telegram conversation.'))
+    await vi.waitFor(() => expect(transcript(component)).toContain('and this one began outside Chat.'))
     expect(bodies.map(b => b.message)).toEqual([`/side ${PROMPT}`])
     expect(component.find('[data-testid="queue-side-head"]').exists()).toBe(false)
   })
@@ -189,8 +227,10 @@ describe('Side conversations in Chat (JF-233)', () => {
     const component = await openChat(SIDE)
 
     await vi.waitFor(() => expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(true))
-    expect(words(component, '[data-testid="side-conversation-banner"]')).toBe('Side conversation of “Plan the migration” ← Back')
+    expect(words(component, '[data-testid="side-conversation-banner"] > div > span')).toBe('Side conversation of “Plan the migration”')
+    expect(words(component, '[data-testid="side-conversation-back"]')).toBe('← Back')
     expect(component.find('[data-testid="side-conversation-back"]').attributes('href')).toBe(`/chat?conversation=${PARENT}`)
+    expect(component.find('[data-testid="side-conversation-back"] [aria-hidden="true"]').text()).toBe('←')
     const divider = component.find('[data-testid="chat-side-start-divider"]')
     expect(words(component, '[data-testid="chat-side-start-divider"]')).toBe('Started from “Plan the migration”')
     expect(component.find('[data-testid="chat-side-start-link"]').attributes('href')).toBe(`/chat?conversation=${PARENT}`)

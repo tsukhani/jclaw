@@ -220,6 +220,7 @@ describe('useChatSides', () => {
       expect(t.sides.sides.value).toEqual([side(9311, 'running')])
       expect(t.sides.note.value).toBeNull()
       expect(t.sides.arrivals.value).toBe(0)
+      expect(t.sides.outcomes.value).toBe(1)
       await vi.advanceTimersByTimeAsync(100)
       expect(t.sides.announcement.value).toBe('Side conversation started: Side 9311')
       await vi.advanceTimersByTimeAsync(4000)
@@ -247,6 +248,7 @@ describe('useChatSides', () => {
 
     expect(bodies).toEqual([])
     expect(t.sides.note.value).toBeNull()
+    expect(t.sides.outcomes.value).toBe(0)
   })
 
   it('says under the Side heading why a /side started nothing when the server refuses it', async () => {
@@ -260,23 +262,34 @@ describe('useChatSides', () => {
     expect(t.sides.note.value).toBe(gone)
     expect(t.sides.revealId.value).toBeNull()
     expect(t.sides.sides.value).toEqual([])
+    expect(t.sides.outcomes.value).toBe(1)
   })
 
-  it('says the side was saved but not started, as the server answers, and lists it', async () => {
-    const t = await setup()
-    const notStarted = 'The side conversation was saved, but its first turn could not start. Open it from the Side list to send the prompt again.'
-    turnAnswer = () => {
-      listed.set(PARENT, [side(9311, 'failed', 'It ended without a reply.')])
-      return { status: 'command', conversationId: PARENT, content: notStarted, saved: false,
-        side: { id: 9311, title: 'Side 9311', running: false } }
+  it('lists a side saved but not started as failed, with no note repeating its reason, and announces the server\'s answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const t = await setup()
+      const notStarted = 'The side conversation was saved, but its first turn could not start. Open it from the Side list to send the prompt again.'
+      const couldNotStart = 'Its first turn could not start. Open it to send the prompt again.'
+      turnAnswer = () => {
+        listed.set(PARENT, [side(9311, 'failed', couldNotStart)])
+        return { status: 'command', conversationId: PARENT, content: notStarted, saved: false,
+          side: { id: 9311, title: 'Side 9311', running: false } }
+      }
+
+      t.sides.startSide('/side Check it')
+      await settle()
+
+      expect(t.sides.note.value).toBeNull()
+      expect(t.sides.revealId.value).toBe(9311)
+      expect(t.sides.sides.value).toEqual([side(9311, 'failed', couldNotStart)])
+      expect(t.sides.outcomes.value).toBe(1)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(t.sides.announcement.value).toBe(notStarted)
     }
-
-    t.sides.startSide('/side Check it')
-    await settle()
-
-    expect(t.sides.note.value).toBe(notStarted)
-    expect(t.sides.revealId.value).toBe(9311)
-    expect(t.sides.sides.value).toEqual([side(9311, 'failed', 'It ended without a reply.')])
+    finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says JClaw did not answer when the post gets no response, and that the server refused when it errs', async () => {
@@ -302,6 +315,7 @@ describe('useChatSides', () => {
     t.sides.startSide('/side Check it')
     await settle()
     expect(t.sides.note.value).toBe('No side conversation started: An unexpected error occurred.')
+    expect(t.sides.outcomes.value).toBe(2)
   })
 
   it('forgets the note and the reveal when another conversation opens', async () => {

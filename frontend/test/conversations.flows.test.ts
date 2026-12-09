@@ -426,7 +426,9 @@ describe('Conversations — side conversations (JF-233)', () => {
 
     const labels = component.findAll('[data-testid="side-of"]')
     expect(labels.map(l => l.text())).toEqual(['Side of “Plan the migration”', 'Side of “Trip to Penang” (deleted)'])
-    expect(labels.map(l => l.attributes('title'))).toEqual(['Side of “Plan the migration”', 'Side of “Trip to Penang” (deleted)'])
+    // Only the title truncates, so "(deleted)" stays in view however narrow the column is.
+    expect(labels.map(l => l.find('.truncate').attributes('title'))).toEqual(['Side of “Plan the migration”', 'Side of “Trip to Penang”'])
+    expect(labels[1]!.find('.shrink-0').text()).toBe('(deleted)')
   })
 })
 

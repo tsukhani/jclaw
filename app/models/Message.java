@@ -233,6 +233,12 @@ public class Message extends Model {
                 conversation, since).fetch(limit);
     }
 
+    /** {@link #findRecent(Conversation, int, Instant)} among the rows created before {@code before}. */
+    public static List<Message> findRecentBefore(Conversation conversation, int limit, Instant since, Instant before) {
+        return Message.find("conversation = ?1 AND createdAt >= ?2 AND createdAt < ?3 ORDER BY createdAt DESC, id DESC",
+                conversation, since != null ? since : Instant.EPOCH, before).fetch(limit);
+    }
+
     /** The oldest {@code limit} messages for {@code conversation} at or after {@code since} (all when null), oldest first. */
     public static List<Message> findOldest(Conversation conversation, int limit, Instant since) {
         if (since == null) {

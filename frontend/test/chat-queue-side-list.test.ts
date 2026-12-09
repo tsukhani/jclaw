@@ -59,7 +59,6 @@ describe('ChatQueueSideList', () => {
     expect(item(w, 9311).find('[data-testid="queue-side-state"]').classes()).toEqual(expect.arrayContaining(['text-blue-700', 'truncate']))
     expect(words(item(w, 9306).find('[data-testid="queue-side-state"]'))).toBe('Answered · 3:34 pm')
     expect(item(w, 9306).find('time').attributes('datetime')).toBe('2026-12-05T07:34:12.123+00:00')
-    expect(item(w, 9306).find('time').attributes('title')).toBe('Sat 5 Dec 2026 · 3:34:12 pm')
     expect(words(item(w, 9299).find('[data-testid="queue-side-state"]'))).toBe(`Failed · ${FAILURE}`)
     expect(item(w, 9299).find('[data-testid="queue-side-state"]').classes()).toEqual(expect.arrayContaining(['text-danger', 'line-clamp-2']))
     expect(item(w, 9299).find('[data-testid="queue-side-state"]').classes()).not.toContain('truncate')
@@ -98,11 +97,12 @@ describe('ChatQueueSideList', () => {
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(toggle.attributes('aria-controls')).toBe('chat-rail-side-list')
 
+    expect(w.find('#chat-rail-side-list [data-testid="queue-side-hint"]').exists()).toBe(true)
+
     await toggle.trigger('click')
 
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect((w.find('#chat-rail-side-list').element as HTMLElement).style.display).toBe('none')
-    expect((w.find('[data-testid="queue-side-hint"]').element as HTMLElement).style.display).toBe('none')
 
     await toggle.trigger('click')
 
@@ -116,7 +116,38 @@ describe('ChatQueueSideList', () => {
 
     expect(words(w.find('[data-testid="queue-side-toggle"]'))).toBe('Side 0')
     expect(words(w.find('[data-testid="queue-side-note"]'))).toBe(gone)
-    expect(w.findAll('li')).toHaveLength(0)
+    expect(w.find('ol').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-side-toggle"]').attributes('aria-controls')).toBe('chat-rail-side-list')
+    expect(words(w.find('#chat-rail-side-list'))).toBe('/side and a prompt starts one, which runs beside this conversation.')
+  })
+
+  it('makes the answered time a tab stop whose tooltip gives the full time, as the Queue\'s sent time is', async () => {
+    const w = await mountList({ sides: [ANSWERED] })
+    const time = item(w, 9306).find('time')
+    expect([time.attributes('tabindex'), time.attributes('title')]).toEqual(['0', undefined])
+
+    time.element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    for (let i = 0; i < 20; i++) await flushPromises()
+
+    expect([...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim()))
+      .toEqual(['Answered Sat 5 Dec 2026 · 3:34:12 pm'])
+  })
+
+  it('draws a running side\'s mark in its text colour, so the dark theme keeps the gap that shows it turning', async () => {
+    const w = await mountList({ sides: [RUNNING] })
+    const mark = item(w, 9311).find('.animate-spin')
+
+    expect(mark.classes()).toEqual(expect.arrayContaining(['border-current', 'border-t-transparent', 'text-blue-700',
+      'dark:text-blue-300', 'motion-reduce:animate-none']))
+    expect(mark.classes().filter(c => c.includes('border-blue'))).toEqual([])
+  })
+
+  it('makes each link a block, so its focus ring goes round the title, at least 24 px tall', async () => {
+    const w = await mountList({ sides: [ANSWERED] })
+
+    expect(w.find('[data-testid="queue-side-link"]').classes()).toEqual(expect.arrayContaining(['block', 'py-0.5',
+      '-my-0.5', 'leading-5', 'focus-visible:outline-2']))
   })
 
   it('opens itself to a side this tab started once the side is listed, and says so once', async () => {

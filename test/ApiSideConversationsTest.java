@@ -1,4 +1,6 @@
 import agents.SideConversations;
+import agents.ToolContext;
+import agents.ToolImages;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -21,17 +23,21 @@ import services.ConversationService;
 import services.NotificationBus;
 import services.Tx;
 import slash.Commands;
+import utils.AppClock;
 import utils.LlmErrorTemplates;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * JF-233 over HTTP: {@code /side} with a prompt, sent as a chat turn, starts a new conversation of the same agent that
@@ -46,6 +52,7 @@ class ApiSideConversationsTest extends FunctionalTest {
     private static final String PROMPT = "Which table did step two move the data to?";
     private static final String SIDE_REPLY = "The archive table.";
     private final List<Long> sides = new ArrayList<>();
+    private final List<String> toolImageAgents = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -55,8 +62,15 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws IOException {
         SideConversations.forget(sides);
+        for (var name : toolImageAgents) {
+            var folder = AgentService.workspacePath(name).resolve(ToolImages.FOLDER);
+            if (!Files.isDirectory(folder)) continue;
+            try (var files = Files.list(folder)) {
+                for (var file : files.toList()) Files.delete(file);
+            }
+        }
     }
 
     @Test
@@ -220,20 +234,25 @@ class ApiSideConversationsTest extends FunctionalTest {
             refuse(exchange, detail);
         })) {
             var chat = seed(model);
-
-            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
-            var sideId = sideOf(chat.conversationId());
-            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the side's turn never called the model");
-            var startedAt = ConversationQueue.runningSince(sideId);
-            var whileRunning = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
             var heard = new CopyOnWriteArrayList<Object>();
             var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
                 if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
             });
+            List<Object> heardOnStart;
+            JsonArray whileRunning;
+            Instant startedAt;
+            long sideId;
             try {
+                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+                sideId = sideOf(chat.conversationId());
+                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the side's turn never called the model");
+                for (int i = 0; i < 100 && heard.isEmpty(); i++) Thread.sleep(50);
+                heardOnStart = List.copyOf(heard);
+                startedAt = ConversationQueue.runningSince(sideId);
+                whileRunning = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
                 model.release();
                 awaitIdle(sideId);
-                for (int i = 0; i < 100 && heard.isEmpty(); i++) Thread.sleep(50);
+                for (int i = 0; i < 100 && heard.size() < 2; i++) Thread.sleep(50);
             } finally {
                 unsubscribe.run();
             }
@@ -249,7 +268,10 @@ class ApiSideConversationsTest extends FunctionalTest {
             assertEquals(List.of("failed", reason), List.of(failed.get("state").getAsString(),
                     failed.get("reason").getAsString()));
             assertFalse(afterwards.toString().contains(detail), afterwards.toString());
-            assertEquals(List.of(chat.conversationId()), heard, "the parent's page heard the side end");
+            assertEquals(List.of(chat.conversationId()), heardOnStart,
+                    "another page open on the parent heard the side start, while its turn still ran");
+            assertEquals(List.of(chat.conversationId(), chat.conversationId()), heard,
+                    "the parent's page heard the side end");
         }
     }
 
@@ -386,8 +408,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
         assertEquals(commandAnswer(web.conversationId(), SideConversations.USAGE), bare);
         assertEquals(commandAnswer(web.conversationId(), SideConversations.USAGE), blank);
-        assertEquals(commandAnswer(telegram.conversationId(), SideConversations.NOT_CHATS_OWN.formatted("telegram")),
-                channels);
+        assertEquals(commandAnswer(telegram.conversationId(), SideConversations.NOT_CHATS_OWN), channels);
         assertEquals(commandAnswer(null, SideConversations.NO_CONVERSATION), newChat);
         assertEquals(List.of(), sideIds(web.conversationId()));
         assertEquals(List.of(), sideIds(telegram.conversationId()));
@@ -415,6 +436,241 @@ class ApiSideConversationsTest extends FunctionalTest {
         assertEquals("Only the operator can use this command.", guest.responseText());
         assertEquals(List.of(), transcript(telegram.id));
         assertEquals(List.of(), sideIds(telegram.id));
+    }
+
+
+    @Test
+    void aSideStartedWhileALongReplyRunsStillCarriesTheRowsBeforeItUpToTheLimit() throws Exception {
+        var running = "Walk through every webhook log line from last night.";
+        try (var model = new HeldModel((held, exchange, request) -> {
+            if (wire(request).contains("user " + running)) {
+                held.awaitRelease();
+                LlmReplyFixture.send(exchange, completion("The walk-through."));
+                return;
+            }
+            LlmReplyFixture.send(exchange, completion(SIDE_REPLY));
+        })) {
+            var chat = seed(model);
+            try {
+                assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, running)))
+                        .get("status").getAsString());
+                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
+                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
+
+                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+                var sideId = sideOf(chat.conversationId());
+                awaitIdle(sideId);
+                model.release();
+                awaitIdle(chat.conversationId());
+
+                assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(sideId),
+                        "the running turn's request took none of the limit's two places");
+            } finally {
+                CompactionDefaults.reset();
+            }
+        }
+    }
+
+    @Test
+    void aSideCarriesItsParentsModelThinkingAndToolPicks() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            Tx.run(() -> {
+                Conversation parent = Conversation.findById(chat.conversationId());
+                parent.modelProviderOverride = model.provider;
+                parent.modelIdOverride = HeldModel.OTHER_MODEL;
+                parent.thinkingModeOverride = Conversation.THINKING_OFF;
+                parent.enabledToolNames = "[\"datetime\"]";
+                parent.save();
+            });
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            var picks = Tx.run(() -> {
+                Conversation side = Conversation.findById(sideId);
+                return List.of(side.modelProviderOverride, side.modelIdOverride, side.thinkingModeOverride,
+                        side.enabledToolNames);
+            });
+            assertEquals(List.of(model.provider, HeldModel.OTHER_MODEL, Conversation.THINKING_OFF, "[\"datetime\"]"),
+                    picks);
+        }
+    }
+
+    @Test
+    void aSideOfAParentThatReadOutsideTextIsMarkedAsHavingReadItAndASideOfAnotherIsNot() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var marked = seed(model);
+            var plain = seed(model);
+            ConversationService.markReadOutsideContent(marked.conversationId());
+
+            json(POST("/api/chat/turn", "application/json", turnBody(marked, "/side " + PROMPT)));
+            json(POST("/api/chat/turn", "application/json", turnBody(plain, "/side " + PROMPT)));
+            var ofMarked = sideOf(marked.conversationId());
+            var ofPlain = sideOf(plain.conversationId());
+            awaitIdle(ofMarked);
+            awaitIdle(ofPlain);
+
+            assertEquals(List.of(true, false), Tx.run(() -> List.of(
+                    Conversation.<Conversation>findById(ofMarked).readOutsideContent,
+                    Conversation.<Conversation>findById(ofPlain).readOutsideContent)));
+        }
+    }
+
+    @Test
+    void aSideCopiesAnUploadThatIsNoFileOfItsParentsOwnAsDeletedUnderAPathOfItsOwn() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            var agentName = Tx.run(() -> ConversationService.findById(chat.conversationId()).agent.name);
+            var staging = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+            Files.createDirectories(staging);
+            var missing = UUID.randomUUID().toString();
+            var deleted = UUID.randomUUID().toString();
+            var renamed = UUID.randomUUID().toString();
+            for (var uuid : List.of(missing, deleted, renamed)) Files.writeString(staging.resolve(uuid + ".txt"), uuid);
+            Tx.run(() -> {
+                Conversation parent = Conversation.findById(chat.conversationId());
+                var row = ConversationService.appendUserMessage(parent, "Three notes.", List.of(
+                        new AttachmentService.Input(missing, "missing.txt", "text/plain", 36, "file"),
+                        new AttachmentService.Input(deleted, "deleted.txt", "text/plain", 36, "file"),
+                        new AttachmentService.Input(renamed, "renamed.txt", "text/plain", 36, "file")));
+                ConversationService.appendAssistantMessage(parent, "Noted.", null);
+                List<MessageAttachment> uploads = MessageAttachment.find("message = ?1", row).fetch();
+                for (var attachment : uploads) {
+                    if (attachment.uuid.equals(deleted)) {
+                        AttachmentService.deleteImageFile(attachment);
+                        attachment.deleted = true;
+                    } else if (attachment.uuid.equals(renamed)) {
+                        // As an agent rename leaves it: the workspace moved, the path kept the old name.
+                        attachment.storagePath = "old-" + attachment.storagePath;
+                    }
+                    attachment.save();
+                }
+                return null;
+            });
+            var parentFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + chat.conversationId());
+            Files.delete(parentFolder.resolve(missing + ".txt"));
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            var copies = Tx.run(() -> {
+                List<MessageAttachment> rows = MessageAttachment.find("message.conversation.id = ?1 ORDER BY id", sideId)
+                        .fetch();
+                return rows.stream().map(a -> List.of(a.originalFilename, String.valueOf(a.deleted), a.storagePath,
+                        agentName + "/attachments/" + sideId + "/" + a.uuid + ".txt")).toList();
+            });
+            assertEquals(3, copies.size());
+            for (var copy : copies) {
+                assertEquals(List.of("true", copy.get(3)), List.of(copy.get(1), copy.get(2)), copy.get(0));
+            }
+            assertEquals(List.of("deleted.txt", "missing.txt", "renamed.txt"),
+                    copies.stream().map(c -> c.getFirst()).sorted().toList());
+            var sideFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + sideId);
+            assertFalse(Files.exists(sideFolder), "no file was copied for an upload the parent has none of");
+            assertEquals(renamed, Files.readString(parentFolder.resolve(renamed + ".txt")),
+                    "the parent's file under the old name's path stays the parent's");
+        }
+    }
+
+    @Test
+    void deletingTheParentLeavesTheSideItsOwnCopiesOfTheToolImagesItsRowsName() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            var agent = Tx.run(() -> ConversationService.findById(chat.conversationId()).agent);
+            toolImageAgents.add(agent.name);
+            long parentId = chat.conversationId();
+            var shot = screenshot(agent.name, parentId);
+            var bytes = png();
+            var snap = ToolContext.withConversation(parentId,
+                    () -> ToolImages.save(agent, "shots-snap", bytes, "image/png")).images().getFirst().file();
+            var gone = ToolImages.FOLDER + "/screenshot-1700000000999-c" + parentId + ".png";
+            var url = "/api/agents/%d/files/".formatted(agent.id);
+            var shotResult = "![Screenshot](" + url + shot + ")\n" + ToolImages.fileLine(shot);
+            var snapResult = ToolImages.fileLine(snap) + "\n" + ToolImages.fileLine(gone);
+            var reply = "![Screenshot](" + url + shot + ")\nThe page shows the webhook form.";
+            Tx.run(() -> {
+                Conversation parent = Conversation.findById(parentId);
+                ConversationService.appendUserMessage(parent, "Screenshot the webhook page.");
+                ConversationService.appendAssistantMessage(parent, "Taking it.", "[{\"id\":\"call_1\",\"type\":\"function\","
+                        + "\"function\":{\"name\":\"browser\",\"arguments\":\"{}\"}},{\"id\":\"call_2\",\"type\":"
+                        + "\"function\",\"function\":{\"name\":\"snap\",\"arguments\":\"{}\"}}]");
+                ConversationService.appendToolResult(parent, "call_1", shotResult);
+                ConversationService.appendToolResult(parent, "call_2", snapResult);
+                ConversationService.appendAssistantMessage(parent, reply, null);
+                return null;
+            });
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            assertIsOk(DELETE("/api/conversations/" + parentId));
+
+            var shotCopy = shot.replace("-c" + parentId + ".", "-c" + sideId + ".");
+            var snapCopy = snap.replace("-c" + parentId + ".", "-c" + sideId + ".");
+            assertEquals(List.of(
+                    "user Screenshot the webhook page.",
+                    "assistant Taking it.",
+                    "tool ![Screenshot](" + url + shotCopy + ")\n" + ToolImages.fileLine(shotCopy),
+                    "tool " + ToolImages.fileLine(snapCopy) + "\n" + ToolImages.fileLine(gone),
+                    "assistant ![Screenshot](" + url + shotCopy + ")\nThe page shows the webhook form."),
+                    inherited(sideId).subList(2, 7), "the side's rows name its copies; a name with no file stays");
+            assertEquals(Stream.of(shotCopy, snapCopy).sorted().toList(), toolImagesOf(agent.name),
+                    "the parent's images went with it, and the side's copies stayed");
+            var folder = AgentService.workspacePath(agent.name);
+            assertArrayEquals(png(), Files.readAllBytes(folder.resolve(shotCopy)));
+            assertArrayEquals(png(), Files.readAllBytes(folder.resolve(snapCopy)));
+
+            assertIsOk(DELETE("/api/conversations/" + sideId));
+            assertEquals(List.of(), toolImagesOf(agent.name), "the side's copies go with the side");
+        }
+    }
+
+    @Test
+    void aSideOfAConversationDeletedBeforeItForksStartsNothingAndSaysSo() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-gone-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, ASKED);
+            return conversation;
+        });
+        var agent = Tx.run(() -> ConversationService.findById(parent.id).agent);
+        assertIsOk(DELETE("/api/conversations/" + parent.id));
+
+        var answer = Commands.execute(Commands.Command.SIDE, agent, "web", "admin", parent, PROMPT, true);
+
+        assertEquals(List.of(SideConversations.GONE, "false"),
+                List.of(answer.responseText(), String.valueOf(answer.saved())));
+        assertNull(answer.side());
+        assertEquals(List.of(), sideIds(parent.id));
+        assertEquals(0L, (long) Tx.run(() -> Conversation.count("agent.id = ?1", agent.id)), "no side was created");
+    }
+
+    @Test
+    void deleteAllUnderSideTrueDeletesTheSidesAndKeepsTheirParent() {
+        var parent = seedParent("side-delete-all");
+        var side = seedSide(parent, "the side", "user Is it up?", "assistant It is up.");
+
+        var response = deleteWithJsonBody("/api/conversations", "{\"filter\": {\"side\": true}}");
+
+        assertIsOk(response);
+        assertEquals("{\"deleted\":1}", getContent(response));
+        assertEquals(List.of(parent.id), remaining(parent.id, side.id()));
+    }
+
+    @Test
+    void deleteAllUnderSideFalseDeletesTheParentAndKeepsItsSides() {
+        var parent = seedParent("side-delete-rest");
+        var side = seedSide(parent, "the side", "user Is it up?", "assistant It is up.");
+
+        var response = deleteWithJsonBody("/api/conversations", "{\"filter\": {\"side\": false}}");
+
+        assertIsOk(response);
+        assertEquals("{\"deleted\":1}", getContent(response));
+        assertEquals(List.of(side.id()), remaining(parent.id, side.id()));
     }
 
     // --- helpers ---
@@ -507,6 +763,65 @@ class ApiSideConversationsTest extends FunctionalTest {
         });
         sides.add(side.id());
         return side;
+    }
+
+    private Conversation seedParent(String prefix) {
+        return Tx.run(() -> {
+            var agent = AgentService.create(prefix + "-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, ASKED);
+            return conversation;
+        });
+    }
+
+    /** Which of {@code ids} still exist, in the order given. */
+    private static List<Long> remaining(long... ids) {
+        return Tx.run(() -> java.util.Arrays.stream(ids).boxed().filter(id -> Conversation.findById(id) != null)
+                .toList());
+    }
+
+    /** A browser screenshot saved in a turn of {@code conversationId}, as the screenshot tools save one. */
+    private static String screenshot(String agentName, long conversationId) throws IOException {
+        var clock = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_000L), ZoneOffset.UTC);
+        var file = AppClock.callWith(clock, () -> ToolContext.withConversation(conversationId,
+                ToolImages::screenshotFile));
+        ToolImages.write(agentName, file, png());
+        return file;
+    }
+
+    private static byte[] png() throws IOException {
+        return ToolImagesTest.png(4, 3);
+    }
+
+    /** What the agent's tool-images folder holds, as paths in its workspace, sorted. */
+    private static List<String> toolImagesOf(String agentName) throws IOException {
+        var folder = AgentService.workspacePath(agentName).resolve(ToolImages.FOLDER);
+        if (!Files.isDirectory(folder)) return List.of();
+        try (var files = Files.list(folder)) {
+            return files.map(f -> ToolImages.FOLDER + "/" + f.getFileName()).sorted().toList();
+        }
+    }
+
+    /** Play's {@code DELETE} helper drops the body; {@code ApiConversationsControllerTest} has the full rationale. */
+    private static play.mvc.Http.Response deleteWithJsonBody(String url, String json) {
+        var req = newRequest();
+        req.method = "DELETE";
+        req.contentType = "application/json";
+        req.url = url;
+        req.path = url;
+        req.querystring = "";
+        req.body = new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        try {
+            var f = FunctionalTest.class.getDeclaredField("savedCookies");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var cookies = (java.util.Map<String, play.mvc.Http.Cookie>) f.get(null);
+            if (cookies != null) req.cookies = cookies;
+        } catch (ReflectiveOperationException _) {
+            // An unauthenticated DELETE answers 401, which the assertions then report.
+        }
+        return makeRequest(req);
     }
 
     private long sideOf(long parentId) {

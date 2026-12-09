@@ -174,7 +174,6 @@ export interface WhatsAppBindingSummary {
   lastDeliveryFailureTitle: string | null
 }
 
-/** A conversation between a user and an agent. */
 /** A side conversation's parent (JF-233); one that was deleted keeps the title it had when the side started. */
 export interface SideParent {
   id: number
@@ -182,6 +181,7 @@ export interface SideParent {
   deleted: boolean
 }
 
+/** A conversation between a user and an agent. */
 export interface Conversation {
   id: number
   agentId: number

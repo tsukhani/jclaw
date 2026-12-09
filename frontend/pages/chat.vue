@@ -616,6 +616,23 @@ watch([selectedConvoId, queueLoadedFor, queueIsOperators, queueShown, queueHasCo
   chatShell.setBadge('queue', queueShown.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
 }, { immediate: true })
 
+// A /side leaves nothing in the transcript, so its outcome shows only in the Side subpanel: a closed rail opens on it,
+// unless the operator has begun the next message, whose typing an overlay taking focus would cut short.
+// The Queue section expands on each outcome too, a refusal's note included, which names no side to reveal.
+const sideRevealTick = ref<number | null>(null)
+watch(selectedConvoId, () => {
+  sideRevealTick.value = null
+})
+watch(sides.outcomes, async () => {
+  sideRevealTick.value = (sideRevealTick.value ?? 0) + 1
+  await nextTick()
+  if (!chatShell.rail.value.shown && input.value === '') chatShell.toggle('rail', 'chat-message-input')
+})
+const sidesRunning = computed(() => queueIsOperators.value ? sides.sides.value.filter(s => s.state === 'running').length : 0)
+watch(sidesRunning, (n) => {
+  chatShell.setBadge('queue.sides', n, `${n} side ${n === 1 ? 'conversation' : 'conversations'} running`)
+}, { immediate: true })
+
 // M1-63: Always interrupt is on, which a closed rail would hide. The chip opens the rail on it.
 const interruptsChip = computed(() => queueIsOperators.value && queueActions.alwaysInterrupt.value)
 // Beside a capability pill, the chip leaves the footer's even side tracks too narrow below 30rem: they squeeze the attach
@@ -1605,18 +1622,21 @@ function exportConversation() {
           data-testid="side-conversation-banner"
           class="mx-auto w-full max-w-3xl px-4 pt-3"
         >
+          <!-- The title wraps rather than truncates: nothing else on the page shows it whole, and a cut would take
+               ", which was deleted" with it. -->
           <div
-            class="flex items-center gap-2 px-3 py-2 text-xs bg-blue-50 dark:bg-blue-400/10
+            class="flex items-start gap-2 px-3 py-2 text-xs bg-blue-50 dark:bg-blue-400/10
                    border border-blue-200 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 rounded"
           >
-            <span class="min-w-0 truncate">Side conversation of <strong>“{{ sideOf.title }}”</strong><template v-if="sideOf.deleted">, which was deleted</template></span>
+            <span class="min-w-0 flex-1 break-words">Side conversation of <strong>“{{ sideOf.title }}”</strong><template v-if="sideOf.deleted">, which was deleted</template></span>
             <NuxtLink
               v-if="!sideOf.deleted"
               :to="`/chat?conversation=${sideOf.id}`"
               data-testid="side-conversation-back"
-              class="ml-auto shrink-0 underline-offset-2 hover:underline"
+              class="shrink-0 inline-block py-1 -my-1 rounded-sm underline-offset-2 hover:underline
+                     focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
             >
-              ← Back
+              <span aria-hidden="true">←</span> Back
             </NuxtLink>
           </div>
         </div>
@@ -2452,7 +2472,7 @@ function exportConversation() {
               :answered="queueAnswered"
               :interrupted="queueInterrupted"
               :reveal-interrupt="queueRevealInterrupt"
-              :reveal-side="sides.revealId.value"
+              :reveal-side="sideRevealTick"
               @revealed="queueRevealInterrupt = false"
             >
               <template #side>

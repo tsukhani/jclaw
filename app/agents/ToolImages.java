@@ -48,6 +48,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -104,6 +105,9 @@ public final class ToolImages {
      */
     private static final Pattern TAKEN_NAME = Pattern.compile("screenshot-\\d{13}-([ct])([1-9]\\d{0,18})\\.png"
             + "|[A-Za-z0-9._-]{0," + MAX_STEM_CHARS + "}-\\d{13}-\\d+-([ct])([1-9]\\d{0,18})\\.[a-z0-9]+");
+    /** A conversation's taken name as a row's text names it in {@link #FOLDER}: what precedes the id, the id, the extension. */
+    private static final Pattern CONVERSATION_IMAGE = Pattern.compile(FOLDER + "/((?:screenshot-\\d{13}"
+            + "|[A-Za-z0-9._-]{0," + MAX_STEM_CHARS + "}-\\d{13}-\\d+)-c)([1-9]\\d{0,18})(\\.[a-z0-9]+)");
     /**
      * The declared image subtypes a file JClaw cannot read is named after: any other would let a server name the file
      * {@code .html} or {@code .sh}.
@@ -360,6 +364,57 @@ public final class ToolImages {
             return deleted;
         } catch (NoSuchFileException _) {
             return 0;
+        }
+    }
+
+    /**
+     * {@code text} with each image a conversation's turn saved that it names in {@link #FOLDER} replaced by a copy named
+     * for conversation {@code into}, made in {@code workspace} (JF-233): a side conversation's copied rows name copies,
+     * so deleting the conversation that took an image leaves the side's. {@code copied} maps each name met so far to
+     * the name that stands for it, so a name several rows hold is copied once. A name whose file is gone stays.
+     *
+     * @throws IOException when an image that is there cannot be copied
+     */
+    public static @Nullable String copyConversationImages(@Nullable String text, Path workspace, long into,
+                                                          Map<String, String> copied) throws IOException {
+        if (text == null || !text.contains(FOLDER + "/")) return text;
+        var matcher = CONVERSATION_IMAGE.matcher(text);
+        var out = new StringBuilder();
+        while (matcher.find()) {
+            var name = matcher.group(1) + matcher.group(2) + matcher.group(3);
+            var standIn = copied.get(name);
+            if (standIn == null) {
+                var copy = matcher.group(1) + into + matcher.group(3);
+                standIn = TakenIn.CONVERSATION.idOf(name) != null && copyInFolder(workspace, name, copy) ? copy : name;
+                copied.put(name, standIn);
+            }
+            matcher.appendReplacement(out, Matcher.quoteReplacement(FOLDER + "/" + standIn));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** Copies regular file {@code from} of {@link #FOLDER} to new file {@code to} there; false when {@code from} is not one. */
+    private static boolean copyInFolder(Path workspace, String from, String to) throws IOException {
+        try (var folder = openFolder(workspace)) {
+            var source = Path.of(from);
+            if (!folder.getFileAttributeView(source, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                    .readAttributes().isRegularFile()) {
+                return false;
+            }
+            try (var in = folder.newByteChannel(source, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+                 var out = folder.newByteChannel(Path.of(to), Set.of(StandardOpenOption.CREATE_NEW,
+                         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
+                var buffer = ByteBuffer.allocate(64 * 1024);
+                while (in.read(buffer) >= 0) {
+                    buffer.flip();
+                    while (buffer.hasRemaining()) out.write(buffer);
+                    buffer.clear();
+                }
+            }
+            return true;
+        } catch (NoSuchFileException _) {
+            return false;
         }
     }
 

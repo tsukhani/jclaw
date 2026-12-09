@@ -66,6 +66,11 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
   const arrivals = ref(0)
   /** Why the last `/side` this tab sent started nothing; null when it did, or none was sent. */
   const note = ref<string | null>(null)
+  /**
+   * Bumped once each `/side` this tab sent has its answer, whatever it was, so the page can bring the Side subpanel
+   * into view: the composer keeps nothing of the command, and the subpanel is where its outcome shows.
+   */
+  const outcomes = ref(0)
   const announcement = ref<string | null>(null)
   const reads = useLatestRequest()
   const known = new Set<number>()
@@ -131,14 +136,16 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     if (side) {
       known.add(side.id)
       revealId.value = side.id
-      // Saved but not started, it lists as failed, and the server's answer says how to send its prompt again.
-      if (!side.running) note.value = answer?.content ?? null
-      announce(side.running ? `Side conversation started: ${side.title}` : (note.value ?? `Side conversation not started: ${side.title}`))
+      // Saved but not started, it lists as failed with the reason, so no note under the heading says it twice; the
+      // server's answer, which says where to send its prompt again, is announced.
+      announce(side.running ? `Side conversation started: ${side.title}` : (answer?.content ?? `Side conversation not started: ${side.title}`))
       await load()
+      outcomes.value++
       return
     }
     note.value = answer?.content ?? failureOf(post.errorDetails.value)
     announce(note.value)
+    outcomes.value++
   }
 
   /**
@@ -182,6 +189,7 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     revealId,
     arrivals,
     note,
+    outcomes,
     announcement,
     startSide,
     revealed: () => {

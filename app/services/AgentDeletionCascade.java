@@ -1,6 +1,7 @@
 package services;
 
 import agents.DangerousActionGate;
+import agents.SideConversations;
 import jakarta.persistence.Cache;
 import jakarta.persistence.EntityManager;
 import memory.MemoryStoreFactory;
@@ -87,10 +88,10 @@ public final class AgentDeletionCascade {
      *   <li>the subtree's task fires running on this JVM, asked to cancel once the delete commits;</li>
      *   <li>the commands the subtree's conversations and root workspaces left running;</li>
      *   <li>the running commands' secret grants, checked once the delete commits;</li>
-     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, what
-     *       {@link ConversationTopics} keeps of its outline and the {@link ConversationQueue} line, its paused requests
-     *       included, of each conversation the delete takes, another agent's child of one included, once the delete
-     *       commits.</li>
+     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, why
+     *       a {@link SideConversations side conversation} failed, what {@link ConversationTopics} keeps of its outline
+     *       and the {@link ConversationQueue} line, its paused requests included, of each conversation the delete
+     *       takes, another agent's child of one included, once the delete commits.</li>
      * </ul>
      *
      * <p>Workspace directories are removed last, after DB state is clean, so a
@@ -174,6 +175,7 @@ public final class AgentDeletionCascade {
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(handOffWorkspaces, handOffIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
         Tx.afterCommit(() -> SideThreads.forget(deletedConversationIds));
+        Tx.afterCommit(() -> SideConversations.forget(deletedConversationIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTopics::forget));
         // Requests the operator paused in Chat's Queue never drain, so they would wait in memory until a restart.
         Tx.afterCommit(() -> ConversationQueue.forgetDeleted(deletedConversationIds));

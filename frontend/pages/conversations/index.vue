@@ -488,10 +488,14 @@ const columns: DataTableColumn<Conversation>[] = [
           ? h('span', { class: 'text-fg-primary truncate max-w-56 block', title: v }, v)
           : h('span', { class: 'text-fg-muted' }, '—'),
       ]
-      // D23: a side conversation names the one it started from, which it outlives.
+      // D23: a side conversation names the one it started from, which it outlives. Only the title truncates, so
+      // "(deleted)" shows at every width.
       if (convo.sideOf) {
-        const said = `Side of “${convo.sideOf.title}”${convo.sideOf.deleted ? ' (deleted)' : ''}`
-        children.push(h('span', { 'class': 'text-xs text-fg-muted truncate max-w-48', 'title': said, 'data-testid': 'side-of' }, said))
+        const named = `Side of “${convo.sideOf.title}”`
+        children.push(h('span', { 'class': 'flex max-w-56 gap-1 text-xs text-fg-muted', 'data-testid': 'side-of' }, [
+          h('span', { class: 'truncate', title: named }, named),
+          ...(convo.sideOf.deleted ? [h('span', { class: 'shrink-0' }, ' (deleted)')] : []),
+        ]))
       }
       if (parentId != null) {
         children.push(

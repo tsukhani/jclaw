@@ -667,6 +667,19 @@ describe('ChatShell', () => {
     expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 5 items (2 waiting, 3 running)')
   })
 
+  it('reads a section\'s part right after the section\'s own count, whichever reported first', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 } })
+    shell.setReachable('rail', true, 'queue')
+    shell.setBadge('background', 3, '3 running')
+    shell.setBadge('queue.sides', 1, '1 side conversation running')
+    shell.setBadge('queue', 2, '2 waiting')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label'))
+      .toBe('Show activity: 6 items (2 waiting, 1 side conversation running, 3 running)')
+    expect(wrapper.find('[data-testid="chat-rail-badge"]').text()).toBe('6')
+  })
+
   it('opens a slot that cannot dock as an overlay at its heading, and Escape returns focus to the toggle', async () => {
     const { wrapper } = await mountFrame({ size: { width: 784 }, report: reportBoth('rail') })
     expect(wrapper.find('#chat-outline-toggle').attributes('aria-label')).toBe('Show outline')

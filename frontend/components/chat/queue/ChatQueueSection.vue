@@ -43,7 +43,7 @@ import {
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
-import { itemRow, subBtn, subHead } from '~/utils/queue-classes'
+import { itemRow, metaLine, metaTrigger, subBtn, subHead } from '~/utils/queue-classes'
 import { fullTime } from '~/utils/outline-time'
 
 const props = withDefaults(defineProps<{
@@ -184,10 +184,6 @@ const interruptedOpen = ref(true)
 const entryBusy = (entry: InterruptedRequestView) => (interruptedSending.value.has(entry.id) ? 'it’s being sent now' : undefined)
 
 const queuedOpen = ref(true)
-// 24 px tall with the ring inside. Its -ml-1 lines its text up with the column, and metaLine's -ml-1 pl-1 moves the
-// truncating line's clip edge (its padding edge) out with it, so neither clips the ring.
-const metaTrigger = 'inline-flex items-center h-6 px-1 -ml-1 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
-const metaLine = '-ml-1 pl-1 min-w-0 truncate text-xs text-fg-muted'
 
 // ── Moving ──
 const listEl = ref<HTMLElement | null>(null)
