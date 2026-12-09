@@ -279,6 +279,10 @@ public class ApiChatController extends Controller {
      * POST /api/chat/send — Send a message and get a synchronous response. A send refused at the queue's limit answers
      * 409 {@code queue_full}, as {@code /api/chat/turn} does (JF-228 D6).
      *
+     * <p>A turn the operator stops answers {@link ConversationService#STOP_MARKER_CONTENT} even when it stopped
+     * mid-reply: this caller was sent none of the tokens its watchers saw, though the saved row keeps them, followed by
+     * {@link ConversationService#STOPPED_REPLY_NOTE} (JF-680).
+     *
      * <p>{@code @NoTransaction}, as {@link #streamChat}: the turn's rows commit as it writes them, so a
      * subagent it starts on another thread can read its own run (JF-163).
      */

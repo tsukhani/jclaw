@@ -137,18 +137,18 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         assertEquals(20, waitingTexts(convo).size());
     }
 
-    @Test
-    void aChatSendWithNineteenWaitingQueuesAndKeepsItsUploadsForItsTurn() {
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send"})
+    void aChatSendWithNineteenWaitingQueuesAndKeepsItsUploadsForItsTurn(String route) {
         var convo = seed("web", "admin");
         var running = upload(convo, "running.txt");
         busy(convo, "A", running);
         for (int i = 1; i <= 19; i++) waits(convo, "Msg " + i);
         var sent = upload(convo, "sent.txt");
 
-        var response = POST("/api/chat/turn", "application/json", send(convo, "the twentieth", sent));
+        var response = POST(route, "application/json", send(convo, "the twentieth", sent));
 
-        assertIsOk(response);
-        assertEquals("queued", JsonParser.parseString(getContent(response)).getAsJsonObject().get("status").getAsString());
+        assertBody(queuedAnswer(route, convo, 20), response);
         assertEquals(leaves(running, sent), staged(convo));
         var last = QueueSnapshots.waiting(convo.id).getLast();
         assertEquals("the twentieth", last.text());
@@ -591,6 +591,25 @@ class DroppedRequestUploadsTest extends FunctionalTest {
 
     private static String queuePath(Conversation convo) {
         return "/api/conversations/" + convo.id + "/queue";
+    }
+
+    /** What {@code route} answers a send that waits at {@code position} behind the running turn. */
+    private static String queuedAnswer(String route, Conversation convo, int position) {
+        var answer = new JsonObject();
+        answer.addProperty("conversationId", convo.id);
+        switch (route) {
+            case "/api/chat/turn" -> {
+                answer.addProperty("status", "queued");
+                answer.addProperty("position", position);
+            }
+            case "/api/chat/send" -> {
+                answer.addProperty("response", "Your message has been queued and will be processed shortly.");
+                answer.addProperty("agentId", convo.agent.id);
+                answer.addProperty("agentName", convo.agent.name);
+            }
+            default -> throw new IllegalArgumentException(route);
+        }
+        return answer.toString();
     }
 
     private static void assertBody(String expected, Http.Response response) {

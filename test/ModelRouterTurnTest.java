@@ -331,7 +331,10 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         return h;
     }
 
-    /** {@link AgentRunner#run}, the path {@code /api/chat/send} takes, on its own thread so it commits its own rows. */
+    /**
+     * {@link AgentRunner#run}, the sync engine a channel's webhook and an ACP child run take, on its own thread so it
+     * commits its own rows.
+     */
     private static String runSync(Agent agent, Conversation convo, String text) throws InterruptedException {
         var reply = new AtomicReference<String>();
         var error = new AtomicReference<Throwable>();
