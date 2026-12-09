@@ -298,14 +298,14 @@ class ApiSideIncludeTest extends FunctionalTest {
             awaitIdle(parent.id);
             var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
             var reply = savedRow(parent.id, HeldModel.REPLY).get("id").getAsLong();
-            // Regenerate deletes the reply first, as it deletes every row after the request it sends again.
-            assertIsOk(DELETE("/api/conversations/" + parent.id + "/messages/" + reply));
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
             awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertTrue(savedRow(parent.id, HeldModel.REPLY).get("id").getAsLong() > reply,
+                    "the reply it had was taken out with it, and its turn saved a new one");
             var again = savedRow(parent.id, FRAMED);
             assertEquals(List.of("side_answer", metadata(side, ANSWER).toString()),
                     List.of(again.get("messageKind").getAsString(), again.get("metadata").toString()));
@@ -408,16 +408,23 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
-    void anIncludedAnswerSentAgainWhileTheParentIsBusyWaitsInItsLineUnderItsLabel() {
+    void anIncludedAnswerSentAgainWithNineteenWaitingTakesItsReplyOutAndWaitsLastInTheLineUnderItsLabel() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         var included = seedIncluded(parent, side);
-        busyWith(parent, 0);
+        Tx.run(() -> {
+            Conversation conversation = Conversation.findById(parent.id);
+            ConversationService.appendAssistantMessage(conversation, "Checking the hook.", null);
+            ConversationService.appendAssistantMessage(conversation, HeldModel.REPLY, null);
+        });
+        busyWith(parent, 19);
 
         assertBody("{\"result\":\"queued\"}", requeue(parent, included));
 
         assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
-        var waiting = queue(parent).getAsJsonArray("pending").get(0).getAsJsonObject();
+        var pending = queue(parent).getAsJsonArray("pending");
+        assertEquals(20, pending.size());
+        var waiting = pending.get(19).getAsJsonObject();
         assertEquals(List.of(FRAMED, "side_answer", metadata(side, ANSWER).toString()),
                 List.of(waiting.get("text").getAsString(), waiting.get("messageKind").getAsString(),
                         waiting.get("metadata").toString()));
@@ -439,26 +446,27 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
                 requeue(parent, 999_999_999L));
         assertError(400, "invalid_request", "It is no side conversation's included answer.", requeue(other, plain));
-        var after = Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id),
-                HeldModel.REPLY, null).id);
-        assertError(400, "invalid_request", "Messages follow it: delete them first, then send it again.",
-                requeue(parent, included));
-        ConversationService.deleteMessage(after);
+        assertError(400, "invalid_request", "The message id is not a number.",
+                POST("/api/conversations/" + parent.id + "/messages/abc/requeue", "application/json", "{}"));
+        Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id), HeldModel.REPLY,
+                null));
         busyWith(parent, 20);
         assertError(409, "queue_full", "20 messages are waiting.", requeue(parent, included));
 
-        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
-                transcript(parent.id));
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                "assistant " + HeldModel.REPLY), transcript(parent.id), "a refusal leaves its reply under it");
         assertEquals(20, queue(parent).getAsJsonArray("pending").size());
     }
 
     @Test
-    void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndIsNeitherQueuedNorMoved() {
+    void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndKeepsItsReplyAndIsNeitherQueuedNorMoved() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         var included = seedIncluded(parent, side);
+        Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id), HeldModel.REPLY,
+                null));
         busyWith(parent, 0);
-        // A row that references it makes its delete fail, as a database refusing the write would.
+        // A row that references it makes its delete fail, after its reply's, as a database refusing the write would.
         Tx.run(() -> {
             JPA.em().createNativeQuery("CREATE TABLE jf692_hold (message_id BIGINT NOT NULL REFERENCES message(id))")
                     .executeUpdate();
@@ -472,11 +480,12 @@ class ApiSideIncludeTest extends FunctionalTest {
             Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf692_hold").executeUpdate());
         }
 
-        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
-                transcript(parent.id));
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                "assistant " + HeldModel.REPLY), transcript(parent.id));
         assertEquals(List.of(), pendingTexts(parent));
         assertBody("{\"result\":\"queued\"}", requeue(parent, included));
         assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
     }
 
     @Test
@@ -542,6 +551,9 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertError(400, "invalid_request", "to is no place in order.", move(parent, a, -1, b, a));
         assertError(404, "not_found", "It's no side conversation of this one: it may have been deleted.",
                 move(parent, ofOther, 0, ofOther, b, a));
+        assertError(400, "invalid_request", "The side conversation id is not a number.",
+                POST("/api/conversations/" + parent.id + "/sides/abc/move", "application/json",
+                        "{\"to\":0,\"order\":[" + a.id() + "," + b.id() + "]}"));
 
         assertEquals(List.of("b", "a"), titles(parent));
         assertBody("{\"result\":\"done\"}", move(parent, a, 1, a, b));

@@ -162,9 +162,11 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
    * calls sendMessage() with the user's original text so the backend runs a
    * fresh turn against the pre-existing conversation history.
    *
-   * An included side answer, queued or steered into a reply, is sent again by the server from its own row instead,
-   * after the rows below it are deleted, so the request keeps its kind and the transcript its label (JF-692): Chat's send
-   * would save the answer alone as the operator's words.
+   * An included side answer, queued or steered into a reply, is sent again by the server from its own row instead, so
+   * the request keeps its kind and the transcript its label (JF-692): Chat's send would save the answer alone as the
+   * operator's words. The server deletes the rows from the answer on only once its line has room, so a refusal leaves
+   * the reply and focus on its Regenerate; once sent, that control is gone, so focus goes to the composer, as Chat's
+   * send leaves it.
    */
   async function regenerateMessage(msg: Message) {
     if (streaming.value) return
@@ -176,13 +178,14 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     const request = messages.value[userIdx]!
     actionError.value = null
     if (convoId && request.id && includedOf(request)) {
-      if (!(await deleteServerMessagesFrom(convoId, userIdx + 1))) return
       const sent = await attempt(() => $fetch(`/api/conversations/${convoId}/messages/${request.id}/requeue`, { method: 'POST' }))
       if (!sent) {
         actionError.value = saveError.value!.message
         return
       }
       messages.value = messages.value.slice(0, userIdx)
+      await nextTick()
+      chatInput.value?.focus()
       return
     }
     const userContent = wordsOf(request)

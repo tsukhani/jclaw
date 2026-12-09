@@ -12,7 +12,7 @@ import type {
 } from '~/composables/useChatQueue'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
-import { includedLine } from '~/utils/included-answer'
+import { includedLine, type RequestKind } from '~/utils/included-answer'
 
 /** A request in the Queue panel's line: one the server listed, so its writes can name it. */
 export type QueueLineItem = QueuedMessageView & { id: number }
@@ -104,21 +104,21 @@ export function firstWords(text: string, n = 6): string {
  * of the operator's words (QuotedReply.fold), so only those words tell two replies to one message apart. An included
  * side answer goes by the line naming its side: the transcript's bubble shows the answer.
  */
-export function requestWords(text: string): { words: string, quote: QuotedReplyParts | null } {
-  const line = includedLine(text)
+export function requestWords(text: string, kind: RequestKind = {}): { words: string, quote: QuotedReplyParts | null } {
+  const line = includedLine(text, kind)
   if (line) return { words: line, quote: null }
   const quote = splitQuotedReply(text)
   return { words: (quote ? quote.reply : text).trim(), quote }
 }
 
 /** What stands for a request in a line of text: its words, else its first file, else what it quotes. */
-export function displayWords(request: { text: string | null, attachmentNames: string[] }): string {
-  const { words, quote } = requestWords(request.text ?? '')
+export function displayWords(request: { text: string | null, attachmentNames: string[] } & RequestKind): string {
+  const { words, quote } = requestWords(request.text ?? '', request)
   return words || request.attachmentNames[0] || quote?.label || ''
 }
 
 /** The words a request's controls are named by and its outcomes quote. */
-export function subjectOf(request: { text: string | null, attachmentNames: string[] }): string {
+export function subjectOf(request: { text: string | null, attachmentNames: string[] } & RequestKind): string {
   return firstWords(displayWords(request))
 }
 

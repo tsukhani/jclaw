@@ -32,7 +32,7 @@ const attachmentCount = (n: number) => `${n} ${n === 1 ? 'attachment' : 'attachm
 
 /** A message's words, a quote it replies to on one line, and its files named once for a screen reader. */
 const rows = computed(() => new Map(items.value.map((item) => {
-  const { words, quote } = requestWords(item.text)
+  const { words, quote } = requestWords(item.text, item)
   return [item.id, {
     words: words || item.attachmentNames[0] || '',
     quote: quote ? `${quote.label}: ${quote.quoted.replace(/\s+/g, ' ').trim()}` : null,

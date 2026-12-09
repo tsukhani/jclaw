@@ -341,7 +341,7 @@ describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
     expect(transcript(component)).not.toContain('From side conversation')
   })
 
-  it('Regenerate on its reply sends it again from the server, and it waits there under its label', async () => {
+  it('Regenerate on its reply has the server take the reply out and send it again, and it waits there under its label', async () => {
     serveConversation(PARENT, [
       { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
       { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
@@ -366,7 +366,7 @@ describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
     await vi.waitFor(() => expect(component.find('[data-message-id="4"]').exists()).toBe(true), { timeout: 3000 })
 
     await component.find('[data-message-id="4"] button[title="Regenerate response"]').trigger('click')
-    await vi.waitFor(() => expect(writes).toEqual(['DELETE 4', 'requeue 3']))
+    await vi.waitFor(() => expect(writes).toEqual(['requeue 3']))
     streamOn(PARENT).cue('queue')
 
     await vi.waitFor(() => expect(component.find('[data-testid="queued-message"] [data-testid="included-link"]').exists())

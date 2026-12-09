@@ -74,7 +74,7 @@ const emit = defineEmits<{ revealed: [] }>()
 const { items, notes, bulkNote, sending, alwaysInterrupt, interruptedNotes, interruptedNote, interruptedSending } = props.actions
 const actions = props.actions
 /** Each request with the words it is shown, named and announced by. */
-const rows = computed(() => items.value.map(item => ({ item, ...requestWords(item.text), subject: subjectOf(item) })))
+const rows = computed(() => items.value.map(item => ({ item, ...requestWords(item.text, item), subject: subjectOf(item) })))
 const runningSaid = computed(() => (props.running?.text != null ? requestWords(props.running.text) : null))
 /** A request sent with only a file goes by the file's name; one with only a quote shows just the quote. */
 const runningWords = computed(() => {

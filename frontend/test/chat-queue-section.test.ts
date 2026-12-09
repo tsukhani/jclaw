@@ -266,6 +266,27 @@ describe('ChatQueueSection: what it shows', () => {
     expect(button(w, 'Cancel: From side conversation “Find which certbot…').exists()).toBe(true)
   })
 
+  // A side's title is its /side prompt, which may run over lines; the server's queue views send a waiting request's kind,
+  // null for a plain one, so only the running and Interrupted views are read from the text.
+  it('lists an included answer whose title runs over lines by its whole line, and a plain request opening with such a '
+    + 'line by its own words (JF-692)', async () => {
+    const side = 'Price the Agoda rooms\nfor 12–14 Dec'
+    const included = `From side conversation “${side}”:\n\nThe **deluxe** room is cheapest.`
+    running = { turn: 41, text: included, attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    line = [
+      item(45, included, { messageKind: 'side_answer', metadata: { sideId: 9299, title: side, text: 'The **deluxe**…' } }),
+      item(46, 'From side conversation “Hooks”:\n\nmy own words, typed', { messageKind: null, metadata: null }),
+    ]
+    renumber()
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-text"]').text()).toBe(`From side conversation “${side}”`)
+    expect(texts(w)).toEqual([
+      `From side conversation “${side}”`,
+      'From side conversation “Hooks”:\n\nmy own words, typed',
+    ])
+  })
+
   it('folds two or more attachments into one chip naming the first, its name listing every file', async () => {
     const w = await mountQueue()
 

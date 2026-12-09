@@ -413,36 +413,72 @@ describe('useChatMessageActions — an included side answer', () => {
     expect(input.value).toBe(ANSWER)
   })
 
-  it('regenerateMessage deletes the reply and has the server send the answer again from its row, so it keeps its kind', async () => {
+  /** The composer, and the reply's Regenerate holding focus as the press leaves it. */
+  function focusables() {
+    const composer = document.createElement('textarea')
+    const regenerate = document.createElement('button')
+    document.body.append(composer, regenerate)
+    onTestFinished(() => {
+      composer.remove()
+      regenerate.remove()
+    })
+    regenerate.focus()
+    return { composer, regenerate }
+  }
+
+  // The server takes the reply and the answer out under the line's lock, and only once there is room: a refusal or a
+  // failure deletes nothing, so the reply keeps its Regenerate.
+  it('regenerateMessage has the server take the reply and the answer out and send it again, so it keeps its kind, '
+    + 'and puts focus in the composer', async () => {
     requeue(() => ({ result: 'started' }))
     const messages = turn()
     const input = ref('')
     const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, input, sendMessage })
+    const { composer } = focusables()
+    const { api } = await mountActions({ messages, input, sendMessage, chatInput: ref(composer) })
 
     await api.regenerateMessage(messages.value[3]!)
 
-    expect([deleted, requeues]).toEqual([[22, 21], ['/api/conversations/5/messages/20/requeue']])
+    expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7])
+    expect(document.activeElement).toBe(composer)
     expect(sendMessage).not.toHaveBeenCalled()
     expect(input.value).toBe('')
     expect(api.actionError.value).toBeNull()
   })
 
-  it('regenerateMessage the server refuses keeps the answer in the transcript and says why', async () => {
+  it('regenerateMessage the server refuses deletes nothing, keeps focus on Regenerate and says why', async () => {
     requeue((event) => {
       setResponseStatus(event, 409)
       return { type: 'error', code: 'queue_full', message: '20 messages are waiting.' }
     })
     const messages = turn()
     const sendMessage = vi.fn()
-    const { api } = await mountActions({ messages, sendMessage })
+    const { composer, regenerate } = focusables()
+    const { api } = await mountActions({ messages, sendMessage, chatInput: ref(composer) })
 
     await api.regenerateMessage(messages.value[3]!)
 
-    expect(messages.value.map(m => m.id)).toEqual([7, 20])
+    expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
+    expect(messages.value.map(m => m.id)).toEqual([7, 20, 21, 22])
+    expect(document.activeElement).toBe(regenerate)
     expect(sendMessage).not.toHaveBeenCalled()
     expect(api.actionError.value).toBe('20 messages are waiting.')
+  })
+
+  it('regenerateMessage whose rows the server could not take out leaves the transcript whole and says why', async () => {
+    requeue((event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error',
+        message: 'It could not be taken out of the transcript, so it was not queued again.' }
+    })
+    const messages = turn()
+    const { api } = await mountActions({ messages })
+
+    await api.regenerateMessage(messages.value[3]!)
+
+    expect([deleted, messages.value.map(m => m.id)]).toEqual([[], [7, 20, 21, 22]])
+    expect(api.actionError.value).toBe('It could not be taken out of the transcript, so it was not queued again.')
   })
 
   it('copyMessage on an included answer steered into a reply copies the answer, not what the model was sent', async () => {
@@ -475,29 +511,10 @@ describe('useChatMessageActions — an included side answer', () => {
 
     await api.regenerateMessage(messages.value[2]!)
 
-    expect([deleted, requeues]).toEqual([[22], ['/api/conversations/5/messages/20/requeue']])
+    expect([deleted, requeues]).toEqual([[], ['/api/conversations/5/messages/20/requeue']])
     expect(messages.value.map(m => m.id)).toEqual([7])
     expect(input.value).toBe('')
     expect(sendMessage).not.toHaveBeenCalled()
     expect(api.actionError.value).toBeNull()
-  })
-
-  it('regenerateMessage sends nothing again when the reply cannot be deleted', async () => {
-    requeue(() => ({ result: 'started' }))
-    unregister.push(registerEndpoint('/api/conversations/5/messages/22', {
-      method: 'DELETE',
-      handler: (event: H3Event) => {
-        setResponseStatus(event, 502)
-        return '<html><body>Bad Gateway</body></html>'
-      },
-    }))
-    const messages = turn()
-    const { api } = await mountActions({ messages })
-
-    await api.regenerateMessage(messages.value[3]!)
-
-    expect(requeues).toEqual([])
-    expect(messages.value.map(m => m.id)).toEqual([7, 20, 21, 22])
-    expect(api.actionError.value).toContain('/api/conversations/5/messages/22')
   })
 })

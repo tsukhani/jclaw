@@ -102,9 +102,9 @@ public final class ConversationOutline {
                           boolean summarizing, @Nullable String unavailable) {}
 
     /**
-     * Whether a row of this role, kind and inline run is one of the operator's prompts: a request, or one they steered
-     * into a running reply, unless it holds a side conversation's answer they included ({@link Content#side()}), which
-     * only its metadata tells.
+     * Whether a row of this role, kind and inline run may be one of the operator's prompts: a request, or one they
+     * steered into a running reply. A side conversation's answer they included and then steered passes too, since only
+     * its metadata tells it apart: the caller drops it by {@link Content#side()}.
      */
     static boolean isPrompt(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
         return MessageRole.USER.value.equals(role) && (kind == null || isSteered(kind)) && subagentRunId == null;

@@ -126,9 +126,7 @@ public final class SideConversations {
         NOT_FOUND,
         /** The row is no included answer. Nothing changed. */
         NOT_INCLUDED,
-        /** Rows follow it, which a Regenerate deletes first. Nothing changed. */
-        NOT_NEWEST,
-        /** Deleting its row failed, so it was not queued either. Nothing changed. */
+        /** Deleting its row or the rows after it failed, so it was not queued either. Nothing changed. */
         NOT_TAKEN
     }
 
@@ -348,10 +346,11 @@ public final class SideConversations {
     }
 
     /**
-     * Sends {@code messageId}, an included answer and {@code parentId}'s newest row, again (JF-692): its row leaves the
-     * transcript and the same request, framed and of the same kind, goes to the end of the line, so the transcript
-     * shows the answer under its label once its turn saves it. Regenerate on its reply deletes the rows after it, then
-     * sends it so, where a plain request goes again through Chat's send.
+     * Sends {@code messageId}, an included answer of {@code parentId}, again, as Regenerate on its reply does (JF-692):
+     * the rows after it and its own row leave the transcript and the same request, framed and of the same kind, goes to
+     * the end of the line, so the transcript shows the answer under its label once its turn saves it. The rows go under
+     * the line's lock and only once it has room, in one transaction, so a refusal or a failure deletes none of them and
+     * the reply keeps its Regenerate. A plain request goes again through Chat's send instead.
      */
     public static Again includeAgain(long parentId, long messageId) {
         var found = Tx.run(() -> includedToSend(parentId, messageId));
@@ -361,13 +360,7 @@ public final class SideConversations {
         var takeFailure = new AtomicReference<RuntimeException>();
         var queued = ConversationQueue.queueAgain(parentId, request, () -> {
             try {
-                return Tx.run(() -> {
-                    Message row = Message.findById(messageId);
-                    if (row == null) return false;
-                    // An entity delete, not a bulk one, so the search index drops it too.
-                    row.delete();
-                    return true;
-                });
+                return Tx.run(() -> rewindTo(parentId, messageId));
             } catch (RuntimeException e) {
                 takeFailure.set(e);
                 return false;
@@ -375,7 +368,7 @@ public final class SideConversations {
         });
         if (takeFailure.get() != null) {
             EventLogger.warn("queue", included.agent().name, ChannelType.WEB.value,
-                    "Included answer %d could not be taken out of conversation %d, so it was not queued again: %s"
+                    "Included answer %d and the rows after it could not be taken out of conversation %d, so it was not queued again: %s"
                             .formatted(messageId, parentId, takeFailure.get().getMessage()));
             return Again.NOT_TAKEN;
         }
@@ -385,6 +378,18 @@ public final class SideConversations {
             case FULL -> Again.FULL;
             default -> Again.NOT_FOUND;
         };
+    }
+
+    /** Deletes {@code messageId} and every row after it, newest first; false when it is gone. In the caller's transaction. */
+    private static boolean rewindTo(long parentId, long messageId) {
+        Message row = Message.findById(messageId);
+        if (row == null) return false;
+        List<Message> after = Message.find("conversation.id = ?1 AND id > ?2 ORDER BY id DESC", parentId, messageId)
+                .fetch();
+        // Entity deletes, not a bulk one, so the search index drops each row and its files go with it.
+        for (Message later : after) later.delete();
+        row.delete();
+        return true;
     }
 
     private sealed interface ToSend permits Included, NotSent {}
@@ -408,9 +413,6 @@ public final class SideConversations {
         if (!MessageRole.USER.value.equals(row.role) || included == null || row.content == null
                 || (steered && included.text() == null)) {
             return new NotSent(Again.NOT_INCLUDED);
-        }
-        if (Message.count("conversation.id = ?1 AND id > ?2", parentId, messageId) > 0) {
-            return new NotSent(Again.NOT_NEWEST);
         }
         var parent = row.conversation;
         var content = steered ? INCLUDED_FRAME.formatted(included.title(), included.text()) : row.content;
