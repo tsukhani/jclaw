@@ -7,6 +7,7 @@ import type { ConversationOutline, Message, OutlinePrompt } from '~/types/api'
 import { groupOf, outlineGroups } from '~/utils/outline-groups'
 import { firstWords, LATEST_LABEL, sentAt } from '~/utils/outline-prompt'
 import { compactTime } from '~/utils/compact-time'
+import { isSteered } from '~/utils/steered-message'
 
 /** M1 D41: the outline shows once a conversation holds this many of the operator's prompts... */
 export const OUTLINE_PROMPTS = 20
@@ -100,8 +101,8 @@ function rememberFolded(id: number, keys: string[]) {
   }
 }
 
-/** One of the operator's prompts, as the server's ConversationOutline.isPrompt counts them. */
-const isPrompt = (m: Message) => m.role === 'user' && m.messageKind == null && m.subagentRunId == null
+/** One of the operator's prompts, a request steered into a reply among them, as ConversationOutline.isPrompt counts them. */
+const isPrompt = (m: Message) => m.role === 'user' && (m.messageKind == null || isSteered(m)) && m.subagentRunId == null
 
 const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 

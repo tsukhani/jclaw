@@ -256,6 +256,35 @@ function onFocusOut(e: FocusEvent) {
     if (focused?.el === el && el.isConnected) focused = null
   })
 }
+// An item's Move and Steer menus are portalled out of the section, so focus in one is focus on the control that opened
+// it: a reread that takes the control away takes the menu with it, and focus would fall to the page.
+function menuTrigger(e: FocusEvent) {
+  const menu = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-menu-for]')
+  return menu ? listEl.value?.querySelector<HTMLElement>(`[data-anchor="${menu.dataset.menuFor}"]`) ?? null : null
+}
+function onMenuFocusIn(e: FocusEvent) {
+  const trigger = menuTrigger(e)
+  if (!trigger) return
+  const row = trigger.closest<HTMLElement>('[data-item-id]')
+  sectionEl ??= (section.value?.$el as HTMLElement | undefined) ?? null
+  focused = {
+    el: e.target as HTMLElement,
+    id: row ? Number(row.dataset.itemId) : null,
+    entry: null,
+    action: trigger.dataset.action ?? null,
+  }
+}
+function onMenuFocusOut(e: FocusEvent) {
+  if (menuTrigger(e)) onFocusOut(e)
+}
+onMounted(() => {
+  document.addEventListener('focusin', onMenuFocusIn)
+  document.addEventListener('focusout', onMenuFocusOut)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('focusin', onMenuFocusIn)
+  document.removeEventListener('focusout', onMenuFocusOut)
+})
 function control(scope: ParentNode | null | undefined, action: string) {
   return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
 }
@@ -291,7 +320,9 @@ function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
   }
   ;(target ?? control(sectionEl, 'queued'))?.focus()
 }
-watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote], () => {
+// The running reply is a source of its own: when it ends, Steer goes from every item though the line is unchanged.
+watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote,
+  () => props.running], () => {
   const was = focused
   const before = shownIds
   const entriesBefore = shownEntries

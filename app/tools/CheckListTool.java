@@ -1,5 +1,6 @@
 package tools;
 
+import agents.SteerJoin;
 import agents.ToolAction;
 import agents.ToolContext;
 import agents.ToolRegistry;
@@ -193,12 +194,13 @@ public class CheckListTool implements ToolRegistry.Tool {
      * {@link #STALE_NOTE} for the next model call, or null. It goes when the turn's latest {@code checklist} call
      * left an item open and a multiple of {@link #STALE_AFTER_ROUNDS} tool rounds have run since, counting
      * back from the end of {@code messages}. A list set before the latest user-role message, the turn's question
-     * or the clock message after it, belongs to an earlier question, so it never prompts one.
+     * or the clock message after it, belongs to an earlier question, so it never prompts one; a request steered into
+     * the turn ({@link SteerJoin#isSteered}) is part of it, so the count runs on past one.
      */
     public static @Nullable String staleNote(List<ChatMessage> messages) {
         int rounds = 0;
         for (var m : messages.reversed()) {
-            if (MessageRole.USER.value.equals(m.role())) return null;
+            if (MessageRole.USER.value.equals(m.role()) && !SteerJoin.isSteered(m)) return null;
             var calls = m.toolCalls();
             if (calls == null || calls.isEmpty()) continue;
             var latest = latestCall(calls);

@@ -512,6 +512,23 @@ describe('useChatOutline: keeping the outline current', () => {
     expect(outline.outline.value).toEqual(served())
   })
 
+  it('fetches it at once for a request steered into the running reply, a prompt of the operator\'s, as for a turn\'s own', async () => {
+    server.rows = exchanges(200)
+    const { conv } = await mountChat()
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    land(conv, turnRows[1]!, turnRows[2]!)
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 1)
+
+    land(conv, { id: 407, role: 'user', messageKind: 'steer_ask', metadata: { text: 'Is staging among them?' },
+      content: 'Question: Is staging among them?', createdAt: '2024-12-05T08:00:07Z' } as Message)
+    await settle()
+
+    expect(server.outlineCalls).toBe(OPENED + 2)
+  })
+
   it('fetches it twice for a turn whose rows all land after its end, as the conversation stream brings them', async () => {
     server.rows = exchanges(200)
     const { conv, outline } = await mountChat()

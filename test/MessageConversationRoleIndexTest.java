@@ -79,7 +79,8 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         var plans = messagePlansOf(() -> assertEquals(ids.get(2),
                 Tx.run(() -> MemoryAutoCapture.latestUserMessageId(ids.get(0)))));
 
-        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("role=? order by")), plans.toString());
+        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("role=? and (m1_0.message_kind is null")),
+                plans.toString());
     }
 
     @Test
@@ -99,7 +100,8 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
 
         var plans = messagePlansOf(() -> Tx.run(() -> TurnRouting.readPriorTurn(ids.get(0), null)));
 
-        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("created_at<? order by")), plans.toString());
+        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("created_at<? and (m1_0.message_kind is null")),
+                plans.toString());
     }
 
     private void login() {

@@ -12,10 +12,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.TaskRunReports;
 import utils.CircuitBreaker;
 
+import java.time.Instant;
 import java.util.List;
 
 /** JCLAW-1318: what the store records about where a memory came from. */
@@ -160,6 +162,25 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         assertEquals(latest.id, p.sourceMessageId());
         assertEquals("extractor/m1", p.actor());
         assertEquals(MemoryAuthorType.HUMAN_TURN, p.authorType());
+    }
+
+    @Test
+    void theChatPathNamesTheTurnsOwnRequestThoughARequestWasSteeredIntoIt() {
+        var conv = ConversationService.create(agent, "web", "u-provenance-steer");
+        ConversationService.appendUserMessage(conv, "First question");
+        ConversationService.appendAssistantMessage(conv, "First answer", null);
+        var request = ConversationService.appendUserMessage(conv, "Check the three nginx configs, then summarise them.");
+        ConversationService.appendAssistantMessage(conv, null,
+                "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}");
+        ConversationService.appendToolResult(conv, "c1", "three files");
+        for (var form : ConversationQueue.SteerForm.values()) {
+            ConversationService.appendSteeredMessage(conv,
+                    new ConversationQueue.Steered("Only staging, skip production.", form, Instant.now(), null));
+        }
+        ConversationService.appendAssistantMessage(conv, "Staging is fine.", null);
+
+        assertEquals(request.id, MemoryAutoCapture.latestUserMessageId(conv.id));
+        assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id).apply("m1").sourceMessageId());
     }
 
     @Test

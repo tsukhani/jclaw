@@ -17,6 +17,8 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationOutline;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTopics;
 import services.TimezoneResolver;
@@ -107,6 +109,75 @@ class ApiConversationOutlineTest extends FunctionalTest {
                 prompt(ids.get(3), 4, 3, "Then rotate the token", "Then rotate the token", List.of()),
                 prompt(ids.get(6), 7, 6, "", "", List.of("incident-timeline.png", "guest-faq-notes.md"))),
                 objects(outline.getAsJsonArray("prompts")));
+    }
+
+    @Test
+    void aRequestSteeredIntoTheRunningReplyIsListedInTheOperatorsWordsWhereItJoined() {
+        var queuedAt = BASE.minusSeconds(40);
+        var seeded = seed(
+                user("Check the three nginx configs, then summarise them."),
+                m -> {
+                    m.role = MessageRole.ASSISTANT.value;
+                    m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}";
+                },
+                m -> {
+                    m.role = MessageRole.TOOL.value;
+                    m.content = "three files";
+                },
+                steered(ConversationQueue.SteerForm.ASK, "Is **staging** among them?", queuedAt),
+                steered(ConversationQueue.SteerForm.REDIRECT, "Only staging, skip production.", queuedAt),
+                assistant("Staging is fine."));
+
+        var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
+
+        var ids = seeded.messageIds();
+        var ask = prompt(ids.get(3), 4, 3, "Is staging among them?", "Is staging among them?", List.of());
+        ask.addProperty("receivedAt", queuedAt.toString());
+        var redirect = prompt(ids.get(4), 5, 4, "Only staging, skip production.", "Only staging, skip production.",
+                List.of());
+        redirect.addProperty("receivedAt", queuedAt.toString());
+        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the three nginx configs, then summarise them.",
+                "Check the three nginx configs, then summarise them.", List.of()), ask, redirect), prompts);
+    }
+
+    @Test
+    void anAskSteeredInIsReadUpToItsFirst8000CharactersOfWordsAndCutWhereTheReadEnds() {
+        var atTheRead = "x" + "\n".repeat(7_999);
+        var seeded = seed(user("Check the configs"), steered(ConversationQueue.SteerForm.ASK, atTheRead, null),
+                steered(ConversationQueue.SteerForm.ASK, atTheRead + "y", null));
+
+        var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
+
+        var ids = seeded.messageIds();
+        assertEquals(List.of(prompt(ids.get(0), 1, 0, "Check the configs", "Check the configs", List.of()),
+                prompt(ids.get(1), 2, 1, "x", "x", List.of()), prompt(ids.get(2), 3, 2, "x", "x…", List.of())), prompts);
+    }
+
+    @Test
+    void anAskSteeredInWhoseWordsAreLostIsListedByWhatTheModelWasSent() {
+        var framed = ConversationQueue.SteerForm.ASK.content("Is staging among them?");
+        var seeded = seed(user("Check the configs"), m -> {
+            steered(ConversationQueue.SteerForm.ASK, "Is staging among them?", null).accept(m);
+            m.metadata = "{\"text\":";
+        });
+
+        var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
+
+        assertEquals(prompt(seeded.messageIds().get(1), 2, 1, ConversationOutline.line(framed),
+                ConversationOutline.preview(framed), List.of()), prompts.get(1));
+    }
+
+    /** A request the operator steered into the running reply, saved as the turn saves one (JF-205). */
+    private static Consumer<Message> steered(ConversationQueue.SteerForm form, String words, Instant queuedAt) {
+        return m -> {
+            m.role = MessageRole.USER.value;
+            m.content = form.content(words);
+            m.messageKind = form.messageKind;
+            var metadata = new JsonObject();
+            metadata.addProperty("text", words);
+            m.metadata = metadata.toString();
+            m.receivedAt = queuedAt;
+        };
     }
 
     @Test

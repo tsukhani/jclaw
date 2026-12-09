@@ -22,6 +22,7 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.LoadTestRunner;
@@ -378,12 +379,15 @@ public final class MemoryAutoCapture {
 
     /**
      * The newest USER message in {@code conversationId} in the model's order, by time, since a taken background notice
-     * keeps its id; never a notice no turn has taken yet (JF-206). Null when it has none. Must run inside a transaction.
+     * keeps its id; never a notice no turn has taken yet (JF-206), nor a request steered into a turn (JF-205), which
+     * joined the turn whose own request the capture reads. Null when it has none. Must run inside a transaction.
      */
     public static @Nullable Long latestUserMessageId(Long conversationId) {
         var held = BackgroundCompletion.untaken(conversationId);
-        List<Message> newest = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY createdAt DESC, id DESC",
-                conversationId, MessageRole.USER.value).fetch(held.size() + 1);
+        List<Message> newest = Message.find("conversation.id = ?1 AND role = ?2"
+                        + " AND (messageKind IS NULL OR messageKind NOT IN (?3, ?4)) ORDER BY createdAt DESC, id DESC",
+                conversationId, MessageRole.USER.value, ConversationQueue.SteerForm.REDIRECT.messageKind,
+                ConversationQueue.SteerForm.ASK.messageKind).fetch(held.size() + 1);
         return newest.stream().map(m -> m.id).filter(id -> !held.contains(id)).findFirst().orElse(null);
     }
 

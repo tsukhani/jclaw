@@ -558,6 +558,53 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aRequestSteeredIntoATurnReachesTheModelInTheOperatorsWordsInsideThatTurnsExchange() {
+        var seeded = seed(withCompactionModel(), longAgo(), 0,
+                user("Check the three nginx configs, then summarise them."),
+                m -> {
+                    m.role = MessageRole.ASSISTANT.value;
+                    m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}";
+                },
+                m -> {
+                    m.role = MessageRole.TOOL.value;
+                    m.content = "three files";
+                },
+                steered(ConversationQueue.SteerForm.ASK, "Is staging among them?"),
+                steered(ConversationQueue.SteerForm.REDIRECT, "Only staging, skip production."),
+                assistant("Staging is fine."),
+                user("Prompt 2"),
+                assistant("Reply 2"));
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC
+                + "\n\nExchange 1\nUser: Check the three nginx configs, then summarise them."
+                + "\nUser: Is staging among them?\nUser: Only staging, skip production."
+                + "\nAssistant: Staging is fine.\nTools used: exec"
+                + "\n\nExchange 2\nUser: Prompt 2\nAssistant: Reply 2"), stub.contents(stub.compaction, 1));
+    }
+
+    @Test
+    void oneQuietExchangeARequestWasSteeredIntoIsStillNoPart() {
+        var seeded = seed(withCompactionModel(), longAgo(), 0, user("Check the configs"),
+                steered(ConversationQueue.SteerForm.REDIRECT, "Only staging."), assistant("Staging is fine."));
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
+        assertEquals(0, stub.requests(stub.compaction).size());
+    }
+
+    /** A request the operator steered into the running reply, saved as the turn saves one (JF-205). */
+    private static Consumer<Message> steered(ConversationQueue.SteerForm form, String words) {
+        return m -> {
+            m.role = MessageRole.USER.value;
+            m.content = form.content(words);
+            m.messageKind = form.messageKind;
+            m.metadata = "{\"text\":\"" + words + "\"}";
+        };
+    }
+
+    @Test
     void aPromptAndAReplyAtTheirLimitsArriveWhole() {
         var prompt = "p".repeat(ConversationTopics.PROMPT_CHARS);
         var reply = "r".repeat(ConversationTopics.REPLY_CHARS);

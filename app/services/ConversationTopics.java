@@ -429,7 +429,10 @@ public final class ConversationTopics {
                 Map.of("conversationId", conversationId, "summarizing", summarizing));
     }
 
-    /** One exchange: an operator's prompt and every row after it up to the next one. */
+    /**
+     * One exchange: an operator's prompt and every row after it up to the next, the requests steered into its reply
+     * among them.
+     */
     record Exchange(long promptId, long lastId, Instant endedAt) {}
 
     /**
@@ -521,11 +524,11 @@ public final class ConversationTopics {
         long lastId = 0;
         Instant endedAt = Instant.EPOCH;
         for (var r : rows) {
-            if (ConversationOutline.isPrompt(r[1], r[2], r[3]) && prompt != null) {
+            if (opensExchange(r) && prompt != null) {
                 out.add(new Exchange(prompt, lastId, endedAt));
                 prompt = null;
             }
-            if (prompt == null && ConversationOutline.isPrompt(r[1], r[2], r[3])) prompt = (Long) r[0];
+            if (prompt == null && opensExchange(r)) prompt = (Long) r[0];
             lastId = (Long) r[0];
             endedAt = (Instant) r[4];
         }
@@ -844,12 +847,13 @@ public final class ConversationTopics {
         var out = new ArrayList<String>();
         ExchangeText exchange = null;
         for (var r : rows) {
-            if (isPrompt(r)) {
+            long id = (Long) r[0];
+            if (opensExchange(r) || (exchange == null && isPrompt(r))) {
                 if (exchange != null) out.add(exchange.text());
-                long id = (Long) r[0];
                 exchange = new ExchangeText(promptWords(prompts.getOrDefault(id, ""), files.getOrDefault(id, List.of())));
             } else if (exchange != null) {
-                exchange.add(r);
+                if (isPrompt(r)) exchange.steered(cut(prompts.getOrDefault(id, ""), PROMPT_CHARS));
+                else exchange.add(r);
             }
         }
         if (exchange != null) out.add(exchange.text());
@@ -860,19 +864,32 @@ public final class ConversationTopics {
         return ConversationOutline.isPrompt(row[1], row[2], row[3]);
     }
 
+    /** A prompt that starts an exchange: a request steered into a reply joins the exchange of the turn it joined. */
+    private static boolean opensExchange(Object[] row) {
+        return isPrompt(row) && !ConversationOutline.isSteered(row[2]);
+    }
+
     private static String promptWords(String text, List<String> files) {
         var words = cut(text, PROMPT_CHARS);
         return files.isEmpty() ? words : (words + " [attached: " + String.join(", ", files) + "]").strip();
     }
 
-    /** One exchange as the model reads it: the prompt, the start of the reply, and the reply's tools by name only. */
+    /**
+     * One exchange as the model reads it: the prompt, the requests steered into its reply, the start of the reply, and
+     * the reply's tools by name only.
+     */
     private static final class ExchangeText {
         private final String prompt;
+        private final List<String> steered = new ArrayList<>();
         private final StringBuilder reply = new StringBuilder();
         private final Set<String> tools = new LinkedHashSet<>();
 
         ExchangeText(String prompt) {
             this.prompt = prompt;
+        }
+
+        void steered(String words) {
+            if (!words.isEmpty()) steered.add(words);
         }
 
         void add(Object[] row) {
@@ -893,6 +910,7 @@ public final class ConversationTopics {
 
         String text() {
             var text = new StringBuilder("User: ").append(prompt.isEmpty() ? "(no text)" : prompt);
+            for (var words : steered) text.append("\nUser: ").append(words);
             var said = cut(reply.toString(), REPLY_CHARS);
             if (!said.isEmpty()) text.append("\nAssistant: ").append(said);
             if (!tools.isEmpty()) text.append("\nTools used: ").append(String.join(", ", tools));

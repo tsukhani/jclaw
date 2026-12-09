@@ -437,13 +437,21 @@ public class ConversationService {
      * Ask's content is the framing the model was sent around them; else the row's content.
      */
     public static @Nullable String operatorWords(Message m) {
-        if (ConversationQueue.SteerForm.ofKind(m.messageKind) == null || m.metadata == null) return m.content;
+        var words = steeredWords(m.messageKind, m.metadata);
+        return words != null ? words : m.content;
+    }
+
+    /**
+     * The operator's own words a row steered into a turn keeps in its metadata; null for a row of another kind, or one
+     * whose metadata holds none.
+     */
+    public static @Nullable String steeredWords(@Nullable String messageKind, @Nullable String metadata) {
+        if (ConversationQueue.SteerForm.ofKind(messageKind) == null || metadata == null) return null;
         try {
-            var parsed = JsonParser.parseString(m.metadata);
-            var text = parsed instanceof JsonObject object ? JsonArgs.optString(object, "text") : null;
-            return text != null ? text : m.content;
+            var parsed = JsonParser.parseString(metadata);
+            return parsed instanceof JsonObject object ? JsonArgs.optString(object, "text") : null;
         } catch (JsonParseException _) {
-            return m.content;
+            return null;
         }
     }
 

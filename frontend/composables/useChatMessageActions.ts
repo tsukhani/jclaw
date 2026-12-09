@@ -1,6 +1,6 @@
 import { nextTick, ref, triggerRef, type Ref, type ShallowRef } from 'vue'
 import type { Message, MessageAttachment, ToolCall } from '~/types/api'
-import { wordsOf } from '~/utils/steered-message'
+import { isSteered, wordsOf } from '~/utils/steered-message'
 
 /**
  * Per-message user actions (JCLAW-690 stage 5e; behaviour extracted verbatim
@@ -104,14 +104,18 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
   }
 
   /**
-   * Find the index of the most recent user message before {@code fromIdx}.
-   * Returns -1 if none is found.
+   * The index of the request whose turn holds the row at {@code fromIdx}, or -1. A request steered into a reply
+   * joined the turn of the one before it, so it is passed over, unless no request of the turn's own is left.
    */
   function findPriorUserMessageIdx(fromIdx: number): number {
+    let steered = -1
     for (let i = fromIdx - 1; i >= 0; i--) {
-      if (messages.value[i]!.role === 'user') return i
+      const m = messages.value[i]!
+      if (m.role !== 'user') continue
+      if (!isSteered(m)) return i
+      steered = i
     }
-    return -1
+    return steered
   }
 
   const actionError = ref<string | null>(null)

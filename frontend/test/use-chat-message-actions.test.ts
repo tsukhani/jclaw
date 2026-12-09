@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { setResponseStatus, type H3Event } from 'h3'
 import { defineComponent, h, ref, shallowRef } from 'vue'
@@ -133,24 +133,70 @@ describe('useChatMessageActions', () => {
     expect(sendMessage).toHaveBeenCalledOnce()
   })
 
-  it('regenerateMessage on the reply after a request steered in as an Ask re-sends the operator\'s words, not the framing',
-    async () => {
-      registerEndpoint('/api/conversations/5/messages/9', { method: 'DELETE', handler: () => ({}) })
+  // A steered request joined the turn of the request before it: regenerating its reply runs that whole turn again from
+  // the turn's own request, and the steered rows go with the rows the turn saved (JF-205).
+  it.each([
+    ['an Ask', FRAMED_ASK],
+    ['a Redirect', msg({ id: 9, role: 'user', messageKind: 'steer_redirect', metadata: { text: 'Only staging.' },
+      content: 'Only staging.' })],
+  ])('regenerateMessage on the reply after %s steered into it re-sends the turn\'s own request, its rows all deleted',
+    async (_form, steered) => {
+      const deleted: number[] = []
+      const unregister = [8, 9, 10, 12].map(id => registerEndpoint(`/api/conversations/5/messages/${id}`, {
+        method: 'DELETE',
+        handler: () => {
+          deleted.push(id)
+          return {}
+        },
+      }))
+      onTestFinished(() => unregister.forEach(off => off()))
       const messages = shallowRef<Message[]>([
+        msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
         msg({ id: 8, role: 'user', content: 'Check the three configs, then summarise them.' }),
-        FRAMED_ASK,
+        msg({ id: 12, role: 'assistant', content: 'Reading them.' }),
+        steered,
         msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
       ])
       const input = ref('')
       const sendMessage = vi.fn()
       const { api } = await mountActions({ messages, input, sendMessage })
 
-      await api.regenerateMessage(messages.value[2]!)
+      await api.regenerateMessage(messages.value[4]!)
 
-      expect(messages.value.map(m => m.id)).toEqual([8])
-      expect(input.value).toBe('Only staging, skip production.')
+      expect(deleted).toEqual([10, 9, 12, 8])
+      expect(messages.value.map(m => m.id)).toEqual([7])
+      expect(input.value).toBe('Check the three configs, then summarise them.')
       expect(sendMessage).toHaveBeenCalledOnce()
     })
+
+  it('regenerateMessage re-sends the first steered request\'s words once the turn\'s own request is deleted', async () => {
+    const deleted: number[] = []
+    const unregister = [9, 10, 13].map(id => registerEndpoint(`/api/conversations/5/messages/${id}`, {
+      method: 'DELETE',
+      handler: () => {
+        deleted.push(id)
+        return {}
+      },
+    }))
+    onTestFinished(() => unregister.forEach(off => off()))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 7, role: 'assistant', content: 'Reading them.' }),
+      FRAMED_ASK,
+      msg({ id: 13, role: 'user', messageKind: 'steer_redirect', metadata: { text: 'Skip production.' },
+        content: 'Skip production.' }),
+      msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
+    ])
+    const input = ref('')
+    const sendMessage = vi.fn()
+    const { api } = await mountActions({ messages, input, sendMessage })
+
+    await api.regenerateMessage(messages.value[3]!)
+
+    expect(deleted).toEqual([10, 13, 9])
+    expect(messages.value.map(m => m.id)).toEqual([7])
+    expect(input.value).toBe('Only staging, skip production.')
+    expect(sendMessage).toHaveBeenCalledOnce()
+  })
 
   it('regenerateMessage is a no-op while streaming', async () => {
     const messages = shallowRef<Message[]>([msg({ id: 10, role: 'user' }), msg({ id: 11 })])

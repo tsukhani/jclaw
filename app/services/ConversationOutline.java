@@ -99,15 +99,23 @@ public final class ConversationOutline {
     public record Outline(int rows, long lastId, String timezone, List<Prompt> prompts, List<Topic> topics,
                           boolean summarizing, @Nullable String unavailable) {}
 
-    /** Whether a row of this role, kind and inline run is one of the operator's prompts. */
+    /**
+     * Whether a row of this role, kind and inline run is one of the operator's prompts: a request, or one they steered
+     * into a running reply.
+     */
     static boolean isPrompt(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
-        return MessageRole.USER.value.equals(role) && kind == null && subagentRunId == null;
+        return MessageRole.USER.value.equals(role) && (kind == null || isSteered(kind)) && subagentRunId == null;
+    }
+
+    /** Whether a row of this kind was steered into a running turn (JF-205), so it joined that turn's exchange. */
+    static boolean isSteered(@Nullable Object kind) {
+        return kind instanceof String k && ConversationQueue.SteerForm.ofKind(k) != null;
     }
 
     /**
-     * The outline of {@code conversation}. Its prompts are its USER rows the operator wrote: a subagent's result, an
-     * agent's message to it and an inline child's rows are USER rows too, and a command the server answers saves no
-     * USER row, so neither is listed.
+     * The outline of {@code conversation}. Its prompts are its USER rows the operator wrote, the requests steered into
+     * a reply among them: a subagent's result, an agent's message to it and an inline child's rows are USER rows too,
+     * and a command the server answers saves no USER row, so neither is listed.
      */
     public static Outline of(Conversation conversation) {
         var em = JPA.em();
@@ -229,17 +237,22 @@ public final class ConversationOutline {
         return out;
     }
 
-    /** The first {@code chars} characters of each message's content, never ending on half a surrogate pair. */
+    /**
+     * The first {@code chars} characters of each message's content, never ending on half a surrogate pair. For a request
+     * steered into a reply they are the operator's words, which its metadata keeps: an Ask's content is the framing the
+     * model was sent around them.
+     */
     private static Map<Long, Content> read(List<Long> messageIds, int chars) {
-        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content)"
-                        + " FROM Message m WHERE m.id IN :ids", Object[].class)
+        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content),"
+                        + " m.messageKind, m.metadata FROM Message m WHERE m.id IN :ids", Object[].class)
                 .setParameter("n", chars)
                 .setParameter("ids", messageIds)
                 .getResultList();
         var out = new HashMap<Long, Content>();
         for (var r : rows) {
-            var text = r[1] == null ? "" : (String) r[1];
-            boolean cut = r[2] != null && ((Number) r[2]).longValue() > chars;
+            var words = ConversationService.steeredWords((String) r[3], (String) r[4]);
+            var text = words != null ? words.substring(0, Math.min(words.length(), chars)) : r[1] == null ? "" : (String) r[1];
+            boolean cut = words != null ? words.length() > chars : r[2] != null && ((Number) r[2]).longValue() > chars;
             if (cut && Character.isHighSurrogate(text.charAt(text.length() - 1))) text = text.substring(0, text.length() - 1);
             out.put((Long) r[0], new Content(text, cut));
         }

@@ -210,6 +210,20 @@ class CheckListToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aRequestSteeredIntoTheTurnLeavesItsListCountingOnToTheNote() throws Exception {
+        var steered = Class.forName("agents.SteerJoin").getDeclaredMethod("userMessage", String.class);
+        steered.setAccessible(true);
+        var messages = new ArrayList<>(turnAfter(OPEN, 1));
+        messages.add((ChatMessage) steered.invoke(null, "Only the staging config."));
+        addRounds(messages, 6);
+        assertNull(CheckListTool.staleNote(messages), "after 7 rounds");
+
+        addRounds(messages, 1);
+
+        assertEquals(CheckListTool.STALE_NOTE.formatted(8), CheckListTool.staleNote(messages));
+    }
+
+    @Test
     void aLaterChecklistCallStartsTheCountAgain() {
         var messages = new ArrayList<>(turnAfter(OPEN, 5));
         messages.add(ChatMessage.assistant("", List.of(call("c2", "checklist", OPEN))));

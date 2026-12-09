@@ -14,6 +14,7 @@ import models.MessageAttachment;
 import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
+import services.ConversationQueue;
 import services.EventLogger;
 import services.ModelOverrideResolver;
 import services.Tx;
@@ -149,9 +150,12 @@ public final class TurnRouting {
             }
             promptTokens = JsonArgs.optInt(usage, "lastPrompt", JsonArgs.optInt(usage, "prompt", 0));
         }
+        // A request steered into that turn (JF-205) sits among its rounds: the rounds before it are the turn's too.
         Message user = Message.find(
-                "conversation.id = ?1 AND role = ?2 AND createdAt < ?3 ORDER BY createdAt DESC",
-                conversationId, MessageRole.USER.value, assistant.createdAt).first();
+                "conversation.id = ?1 AND role = ?2 AND createdAt < ?3"
+                        + " AND (messageKind IS NULL OR messageKind NOT IN (?4, ?5)) ORDER BY createdAt DESC",
+                conversationId, MessageRole.USER.value, assistant.createdAt,
+                ConversationQueue.SteerForm.REDIRECT.messageKind, ConversationQueue.SteerForm.ASK.messageKind).first();
         var toolCalls = user == null ? 0L : Message.count(
                 "conversation.id = ?1 AND role = ?2 AND createdAt > ?3 AND createdAt < ?4",
                 conversationId, MessageRole.TOOL.value, user.createdAt, assistant.createdAt);

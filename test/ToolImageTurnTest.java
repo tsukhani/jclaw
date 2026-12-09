@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.ToolImages;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
@@ -42,6 +43,7 @@ import services.transcription.FfmpegProbe;
 import services.transcription.PendingTranscripts;
 import services.video.FrameSampler;
 import services.video.MultiImageVideoAdapter;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
 import javax.imageio.ImageIO;
@@ -54,6 +56,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -1198,6 +1203,39 @@ class ToolImageTurnTest extends UnitTest {
         assertTrue(prior.toolImages());
         assertEquals(1, prior.toolCalls());
         assertTrue(TurnRouting.routeRequest(prior, "and now?", null).needsVision());
+    }
+
+    @Test
+    void aToolImageBeforeARequestSteeredIntoTheTurnStillAsksTheNextTurnForVision() {
+        var convo = seedConversation(provider);
+        var at = Instant.parse("2026-12-09T03:00:00Z");
+        var rows = new ArrayList<Runnable>();
+        Tx.run(() -> {
+            Conversation c = Conversation.findById(convo.id);
+            rows.add(() -> ConversationService.appendUserMessage(c, ASK));
+            rows.add(() -> ConversationService.appendAssistantMessage(c, null, callJson("c1")));
+            rows.add(() -> ConversationService.appendToolResult(c, "c1", "A snapshot.\n" + ToolImages.FILE_LINE_PREFIX
+                    + "shot.png]"));
+            rows.add(() -> ConversationService.appendSteeredMessage(c, new ConversationQueue.Steered(
+                    "Only the header, please.", ConversationQueue.SteerForm.ASK, at, null)));
+            rows.add(() -> ConversationService.appendAssistantMessage(c, null, callJson("c2")));
+            rows.add(() -> ConversationService.appendToolResult(c, "c2", "ok"));
+            rows.add(() -> ConversationService.appendAssistantMessage(c, "A blue square on red.", null, "{\"prompt\":12}"));
+            for (int i = 0; i < rows.size(); i++) {
+                AppClock.runWith(Clock.fixed(at.plusSeconds(i + 1L), ZoneOffset.UTC), rows.get(i));
+            }
+        });
+
+        var prior = Tx.run(() -> TurnRouting.readPriorTurn(convo.id, null));
+
+        assertTrue(prior.toolImages());
+        assertEquals(2, prior.toolCalls());
+        assertTrue(TurnRouting.routeRequest(prior, "and now?", null).needsVision());
+    }
+
+    private static String callJson(String id) {
+        return "{\"id\":\"" + id + "\",\"type\":\"function\",\"function\":{\"name\":\"" + ACTION
+                + "\",\"arguments\":\"{}\"}}";
     }
 
     @Test

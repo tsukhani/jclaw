@@ -83,6 +83,7 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
         type="button"
         data-testid="queue-item-steer"
         data-action="steer"
+        :data-anchor="menuId"
         :aria-label="`Steer: ${subject}`"
         :class="[TRIGGER, 'text-fg-muted hover:text-fg-strong hover:bg-muted data-[state=open]:text-fg-strong data-[state=open]:bg-muted']"
       >

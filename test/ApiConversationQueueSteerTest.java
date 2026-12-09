@@ -76,12 +76,16 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         return ConversationQueue.snapshot(convo.id, convo.channelType).running().turn();
     }
 
-    private static QueuedMessage queued(Conversation convo, String text) {
+    /**
+     * A request sent with no owner bound, as this test's thread binds none, so it carries a guest's trust (JF-148). A
+     * turn and a request both made here trust alike; only {@link #ownersRequest} differs from them.
+     */
+    private static QueuedMessage guestsRequest(Conversation convo, String text) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent);
     }
 
-    /** A request whose sender's trust differs from the operator's Chat sends (JF-148). */
-    private static QueuedMessage trusted(Conversation convo, String text) {
+    /** A request carrying the owner's trust, as the operator's Chat sends do: a guest's request differs from it. */
+    private static QueuedMessage ownersRequest(Conversation convo, String text) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false, List.of(), null, true,
                 null);
     }
@@ -127,7 +131,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aRedirectIntoTheNamedTurnIsMarkedAndTheReadSaysSo() {
         var convo = seed("web");
-        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long turn = busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
         assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
 
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\",\"turn\":" + turn + "}"));
@@ -138,7 +142,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void anAskIsMarkedAndAPausedRequestSteeredIsResumed() {
         var convo = seed("web");
-        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long turn = busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
         long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
         ConversationQueue.setPaused(convo.id, item, true);
         assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
@@ -151,7 +155,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void steeringAgainChangesTheForm() {
         var convo = seed("web");
-        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
 
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\"}"));
@@ -165,8 +169,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aSteerAfterTheReplyIsSavedIsMissedAndTheRequestStaysInLine() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, flag, () -> {}));
 
         assertBody("{\"result\":\"missed\"}", steer(convo, "{\"form\":\"redirect\"}"));
@@ -180,8 +184,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aSteerMarkedBeforeTheReplyIsSavedReadsAsMissedOnceItIs() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
 
         assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, flag, () -> {}));
@@ -193,9 +197,9 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void whenAnotherTurnStartsTheMissedSteerClearsAndSteerIsOfferedAgain() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, "Next up")));
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, "Next up")));
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         long steered = ConversationQueue.snapshot(convo.id, "web").pending().get(1).id();
         assertEquals(ConversationQueue.SteerResult.MARKED,
                 ConversationQueue.steer(convo.id, steered, ConversationQueue.SteerForm.ASK, null));
@@ -212,7 +216,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aSteerForATurnThatEndedIsRefusedAndChangesNothing() {
         var convo = seed("web");
-        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long turn = busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
 
         assertError(409, "steer_no_turn", NO_TURN, steer(convo, "{\"form\":\"ask\",\"turn\":" + (turn + 1) + "}"));
 
@@ -222,7 +226,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aSteerWithNothingRunningIsRefused() {
         var convo = seed("web");
-        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long turn = busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
         long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
         ConversationQueue.setPaused(convo.id, item, true);
         long generation = ConversationQueue.currentGeneration(convo.id);
@@ -237,7 +241,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aRequestWithAttachmentsIsRefusedAndTheReadSaysWhyBeforeTheClick() {
         var convo = seed("web");
         var files = List.of(new AttachmentService.Input("staged-1", "floor-plan.pdf", "application/pdf", 1024L, "file"));
-        busyWith(convo, queued(convo, RUNNING),
+        busyWith(convo, guestsRequest(convo, RUNNING),
                 new QueuedMessage(WAITING, convo.channelType, convo.peerId, convo.agent, files));
         assertEquals(WAITING + " | steer=null | refusal=attachments", item(convo));
 
@@ -251,8 +255,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aSteerIntoATurnWhoseTrustDiffersIsRefusedAndTheRequestRunsAsItsOwnTurn() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        long generation = ConversationQueue.tryAcquireOwnership(convo.id, trusted(convo, RUNNING), flag);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, ownersRequest(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         assertEquals(WAITING + " | steer=null | refusal=not_yours", item(convo));
 
         assertError(409, "steer_not_yours", NOT_YOURS, steer(convo, "{\"form\":\"ask\"}"));
@@ -267,7 +271,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         var convo = seed("web");
         var wake = new QueuedMessage("[subagent result] the report is ready", convo.channelType, convo.peerId,
                 convo.agent, true, List.of());
-        busyWith(convo, wake, queued(convo, WAITING));
+        busyWith(convo, wake, guestsRequest(convo, WAITING));
 
         assertError(409, "steer_not_yours", NOT_YOURS, steer(convo, "{\"form\":\"redirect\"}"));
     }
@@ -275,7 +279,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aRequestNoLongerWaitingIsGone() {
         var convo = seed("web");
-        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
         var path = steerPath(convo);
         long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
         assertEquals(ConversationQueue.ItemChange.DONE, ConversationQueue.cancel(convo.id, item));
@@ -286,7 +290,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aFormOtherThanRedirectOrAskIsRefused() {
         var convo = seed("web");
-        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
 
         assertError(400, "invalid_request", "form must be redirect or ask.", steer(convo, "{\"form\":\"interrupt\"}"));
         assertError(400, "invalid_request", "form must be redirect or ask.", steer(convo, "{}"));
@@ -297,7 +301,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void aTelegramConversationOffersNoSteer() {
         var convo = seed("telegram");
-        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
 
         assertError(400, "invalid_request", "A telegram conversation's waiting messages are its senders'.",
                 steer(convo, "{\"form\":\"ask\"}"));
@@ -309,8 +313,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aSteerIntoATurnBeingStoppedIsRefusedSinceItCouldNeverJoin() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         long turn = ConversationQueue.snapshot(convo.id, "web").running().turn();
         flag.set(true);
 
@@ -323,7 +327,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aSteerForAReplyThatEndedWhileOneThatWouldRefuseItRunsSaysWhyAndChangesNothing() {
         var convo = seed("web");
         var wake = new QueuedMessage("", convo.channelType, convo.peerId, convo.agent, true, List.of());
-        long running = busyWith(convo, wake, queued(convo, WAITING));
+        long running = busyWith(convo, wake, guestsRequest(convo, WAITING));
 
         assertError(409, "steer_not_yours", NOT_YOURS,
                 steer(convo, "{\"form\":\"ask\",\"turn\":" + (running - 1) + "}"));
@@ -335,8 +339,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void pausingASteeredRequestWithdrawsItsSteerSoNoBoundaryTakesIt() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\"}"));
         long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
 
@@ -351,8 +355,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void pauseAllWithdrawsEverySteer() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
 
         assertEquals(1, ConversationQueue.setAllPaused(convo.id, true));
@@ -365,8 +369,8 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     void aBoundaryWithNothingSteeredTakesNothingAndWritesNothing() {
         var convo = seed("web");
         var flag = new AtomicBoolean(false);
-        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
-        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
         int clears = ConversationQueue.snapshot(convo.id, "web").clears();
 
         var heard = BusyAnnouncements.heardWhile(convo.id, () -> assertEquals(List.of(),
@@ -387,7 +391,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         Long notice = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(convo.id), "The digest ran.",
                 TaskRunReports.MESSAGE_KIND_RESULT, "{\"taskName\":\"Hourly occupancy digest\",\"runId\":7}").id);
         try {
-            busyWith(convo, QueuedMessage.wake("web", convo.peerId, convo.agent, notice), queued(convo, WAITING));
+            busyWith(convo, QueuedMessage.wake("web", convo.peerId, convo.agent, notice), guestsRequest(convo, WAITING));
 
             var running = running(convo);
             assertTrue(running.get("text").isJsonNull());
@@ -401,7 +405,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     @Test
     void theOperatorsOwnRunningRequestNamesNoOneElse() {
         var convo = seed("web");
-        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
 
         var running = running(convo);
         assertEquals(RUNNING, running.get("text").getAsString());

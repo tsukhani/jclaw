@@ -15,15 +15,15 @@ import java.util.function.Consumer;
  * JF-205: the requests the operator steered into a running turn join it at a model boundary, once a tool round's
  * results are in and before the next model call, never inside a call or a tool. Both engines' tool loops call it.
  */
-final class SteerJoin {
+public final class SteerJoin {
 
     /** The status frame that tells the turn's viewers a steered request was saved, so they read its row. */
     static final String STEERED_STATUS = "{\"steered\":%d}";
 
     // By instance: a steered message is the newest user message of the calls after it joins, and the steps that find the
-    // turn's own request as the newest one (ToolResultPruner, ContextWindowManager, ToolImages) skip it, or they would
-    // treat the request and the turn's earlier rounds as an earlier turn's, shortening them. A later turn loads the row
-    // as an ordinary message, which is what it is by then.
+    // turn's own request as the newest one (ToolResultPruner, ContextWindowManager, ToolImages, CheckListTool.staleNote)
+    // skip it, or they would treat the request and the turn's earlier rounds as an earlier turn's. A later turn loads the
+    // row as an ordinary message, which is what it is by then.
     private static final Cache<ChatMessage, Boolean> STEERED = Caffeine.newBuilder().weakKeys().build();
 
     private SteerJoin() {}
@@ -36,7 +36,7 @@ final class SteerJoin {
     }
 
     /** Whether {@code message} joined the running turn as a steer, after the turn's own request. */
-    static boolean isSteered(ChatMessage message) {
+    public static boolean isSteered(ChatMessage message) {
         return STEERED.getIfPresent(message) != null;
     }
 

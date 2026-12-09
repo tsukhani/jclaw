@@ -1326,6 +1326,21 @@ describe('ChatQueueSection: the Move menu from a click', () => {
     expect(document.activeElement).toBe(handle.element)
   })
 
+  it('goes to the next request\'s handle when a read takes its request from the line while it is open', async () => {
+    const w = await mountQueue({ attach: true })
+    await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
+
+    line = line.filter(q => q.id !== 42)
+    renumber()
+    await rereadNow()
+    await settle()
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
+  })
+
   it('Escape still closes it onto the handle', async () => {
     const w = await mountQueue({ attach: true })
     const handle = w.find('[data-item-id="42"] [data-testid="queue-item-handle"]')

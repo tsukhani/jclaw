@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
@@ -358,6 +358,73 @@ describe('Steer: made unavailable while its menu is open', () => {
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(document.activeElement?.getAttribute('data-testid')).not.toBe('queue-steer-redirect')
     expect(ringed()).toEqual([])
+  })
+})
+
+describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.4.3)', () => {
+  const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element
+
+  async function openMenu() {
+    line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
+    const w = await mountQueue({ attach: true })
+    await steerButton(w, 44).trigger('click')
+    await settle()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('queue-steer-redirect')
+    return w
+  }
+
+  async function reread() {
+    await rereadNow()
+    await settle()
+  }
+
+  it('goes to its Steer, now unavailable, when a task\'s result reply takes over', async () => {
+    const w = await openMenu()
+
+    running = { turn: 42, text: null, attachmentNames: [], startedAt: '2026-12-05T07:40:02Z',
+      startedBy: { kind: 'task', name: 'Hourly occupancy digest' } }
+    line = [item(44, TICKET, { steerRefusal: 'not_yours' }),
+      item(45, 'Also check the staging cert', { position: 2, steerRefusal: 'not_yours' })]
+    await reread()
+
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(steerButton(w, 44).element)
+    expect(steerButton(w, 44).attributes('aria-disabled')).toBe('true')
+  })
+
+  it('goes to its handle when the reply ends and Steer is hidden', async () => {
+    const w = await openMenu()
+
+    running = null
+    await reread()
+
+    expect(steerButton(w, 44).exists()).toBe(false)
+    expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('goes to the next request\'s handle when the request leaves the line', async () => {
+    const w = await openMenu()
+
+    line = [item(45, 'Also check the staging cert')]
+    await reread()
+
+    expect(w.find('[data-item-id="44"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(handle(w, 45))
+  })
+
+  it('stays where the operator took it out of the menu, through later reads', async () => {
+    const w = await openMenu()
+    const elsewhere = document.createElement('button')
+    document.body.appendChild(elsewhere)
+    onTestFinished(() => elsewhere.remove())
+    elsewhere.focus()
+    await settle()
+
+    running = null
+    await reread()
+
+    expect(steerButton(w, 44).exists()).toBe(false)
+    expect(document.activeElement).toBe(elsewhere)
   })
 })
 
