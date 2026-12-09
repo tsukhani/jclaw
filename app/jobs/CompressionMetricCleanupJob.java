@@ -58,7 +58,6 @@ public class CompressionMetricCleanupJob extends PeriodicJob {
         return deleted;
     }
 
-    /** Read {@code compression.metrics.retentionDays} through the resolver the cleanup jobs share. */
     public static int resolveRetentionDays() {
         return RetentionDays.fromConfig(CONFIG_KEY, DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, EVENT_CATEGORY);
     }

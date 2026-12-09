@@ -252,7 +252,6 @@ public final class CompressionMetrics {
         }
     }
 
-    /** Each kind's oldest raw row, for the kinds whose oldest row is older than {@code hour}. */
     private static EnumMap<Kind, Instant> oldestBefore(Instant hour) {
         var oldest = new EnumMap<Kind, Instant>(Kind.class);
         for (var kind : Kind.values()) {

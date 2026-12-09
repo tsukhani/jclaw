@@ -60,7 +60,6 @@ public class ApiConversationQueueController extends Controller {
     private static final String ALWAYS_INTERRUPT_WEB_ONLY = "Always interrupt is offered only on web conversations.";
     private static final String HISTORY_WEB_ONLY = "Only a web conversation keeps answered and interrupted requests.";
 
-    /** @param on whether Always interrupt is on */
     public record AlwaysInterruptRequest(boolean on) {}
 
     public record AlwaysInterruptResponse(boolean alwaysInterrupt) {}

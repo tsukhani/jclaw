@@ -323,7 +323,6 @@ public final class ConversationTopics {
         return true;
     }
 
-    /** Subscribes {@link #listener} to the bus and starts the {@link #reload}, once per application start. */
     public static void install() {
         if (!INSTALLED.compareAndSet(false, true)) return;
         reloading = true;

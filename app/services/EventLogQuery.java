@@ -38,7 +38,6 @@ public final class EventLogQuery {
                          @Nullable String channel, @Nullable Instant since, @Nullable Instant until,
                          @Nullable String search) {}
 
-    /** How many events each category holds at each level. */
     public record Counts(Map<String, Map<String, Long>> byCategoryAndLevel) {
 
         public long total() {
