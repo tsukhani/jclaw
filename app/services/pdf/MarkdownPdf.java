@@ -519,7 +519,7 @@ public final class MarkdownPdf {
             if (!counts.containsKey(name)) return null;
             while (true) {
                 var entry = stack.pop();
-                counts.computeIfPresent(entry.getKey(), (key, n) -> n == 1 ? null : n - 1);
+                counts.computeIfPresent(entry.getKey(), (_, n) -> n == 1 ? null : n - 1);
                 if (entry.getKey().equals(name)) return entry.getValue();
             }
         }
@@ -800,7 +800,7 @@ public final class MarkdownPdf {
         float minimumSum = 0;
         for (int c = 0; c < columns; c++) {
             natural[c] = Math.max(natural[c], 2 * CELL_PAD_X + 1);
-            minimum[c] = Math.min(Math.max(minimum[c], 2 * CELL_PAD_X + 1), natural[c]);
+            minimum[c] = Math.clamp(minimum[c], 2 * CELL_PAD_X + 1, natural[c]);
             naturalSum += natural[c];
             minimumSum += minimum[c];
         }

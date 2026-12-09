@@ -391,7 +391,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             if (!pending.isEmpty()) return; // the real reply has started → it owns the draft
             toolLines.add(toolName);
             while (toolLines.size() > MAX_TOOL_LINES) {
-                toolLines.remove(0);
+                toolLines.removeFirst();
             }
             var sb = new StringBuilder("Working…");
             for (var line : toolLines) {

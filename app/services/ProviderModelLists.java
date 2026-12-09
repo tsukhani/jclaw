@@ -54,7 +54,7 @@ public final class ProviderModelLists {
      * write still uncommitted when the lock passes on is read all the same: {@link ConfigService#set} caches it first.
      */
     public static <T> T locked(String provider, Supplier<T> body) {
-        var lock = LOCKS.computeIfAbsent(provider, p -> new ReentrantLock());
+        var lock = LOCKS.computeIfAbsent(provider, _ -> new ReentrantLock());
         lock.lock();
         try {
             return body.get();

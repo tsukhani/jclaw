@@ -291,8 +291,7 @@ final class FsPatchApplier {
         // Replay in reverse, restoring pre-edit state best-effort. We don't surface rollback
         // errors to the caller — the primary failure already did — but we do try to avoid
         // leaving partial writes behind.
-        for (int i = committed.size() - 1; i >= 0; i--) {
-            var c = committed.get(i);
+        for (var c : committed.reversed()) {
             try {
                 switch (c) {
                     case CommittedOp.Added(var path) -> Files.deleteIfExists(path);

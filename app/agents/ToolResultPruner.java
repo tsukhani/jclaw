@@ -127,9 +127,9 @@ public final class ToolResultPruner {
         var decisions = new HashMap<Integer, SkillDecision>();
         var seen = new HashSet<String>();
         long budget = SKILL_BUDGET_CHARS;
-        for (int k = skillResults.size() - 1; k >= 0; k--) {
-            int i = skillResults.get(k).index();
-            var body = skillResults.get(k).body();
+        for (var result : skillResults.reversed()) {
+            int i = result.index();
+            var body = result.body();
             if (!seen.add(body)) {
                 decisions.put(i, SkillDecision.STUB);
                 continue;

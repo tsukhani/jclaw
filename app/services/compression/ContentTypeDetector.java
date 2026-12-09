@@ -45,8 +45,7 @@ public final class ContentTypeDetector {
      */
     public static ContentType detect(String content) {
         if (content == null) return ContentType.TEXT;
-        var trimmed = content.strip();
-        if (trimmed.isEmpty()) return ContentType.TEXT;
+        if (content.isBlank()) return ContentType.TEXT;
 
         if (JsonSpan.find(content).isPresent()) return ContentType.JSON;
         if (isCode(content)) return ContentType.CODE;

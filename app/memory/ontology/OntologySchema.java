@@ -450,7 +450,7 @@ public record OntologySchema(
 
     private static boolean valenceFlag(Map<?, ?> entry, List<String> endpoints, String where) {
         var valence = flag(entry, "valence", where);
-        if (valence && !(endpoints.size() == 1 && isPersonToTopic(endpoints.get(0)))) {
+        if (valence && !(endpoints.size() == 1 && isPersonToTopic(endpoints.getFirst()))) {
             throw new IllegalArgumentException(where + ": valence needs the only endpoint to be Person -> Topic");
         }
         return valence;

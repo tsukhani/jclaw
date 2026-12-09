@@ -109,17 +109,18 @@ public class PrinterTool implements ToolRegistry.Tool {
 
     @Override
     public String description() {
-        return "Discover printers on the local network and print to them. Actions: "
-                + "'discover' lists printers found over mDNS; 'print' sends a workspace file "
-                + "(path) or literal text to a named printer; 'status' reports printer/job state; "
-                + "'cancel' cancels a job. When a default printer is saved, 'print' already uses "
-                + "it — call 'print' directly rather than discovering first, which costs seconds "
-                + "and finds what is already configured. Discover only when there is no default, "
-                + "when 'print' reports the default is not answering, or when the user asks for a "
-                + "different printer; never guess a target, because printing cannot be undone. "
-                + "Leave sides, color and media unset unless the user asked for them; the "
-                + "printer's own settings are right more often than a guess, and a wrong one "
-                + "wastes paper.";
+        return """
+                Discover printers on the local network and print to them. Actions: \
+                'discover' lists printers found over mDNS; 'print' sends a workspace file \
+                (path) or literal text to a named printer; 'status' reports printer/job state; \
+                'cancel' cancels a job. When a default printer is saved, 'print' already uses \
+                it — call 'print' directly rather than discovering first, which costs seconds \
+                and finds what is already configured. Discover only when there is no default, \
+                when 'print' reports the default is not answering, or when the user asks for a \
+                different printer; never guess a target, because printing cannot be undone. \
+                Leave sides, color and media unset unless the user asked for them; the \
+                printer's own settings are right more often than a guess, and a wrong one \
+                wastes paper.""";
     }
 
     @Override

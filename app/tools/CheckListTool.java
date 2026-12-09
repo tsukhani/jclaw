@@ -196,8 +196,7 @@ public class CheckListTool implements ToolRegistry.Tool {
      */
     public static @Nullable String staleNote(List<ChatMessage> messages) {
         int rounds = 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            var m = messages.get(i);
+        for (var m : messages.reversed()) {
             if (MessageRole.USER.value.equals(m.role())) return null;
             var calls = m.toolCalls();
             if (calls == null || calls.isEmpty()) continue;
@@ -214,8 +213,8 @@ public class CheckListTool implements ToolRegistry.Tool {
     }
 
     private static @Nullable ToolCall latestCall(List<ToolCall> calls) {
-        for (int i = calls.size() - 1; i >= 0; i--) {
-            if (NAME.equals(calls.get(i).function().name())) return calls.get(i);
+        for (var call : calls.reversed()) {
+            if (NAME.equals(call.function().name())) return call;
         }
         return null;
     }

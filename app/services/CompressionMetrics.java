@@ -302,7 +302,7 @@ public final class CompressionMetrics {
                 var kind = Kind.valueOf((String) r[0]);
                 long hour = asLong(r[1]);
                 var day = days.computeIfAbsent(Math.floorDiv(hour, 24),
-                        d -> new Day(new EnumMap<>(Kind.class), new BitSet(24)));
+                        _ -> new Day(new EnumMap<>(Kind.class), new BitSet(24)));
                 day.hours().set((int) Math.floorMod(hour, 24));
                 day.spans().merge(kind, new long[]{hour, hour},
                         (a, b) -> new long[]{Math.min(a[0], b[0]), Math.max(a[1], b[1])});

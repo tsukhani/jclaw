@@ -77,25 +77,26 @@ public final class TelegramInboundParser {
         var inputs = new ArrayList<AttachmentService.Input>(
                 message.attachments().size());
         for (var pending : message.attachments()) {
-            var result = TelegramFileDownloader.download(sendToken, pending, sendAgent.name);
-            if (result instanceof TelegramFileDownloader.Ok(var input)) {
-                inputs.add(input);
-            } else if (result instanceof TelegramFileDownloader.SizeExceeded(var actualBytes, var limit)) {
-                TelegramChannel.forToken(sendToken).sendText(sendChatId,
-                        "That file is too large — Telegram bots can only accept up to %d MB.".formatted(
-                                TelegramFileDownloader.MAX_FILE_BYTES / (1024 * 1024)));
-                EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
-                        "Rejected upload: %d bytes exceeds %d limit".formatted(actualBytes, limit));
-                return null;
-            } else if (result instanceof TelegramFileDownloader.DownloadFailed(var reason)) {
-                TelegramChannel.forToken(sendToken).sendText(sendChatId,
-                        "Sorry, I couldn't download your file from Telegram.");
-                // JCLAW-730: a download reason is built from raw IO exception
-                // messages that often embed the request URL, and Telegram URLs
-                // carry the bot token — strip it before it reaches the warn log.
-                EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
-                        "Download failed: %s".formatted(redact(reason, sendToken)));
-                return null;
+            switch (TelegramFileDownloader.download(sendToken, pending, sendAgent.name)) {
+                case TelegramFileDownloader.Ok(var input) -> inputs.add(input);
+                case TelegramFileDownloader.SizeExceeded(var actualBytes, var limit) -> {
+                    TelegramChannel.forToken(sendToken).sendText(sendChatId,
+                            "That file is too large — Telegram bots can only accept up to %d MB.".formatted(
+                                    TelegramFileDownloader.MAX_FILE_BYTES / (1024 * 1024)));
+                    EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
+                            "Rejected upload: %d bytes exceeds %d limit".formatted(actualBytes, limit));
+                    return null;
+                }
+                case TelegramFileDownloader.DownloadFailed(var reason) -> {
+                    TelegramChannel.forToken(sendToken).sendText(sendChatId,
+                            "Sorry, I couldn't download your file from Telegram.");
+                    // JCLAW-730: a download reason is built from raw IO exception
+                    // messages that often embed the request URL, and Telegram URLs
+                    // carry the bot token — strip it before it reaches the warn log.
+                    EventLogger.warn(LOG_CATEGORY, sendAgent.name, CHANNEL_NAME,
+                            "Download failed: %s".formatted(redact(reason, sendToken)));
+                    return null;
+                }
             }
         }
         return inputs;

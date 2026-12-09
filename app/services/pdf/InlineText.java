@@ -486,8 +486,7 @@ final class InlineText {
             clusters.add(s.substring(start, end));
         }
         var out = new StringBuilder(s.length());
-        for (int k = clusters.size() - 1; k >= 0; k--) {
-            var cluster = clusters.get(k);
+        for (var cluster : clusters.reversed()) {
             var mirror = cluster.length() == 1 ? MIRRORED.get(cluster.charAt(0)) : null;
             out.append(mirror != null ? mirror.toString() : cluster);
         }

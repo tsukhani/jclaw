@@ -551,7 +551,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
     public Path resolveWorkdir(JsonObject args, Path workspace, boolean allowGlobal, String agentName) {
 
-        if (!args.has(PARAM_WORKDIR) || args.get(PARAM_WORKDIR).getAsString().strip().isEmpty()) {
+        if (!args.has(PARAM_WORKDIR) || args.get(PARAM_WORKDIR).getAsString().isBlank()) {
             if (!Files.isDirectory(workspace)) {
                 try { Files.createDirectories(workspace); } catch (IOException _) { /* best-effort; a real failure surfaces at first write */ }
             }

@@ -151,7 +151,7 @@ public final class FactoryInstallJob {
                 len -= overflow;
                 truncated = true;
             }
-            if (len + n > buf.length) buf = Arrays.copyOf(buf, Math.min(OUTPUT_CAP, Math.max(len + n, buf.length * 2)));
+            if (len + n > buf.length) buf = Arrays.copyOf(buf, Math.clamp(buf.length * 2, len + n, OUTPUT_CAP));
             System.arraycopy(b, off, buf, len, n);
             len += n;
         }

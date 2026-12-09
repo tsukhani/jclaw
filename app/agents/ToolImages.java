@@ -586,8 +586,8 @@ public final class ToolImages {
     /** Older image-bearing results than the newest {@link #MAX_RESULTS_WITH_PIXELS} lose their pixels for good. */
     private void keepNewest() {
         var kept = 0;
-        for (int r = rounds.size() - 1; r >= 0; r--) {
-            var entries = rounds.get(r).entries();
+        for (var round : rounds.reversed()) {
+            var entries = round.entries();
             for (int e = entries.size() - 1; e >= 0; e--) {
                 var entry = entries.get(e);
                 if (entry.images().isEmpty() || ++kept <= MAX_RESULTS_WITH_PIXELS) continue;
@@ -672,8 +672,7 @@ public final class ToolImages {
         var cursor = view.size();
         var out = new ArrayList<>(view);
         var placed = false;
-        for (int r = rounds.size() - 1; r >= 0; r--) {
-            var round = rounds.get(r);
+        for (var round : rounds.reversed()) {
             var last = lastResultOf(view, round, floor, cursor);
             if (last < 0) continue;
             var first = last;

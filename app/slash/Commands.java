@@ -1527,8 +1527,7 @@ public final class Commands {
 
     private static Optional<TokenUsage> findLatestAssistantUsage(List<Message> messages) {
         if (messages == null || messages.isEmpty()) return Optional.empty();
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            var m = messages.get(i);
+        for (var m : messages.reversed()) {
             if (!"assistant".equals(m.role)) continue;
             if (m.usageJson == null || m.usageJson.isBlank()) continue;
             try {
