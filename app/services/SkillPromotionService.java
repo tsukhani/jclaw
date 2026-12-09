@@ -96,6 +96,15 @@ public class SkillPromotionService {
     }
 
     /**
+     * Whether copying a skill to the agent's folder {@code targetDir} replaces what is there, as an update does: any
+     * folder at the skill's place, its {@code SKILL.md} deleted or not. A folder left without one would otherwise block
+     * every later copy, the seed of main's built-in skills at each boot included (JF-917).
+     */
+    public static boolean replacesOldCopy(Path targetDir) {
+        return Files.isDirectory(targetDir);
+    }
+
+    /**
      * Copy a global skill into the agent's workspace: the new copy is built in a folder of its own under
      * {@link WorkspaceFiles#skillStagingRoot}, where no agent's shell can write while JClaw fills it, and renamed into
      * place (JF-406). Assumes tool validation and malware scanning have already passed. Replacing
@@ -107,7 +116,7 @@ public class SkillPromotionService {
         var globalDir = SkillLoader.globalSkillsPath().resolve(skillName);
         var agentSkillsDir = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR);
         var targetDir = agentSkillsDir.resolve(skillName);
-        var replacing = Files.isDirectory(targetDir) && Files.exists(targetDir.resolve(SKILL_FILE_NAME));
+        var replacing = replacesOldCopy(targetDir);
 
         AtomicDirSwap.StagingPopulator copyRegistry = staging -> {
             try (var walk = Files.walk(globalDir)) {

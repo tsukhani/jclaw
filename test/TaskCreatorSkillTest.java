@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import services.AgentService;
 import services.EventLogger;
+import services.WorkspaceFiles;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -127,6 +128,47 @@ class TaskCreatorSkillTest extends TransactionalUnitTest {
         assertEquals(Files.readString(BUNDLED.resolve("references/examples.md")),
                 Files.readString(installed.resolve("references/examples.md")));
         assertEquals(List.of("INFO agent task-creator skill installed for main agent (task design guidance seeded)"),
+                events.stream().filter(e -> e.category().equals("agent"))
+                        .map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+    }
+
+    @Test
+    void aSkillWhoseSkillMdTheOperatorDeletedIsBackAfterTheNextBootsSeed() throws IOException {
+        var registryCopy = SkillLoader.globalSkillsPath().resolve(DefaultConfigJob.TASK_CREATOR);
+        copyTree(BUNDLED, registryCopy);
+        created.add(registryCopy);
+        var main = mainAgent();
+        var installed = AgentService.workspacePath(main.name).resolve("skills").resolve(DefaultConfigJob.TASK_CREATOR);
+        created.add(installed);
+        DefaultConfigJob.seedSkillForMain(DefaultConfigJob.TASK_CREATOR, "first boot");
+        assertEquals(WorkspaceFiles.DeleteOutcome.DELETED,
+                WorkspaceFiles.deleteWorkspaceEntry(main.name, "skills/task-creator/SKILL.md"));
+        assertFalse(Files.exists(installed.resolve("SKILL.md")));
+
+        var events = EventLogger.captureForTest(() -> DefaultConfigJob.seedSkillForMain(DefaultConfigJob.TASK_CREATOR, "next boot"));
+
+        assertEquals(Files.readString(BUNDLED.resolve("SKILL.md")), Files.readString(installed.resolve("SKILL.md")));
+        assertEquals(Files.readString(BUNDLED.resolve("references/examples.md")),
+                Files.readString(installed.resolve("references/examples.md")));
+        assertEquals(List.of("INFO agent next boot"), events.stream().filter(e -> e.category().equals("agent"))
+                .map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+    }
+
+    @Test
+    void aFileWhereTheSkillsFolderBelongsFailsTheSeedWithAWarningThatSaysWhy() throws IOException {
+        var registryCopy = SkillLoader.globalSkillsPath().resolve(DefaultConfigJob.TASK_CREATOR);
+        copyTree(BUNDLED, registryCopy);
+        created.add(registryCopy);
+        var main = mainAgent();
+        var installed = AgentService.workspacePath(main.name).resolve("skills").resolve(DefaultConfigJob.TASK_CREATOR);
+        Files.createDirectories(installed.getParent());
+        created.add(installed);
+        Files.writeString(installed, "not a skill");
+
+        var events = EventLogger.captureForTest(() -> DefaultConfigJob.seedSkillForMain(DefaultConfigJob.TASK_CREATOR, "installed"));
+
+        assertEquals("not a skill", Files.readString(installed), "what sits at the skill's place is left alone");
+        assertEquals(List.of("WARN agent Failed to install the task-creator skill for main: FileAlreadyExistsException: " + installed),
                 events.stream().filter(e -> e.category().equals("agent"))
                         .map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
     }

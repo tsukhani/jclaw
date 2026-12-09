@@ -468,7 +468,8 @@ public class DefaultConfigJob extends Job<Void> {
             SkillPromotionService.copyToAgentWorkspace(main, skillName);
             EventLogger.info(EVENT_CATEGORY_AGENT, "main", null, installedNote);
         } catch (IOException e) {
-            Logger.warn("Failed to bootstrap %s for main: %s", skillName, e.getMessage());
+            EventLogger.warn(EVENT_CATEGORY_AGENT, "main", null, "Failed to install the %s skill for main: %s: %s"
+                    .formatted(skillName, e.getClass().getSimpleName(), e.getMessage()));
         }
     }
 

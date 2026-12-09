@@ -233,6 +233,46 @@ class SkillCopyStagingTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aCopyWhoseSkillMdWasDeletedIsUpdatedAsAnyOtherCopyIs() throws Exception {
+        var agent = createAgent("jf917-no-skill-md");
+        publish("gamma", "1.0.0");
+        write(globalSkillsDir.resolve("gamma/references/guide.md"), "the registry's guide\n");
+        SkillPromotionService.copyToAgentWorkspace(agent, "gamma");
+        var copy = skillsOf(agent).resolve("gamma");
+        Files.delete(copy.resolve("SKILL.md"));
+        write(copy.resolve("credentials/key.txt"), "fake-jf917-key\n");
+        write(copy.resolve("references/guide.md"), "an edited guide\n");
+        write(copy.resolve("notes.md"), "the agent's notes\n");
+
+        SkillPromotionService.copyToAgentWorkspace(agent, "gamma");
+
+        assertEquals(List.of("SKILL.md", "credentials/key.txt", "references/guide.md"), filesIn(copy));
+        assertEquals(Files.readString(globalSkillsDir.resolve("gamma/SKILL.md")), Files.readString(copy.resolve("SKILL.md")));
+        assertEquals("the registry's guide\n", Files.readString(copy.resolve("references/guide.md")));
+        assertEquals("fake-jf917-key\n", Files.readString(copy.resolve("credentials/key.txt")),
+                "JF-405's carry-over puts the old copy's credentials file in the new copy");
+        assertEquals(List.of("credentials/key.txt"),
+                KeptSkillFiles.list(agent, "gamma").stream().map(KeptSkillFiles.Kept::path).toList());
+        assertEquals(List.of("gamma"), entriesOf(skillsOf(agent)));
+        assertEquals(List.of(), stagedFor("gamma"));
+    }
+
+    @Test
+    void anEmptyFolderAtTheSkillsPlaceGetsTheSkill() throws Exception {
+        var agent = createAgent("jf917-empty-folder");
+        publish("epsilon", "1.0.0");
+        Files.createDirectories(skillsOf(agent).resolve("epsilon"));
+
+        SkillPromotionService.copyToAgentWorkspace(agent, "epsilon");
+
+        var copy = skillsOf(agent).resolve("epsilon");
+        assertEquals(List.of("SKILL.md"), filesIn(copy));
+        assertEquals(Files.readString(globalSkillsDir.resolve("epsilon/SKILL.md")), Files.readString(copy.resolve("SKILL.md")));
+        assertEquals(List.of(), KeptSkillFiles.list(agent, "epsilon"));
+        assertEquals(List.of("epsilon"), entriesOf(skillsOf(agent)));
+    }
+
+    @Test
     void aFailedUpdateLeavesNothingInTheStagingAreaAndTheOldCopyWhole() throws Exception {
         var agent = createAgent("jf406-update-fails");
         publish("nas", "1.0.0");

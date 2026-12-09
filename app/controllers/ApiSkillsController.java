@@ -730,7 +730,7 @@ public class ApiSkillsController extends Controller {
 
         var agentSkillsDir = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR);
         var targetDir = resolveSkillName(agentSkillsDir, name);
-        var replacing = Files.isDirectory(targetDir) && Files.exists(targetDir.resolve(SKILL_MD));
+        var replacing = SkillPromotionService.replacesOldCopy(targetDir);
 
         try {
             SkillPromotionService.copyToAgentWorkspace(agent, name);
@@ -769,7 +769,7 @@ public class ApiSkillsController extends Controller {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, "Global skill '%s' not found".formatted(name));
         }
         var targetDir = resolveSkillName(AgentService.workspacePath(agent.name).resolve(SKILLS_DIR), name);
-        var replacing = Files.isDirectory(targetDir) && Files.exists(targetDir.resolve(SKILL_MD));
+        var replacing = SkillPromotionService.replacesOldCopy(targetDir);
         List<String> keeps;
         try {
             keeps = replacing ? KeptSkillFiles.select(targetDir, globalDir) : List.of();

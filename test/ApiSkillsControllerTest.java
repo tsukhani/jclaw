@@ -2720,6 +2720,27 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "the new copy holds what the registry ships and the operator's credentials (JF-405)");
     }
 
+    @Test
+    void aCopyWhoseSkillMdWasDeletedIsPreviewedAndReportedAsAnUpdateThatKeepsItsCredentials() throws Exception {
+        login();
+        var id = agentWithOldCopy("keep-no-skill-md", "delta", "");
+        var copy = copyOf("keep-no-skill-md", "delta");
+        Files.delete(copy.resolve("SKILL.md"));
+        Files.createDirectories(copy.resolve("credentials"));
+        Files.writeString(copy.resolve("credentials/delta-key.txt"), KEY + "\n");
+        var base = "/api/agents/" + id + "/skills/delta";
+
+        var preview = GET(base + "/update-preview");
+        assertIsOk(preview);
+        assertEquals("{\"needs\":[],\"heldBySwitchedOff\":{},\"filledBySignIn\":{},\"keeps\":[\"credentials/delta-key.txt\"]}",
+                getContent(preview));
+        var copied = POST(base + "/copy", "application/json", "{}");
+        assertIsOk(copied);
+        assertEquals("{\"name\":\"delta\",\"status\":\"ok\",\"replaced\":true}", getContent(copied));
+        assertEquals(List.of("SKILL.md", "credentials/delta-key.txt"), filesOf(copy));
+        assertEquals(KEY + "\n", Files.readString(copy.resolve("credentials/delta-key.txt")));
+    }
+
     private static String statusAndMessage(play.mvc.Http.Response response) {
         return response.status + " " + com.google.gson.JsonParser.parseString(getContent(response))
                 .getAsJsonObject().get("message").getAsString();
