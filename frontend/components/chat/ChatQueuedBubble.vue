@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { PaperClipIcon } from '@heroicons/vue/24/outline'
 import { PauseCircleIcon } from '@heroicons/vue/16/solid'
 import ChatIncludedLink from '~/components/chat/ChatIncludedLink.vue'
+import ChatIncludedText from '~/components/chat/ChatIncludedText.vue'
 import type { IncludedAnswer } from '~/utils/included-answer'
 import { splitQuotedReply } from '~/utils/quoted-reply'
 
@@ -23,7 +24,9 @@ const props = withDefaults(defineProps<{
   sending?: boolean
   /** A side conversation's answer the operator included: drawn as its saved row is, the answer under its link (M1-64). */
   included?: IncludedAnswer | null
-}>(), { paused: false, sending: false, included: null })
+  /** The agent the transcript's rows render for, which an included answer's Markdown resolves its links against. */
+  agentId?: number | null
+}>(), { paused: false, sending: false, included: null, agentId: null })
 
 const quoted = computed(() => (props.included ? null : splitQuotedReply(props.text)))
 </script>
@@ -77,12 +80,19 @@ const quoted = computed(() => (props.included ? null : splitQuotedReply(props.te
           <span class="block text-xs font-medium">{{ quoted.label }}</span>{{ quoted.quoted }}
         </blockquote>{{ quoted.reply }}
       </div>
+      <ChatIncludedText
+        v-else-if="included"
+        data-testid="queued-bubble"
+        :text="included.text"
+        :agent-id="agentId"
+        :paused="paused"
+      />
       <div
         v-else
         data-testid="queued-bubble"
         class="inline-block rounded-2xl px-4 py-2 text-base whitespace-pre-wrap break-words"
         :class="paused ? 'border border-dashed border-input text-fg-primary' : 'bg-muted text-fg-strong'"
-        v-text="included ? included.text : text"
+        v-text="text"
       />
       <span
         data-testid="queued-label"

@@ -245,6 +245,27 @@ describe('ChatQueueSection: what it shows', () => {
     expect(button(w, 'Pause: Then open a JF ticket for…').exists()).toBe(true)
   })
 
+  it('lists an included side answer, waiting or answering now, by the line naming its side, as M1 draws it (JF-692)', async () => {
+    const side = 'Find which certbot hook reloads nginx'
+    const included = `From side conversation “${side}”:\n\nOnly \`reload-nginx.sh\` reloads nginx:\n\n- **deploy** runs it`
+    running = { turn: 41, text: included, attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    line = [
+      item(45, included, { messageKind: 'side_answer', metadata: { sideId: 9306, title: side, text: 'Only…' } }),
+      item(46, 'From side conversation “Hooks”: and the rest on one line'),
+      item(47, 'From side conversation “Hooks”:\nno blank line after it'),
+    ]
+    renumber()
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-text"]').text()).toBe(`From side conversation “${side}”`)
+    expect(texts(w)).toEqual([
+      `From side conversation “${side}”`,
+      'From side conversation “Hooks”: and the rest on one line',
+      'From side conversation “Hooks”:\nno blank line after it',
+    ])
+    expect(button(w, 'Cancel: From side conversation “Find which certbot…').exists()).toBe(true)
+  })
+
   it('folds two or more attachments into one chip naming the first, its name listing every file', async () => {
     const w = await mountQueue()
 

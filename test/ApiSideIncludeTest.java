@@ -209,7 +209,8 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertError(400, "invalid_request", "The side conversation id is not a number.",
                 POST("/api/conversations/" + parent.id + "/sides/abc/include", "application/json", "{}"));
         assertIsNotFound(POST("/api/conversations/999999/sides/" + ofOther.id() + "/include", "application/json", "{}"));
-        assertEquals(List.of("user Is the hook fixed?"), transcript(parent.id).subList(0, 1));
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+        assertEquals(List.of(), pendingTexts(parent));
         assertEquals(List.of("answered"), states(other));
     }
 

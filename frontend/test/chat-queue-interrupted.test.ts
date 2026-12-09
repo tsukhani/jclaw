@@ -317,6 +317,14 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     expect(w.find('[data-testid="queue-interrupted-toggle"]').text()).toBe('Interrupted 2')
   })
 
+  it('lists a stopped included side answer by the line naming its side, as M1 draws it (JF-692)', async () => {
+    interrupted = [stopped(61, 'From side conversation “Find which certbot hook reloads nginx”:\n\nOnly the deploy hook reloads nginx.')]
+    const w = await mountQueue()
+
+    expect(listed(w)).toEqual(['From side conversation “Find which certbot hook reloads nginx” | Stopped'])
+    expect(button(w, 'Queue again: From side conversation “Find which certbot…').exists()).toBe(true)
+  })
+
   it('shows no Interrupted subpanel while none is listed', async () => {
     const w = await mountQueue()
 

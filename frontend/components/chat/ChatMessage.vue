@@ -41,6 +41,7 @@ import ChatAudioAttachment from '~/components/chat/ChatAudioAttachment.vue'
 import ChatGeneratedImage from '~/components/chat/ChatGeneratedImage.vue'
 import ChatGeneratedVideo from '~/components/chat/ChatGeneratedVideo.vue'
 import ChatIncludedLink from '~/components/chat/ChatIncludedLink.vue'
+import ChatIncludedText from '~/components/chat/ChatIncludedText.vue'
 import ChatScrapeJobCard from '~/components/chat/ChatScrapeJobCard.vue'
 import ChatScrapeJobNotice from '~/components/chat/ChatScrapeJobNotice.vue'
 import ChatTaskRunResult from '~/components/chat/ChatTaskRunResult.vue'
@@ -381,19 +382,13 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           class="prose-chat inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base break-words"
           v-html="renderMarkdown(msg.content ?? '', agentId)"
         />
-        <!-- The answer alone, without the line the model read above it (D22). The side's agent wrote it, so it renders
-             as that agent's reply did. -->
-        <div
-          v-else-if="included"
-          v-structure-viewers="agentId"
-          v-equation-regions
-          v-visual-figures
-          v-youtube-embeds
-          data-testid="included-text"
-          class="prose-chat inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base break-words"
-          v-html="renderMarkdown(included.text, agentId)"
-        />
         <!-- eslint-enable vue/no-v-html -->
+        <ChatIncludedText
+          v-else-if="included"
+          data-testid="included-text"
+          :text="included.text"
+          :agent-id="agentId"
+        />
         <div
           v-else-if="quoted"
           :data-testid="steered ? 'steered-text' : undefined"

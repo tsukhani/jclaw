@@ -1804,6 +1804,7 @@ function exportConversation() {
               :paused="queued.paused"
               :sending="queued.sending"
               :included="includedOf(queued)"
+              :agent-id="effectiveDisplayAgentId"
             />
           </div>
           <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below.

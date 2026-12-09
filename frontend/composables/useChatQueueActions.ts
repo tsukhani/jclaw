@@ -12,6 +12,7 @@ import type {
 } from '~/composables/useChatQueue'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
+import { includedLine } from '~/utils/included-answer'
 
 /** A request in the Queue panel's line: one the server listed, so its writes can name it. */
 export type QueueLineItem = QueuedMessageView & { id: number }
@@ -100,9 +101,12 @@ export function firstWords(text: string, n = 6): string {
 
 /**
  * A request as the Queue shows it. A Reply sent while a turn runs is stored with the message it quotes folded in ahead
- * of the operator's words (QuotedReply.fold), so only those words tell two replies to one message apart.
+ * of the operator's words (QuotedReply.fold), so only those words tell two replies to one message apart. An included
+ * side answer goes by the line naming its side: the transcript's bubble shows the answer.
  */
 export function requestWords(text: string): { words: string, quote: QuotedReplyParts | null } {
+  const line = includedLine(text)
+  if (line) return { words: line, quote: null }
   const quote = splitQuotedReply(text)
   return { words: (quote ? quote.reply : text).trim(), quote }
 }

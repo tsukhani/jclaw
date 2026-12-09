@@ -13,6 +13,17 @@ export interface IncludedAnswer {
 /** SideConversations.MESSAGE_KIND_INCLUDED. */
 export const INCLUDED_KIND = 'side_answer'
 
+/** SideConversations.INCLUDED_FRAME's line above the answer, a blank line between them. */
+const FRAME_LINE = /^(From side conversation “[^\n]*”):\n\n/
+
+/**
+ * The line naming its side that an included request opens with, without its colon, which the Queue lists it by (M1-14,
+ * M1-20); null for any other text. Read from the text because the running and Interrupted views carry no kind.
+ */
+export function includedLine(text: string): string | null {
+  return FRAME_LINE.exec(text)?.[1] ?? null
+}
+
 const KINDS = new Set([INCLUDED_KIND, 'steer_redirect', 'steer_ask'])
 
 export function includedOf(msg: { messageKind?: string | null, metadata?: unknown, content?: string | null }): IncludedAnswer | null {
