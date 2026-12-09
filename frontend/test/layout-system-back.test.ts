@@ -82,11 +82,13 @@ registerEndpoint('/api/system/back', () => {
 registerEndpoint('/api/auth/status', () => ({ passwordSet: true }))
 registerEndpoint('/api/onboarding/tour-status', () => ({ completed: true, step: 0 }))
 registerEndpoint('/api/config', () => ({}))
+// The fade tests run the clock past NotificationBar's poll.
+registerEndpoint('/api/notifications', () => [])
 
 let layout: Awaited<ReturnType<typeof mountSuspended>> | null = null
 
-async function mountLayout() {
-  layout = await mountSuspended(DefaultLayout)
+async function mountLayout(options: Parameters<typeof mountSuspended>[1] = {}) {
+  layout = await mountSuspended(DefaultLayout, options)
   await flushPromises()
   return layout
 }
@@ -109,7 +111,39 @@ beforeEach(() => {
 afterEach(() => {
   layout?.unmount()
   layout = null
+  vi.useRealTimers()
+  Reflect.deleteProperty(document, 'visibilityState')
 })
+
+// The operator's 8 s, written out rather than imported so a change to SYSTEM_BACK_FADE_MS fails here.
+const FADE_MS = 8_000
+
+/**
+ * Mounts the layout in the document, where focus can land, then takes over the clock and delivers the notice as its
+ * event. Vue Test Utils stubs `<Transition>` unless `realTransition` asks for the one the browser runs.
+ */
+async function showUnderFakeClock(back: SystemBack, { realTransition = false } = {}) {
+  await mountLayout({ attachTo: document.body, global: realTransition ? { stubs: { transition: false } } : {} })
+  await vi.waitFor(() => expect(systemBackCalls).toBe(1))
+  vi.useFakeTimers()
+  emitBus('system.back', back)
+  await flushPromises()
+}
+
+async function advance(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await flushPromises()
+}
+
+function shownNotice() {
+  return banner()?.find('span.flex-1').text()
+}
+
+/** The tab going to the background or coming back, as the browser reports it. */
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
 
 describe('default layout — JClaw is back', () => {
   it('shows nothing while the server has no notice to serve', async () => {
@@ -214,5 +248,172 @@ describe('default layout — JClaw is back', () => {
     await flushPromises()
     expect(layout!.findAll('[role="alert"]').filter((b: DOMWrapper<Element>) => b.text().includes('JClaw is back'))).toHaveLength(1)
     expect(banner()?.find('span.flex-1').text()).toBe(restartedAgain.notice)
+  })
+})
+
+describe('default layout — JClaw is back fades after a hand-off that succeeded', () => {
+  it('closes a succeeded notice 8 s after it is shown, and keeps it closed across a reload', async () => {
+    await showUnderFakeClock(RESTARTED)
+
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBeNull()
+
+    await advance(1)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+
+    vi.useRealTimers()
+    layout!.unmount()
+    served = RESTARTED
+    await mountLayout()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(2))
+    expect(banner()).toBeUndefined()
+  })
+
+  it.each(['failed', 'unrecorded', 'pending'] as const)('keeps a %s notice up until the operator closes it', async (outcome) => {
+    const back: SystemBack = { ...ROLLED_BACK, outcome }
+    await showUnderFakeClock(back)
+
+    await advance(10 * 60_000)
+    expect(shownNotice()).toBe(back.notice)
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBeNull()
+
+    await banner()!.find('button[aria-label="Dismiss"]').trigger('click')
+    await flushPromises()
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(back.id)
+  })
+
+  it('holds a succeeded notice while the pointer is on it, and closes it a full 8 s after the pointer leaves', async () => {
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    await banner()!.trigger('pointerenter')
+    await advance(30_000)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+
+    await banner()!.trigger('pointerleave')
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+    await advance(1)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+  })
+
+  it('holds a succeeded notice while keyboard focus is inside it, and closes it a full 8 s after focus leaves', async () => {
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    const close = banner()!.find('button[aria-label="Dismiss"]').element as HTMLButtonElement
+    close.focus()
+    await advance(30_000)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+
+    close.blur()
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+    await advance(1)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+  })
+
+  it('starts the count of a succeeded notice that arrives in a hidden tab only once the tab is visible', async () => {
+    setVisibility('hidden')
+    await showUnderFakeClock(RESTARTED)
+
+    await advance(30_000)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+
+    setVisibility('visible')
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+    await advance(1)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+  })
+
+  it('holds the count while the tab is hidden, and starts it again in full once the tab is visible', async () => {
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    setVisibility('hidden')
+    await advance(30_000)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+
+    setVisibility('visible')
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(RESTARTED.notice)
+    await advance(1)
+    expect(banner()).toBeUndefined()
+  })
+
+  it('gives a newer succeeded notice its own count, which the one it replaced cannot cut short', async () => {
+    const restartedAgain: SystemBack = { ...RESTARTED, id: 'a24e90c3-restart', notice: RESTARTED.notice.replace('08:00:30', '08:05:30') }
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    emitBus('system.back', restartedAgain)
+    await flushPromises()
+    await advance(FADE_MS - 1)
+    expect(shownNotice()).toBe(restartedAgain.notice)
+    await advance(1)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(restartedAgain.id)
+  })
+
+  it('never closes a failed notice that replaced a succeeded one on the replaced notice\'s count', async () => {
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    emitBus('system.back', ROLLED_BACK)
+    await flushPromises()
+    await advance(10 * 60_000)
+    expect(shownNotice()).toBe(ROLLED_BACK.notice)
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBeNull()
+  })
+
+  it('keeps counting when the same notice is served again, as a reconnect serves it', async () => {
+    await showUnderFakeClock(RESTARTED)
+    await advance(5_000)
+
+    emitBus('system.back', { ...RESTARTED })
+    await flushPromises()
+    await advance(FADE_MS - 5_000)
+    expect(banner()).toBeUndefined()
+  })
+
+  it('takes the notice away at once when the operator closes it, with no fade', async () => {
+    await showUnderFakeClock(RESTARTED, { realTransition: true })
+
+    await banner()!.find('button[aria-label="Dismiss"]').trigger('click')
+    await flushPromises()
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+  })
+
+  it('fades out a notice that closes itself, with no fade under reduced motion', async () => {
+    await showUnderFakeClock(RESTARTED, { realTransition: true })
+
+    await advance(FADE_MS)
+    expect(banner()?.classes()).toEqual(expect.arrayContaining(['transition-opacity', 'duration-300', 'motion-reduce:transition-none']))
+    await advance(300)
+    expect(banner()).toBeUndefined()
+  })
+
+  it('counts down the next notice after one was closed with the pointer still on it', async () => {
+    const restartedAgain: SystemBack = { ...RESTARTED, id: 'a24e90c3-restart', notice: RESTARTED.notice.replace('08:00:30', '08:05:30') }
+    await showUnderFakeClock(RESTARTED)
+    await banner()!.trigger('pointerenter')
+    await banner()!.find('button[aria-label="Dismiss"]').trigger('click')
+    await flushPromises()
+    expect(banner()).toBeUndefined()
+
+    emitBus('system.back', restartedAgain)
+    await flushPromises()
+    expect(shownNotice()).toBe(restartedAgain.notice)
+    await advance(FADE_MS)
+    expect(banner()).toBeUndefined()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(restartedAgain.id)
   })
 })

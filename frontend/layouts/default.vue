@@ -244,7 +244,7 @@ onUnmounted(() => {
 
 const route = useRoute()
 const { alert: classifierAlert } = useClassifierAlert()
-const { notice: systemBack, dismiss: dismissSystemBack } = useSystemBack()
+const { notice: systemBack, dismiss: dismissSystemBack, hold: holdSystemBack, fades: systemBackFades } = useSystemBack()
 const breadcrumbExtra = useBreadcrumbExtra()
 
 /**
@@ -804,13 +804,23 @@ const navGroups: NavGroup[] = [
         action-text="Router settings"
         @action="navigateTo('/settings?section=model-router')"
       />
-      <StatusBanner
-        v-if="systemBack"
-        :message="systemBack.notice"
-        :variant="systemBack.outcome === 'failed' ? 'warning' : 'info'"
-        dismissable
-        @dismiss="dismissSystemBack"
-      />
+      <Transition
+        :css="systemBackFades"
+        leave-active-class="transition-opacity duration-300 motion-reduce:transition-none"
+        leave-to-class="opacity-0"
+      >
+        <StatusBanner
+          v-if="systemBack"
+          :message="systemBack.notice"
+          :variant="systemBack.outcome === 'failed' ? 'warning' : 'info'"
+          dismissable
+          @dismiss="dismissSystemBack"
+          @pointerenter="holdSystemBack('pointer', true)"
+          @pointerleave="holdSystemBack('pointer', false)"
+          @focusin="holdSystemBack('focus', true)"
+          @focusout="holdSystemBack('focus', false)"
+        />
+      </Transition>
 
       <!-- Content -->
       <!-- scrollbar-gutter:stable reserves the vertical-scrollbar space at all
