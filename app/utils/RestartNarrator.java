@@ -13,6 +13,7 @@ import javax.net.ssl.SSLContext;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -95,10 +96,16 @@ public final class RestartNarrator {
      *
      * @param parentPid the jclaw.sh it serves for, which it outlives only to serve a failure; -1 for none
      * @param nowMillis the wall clock; jclaw.sh passes its own reading at launch, which the narrator carries forward
+     * @param bindAddress empty for every interface, as the instance listens and the command line always leaves it
      * @param httpsPort -1 for none
      */
     public record Options(Path statusFile, Optional<Path> pidFile, long parentPid, LongSupplier nowMillis,
-                   int httpPort, int httpsPort, Optional<Path> cert, Optional<Path> key) {}
+                   Optional<InetAddress> bindAddress, int httpPort, int httpsPort, Optional<Path> cert, Optional<Path> key) {
+
+        InetSocketAddress listen(int port) {
+            return bindAddress.map(address -> new InetSocketAddress(address, port)).orElseGet(() -> new InetSocketAddress(port));
+        }
+    }
 
     private final Options options;
     private final byte[] secret;
@@ -116,7 +123,7 @@ public final class RestartNarrator {
 
     /** Binds the HTTP port, and the HTTPS port when one is configured and its PEM loads. */
     public static RestartNarrator start(Options options, byte[] secret, PrintStream out) throws IOException {
-        var http = HttpServer.create(new InetSocketAddress(options.httpPort()), 0);
+        var http = HttpServer.create(options.listen(options.httpPort()), 0);
         var narrator = new RestartNarrator(options, secret, http);
         http.createContext("/", narrator::handle);
         http.start();
@@ -129,20 +136,29 @@ public final class RestartNarrator {
         return narrator;
     }
 
+    public InetSocketAddress httpAddress() {
+        return http.getAddress();
+    }
+
     public int httpPort() {
-        return http.getAddress().getPort();
+        return httpAddress().getPort();
+    }
+
+    /** Empty until the HTTPS port is bound. */
+    public Optional<InetSocketAddress> httpsAddress() {
+        return https.map(HttpServer::getAddress);
     }
 
     /** The bound HTTPS port, or -1. */
     public int httpsPort() {
-        return https.map(s -> s.getAddress().getPort()).orElse(-1);
+        return httpsAddress().map(InetSocketAddress::getPort).orElse(-1);
     }
 
     /** The old JVM closes its HTTPS listener beside the HTTP one, but nothing guarantees the order. */
     void tryHttps(PrintStream out) {
         if (https.isPresent() || tls.isEmpty()) return;
         try {
-            var server = HttpsServer.create(new InetSocketAddress(options.httpsPort()), 0);
+            var server = HttpsServer.create(options.listen(options.httpsPort()), 0);
             server.setHttpsConfigurator(new HttpsConfigurator(tls.get()));
             server.createContext("/", this::handle);
             server.start();
@@ -613,7 +629,7 @@ public final class RestartNarrator {
             var https = values.get("https");
             var parent = values.get("parent");
             return Optional.of(new Options(Path.of(status), Optional.ofNullable(values.get("pid-file")).map(Path::of),
-                    parent == null ? -1 : Long.parseLong(parent), clock, Integer.parseInt(http),
+                    parent == null ? -1 : Long.parseLong(parent), clock, Optional.empty(), Integer.parseInt(http),
                     https == null ? -1 : Integer.parseInt(https),
                     Optional.ofNullable(values.get("cert")).map(Path::of), Optional.ofNullable(values.get("key")).map(Path::of)));
         } catch (NumberFormatException _) {

@@ -18,7 +18,11 @@ import javax.net.ssl.TrustManagerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.BindException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -52,6 +56,7 @@ class RestartNarratorTest extends UnitTest {
     private static final byte[] SECRET = "a-test-application-secret".getBytes(StandardCharsets.UTF_8);
     private static final long NOW_MILLIS = 1_800_000_000_000L;
     private static final long NOW = NOW_MILLIS / 1000;
+    private static final InetAddress LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
 
     @TempDir Path tmp;
 
@@ -287,7 +292,7 @@ class RestartNarratorTest extends UnitTest {
             int https = narrator.httpsPort();
             assertTrue(https > 0, algorithm + ": no HTTPS port bound");
 
-            var connection = (HttpsURLConnection) URI.create("https://localhost:" + https + RestartNarrator.PROGRESS_PATH).toURL().openConnection();
+            var connection = (HttpsURLConnection) URI.create("https://127.0.0.1:" + https + RestartNarrator.PROGRESS_PATH).toURL().openConnection();
             connection.setSSLSocketFactory(trusting(pem[0]).getSocketFactory());
             connection.setRequestProperty("Cookie", cookie(operator(), SECRET));
             assertEquals(200, connection.getResponseCode(), algorithm);
@@ -295,6 +300,35 @@ class RestartNarratorTest extends UnitTest {
                     new String(connection.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
             connection.disconnect();
         }
+    }
+
+    @Test
+    void anotherLoopbackListenerCannotTakeTheEphemeralPortsOfANarratorThisClassStarts() throws Exception {
+        // macOS lets a 127.0.0.1 bind share a port a wildcard listener holds and routes loopback connections to
+        // it, as another test JVM's port-0 listener may: a narrator these tests dial must hold 127.0.0.1 itself.
+        var pem = pemPair("EC");
+        var narrator = start(options(writeStatus("{\"state\":\"running\",\"phases\":[]}"), 0, Optional.of(pem[0]), Optional.of(pem[1])));
+        assertEquals(new InetSocketAddress(LOOPBACK, narrator.httpPort()), narrator.httpAddress());
+        assertEquals(Optional.of(new InetSocketAddress(LOOPBACK, narrator.httpsPort())), narrator.httpsAddress());
+        for (int port : List.of(narrator.httpPort(), narrator.httpsPort())) {
+            try (var other = new ServerSocket()) {
+                other.setReuseAddress(true);
+                assertThrows(BindException.class, () -> other.bind(new InetSocketAddress(LOOPBACK, port)), "port " + port);
+            }
+        }
+    }
+
+    @Test
+    void theNarratorJclawShLaunchesListensOnEveryInterface() throws Exception {
+        var pem = pemPair("RSA");
+        var parsed = options("--status", writeStatus("{\"state\":\"running\",\"phases\":[]}").toString(), "--now", Long.toString(NOW),
+                "--http", "0", "--https", "0", "--cert", pem[0].toString(), "--key", pem[1].toString()).orElseThrow();
+        assertEquals(Optional.empty(), parsed.bindAddress());
+
+        var narrator = start(parsed);
+        assertTrue(narrator.httpAddress().getAddress().isAnyLocalAddress(), narrator.httpAddress().toString());
+        var https = narrator.httpsAddress().orElseThrow();
+        assertTrue(https.getAddress().isAnyLocalAddress(), https.toString());
     }
 
     @Test
@@ -307,7 +341,7 @@ class RestartNarratorTest extends UnitTest {
         var pidFile = tmp.resolve("narrator.pid");
         LongSupplier clock = () -> NOW_MILLIS;
         var options = new RestartNarrator.Options(writeStatus("{\"state\":\"running\",\"phases\":[]}"), Optional.of(pidFile), -1, clock,
-                0, 0, Optional.of(pem[0]), Optional.of(key));
+                Optional.of(LOOPBACK), 0, 0, Optional.of(pem[0]), Optional.of(key));
         var narrator = new CompletableFuture<RestartNarrator>();
         var starting = Thread.ofPlatform().start(() -> {
             try {
@@ -484,10 +518,10 @@ class RestartNarratorTest extends UnitTest {
         return Files.writeString(file, json);
     }
 
-    /** The narrator on an ephemeral port, reading a clock stopped at {@link #NOW_MILLIS}. */
+    /** The narrator on an ephemeral port of {@link #LOOPBACK}, reading a clock stopped at {@link #NOW_MILLIS}. */
     private static RestartNarrator.Options options(Path status, int httpsPort, Optional<Path> cert, Optional<Path> key) {
         LongSupplier clock = () -> NOW_MILLIS;
-        return new RestartNarrator.Options(status, Optional.empty(), -1, clock, 0, httpsPort, cert, key);
+        return new RestartNarrator.Options(status, Optional.empty(), -1, clock, Optional.of(LOOPBACK), 0, httpsPort, cert, key);
     }
 
     private static Optional<RestartNarrator.Options> options(String... args) {
