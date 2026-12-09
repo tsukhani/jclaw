@@ -704,9 +704,11 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await type(component, '/new')
 
     await vi.waitFor(() => expect(useRouter().currentRoute.value.query.conversation).toBe('77'))
-    await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
-      'assistant: Error: The conversation could not load.']))
-    expect(vmOf(component).messages[1]!.id).toBe(1)
+    const ownRows = ['user: /new', 'assistant: What would you like to discuss?', 'assistant: Error: The conversation could not load.']
+    await vi.waitFor(() => expect(shown(component)).toEqual(ownRows))
+    // The row's id comes from the merge read after the failed load, which lands after the text above.
+    await vi.waitFor(() => expect(vmOf(component).messages[1]!.id).toBe(1))
+    expect(shown(component)).toEqual(ownRows)
     expect(openStreamsOn(5)).toEqual([])
   })
 
