@@ -2230,6 +2230,21 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertEquals(List.of(), lines);
     }
 
+    @Test
+    void aMessageQueuedBehindABusyTurnCuesTheConversationsViewsToReadTheQueueOnce() {
+        long convId = 16011L;
+        assertTrue(ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent)));
+        try {
+            var cues = StreamCues.heardWhile(convId, StreamCues.QUEUE, () -> assertFalse(
+                    ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "web", "admin", agent))));
+
+            assertEquals(List.of(StreamCues.QUEUE), cues);
+        } finally {
+            ConversationQueue.drain(convId);
+            ConversationQueue.drain(convId);
+        }
+    }
+
     private static List<String> texts(List<QueuedMessage> messages) {
         return messages.stream().map(QueuedMessage::text).toList();
     }

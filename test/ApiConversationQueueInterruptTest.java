@@ -196,14 +196,18 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     /**
-     * The {@code conversation.busy} payloads published while {@code write} runs: each goes out with the conversation
-     * stream's queue cue, on which every open tab reads its queue again.
+     * The {@code conversation.busy} payloads published while {@code write} runs, once it has checked that the
+     * conversation stream's queue cue, on which every open tab reads its queue again, went out once with each.
      */
     private static List<Map<String, Object>> cuedBy(Conversation convo, Supplier<Http.Response> write) {
         var response = new AtomicReference<Http.Response>();
-        var heard = BusyAnnouncements.heardWhile(convo.id, () -> response.set(write.get()));
+        var busy = new AtomicReference<List<Map<String, Object>>>();
+        var cues = StreamCues.heardWhile(convo.id, StreamCues.QUEUE,
+                () -> busy.set(BusyAnnouncements.heardWhile(convo.id, () -> response.set(write.get()))));
         assertIsOk(response.get());
-        return heard;
+        assertEquals(StreamCues.times(busy.get().size(), StreamCues.QUEUE), cues,
+                "one queue cue for each change: " + busy.get());
+        return busy.get();
     }
 
     private static final String LISTED_NO_MORE = "It's no longer listed: it was queued again or dismissed.";
