@@ -25,6 +25,11 @@ export function checklistFromCall(name: string, args: string | undefined, result
   }
 }
 
+/** The list a `checklist` cue carries, or null when it carries anything but a list of steps. */
+export function checklistFromCue(items: unknown): ChecklistItem[] | null {
+  return Array.isArray(items) && items.every(isItem) ? items : null
+}
+
 /** True while at least one step is unfinished, which is when the chat shows the list. */
 export function hasOpenItem(items: readonly ChecklistItem[] | null | undefined): items is readonly ChecklistItem[] {
   return !!items?.some(item => item.status !== 'completed')

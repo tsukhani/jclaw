@@ -8,7 +8,7 @@ import { useConversationStream, type TurnFrame } from '~/composables/useConversa
 import { useEventBus } from '~/composables/useEventBus'
 import { apiErrorDetails } from '~/composables/useApiMutation'
 import type { ChatQuote, ChecklistItem, Message, MessageAttachment, ToolCallResultStructured } from '~/types/api'
-import { checklistFromCall } from '~/utils/checklist'
+import { checklistFromCall, checklistFromCue } from '~/utils/checklist'
 import type { MessageRoute } from '~/utils/usage-cost'
 
 /**
@@ -956,6 +956,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     }
     if (event.type === 'rows') {
       if (!turn) mergeOnRowsCue()
+      return
+    }
+    // The list as stored once the reply's finished items were closed after the turn ended (JF-974).
+    if (event.type === 'checklist') {
+      const items = checklistFromCue(event.items)
+      if (items && deps.liveChecklist) deps.liveChecklist.value = items
       return
     }
     if (event.type === 'status' && typeof event.content === 'string' && applyStatusCue(event.content)) return

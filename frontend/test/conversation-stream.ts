@@ -35,9 +35,12 @@ export class FakeEventSource {
     this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id } as MessageEvent)
   }
 
-  /** A `rows` or `queue` cue (JF-208): it carries no id, so the browser hands it the last frame's. */
-  cue(type: 'rows' | 'queue') {
-    this.onmessage?.({ data: JSON.stringify({ type }), lastEventId: this.lastId } as MessageEvent)
+  /**
+   * A `rows` or `queue` cue (JF-208), or a `checklist` cue with the list it carries (JF-974): it carries no id, so the
+   * browser hands it the last frame's.
+   */
+  cue(type: 'rows' | 'queue' | 'checklist', fields: object = {}) {
+    this.onmessage?.({ data: JSON.stringify({ type, ...fields }), lastEventId: this.lastId } as MessageEvent)
   }
 
   /** An error status, which the browser does not retry. */

@@ -1118,6 +1118,7 @@ public class AgentRunner {
         // its own virtual thread after the reply is persisted, so it never
         // blocks the response. No-op in test mode / when disabled.
         if (committed) MemoryAutoCapture.captureAsync(agent, conversationId, userMessage, response);
+        if (committed) ChecklistCloseout.afterReply(agent, conversationId, response, truncated);
 
         var updatedConversation = Tx.run(() -> ConversationService.findById(conversationId));
         return new RunResult(response, updatedConversation, truncated);

@@ -228,7 +228,7 @@ Click the section's header to fold it; the chat remembers this for every convers
 
 When the agent starts a checklist and the window has room beside the conversation, the Activity panel opens by itself. It does not open by itself on a narrow window, beside an outline that took the room first, or after you closed it. Then the Activity button at the top right of the chat shows the progress instead, for example **3 of 7**. Click it to open the panel.
 
-The agent does not always tick off its last step before it replies. If the reply ends with a step still open, the spinner stops and the step shows its plain name, for example "Fix the parser". Folded, the section then shows only the count. The agent ticks the step off the next time it updates the checklist.
+The agent does not always tick off its last steps before it replies, often because the reply itself does them. So after the reply, JClaw asks the agent's model which open steps the reply finished, and a moment later those steps are ticked off. A step the reply leaves for later stays open: the spinner stops and the step shows its plain name, for example "Fix the parser". Folded, the section then shows only the count. The agent ticks the step off the next time it updates the checklist.
 
 When every step is done, the header reads **All 7 done** and a last line says **Completed** with the time. The section stays until it has been in view for 10 seconds, and longer while your pointer or keyboard focus is in it. Then it goes away.
 

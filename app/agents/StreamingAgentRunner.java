@@ -1198,6 +1198,7 @@ final class StreamingAgentRunner {
         // never blocks delivery; the YIELDED_RESPONSE path above already returned.
         // A reply the fence dropped belongs to a stopped turn, whose exchange is not captured.
         if (committed) MemoryAutoCapture.captureAsync(agent, conversation.id, userMessage, post.content());
+        if (committed) ChecklistCloseout.afterReply(agent, conversation.id, post.content(), post.replyTruncated());
     }
 
     /**

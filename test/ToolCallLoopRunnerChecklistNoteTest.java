@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.ChecklistCloseout;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -37,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * JF-565: a turn whose latest checklist call left an item open gets a note asking for an update with the model
  * call that follows the 8th tool round since it, on the sync loop and the streamed one alike, and the note is
- * never stored.
+ * never stored. JF-974: a whole reply leaving the turn's list open asks the turn's model to close it.
  */
 class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
 
@@ -108,6 +109,57 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
         assertEquals("tool<-w8", last(bodies.get(9)));
     }
 
+    @Test
+    void aSyncReplyLeavingItsTurnsListOpenAsksTheTurnsModelToCloseIt() throws Exception {
+        var convo = turnScriptedAs(listThenAnswer(OPEN_LIST, "stop"));
+
+        runSync(convo);
+
+        assertCloseOutAskedFor(convo);
+    }
+
+    @Test
+    void aStreamedReplyLeavingItsTurnsListOpenAsksTheTurnsModelToCloseIt() throws Exception {
+        var convo = turnScriptedAs(listThenAnswer(OPEN_LIST, "stop"));
+
+        var turn = runStreamed(convo);
+
+        assertEquals(ANSWER, turn.completed.get());
+        assertCloseOutAskedFor(convo);
+    }
+
+    @Test
+    void aReplyAfterAnAllCompletedListAsksForNoCloseOut() throws Exception {
+        var convo = turnScriptedAs(listThenAnswer(DONE_LIST, "stop"));
+
+        assertEquals(ANSWER, runSync(convo).response());
+
+        assertNull(ChecklistCloseout.requestedForTest(convo.id));
+    }
+
+    @Test
+    void aReplyCutOffAtTheTokenLimitAsksForNoCloseOut() throws Exception {
+        var convo = turnScriptedAs(listThenAnswer(OPEN_LIST, "length"));
+
+        assertTrue(runSync(convo).truncated());
+
+        assertNull(ChecklistCloseout.requestedForTest(convo.id));
+    }
+
+    private void assertCloseOutAskedFor(Conversation convo) throws InterruptedException {
+        // The streamed runner completes the turn's future before its post-reply hooks run.
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (ChecklistCloseout.requestedForTest(convo.id) == null && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        var request = ChecklistCloseout.requestedForTest(convo.id);
+        assertNotNull(request, "the turn asked for no close-out");
+        assertEquals(ANSWER, request.reply());
+        assertEquals(providerName, request.providerName());
+        assertEquals(MODEL, request.modelId());
+        assertEquals(JsonParser.parseString(OPEN_LIST).getAsJsonObject().get("items"), request.items());
+    }
+
     private void assertNoteOnlyAfterTheEighthRound() {
         assertEquals(10, bodies.size(), "the list's round, eight more, then the answer");
         for (int i = 1; i <= 8; i++) {
@@ -157,6 +209,13 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
         message.addProperty("content", ANSWER);
         replies.add(completion(message, "stop"));
         return replies.toArray(String[]::new);
+    }
+
+    private static String[] listThenAnswer(String list, String answerFinish) {
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", ANSWER);
+        return new String[] {toolCall("c1", "checklist", list), completion(message, answerFinish)};
     }
 
     private static String toolCall(String id, String name, String arguments) {

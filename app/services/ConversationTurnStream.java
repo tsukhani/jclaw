@@ -1,6 +1,7 @@
 package services;
 
 import agents.TurnFrames;
+import com.google.gson.JsonArray;
 import org.jspecify.annotations.Nullable;
 import utils.AppClock;
 import utils.VirtualThreads;
@@ -47,9 +48,10 @@ import java.util.function.BiConsumer;
  * queue under the lock, and a subscriber whose queue is full is closed and dropped. Each subscriber's frames are
  * written by its own virtual thread, which waits only on its queue and on the socket.
  *
- * <p>A cue ({@link #rowsSaved}, {@link #queueChanged}) tells the views subscribed now that state no turn's frames carry
- * changed, so each reads it again. It goes out with no id and is never kept: it moves no client's last id, so a
- * reconnect resumes the turn where it left off, and a view that subscribes later reads that state when it opens.
+ * <p>A cue ({@link #rowsSaved}, {@link #queueChanged}, {@link #checklistClosed}) tells the views subscribed now that
+ * state no turn's frames carry changed, so each reads it again, or takes the list a checklist cue carries. It goes out
+ * with no id and is never kept: it moves no client's last id, so a reconnect resumes the turn where it left off, and a
+ * view that subscribes later reads that state when it opens.
  */
 public final class ConversationTurnStream {
 
@@ -345,6 +347,20 @@ public final class ConversationTurnStream {
     /** Cue the views of {@code conversationId} that its queue changed, so each reads it again. Never throws. */
     public static void queueChanged(Long conversationId) {
         cueQuietly(conversationId, QUEUE);
+    }
+
+    /**
+     * Hand the views of {@code conversationId} its checklist as stored after its turn ended, once the ambient
+     * transaction commits; a rollback hands nothing. Never throws.
+     */
+    public static void checklistClosed(Long conversationId, JsonArray items) {
+        try {
+            var json = TurnFrames.json(TurnFrames.checklist(items));
+            Tx.afterCommit(() -> cueQuietly(conversationId, json));
+        } catch (RuntimeException e) {
+            EventLogger.warn("turn-stream", "Conversation %d's views were not given its closed checklist: %s"
+                    .formatted(conversationId, e.getMessage()));
+        }
     }
 
     /** A cue's failure is logged: telling the views must never break the write they are told of. */

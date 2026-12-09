@@ -1612,6 +1612,41 @@ describe('useChatStream', () => {
     expect(liveChecklist.value).toBeNull()
   })
 
+  describe('a checklist closed after the reply (JF-974)', () => {
+    const open: ChecklistItem[] = [
+      { content: 'Synthesize the scenarios', status: 'in_progress', activeForm: 'Synthesizing the scenarios' },
+      { content: 'Document the sources', status: 'pending', activeForm: 'Documenting the sources' },
+    ]
+
+    async function afterTurnWithOpenList() {
+      const liveChecklist = ref<ChecklistItem[] | null>(null)
+      await mountStream(onConversation(42, { liveChecklist }))
+      await turn(streamOn(42), 42,
+        { type: 'tool_call', id: 'tc1', name: 'checklist', arguments: JSON.stringify({ items: open }),
+          resultText: 'Checklist updated successfully (2 items).' },
+        { type: 'complete', content: 'Six scenarios, with sources.' })
+      return liveChecklist
+    }
+
+    it('takes the list the checklist cue carries, the items the reply finished done', async () => {
+      const liveChecklist = await afterTurnWithOpenList()
+      const closed = open.map(item => ({ ...item, status: 'completed' }))
+
+      streamOn(42).cue('checklist', { items: closed })
+
+      expect(liveChecklist.value).toEqual(closed)
+    })
+
+    it('keeps the list it has when a checklist cue carries no list of steps', async () => {
+      const liveChecklist = await afterTurnWithOpenList()
+
+      streamOn(42).cue('checklist', {})
+      streamOn(42).cue('checklist', { items: [{ content: 'Synthesize the scenarios', status: 'done' }] })
+
+      expect(liveChecklist.value).toEqual(open)
+    })
+  })
+
   it('marks what streamed as stopped when the turn ends stopped', async () => {
     const deps = onConversation(42)
     await mountStream(deps)

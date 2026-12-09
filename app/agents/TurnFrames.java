@@ -1,5 +1,6 @@
 package agents;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -182,6 +183,14 @@ public final class TurnFrames {
      */
     public static Map<String, Object> queue() {
         return Map.of(TYPE, "queue");
+    }
+
+    /**
+     * {@code checklist}: the conversation's list was closed after its turn ended, carrying the list as stored, so a view
+     * shows the items the reply finished as done. A cue ({@link services.ConversationTurnStream#checklistClosed}).
+     */
+    public static Map<String, Object> checklist(JsonArray items) {
+        return Map.of(TYPE, "checklist", "items", items);
     }
 
     /**

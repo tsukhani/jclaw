@@ -16,13 +16,17 @@ import models.Conversation;
 import models.Message;
 import models.MessageRole;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
 import services.ConversationQueue;
 import services.Tx;
 import utils.AppClock;
 import utils.JsonArgs;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 public class CheckListTool implements ToolRegistry.Tool {
 
@@ -48,6 +52,11 @@ public class CheckListTool implements ToolRegistry.Tool {
     public static final String STALE_NOTE = "Your checklist has not changed in the last %d tool rounds, and the "
             + "operator watches it while you work. If an item has finished since, mark it completed and the next "
             + "item in_progress in your next response, beside that response's other tool calls; otherwise carry on.";
+
+    private static final String CALL_OUT_OF_CONTEXT =
+            "The checklist call that set this list is no longer in the conversation above. Its current state:\n";
+    private static final String CLOSED_SINCE_CALL = "After your reply, the items it finished were marked completed, so"
+            + " this list has moved on from your last checklist call above. Its current state:\n";
 
     @Override
     public String name() { return NAME; }
@@ -151,6 +160,39 @@ public class CheckListTool implements ToolRegistry.Tool {
         });
     }
 
+    /**
+     * Store {@code items} as the conversation's list unless a list was stored after {@code storedAt}. One statement
+     * checks and writes, so a later call is never overwritten. Returns whether it stored them.
+     */
+    public static boolean storeIfUnchanged(Long conversationId, Instant storedAt, JsonArray items) {
+        return Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.checklist = :items,"
+                        + " c.checklistUpdatedAt = :now WHERE c.id = :id AND c.checklistUpdatedAt = :storedAt")
+                .setParameter("items", items.toString())
+                .setParameter("now", AppClock.now())
+                .setParameter("id", conversationId)
+                .setParameter("storedAt", storedAt)
+                .executeUpdate() == 1);
+    }
+
+    /** One line per item, numbered from 1 in the list's order: {@code 3. [in progress] Fix the parser}. */
+    public static String numbered(JsonArray items) {
+        var lines = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i).getAsJsonObject();
+            lines.append(i + 1).append(". [")
+                    .append(JsonArgs.optString(item, FIELD_STATUS, "pending").replace('_', ' ')).append("] ")
+                    .append(JsonArgs.optString(item, FIELD_CONTENT, "")).append('\n');
+        }
+        return lines.toString();
+    }
+
+    /** A copy of {@code items} with the items numbered in {@code numbers}, counted from 1, marked completed. */
+    public static JsonArray completing(JsonArray items, Set<Integer> numbers) {
+        var copy = items.deepCopy();
+        for (int n : numbers) copy.get(n - 1).getAsJsonObject().addProperty(FIELD_STATUS, "completed");
+        return copy;
+    }
+
     /** The conversation's stored list, or null when it has none or the stored text is not a JSON array. */
     public static @Nullable JsonArray storedItems(@Nullable String checklist) {
         if (checklist == null) return null;
@@ -164,18 +206,28 @@ public class CheckListTool implements ToolRegistry.Tool {
 
     /**
      * A reminder of the conversation's stored list for the turn's trailing context, or null when there is
-     * nothing to remind: no list, every item completed, or a {@code checklist} call still in {@code messages}.
-     * An unfinished list that more than {@link #ABANDONED_AFTER_USER_MESSAGES} user messages have passed
-     * without an update is abandoned: this clears it, so the chat stops showing it as well.
+     * nothing to remind: no list, every item completed, or a {@code checklist} call still in {@code messages}
+     * that the list matches. A list that is the latest such call with items since marked completed, as
+     * {@link agents.ChecklistCloseout} leaves it, is shown whatever its items. An unfinished list that more than
+     * {@link #ABANDONED_AFTER_USER_MESSAGES} user messages have passed without an update is abandoned: this clears
+     * it, so the chat stops showing it as well.
      */
     public static @Nullable String reminder(Conversation conversation, List<ChatMessage> messages) {
         var items = storedItems(conversation.checklist);
-        if (items == null || !hasOpenItem(items)) return null;
-        if (abandoned(conversation)) {
+        if (items == null) return null;
+        boolean open = hasOpenItem(items);
+        if (open && abandoned(conversation)) {
             forget(conversation);
             return null;
         }
-        if (callInContext(messages)) return null;
+        if (callInContext(messages)) {
+            var called = latestCallItems(messages);
+            return called != null && closedSince(called, items) ? reminderOf(items, CLOSED_SINCE_CALL) : null;
+        }
+        return open ? reminderOf(items, CALL_OUT_OF_CONTEXT) : null;
+    }
+
+    private static String reminderOf(JsonArray items, String note) {
         var lines = new StringBuilder();
         for (var el : items) {
             var item = el.getAsJsonObject();
@@ -185,9 +237,37 @@ public class CheckListTool implements ToolRegistry.Tool {
                     : JsonArgs.optString(item, FIELD_CONTENT, "");
             lines.append("- [").append(status.replace('_', ' ')).append("] ").append(text).append('\n');
         }
-        return "\n" + REMINDER_HEADING + "\n"
-                + "The checklist call that set this list is no longer in the conversation above. Its current state:\n"
-                + lines;
+        return "\n" + REMINDER_HEADING + "\n" + note + lines;
+    }
+
+    private static @Nullable JsonArray latestCallItems(List<ChatMessage> messages) {
+        for (var m : messages.reversed()) {
+            var calls = m.toolCalls();
+            if (calls == null || calls.isEmpty()) continue;
+            var latest = latestCall(calls);
+            if (latest != null) return callItems(latest);
+        }
+        return null;
+    }
+
+    /** {@code stored} is {@code called}, item for item, with at least one open item since marked completed. */
+    private static boolean closedSince(JsonArray called, JsonArray stored) {
+        if (called.size() != stored.size()) return false;
+        boolean moved = false;
+        for (int i = 0; i < stored.size(); i++) {
+            if (!called.get(i).isJsonObject() || !stored.get(i).isJsonObject()) return false;
+            var was = called.get(i).getAsJsonObject();
+            var now = stored.get(i).getAsJsonObject();
+            if (!Objects.equals(JsonArgs.optString(was, FIELD_CONTENT), JsonArgs.optString(now, FIELD_CONTENT))) {
+                return false;
+            }
+            var before = JsonArgs.optString(was, FIELD_STATUS, "pending");
+            var after = JsonArgs.optString(now, FIELD_STATUS, "pending");
+            if (before.equals(after)) continue;
+            if (!"completed".equals(after)) return false;
+            moved = true;
+        }
+        return moved;
     }
 
     /**
@@ -234,13 +314,16 @@ public class CheckListTool implements ToolRegistry.Tool {
         }
     }
 
-    private static boolean hasOpenItem(JsonArray items) {
+    public static boolean hasOpenItem(JsonArray items) {
         for (var el : items) {
-            if (el.isJsonObject() && !"completed".equals(JsonArgs.optString(el.getAsJsonObject(), FIELD_STATUS, "pending"))) {
-                return true;
-            }
+            if (isOpen(el)) return true;
         }
         return false;
+    }
+
+    /** An item not yet completed. */
+    public static boolean isOpen(JsonElement item) {
+        return item.isJsonObject() && !"completed".equals(JsonArgs.optString(item.getAsJsonObject(), FIELD_STATUS, "pending"));
     }
 
     /**

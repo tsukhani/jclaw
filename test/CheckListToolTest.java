@@ -159,6 +159,77 @@ class CheckListToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aListClosedAfterTheReplyIsShownBesideTheCallItMovedOnFrom() {
+        storeList("completed", "completed");
+
+        assertEquals("\n" + CheckListTool.REMINDER_HEADING + "\n"
+                        + "After your reply, the items it finished were marked completed, so this list has moved on"
+                        + " from your last checklist call above. Its current state:\n"
+                        + "- [completed] Run tests\n- [completed] Fix the parser\n",
+                CheckListTool.reminder(conversation, withTwoItemsCall()));
+    }
+
+    @Test
+    void aListPartlyClosedAfterTheReplyShowsTheStepStillOpen() {
+        conversation.checklist = """
+                [{"content":"Run tests","status":"completed","activeForm":"Running tests"},
+                 {"content":"Fix the parser","status":"completed","activeForm":"Fixing the parser"},
+                 {"content":"Ship it","status":"pending","activeForm":"Shipping it"}]""";
+        conversation.checklistUpdatedAt = Instant.now();
+        conversation.save();
+        var call = new ToolCall("c1", "function", new FunctionCall("checklist", """
+                {"items":[
+                  {"content":"Run tests","status":"completed","activeForm":"Running tests"},
+                  {"content":"Fix the parser","status":"in_progress","activeForm":"Fixing the parser"},
+                  {"content":"Ship it","status":"pending","activeForm":"Shipping it"}
+                ]}"""));
+
+        assertEquals("\n" + CheckListTool.REMINDER_HEADING + "\n"
+                        + "After your reply, the items it finished were marked completed, so this list has moved on"
+                        + " from your last checklist call above. Its current state:\n"
+                        + "- [completed] Run tests\n- [completed] Fix the parser\n- [pending] Ship it\n",
+                CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"),
+                        new ChatMessage("assistant", null, List.of(call), null, null))));
+    }
+
+    @Test
+    void aStoredListDifferingFromTheCallInContextAnyOtherWayGetsNoReminder() {
+        storeList("in_progress", "completed");
+        assertNull(CheckListTool.reminder(conversation, withTwoItemsCall()), "an item reopened");
+
+        conversation.checklist = """
+                [{"content":"Run tests","status":"completed","activeForm":"Running tests"},
+                 {"content":"Fix the lexer","status":"completed","activeForm":"Fixing the lexer"}]""";
+        assertNull(CheckListTool.reminder(conversation, withTwoItemsCall()), "an item renamed");
+
+        conversation.checklist = """
+                [{"content":"Run tests","status":"completed","activeForm":"Running tests"},
+                 {"content":"Fix the parser","status":"completed","activeForm":"Fixing the parser"},
+                 {"content":"Ship it","status":"completed","activeForm":"Shipping it"}]""";
+        assertNull(CheckListTool.reminder(conversation, withTwoItemsCall()), "an item added");
+    }
+
+    @Test
+    void theReminderComparesTheStoredListWithTheLatestCallInContext() {
+        storeList("completed", "completed");
+        var older = new ToolCall("c0", "function", new FunctionCall("checklist", """
+                {"items":[
+                  {"content":"Run tests","status":"in_progress","activeForm":"Running tests"},
+                  {"content":"Fix the parser","status":"pending","activeForm":"Fixing the parser"}
+                ]}"""));
+        var latest = new ToolCall("c1", "function", new FunctionCall("checklist", """
+                {"items":[
+                  {"content":"Run tests","status":"completed","activeForm":"Running tests"},
+                  {"content":"Fix the parser","status":"completed","activeForm":"Fixing the parser"}
+                ]}"""));
+        var messages = List.of(ChatMessage.user("hi"),
+                new ChatMessage("assistant", null, List.of(older), null, null),
+                new ChatMessage("assistant", null, List.of(latest), null, null));
+
+        assertNull(CheckListTool.reminder(conversation, messages), "the latest call already shows the list done");
+    }
+
+    @Test
     void theReminderRidesInsideTheTrailingClockMessage() {
         storeTwoItems(Instant.now());
         var messages = List.of(ChatMessage.system("sys"), ChatMessage.user("hi"));
@@ -269,6 +340,21 @@ class CheckListToolTest extends TransactionalUnitTest {
 
     private static ToolCall call(String id, String name, String args) {
         return new ToolCall(id, "function", new FunctionCall(name, args));
+    }
+
+    /** Run tests and Fix the parser, stored with these statuses. */
+    private void storeList(String runTests, String fixTheParser) {
+        conversation.checklist = """
+                [{"content":"Run tests","status":"%s","activeForm":"Running tests"},
+                 {"content":"Fix the parser","status":"%s","activeForm":"Fixing the parser"}]""".formatted(runTests, fixTheParser);
+        conversation.checklistUpdatedAt = Instant.now();
+        conversation.save();
+    }
+
+    /** The conversation so far, holding the call that set {@link #TWO_ITEMS}: Run tests done, Fix the parser open. */
+    private static List<ChatMessage> withTwoItemsCall() {
+        var call = new ToolCall("c1", "function", new FunctionCall("checklist", TWO_ITEMS));
+        return List.of(ChatMessage.user("hi"), new ChatMessage("assistant", null, List.of(call), null, null));
     }
 
     private void storeTwoItems(Instant updatedAt) {
