@@ -108,9 +108,13 @@ function roundBreak(shown: string, next: string): string {
   return shown.endsWith('\n') ? '\n' : '\n\n'
 }
 
-/** A New Chat's sends: the newest still waiting on its answer, and whether the view on the chat has closed. */
+/**
+ * A New Chat's sends: the newest still waiting on its answer, the conversation an answered one made, and whether the
+ * view on the chat has closed.
+ */
 interface NewChat {
   latest: Promise<number | null> | null
+  created: number | null
   left: boolean
 }
 
@@ -351,7 +355,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   // The New Chat shown; closing the view replaces it. A send settles with the conversation it created once its answer
   // is applied, a load it started included, and the chat's next send goes there, or, after a command, which creates
   // none, creates it. Once the chat is left nothing from it is placed, but its sends still chain to one conversation.
-  let newChat: NewChat = { latest: null, left: false }
+  let newChat: NewChat = { latest: null, created: null, left: false }
   // This tab's /compact until its answer comes, which the bus may end first.
   let compactSend: CompactSend | null = null
 
@@ -393,7 +397,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     shownTurnId = null
     // Whatever closed the view, a send from it places nothing and holds up no later one.
     newChat.left = true
-    newChat = { latest: null, left: false }
+    newChat = { latest: null, created: null, left: false }
     if (turn) {
       dropTurn()
       clearStreamBuffers()
@@ -1070,6 +1074,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     triggerRef(messages)
     scrollToBottom()
     focusInput()
+    // It goes to the conversation it was typed in, or its New Chat's, wherever the view is once its files upload.
+    let sentConversationId = selectedConvoId.value
+    const chat = sentConversationId === null ? newChat : null
+    let gen = viewGen
     const uploadAhead = lastUpload
     let release!: () => void
     lastUpload = new Promise<void>((resolve) => {
@@ -1100,10 +1108,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // The message goes with the picks held then or made by a command ahead.
     let overrides = deps.pendingOverrides?.value ?? {}
     // A New Chat creates its conversation with its first message; one sent before that has settled goes there too.
-    let sentConversationId = selectedConvoId.value
-    const chat = sentConversationId === null ? newChat : null
-    let gen = viewGen
     const waited = chat?.latest != null
+    if (chat && !waited && chat.created !== null) {
+      // The chat's first message was answered while this one waited to post.
+      sentConversationId = chat.created
+      if (selectedConvoId.value === sentConversationId) gen = viewGen
+    }
     for (let ahead = chat?.latest ?? null; chat && ahead;) {
       sentConversationId = await ahead
       // An answer following its conversation moved the view there; leaving the chat did not.
@@ -1192,6 +1202,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       if (!filesBack) revokeAttachmentPreviews(pending)
       if (chat && created) {
         if (chat.latest === created) chat.latest = null
+        if (answer?.conversationId != null) chat.created = answer.conversationId
         settle(answer?.conversationId ?? null)
       }
     }

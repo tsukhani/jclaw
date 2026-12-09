@@ -507,7 +507,7 @@ describe('useChatStream', () => {
     })
   })
 
-  describe('a send whose files are still uploading (JF-936)', () => {
+  describe('a send whose files are still uploading (JF-936, JF-937)', () => {
     const note = () => new File(['a note'], 'note.txt', { type: 'text/plain' })
     const handles = [{ attachmentId: 'a1', originalFilename: 'note.txt', mimeType: 'text/plain', sizeBytes: 6, kind: 'FILE' as const }]
 
@@ -671,6 +671,81 @@ describe('useChatStream', () => {
       expect(bodies.map(b => b.message)).toEqual(['Then list its dates.'])
       expect(deps.input.value).toBe('Summarize the attached note.')
       expect(contents(deps)).toEqual([['user', 'Then list its dates.']])
+    })
+    it('posts to the conversation it was typed in when another opens during its upload, and shows it only there', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const sending = api.sendMessage()
+      deps.selectedConvoId.value = 43
+      deps.followedConvoId.value = 43
+      deps.messages.value = []
+      held.answer()
+      await sending
+      await flushPromises()
+
+      expect(bodies.map(b => [b.message, b.conversationId])).toEqual([['Summarize the attached note.', 42]])
+      expect(deps.selectedConvoId.value).toBe(43)
+      expect(contents(deps)).toEqual([])
+    })
+
+    it('sends a New Chat message whose upload outlasts the chat\'s first answer to the conversation that answer made', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 45 }))
+      const held = heldUpload()
+      const deps = makeDeps({ uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'first'
+      const first = api.sendMessage()
+      deps.attachedFiles.value = [note()]
+      deps.input.value = 'Summarize the attached note.'
+      const second = api.sendMessage()
+      await first
+      await flushPromises()
+      expect(deps.selectedConvoId.value).toBe(45)
+      held.answer()
+      await second
+      await flushPromises()
+
+      expect(bodies.map(b => [b.message, b.conversationId])).toEqual([['first', null], ['Summarize the attached note.', 45]])
+      expect(contents(deps)).toEqual([['user', 'first'], ['user', 'Summarize the attached note.']])
+    })
+
+    it('sends a New Chat message to the conversation the chat\'s first message made though the operator left the chat during its upload', async () => {
+      let answerFirst!: () => void
+      const firstHeld = new Promise<void>((resolve) => {
+        answerFirst = resolve
+      })
+      const bodies = serveTurnStart(async (body) => {
+        if (body.message === 'first') await firstHeld
+        return { status: 'started', conversationId: 45 }
+      })
+      const held = heldUpload()
+      const deps = makeDeps({ uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'first'
+      const first = api.sendMessage()
+      deps.attachedFiles.value = [note()]
+      deps.input.value = 'Summarize the attached note.'
+      const second = api.sendMessage()
+      await vi.waitFor(() => expect(bodies).toHaveLength(1))
+      deps.selectedConvoId.value = 42
+      deps.followedConvoId.value = 42
+      deps.messages.value = []
+      answerFirst()
+      await first
+      await flushPromises()
+      expect(deps.selectedConvoId.value).toBe(42)
+      held.answer()
+      await second
+      await flushPromises()
+
+      expect(bodies.map(b => [b.message, b.conversationId])).toEqual([['first', null], ['Summarize the attached note.', 45]])
+      expect(contents(deps)).toEqual([])
     })
   })
 
