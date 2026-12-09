@@ -107,7 +107,7 @@ Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out
     JCLAW_TEST_BACKEND="$scope" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test > logs/release-check-local.log 2>&1
     ```
     Its first line says whether the Chromium build the Java Playwright pins is installed, and so whether the live-browser classes ran (JF-452). When it names that build as not installed, run `./gradlew playwrightInstall` and this step again before reporting the Mac run. The frontend run is the candidate's.
-13. Wait for the candidate without polling: it takes about 30 minutes (Build, Test, Sonar, Package and the image). Start a background `sleep 1500`, then check every five minutes with `mcp__jenkins__getBuild` (`jobFullName: "JClaw-candidate"`, `tree: "number,building,result,displayName,description"`) until `building` is false.
+13. Wait for the candidate. Of the 20 candidates from v1.1.1-rc.1 to v1.1.6-rc.2, each green one took 13–19 minutes (Build, Test, Sonar, Package, the upgrade rehearsals and the image), and each red one stopped after 5–10, most of them at Sonar, so a first wait sized for a green run leaves a red one sitting idle. Start a background `sleep 300`, check when it fires with `mcp__jenkins__getBuild` (`jobFullName: "JClaw-candidate"`, `tree: "number,building,result,displayName,description"`), and then every two minutes until `building` is false.
 
 **Report**
 
