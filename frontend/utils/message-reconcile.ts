@@ -130,36 +130,9 @@ interface PriorCall {
   ownerOpen: boolean
 }
 
-interface WindowRow {
-  fresh: Message
-  shown: Message | undefined
-}
-
 function sameToolCalls(a: ToolCall[], b: ToolCall[]): boolean {
   return a.length === b.length && a.every((tc, i) => tc.id === b[i]!.id && tc.resultText === b[i]!.resultText
     && (tc.roundText ?? null) === (b[i]!.roundText ?? null))
-}
-
-// A partial window hydrates only its own rows, so a shown row's calls from before it would be dropped: keep them on
-// that row, or, once the row has handed its calls on, on the window's newest row with calls (JCLAW-1209). They precede
-// every call of the window, which hydration has already put where a full fetch puts it.
-function keepEarlierCalls(window: WindowRow[]): void {
-  const placed = new Set<string>()
-  for (const { fresh } of window) for (const tc of fresh.toolCalls ?? []) placed.add(tc.id)
-  const carried: ToolCall[] = []
-  for (const { fresh, shown } of window) {
-    const earlier = (shown?.toolCalls ?? []).filter(tc => !placed.has(tc.id))
-    if (!earlier.length) continue
-    if (fresh.toolCalls?.length) fresh.toolCalls = [...earlier, ...fresh.toolCalls]
-    else carried.push(...earlier)
-  }
-  if (!carried.length) return
-  for (let i = window.length - 1; i >= 0; i--) {
-    const fresh = window[i]!.fresh
-    if (!fresh.toolCalls?.length) continue
-    fresh.toolCalls = [...carried, ...fresh.toolCalls]
-    return
-  }
 }
 
 /**
@@ -193,8 +166,15 @@ function settleCallStates(row: Message, had: ToolCall[], prior: Map<string, Prio
   }
 }
 
+// Every field the server sends, so one it sets on an attachment already shown, as `deleted`, reaches the row; a
+// client-only field starts with `_`.
+function attachmentDigest(att: MessageAttachment): string {
+  return JSON.stringify(Object.entries(att).filter(([k, v]) => !k.startsWith('_') && v != null)
+    .sort(([a], [b]) => a.localeCompare(b)))
+}
+
 function sameAttachments(a: MessageAttachment[], b: MessageAttachment[]): boolean {
-  return a.length === b.length && a.every((att, i) => att.uuid === b[i]!.uuid)
+  return a.length === b.length && a.every((att, i) => attachmentDigest(att) === attachmentDigest(b[i]!))
 }
 
 // Hydration hangs a turn's calls on its last row so far, so between two fetches a row already shown can gain a call's
@@ -221,13 +201,14 @@ function syncHydratedFields(shown: Message, fresh: Message, prior: Map<string, P
  * Merges `fresh`, the server's rows from some point of a conversation on, into the rows `shown` holds, matched by
  * server id. Hydrates `fresh`, then brings each shown row in the window to what a reload would show on it, its tool
  * calls, results and attachments, in place, keeping its other client-only state; rows not shown come back as
- * additions with the collapse defaults applied. `partial` marks a window that may begin after some of a turn's
- * rounds, whose calls are kept rather than dropped. Rows with no server id are left alone.
+ * additions with the collapse defaults applied. Rows with no server id are left alone. `fresh` must begin where
+ * nothing earlier waits to attach, the conversation's start or a row after a settled one, as `newRowsCursor` picks:
+ * a window that began within a run of tool rounds would hang their calls and attachments elsewhere than a reload does.
  */
-export function reconcileWindow(shown: readonly Message[], fresh: Message[], partial: boolean): ReconciledWindow {
+export function reconcileWindow(shown: readonly Message[], fresh: Message[]): ReconciledWindow {
   hydrateToolCalls(fresh as unknown as Array<Record<string, unknown>>)
   const shownById = indexFreshById(shown)
-  const window: WindowRow[] = []
+  const window: Array<{ fresh: Message, shown: Message | undefined }> = []
   const seen = new Set<number>()
   for (const m of fresh) {
     if (typeof m.id !== 'number' || seen.has(m.id)) continue
@@ -244,7 +225,6 @@ export function reconcileWindow(shown: readonly Message[], fresh: Message[], par
       prior.set(tc.id, { expanded: tc._expanded, chosen, owner, ownerOpen: owner.toolCallsCollapsed === false })
     })
   }
-  if (partial) keepEarlierCalls(window)
   const rows: Message[] = []
   const additions: Message[] = []
   let changed = false
@@ -302,7 +282,7 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
   const kept = held.size ? fresh.filter(r => !held.has(r.id!)) : fresh
   backfillServerIds(shown.filter(m => typeof m.id === 'number' || (!m._local && !m._sending && pairable(m))), kept)
   const backfilled = unpaired.some(m => typeof m.id === 'number')
-  const window = reconcileWindow(shown, kept, false)
+  const window = reconcileWindow(shown, kept)
   const byId = new Map<number, Message>()
   const localAfter = new Map<number | null, Message[]>()
   const unsaved: Message[] = []
@@ -333,6 +313,6 @@ export function messageRenderToken(msg: Message): string {
   const calls = (msg.toolCalls ?? [])
     .map(tc => `${tc.id}:${tc._expanded ? 1 : 0}:${tc.resultText == null ? '-' : tc.resultText.length}`)
     .join(',')
-  const attachments = (msg.attachments ?? []).map(a => `${a.uuid}${a.deleted ? '!' : ''}`).join(',')
+  const attachments = (msg.attachments ?? []).map(attachmentDigest).join(',')
   return `${!!msg.thinkingCollapsed}|${!!msg.toolCallsCollapsed}|${calls}|${attachments}|${msg._route?.model ?? ''}${msg._route?.failover ? '!' : ''}`
 }

@@ -10,16 +10,19 @@ import {
   type Ref,
   type ShallowRef,
 } from 'vue'
-import { fetchConversationMessages } from '~/utils/conversation-messages'
+import { useConversationStream, type TurnFrame } from '~/composables/useConversationStream'
+import { useEventBus } from '~/composables/useEventBus'
+import { fetchConversationMessages, fetchMessagesAfter } from '~/utils/conversation-messages'
 import { reconcileWindow } from '~/utils/message-reconcile'
 import type { Message } from '~/types/api'
 import type { SubagentRunStatus } from '~/utils/subagent-status'
 
 /**
  * A subagent run's child transcript for the Background row that shows its latest lines (JCLAW-1205, JF-207): loaded in
- * full on every mount, refetched from a recent offset every 5 s while the run is RUNNING and the
- * tab is visible, fetched in full once more when the run ends so its last messages land, and
- * merged by server id.
+ * full on every mount and, while the run is RUNNING, kept current from the child conversation's stream (JF-208), where
+ * a frame that follows a save reads the rows saved since the last read. Each read hydrates the whole transcript again,
+ * so every call and attachment shows on the row a reload shows it on. Fetched in full once more when the run ends, which
+ * also brings a row that committed below one already read.
  */
 export interface UseSubagentTranscript {
   messages: ShallowRef<Message[]>
@@ -34,57 +37,30 @@ interface CachedTranscript {
   messages: ShallowRef<Message[]>
   loaded: Ref<boolean>
   revision: Ref<number>
+  /** The rows as the server sent them: hydration rewrites the rows it is given, so each read hydrates a copy. */
+  raw: Message[]
 }
 
-const POLL_INTERVAL_MS = 5000
 // Module-level because collapsing a row unmounts its lines, and a re-expand must show what was loaded.
 const cache = new Map<number, CachedTranscript>()
 
 function cachedTranscript(id: number): CachedTranscript {
   let entry = cache.get(id)
   if (!entry) {
-    entry = { messages: shallowRef<Message[]>([]), loaded: ref(false), revision: ref(0) }
+    entry = { messages: shallowRef<Message[]>([]), loaded: ref(false), revision: ref(0), raw: [] }
     cache.set(id, entry)
   }
   return entry
 }
 
-// Hydration carries calls forward to the next assistant row with content, so a window can only begin
-// just after such a row, and no later than the first row still waiting on a call's result. A run made
-// only of tool calls has no content row until it ends (JCLAW-1209), so a completed result anchors a
-// window too; either way the window starts no later than the row the calls aggregate onto, which must
-// be re-hydrated or the calls a later row takes over would render twice.
-function incrementalStart(shown: Message[]): number {
-  let limit = shown.findIndex(m => m.toolCalls?.some(tc => tc.resultText == null))
-  if (limit < 0) limit = shown.length
-  for (let i = shown.length - 1; i >= 0; i--) {
-    if (shown[i]!.toolCalls?.length) {
-      limit = Math.min(limit, i)
-      break
-    }
-  }
-  for (let i = limit; i > 0; i--) {
-    const before = shown[i - 1]!
-    if (before.role === 'assistant' && before.content) return i
-  }
-  for (let i = limit; i > 0; i--) {
-    if (shown[i - 1]!.role === 'tool') return i
-  }
-  return 0
-}
+// A turn saves its rows before its tool_call and terminal frames go out, and a cue says rows were saved outside one.
+const AFTER_A_SAVE = new Set(['init', 'tool_call', 'complete', 'error', 'stopped', 'rows'])
 
-// The endpoint's offset counts every row, tool rows included, in the order the cache holds them;
-// a deleted row or two rows sharing a timestamp breaks that, which the ids reveal.
-function linesUp(shown: Message[], rows: Message[], offset: number): boolean {
-  return rows.length > 0 && rows.every((m, i) => offset + i >= shown.length || m.id === shown[offset + i]!.id)
-}
-
-// `fresh` holds the server's rows from cache index `from` on; from 0 it replaces the list in server order.
-function merge(entry: CachedTranscript, fresh: Message[], from: number): void {
+function show(entry: CachedTranscript, raw: Message[]): void {
+  entry.raw = raw
   const prev = entry.messages.value
-  const { rows, changed } = reconcileWindow(prev, fresh, from > 0)
-  const next = [...prev.slice(0, from), ...rows]
-  if (next.length !== prev.length || next.some((m, i) => m !== prev[i])) entry.messages.value = next
+  const { rows, changed } = reconcileWindow(prev, structuredClone(raw))
+  if (rows.length !== prev.length || rows.some((m, i) => m !== prev[i])) entry.messages.value = rows
   else if (changed) triggerRef(entry.messages)
   else return
   entry.revision.value++
@@ -96,29 +72,28 @@ export function useSubagentTranscript(
 ): UseSubagentTranscript {
   const entry = cachedTranscript(childConversationId)
   const failed = ref(false)
-  let timer: ReturnType<typeof setInterval> | undefined
-  let inFlight: Promise<void> | null = null
   let active = true
   const isActive = () => active
+  // One read at a time: whatever is asked meanwhile runs once after it, so it starts after every save it was asked for.
+  let wanted: 'none' | 'new' | 'full' = 'none'
+  let reading: Promise<void> | null = null
 
-  async function fetchOnce(full: boolean): Promise<void> {
+  async function readOnce(full: boolean): Promise<void> {
     try {
-      const start = full ? 0 : incrementalStart(entry.messages.value)
-      if (start > 0) {
-        // One row before the window anchors the offset to a row the cache already holds.
-        const rows = await fetchConversationMessages(childConversationId, start - 1, isActive)
-        if (!rows) return
-        if (linesUp(entry.messages.value, rows, start - 1)) {
-          merge(entry, rows.slice(1), start)
-          failed.value = false
-          return
-        }
-        if (!active) return
+      if (full || !entry.loaded.value) {
+        const rows = await fetchConversationMessages(childConversationId, 0, isActive)
+        if (!rows || !active) return
+        show(entry, rows)
+        entry.loaded.value = true
       }
-      const rows = await fetchConversationMessages(childConversationId, 0, isActive)
-      if (!rows) return
-      merge(entry, rows, 0)
-      entry.loaded.value = true
+      else {
+        const known = new Set(entry.raw.map(m => m.id))
+        const newest = Math.max(0, ...entry.raw.map(m => m.id ?? 0))
+        const rows = await fetchMessagesAfter(childConversationId, newest)
+        if (!active) return
+        const added = rows.filter(m => !known.has(m.id))
+        if (added.length) show(entry, [...entry.raw, ...added])
+      }
       failed.value = false
     }
     catch (e) {
@@ -127,51 +102,53 @@ export function useSubagentTranscript(
     }
   }
 
-  // Waits out a fetch already under way: the final fetch must start after the run ended, not join one that began before.
-  async function load(full: boolean): Promise<void> {
-    while (inFlight) await inFlight
-    if (!active) return
-    inFlight = fetchOnce(full).finally(() => {
-      inFlight = null
+  function read(full: boolean): Promise<void> {
+    if (full) wanted = 'full'
+    else if (wanted === 'none') wanted = 'new'
+    reading ??= (async () => {
+      while (active && wanted !== 'none') {
+        const next = wanted === 'full'
+        wanted = 'none'
+        await readOnce(next)
+      }
+    })().finally(() => {
+      reading = null
     })
-    await inFlight
+    return reading
   }
 
-  function startPolling() {
-    timer ??= setInterval(() => {
-      if (inFlight || document.hidden) return
-      void load(false)
-    }, POLL_INTERVAL_MS)
-  }
-
-  function stopPolling() {
-    clearInterval(timer)
-    timer = undefined
-  }
+  const stream = useConversationStream({
+    onFrame: (frame: TurnFrame) => {
+      if (frame.type === 'resync') void read(true)
+      else if (frame.type && AFTER_A_SAVE.has(frame.type)) void read(false)
+    },
+    // Rows saved while the stream was away.
+    onOpen: () => void read(false),
+  })
+  useEventBus().onOpen(() => stream.reopen())
 
   watch(() => toValue(status), (now, was) => {
     if (now === 'RUNNING') {
-      startPolling()
+      stream.open(childConversationId)
       return
     }
-    stopPolling()
-    if (was === 'RUNNING') void load(true)
+    stream.close()
+    if (was === 'RUNNING') void read(true)
   })
 
   // Always fetch: a killed or timed-out child can still persist the reply that was in flight.
   onMounted(() => {
-    if (toValue(status) === 'RUNNING') startPolling()
-    void load(true)
+    if (toValue(status) === 'RUNNING') stream.open(childConversationId)
+    void read(true)
   })
 
   onUnmounted(() => {
     active = false
-    stopPolling()
   })
 
   // `failed` stays set until a fetch succeeds, so a Retry control stays mounted while it runs.
   function retry(): Promise<void> {
-    return load(true)
+    return read(true)
   }
 
   return { messages: entry.messages, loaded: entry.loaded, failed, revision: entry.revision, retry }

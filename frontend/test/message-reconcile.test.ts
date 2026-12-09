@@ -6,6 +6,7 @@ import {
   indexFreshById,
   backfillServerIds,
   mergeNewRows,
+  messageRenderToken,
   reconcileWindow,
 } from '~/utils/message-reconcile'
 import { thinkingHeaderLabel } from '~/utils/thinking'
@@ -187,7 +188,7 @@ describe('reconcileWindow', () => {
     ]
     const fresh = [callRow(2, 'a'), resultRow(3, 'a'), m({ id: 4, role: 'assistant', content: 'Halfway.' }), callRow(5, 'b'), resultRow(6, 'b')]
 
-    const merged = reconcileWindow(shown, fresh, true)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(owners(merged.rows)).toEqual([[4, ['a']], [5, ['b']]])
     expect(merged.rows[0]).toBe(shown[1])
@@ -211,7 +212,7 @@ describe('reconcileWindow', () => {
     const fresh = [callRow(10, 'x', 'Done before.'), resultRow(11, 'x'), m({ id: 12, role: 'user', content: 'again' }),
       callRow(13, 'a'), resultRow(14, 'a'), callRow(15, 'b'), resultRow(16, 'b')]
 
-    const merged = reconcileWindow(shown, fresh, true)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(owners(merged.rows)).toEqual([[10, ['x']], [15, ['a', 'b']]])
     const taker = merged.rows.find(r => r.id === 15)!
@@ -226,7 +227,7 @@ describe('reconcileWindow', () => {
     let shown: Message[] = []
     for (const [id, callId] of [[2, 'a'], [4, 'b'], [6, 'c']] as const) {
       server.push(callRow(id, callId), resultRow(id + 1, callId))
-      shown = [...shown, ...reconcileWindow(shown, structuredClone(server), false).additions]
+      shown = [...shown, ...reconcileWindow(shown, structuredClone(server)).additions]
     }
 
     expect(shown.filter(r => r.toolCalls?.length).map(r => [r.id, r.toolCalls!.map(tc => `${tc.id}: ${tc._expanded}`)]))
@@ -244,7 +245,7 @@ describe('reconcileWindow', () => {
     const fresh = [m({ id: 1, role: 'user', content: 'go' }), m({ id: 2, role: 'assistant', content: 'Running both.', toolCalls: calls }),
       resultRow(3, 'a'), resultRow(4, 'b')]
 
-    const merged = reconcileWindow(shown, fresh, false)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(owner.toolCalls!.map(tc => `${tc.id}: ${tc._expanded}, ${tc.resultText}`)).toEqual(['a: true, a done', 'b: false, b done'])
     expect(owner.toolCallsCollapsed).toBe(false)
@@ -258,11 +259,60 @@ describe('reconcileWindow', () => {
     const fresh = [m({ id: 1, role: 'user', content: 'draw a cat' }), { ...callRow(2, 'a'), attachments: [image] }, resultRow(3, 'a'),
       m({ id: 4, role: 'assistant', content: 'Here it is.' })]
 
-    const merged = reconcileWindow(shown, fresh, false)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(merged.rows.filter(r => r.attachments?.length).map(r => [r.id, r.attachments!.map(a => a.uuid)])).toEqual([[4, ['img-1']]])
     expect(merged.rows[3]).toBe(reply)
     expect(merged.changed).toBe(true)
+  })
+
+  describe('an attachment a shown row already shows', () => {
+    const video = { uuid: 'vid-1', originalFilename: 'clip.mp4', mimeType: 'video/mp4', sizeBytes: 0, kind: 'VIDEO' as const,
+      generated: true, generationMetadata: '{"prompt":"a cat"}', generationJobId: 31 }
+
+    function mergeInto(shownAttachment: object, freshAttachment: object) {
+      const reply = m({ id: 2, role: 'assistant', content: 'Here it is.', attachments: [{ ...video, ...shownAttachment }] })
+      const shown = [m({ id: 1, role: 'user', content: 'film a cat' }), reply]
+      const fresh = [m({ id: 1, role: 'user', content: 'film a cat' }),
+        m({ id: 2, role: 'assistant', content: 'Here it is.', attachments: [{ ...video, ...freshAttachment }] })]
+      return { reply, merged: reconcileWindow(shown, fresh) }
+    }
+
+    it('shows as deleted once the server marks it deleted, on the row it was shown on (JF-208)', () => {
+      const shownToken = messageRenderToken(m({ attachments: [video] }))
+      const { reply, merged } = mergeInto({}, { deleted: true })
+
+      expect(merged.rows[1]).toBe(reply)
+      expect(reply.attachments).toEqual([{ ...video, deleted: true }])
+      // The row is mutated in place, so only a new token re-renders it.
+      expect(messageRenderToken(reply)).not.toBe(shownToken)
+      expect(merged.changed).toBe(true)
+    })
+
+    it.each([
+      { field: 'originalFilename', value: 'clip-final.mp4' },
+      { field: 'mimeType', value: 'video/webm' },
+      { field: 'sizeBytes', value: 2048 },
+      { field: 'kind', value: 'FILE' },
+      { field: 'generated', value: false },
+      { field: 'generationMetadata', value: '{"prompt":"a dog"}' },
+      { field: 'generationJobId', value: 32 },
+    ])('takes the server\'s $field when it changes, with a token that re-renders the row', ({ field, value }) => {
+      const shownToken = messageRenderToken(m({ attachments: [video] }))
+      const { reply, merged } = mergeInto({}, { [field]: value })
+
+      expect(reply.attachments).toEqual([{ ...video, [field]: value }])
+      expect(messageRenderToken(reply)).not.toBe(shownToken)
+      expect(merged.changed).toBe(true)
+    })
+
+    it('changes nothing when the server holds it as shown', () => {
+      const { reply, merged } = mergeInto({}, {})
+      const before = reply.attachments
+
+      expect(reply.attachments).toBe(before)
+      expect(merged.changed).toBe(false)
+    })
   })
 
   it('gives a shown call the round text its saved row brings, as the merge at a turn\'s end does (JF-568)', () => {
@@ -271,7 +321,7 @@ describe('reconcileWindow', () => {
     const fresh = [m({ id: 1, role: 'user', content: 'publish' }), m({ ...callRow(2, 'a'), roundText: 'Checking both sites first.' }),
       resultRow(3, 'a'), m({ id: 4, role: 'assistant', content: 'Both drafts are up.' })]
 
-    const merged = reconcileWindow(shown, fresh, false)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(reply.toolCalls!.map(tc => [tc.id, tc.roundText, tc._expanded])).toEqual([['a', 'Checking both sites first.', true]])
     expect(reply.toolCallsCollapsed).toBe(false)
@@ -286,7 +336,7 @@ describe('reconcileWindow', () => {
     ]
     const fresh = [m({ id: 1, role: 'user', content: 'go' }), callRow(2, 'a'), resultRow(3, 'a'), callRow(4, 'b'), resultRow(5, 'b')]
 
-    const merged = reconcileWindow(shown, fresh, false)
+    const merged = reconcileWindow(shown, fresh)
 
     expect(owners(merged.rows)).toEqual([[4, ['a', 'b']]])
     expect(merged.additions.map(r => r.id)).toEqual([4, 5])
@@ -296,7 +346,7 @@ describe('reconcileWindow', () => {
     const streaming = m({ _key: 'k', role: 'assistant', content: 'Working on it', toolCalls: [shownCall('s', true)] })
     const shown = [m({ id: 1, role: 'user', content: 'go' }), streaming]
 
-    const merged = reconcileWindow(shown, [m({ id: 1, role: 'user', content: 'go' }), m({ role: 'assistant', content: 'unsaved' })], true)
+    const merged = reconcileWindow(shown, [m({ id: 1, role: 'user', content: 'go' }), m({ role: 'assistant', content: 'unsaved' })])
 
     expect(merged.rows).toEqual([shown[0]])
     expect(merged.additions).toEqual([])
