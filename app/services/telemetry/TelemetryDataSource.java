@@ -114,12 +114,31 @@ public final class TelemetryDataSource implements DataSource, Consumer<@Nullable
 
     @Override
     public Connection getConnection() throws SQLException {
-        return current.getConnection();
+        return connect(null, null);
     }
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
-        return current.getConnection(username, password);
+        return connect(username, password);
+    }
+
+    // Hikari makes connections on its own thread, so a switch can run while one is being made: pooled after the switch's
+    // eviction, it would stay in the old state until it retires (JF-921). One made just before a switch and pooled just
+    // after its eviction still escapes; that window is Hikari's few statements between the two.
+    private Connection connect(@Nullable String username, @Nullable String password) throws SQLException {
+        var from = current;
+        var connection = open(from, username, password);
+        while (from != current) {
+            connection.close();
+            from = current;
+            connection = open(from, username, password);
+        }
+        return connection;
+    }
+
+    private static Connection open(DataSource source, @Nullable String username, @Nullable String password)
+            throws SQLException {
+        return username == null ? source.getConnection() : source.getConnection(username, password);
     }
 
     @Override

@@ -6,6 +6,8 @@ import services.telemetry.TelemetryDataSource;
 
 import javax.sql.DataSource;
 
+import java.util.function.UnaryOperator;
+
 /**
  * What a DEV restart leaves behind (JF-647, JF-648): Play keeps the pool and loads the application's classes anew, so
  * the datasource the pool draws its connections from is an instance of the class an older loader defined. This pool is
@@ -17,9 +19,14 @@ final class DevReloadPool {
 
     /** The caller closes it. */
     static HikariDataSource open(int maximumSize) throws Exception {
+        return open(maximumSize, UnaryOperator.identity());
+    }
+
+    /** {@link #open(int)}, drawing from {@code around} the driver's datasource. */
+    static HikariDataSource open(int maximumSize, UnaryOperator<DataSource> around) throws Exception {
         var live = DB.getDataSource().unwrap(HikariDataSource.class);
-        var raw = new DriverDataSource(live.getJdbcUrl(), live.getDriverClassName(), live.getDataSourceProperties(),
-                live.getUsername(), live.getPassword());
+        var raw = around.apply(new DriverDataSource(live.getJdbcUrl(), live.getDriverClassName(),
+                live.getDataSourceProperties(), live.getUsername(), live.getPassword()));
         var pool = new HikariDataSource();
         pool.setDataSource(anOlderLoadersTelemetryDataSource(raw, pool));
         pool.setMaximumPoolSize(maximumSize);

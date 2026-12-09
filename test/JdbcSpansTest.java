@@ -17,8 +17,15 @@ import utils.LatencyTrace;
 
 import javax.sql.DataSource;
 
+import java.io.PrintWriter;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
 
 
 /**
@@ -108,6 +115,117 @@ class JdbcSpansTest extends UnitTest {
             TelemetryDataSource.attachTo(kept, null);
             selectOnce(kept);
             assertEquals(List.of("SELECT CURRENT_DATE"), queries(exporter), "no further span once it is off");
+        }
+    }
+
+    /** JF-921: a connection Hikari starts making while tracing is on, and finishes after it is off, joins untraced. */
+    @Test
+    void aConnectionMadeAcrossASwitchOffJoinsThePoolUntraced() throws Exception {
+        var exporter = InMemorySpanExporter.create();
+        var refill = new HeldRefill();
+        try (var sdk = OpenTelemetrySdk.builder().setTracerProvider(SdkTracerProvider.builder()
+                     .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()).build();
+             var kept = DevReloadPool.open(2, refill::around)) {
+            refill.pool = kept;
+            selectOnce(kept);
+
+            TelemetryDataSource.attachTo(kept, sdk);
+            assertTrue(refill.held.await(10, TimeUnit.SECONDS),
+                    "Hikari started no traced connection in the background, so the switch-off below races nothing");
+            selectOnce(kept);
+
+            TelemetryDataSource.attachTo(kept, null);
+            selectOnce(kept);
+            assertEquals(List.of("SELECT CURRENT_DATE"), queries(exporter), "only the statement run while it was on is a span");
+        }
+    }
+
+    /**
+     * A {@link DevReloadPool}'s driver datasource that holds the first connection Hikari makes in the background while
+     * tracing is on until a thread waits for a connection, as a switch-off does: what a stalled CI agent did by chance.
+     */
+    private static final class HeldRefill implements DataSource {
+        final CountDownLatch held = new CountDownLatch(1);
+        volatile HikariDataSource pool;
+        private volatile DataSource raw;
+        private final AtomicBoolean armed = new AtomicBoolean(true);
+
+        DataSource around(DataSource driver) {
+            raw = driver;
+            return this;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            holdABackgroundTracedConnection();
+            return raw.getConnection();
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            holdABackgroundTracedConnection();
+            return raw.getConnection(username, password);
+        }
+
+        private void holdABackgroundTracedConnection() throws SQLException {
+            var p = pool;
+            // Hikari's own adder thread, with nobody waiting: a refill, not a borrower's connection.
+            if (p == null || !Thread.currentThread().getName().endsWith("connection-adder")) return;
+            var running = p.getHikariPoolMXBean();
+            if (running.getThreadsAwaitingConnection() > 0 || !tracing(p) || !armed.compareAndSet(true, false)) return;
+            held.countDown();
+            try {
+                for (int i = 0; i < 10_000 && running.getThreadsAwaitingConnection() == 0; i++) {
+                    Thread.sleep(1);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        // Another loader's TelemetryDataSource: asked by name.
+        private static boolean tracing(HikariDataSource pool) throws SQLException {
+            var inner = TelemetryDataSource.behind(pool);
+            try {
+                return (boolean) inner.getClass().getMethod("instrumented").invoke(inner);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return raw.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            raw.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            raw.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return raw.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            return raw.getParentLogger();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            return raw.unwrap(iface);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) throws SQLException {
+            return raw.isWrapperFor(iface);
         }
     }
 
