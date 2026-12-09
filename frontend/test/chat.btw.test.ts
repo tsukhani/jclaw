@@ -1114,6 +1114,117 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(document.activeElement).toBe(entry(component, 40).element)
   })
 
+  const LATER = exchange(43, 'did the backup run?', 'Yes, at 02:00.', '2026-12-05T07:40:00Z')
+
+  /** Presses x41's Continue from the keyboard and waits until the refusal is shown and said, focus kept on Continue. */
+  async function refuseContinue(component: VueWrapper, answer: NonNullable<typeof refusal> = { status: 404, code: 'not_found', message: NOT_HELD },
+    reason = NOT_HELD) {
+    refusal = answer
+    const said = listen(component)
+    continueButton(component, 41).element.focus()
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(said).toContain(reason))
+    await flushPromises()
+    expect(document.activeElement).toBe(continueButton(component, 41).element)
+  }
+
+  /**
+   * Answers the next read of the thread with `exchanges`, as a conversation.btw event brings it, and waits until the
+   * section shows them, so `exchanges` must differ from what it shows.
+   */
+  async function rereadThread(component: VueWrapper, exchanges: BtwExchange[]) {
+    thread = { limit: 20, exchanges }
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-entry-key')))
+      .toEqual(exchanges.map(x => `x${x.id}`)))
+    await flushPromises()
+  }
+
+  it('hands focus from a refused Continue to the exchange now in its place once a later read drops its exchange', async () => {
+    const after = exchange(42, 'and the staging box?', 'Untouched.')
+    thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), exchange(41, ASKED, ANSWER), after] }
+    const component = await openChat()
+    await refuseContinue(component)
+
+    // A read that still holds the exchange, here one bringing another tab's question, leaves focus where it was.
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.'), exchange(41, ASKED, ANSWER), after, LATER])
+    expect(document.activeElement).toBe(continueButton(component, 41).element)
+    expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]')).toBe(NOT_HELD)
+
+    // Past its day by the next read.
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.'), after, LATER])
+
+    expect(document.activeElement).toBe(entry(component, 42).element)
+  })
+
+  it('hands focus from a refused Continue to the exchange before it when a later read drops the last one', async () => {
+    const component = await openChat()
+    await refuseContinue(component)
+
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.')])
+
+    expect(document.activeElement).toBe(entry(component, 40).element)
+  })
+
+  it('hands focus from a Continue that failed to the link once a later read shows the exchange continued in another tab', async () => {
+    const component = await openChat()
+    await refuseContinue(component, { status: 500, page: PLAY_500 }, NOT_SAVED)
+    thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
+
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await vi.waitFor(() => expect(sideLink(component, 41).exists()).toBe(true))
+    await flushPromises()
+
+    expect(failureLine(component, 41).exists()).toBe(false)
+    expect(document.activeElement).toBe(sideLink(component, 41).element)
+  })
+
+  it('leaves focus where the operator moved it from a refused Continue when a later read drops its exchange', async () => {
+    const component = await openChat()
+    await refuseContinue(component)
+    const box = component.find<HTMLTextAreaElement>('#chat-message-input').element
+    box.focus()
+
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.')])
+
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('hands focus on from a refused exchange the operator left and came back to before a later read dropped it', async () => {
+    const component = await openChat()
+    await refuseContinue(component)
+    component.find<HTMLTextAreaElement>('#chat-message-input').element.focus()
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.'), exchange(41, ASKED, ANSWER), LATER])
+    entry(component, 41).find<HTMLButtonElement>('[data-testid="chat-btw-copy"]').element.focus()
+
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.'), LATER])
+
+    expect(document.activeElement).toBe(entry(component, 43).element)
+  })
+
+  it.each([
+    ['docked', 1200, false, '#chat-rail-title'],
+    ['an overlay', 390, true, '#chat-rail-title-overlay'],
+  ])('hands focus from a refused Continue to the rail\'s title when a later read finds the whole thread gone and the rail, %s, stays for a listed side', async (_, width, opens, title) => {
+    sideList = [{ id: SIDE, title: 'what changed in nginx overnight?', state: 'answered', at: '2026-12-05T07:30:00Z', reason: null }]
+    const component = await openChat(width)
+    if (opens) {
+      await component.find('#chat-rail-toggle').trigger('click')
+      await flushPromises()
+    }
+    await vi.waitFor(() => expect(component.find('[data-testid="queue-side-link"]').exists()).toBe(true))
+    expect(section(component).exists()).toBe(true)
+    await refuseContinue(component)
+
+    thread = { limit: 20, exchanges: [] }
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await vi.waitFor(() => expect(section(component).exists()).toBe(false))
+    await flushPromises()
+
+    expect(component.find('[data-testid="queue-side-link"]').exists()).toBe(true)
+    expect(document.activeElement).toBe(component.find(title).element)
+  })
+
   it('says JClaw did not answer when the request goes unanswered, with Retry beside it', async () => {
     unreachable.add(CONTINUE)
     const component = await openChat()

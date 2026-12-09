@@ -88,8 +88,18 @@ watch(() => props.entries, (entries) => {
 // leaves with the reason it sits beside, so its Continue holds the focus while the side starts, then hands it back to
 // Retry if it fails again (2.4.3).
 let continued: { key: string, index: number, retried: boolean } | null = null
+// A refused exchange keeps the focus until a later read, maybe long after, drops it (F23) or shows it continued in
+// another tab; that read hands the focus on as one coming mid-start would.
+let refused: string | null = null
 const continueEl = (key: string) => entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-continue"]') ?? null
+const sideLinkEl = (key: string) => entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-side-link"]') ?? null
+const focusLost = () => !document.activeElement || document.activeElement === document.body
+function focusNeighbor(entries: BtwEntry[], index: number) {
+  const neighbor = entries[Math.min(index, entries.length - 1)]
+  if (neighbor) entryEl(neighbor.key)?.focus()
+}
 function continueAsSide(entry: BtwEntry, retried = false) {
+  refused = null
   continued = { key: entry.key, index: props.entries.findIndex(e => e.key === entry.key), retried }
   if (retried) continueEl(entry.key)?.focus()
   emit('continue', entry.key)
@@ -100,6 +110,7 @@ watch(() => props.entries, (entries) => {
   const entry = entries.find(e => e.key === key)
   if (entry?.continuing) return
   continued = null
+  if (entry?.continueFailure) refused = key
   const held = entryEl(key)
   // In the 390 px overlay the line lands below the rail's fold, where the operator would see no outcome at all.
   if (entry?.continueFailure) held?.querySelector('[data-testid="chat-btw-continue-failure"]')?.scrollIntoView({ block: 'nearest' })
@@ -107,14 +118,38 @@ watch(() => props.entries, (entries) => {
     held?.querySelector<HTMLElement>('[data-testid="chat-btw-continue-retry"]')?.focus()
     return
   }
-  if (document.activeElement && document.activeElement !== document.body) return
+  if (!focusLost()) return
   if (!entry) {
-    const neighbor = entries[Math.min(index, entries.length - 1)]
-    if (neighbor) entryEl(neighbor.key)?.focus()
+    focusNeighbor(entries, index)
     return
   }
-  if (entry.sideId != null) entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-side-link"]')?.focus()
+  if (entry.sideId != null) sideLinkEl(key)?.focus()
 }, { flush: 'post' })
+// Before render, while the refused exchange is still in the DOM to ask whether it holds the focus.
+watch(() => props.entries, (entries, previous) => {
+  const key = refused
+  if (key == null) return
+  const entry = entries.find(e => e.key === key)
+  if (entry && entry.sideId == null) return
+  refused = null
+  if (!entryEl(key)?.contains(document.activeElement)) return
+  const index = previous.findIndex(e => e.key === key)
+  void nextTick(() => {
+    if (!focusLost()) return
+    if (entry) sideLinkEl(key)?.focus()
+    else focusNeighbor(entries, index)
+  })
+}, { flush: 'pre' })
+// A read that finds the whole thread gone takes this section away with the exchange, so the focus goes to the rail's
+// title, as the shell sends it from a slot whose content went; a rail that goes too leaves it to the shell.
+onBeforeUnmount(() => {
+  if (refused == null || !entryEl(refused)?.contains(document.activeElement)) return
+  const title = list.value?.closest('aside[aria-labelledby]')?.getAttribute('aria-labelledby')
+  if (!title) return
+  void nextTick(() => {
+    if (focusLost()) document.getElementById(title)?.focus()
+  })
+})
 
 const now = () => Date.now()
 </script>
