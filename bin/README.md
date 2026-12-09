@@ -23,6 +23,10 @@ trees. Nothing here ships in a `play dist` tarball.
 | `candidate-job.test.mjs` | Its tests: `node --test bin/candidate-job.test.mjs` |
 | `candidate-rc.mjs` | The rc number `/release-check` names its next candidate branch with — see below |
 | `candidate-rc.test.mjs` | Its tests: `node --test bin/candidate-rc.test.mjs` |
+| `test-class-times.mjs` | How each backend test class's time in a release's candidate compares with earlier releases', for `/deploy`, and the slowest classes, for `/test-profile` — see below |
+| `test-class-times.test.mjs` | Its tests, against a stub Jenkins: `node --test bin/test-class-times.test.mjs` |
+| `test-profile.mjs` | Where named or slow test classes spend their CPU, from async-profiler in one test JVM, for `/test-profile` — see below |
+| `test-profile.test.mjs` | Its tests, its refusals among them: `node --test bin/test-profile.test.mjs` |
 | `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, and audits which are out of step — see below |
 | `jira-release.test.mjs` | Its tests: `node --test bin/jira-release.test.mjs` |
 | `playwright-chromium.mjs` | Whether the Chromium build the Java Playwright pins is installed, for `./jclaw.sh test`'s live-browser gate — see below |
@@ -317,6 +321,58 @@ header as `candidate-vouch.mjs` does.
 
 Exit 0 printed the number. Exit 2 means a malformed version, a config without the jenkins server, or a Jenkins or an
 `origin` that could not be asked, and `/release-check` stops rather than guess a number.
+
+## test-class-times.mjs
+
+```bash
+node bin/test-class-times.mjs compare <full sha>   # the class-time lines of /deploy's report
+node bin/test-class-times.mjs slowest [count]      # prints the 9 slowest, comma-separated, such as ApiSkillsControllerTest,…
+```
+
+`/deploy` runs `compare` on the release commit once it is tagged (JF-968). It reads the backend classes' times from
+the green `JClaw-candidate` build that tested the commit and from the green candidates of earlier versions among the
+last 100 builds, skipping one whose test report Jenkins has deleted, and sets each class against two medians: of the
+five newest, which show a class that jumped, and of the three oldest, which show a slowdown the recent median has
+absorbed, as it does once three of its five builds carry it, and a creep across the suite that no one class shows. A
+candidate of the same version is left out: it tested an rc of this release, not an earlier one. A class is flagged
+at 1.5 times and 5 s or more over a median, a new class at 15 s, and the suite when the classes both sides ran grew
+15% or more over the oldest median. On the shared Jenkins host, 1.5 times and 2 s flagged 4 to 7 classes a release
+through noise alone, and 1.5 times and 5 s 0 to 2; the suite grew 3.7% to 10.5% over the oldest medians (2026-12-09).
+Frontend suites, named by file, are left out. It reads Jenkins' URL and header as `candidate-vouch.mjs` does.
+
+Exit 0 printed a report that flags nothing, and 1 one that flags something, ending with the `/test-profile` line to
+run. Exit 2 means it could not compare: a malformed argument, a config without the jenkins server, a Jenkins that
+could not be asked, no green candidate that tested the commit, or one whose report is gone. `/deploy` reports its
+lines whatever it exits, and never stops on it.
+
+`slowest` names the slowest backend classes of the latest green candidate, for `/test-profile` to profile.
+
+## test-profile.mjs
+
+```bash
+node bin/test-profile.mjs --classes ApiChatControllerTest,SecretRedactorTest [--out <dir>]
+node bin/test-profile.mjs --top 9   # the slowest in this checkout's recorded queue times
+```
+
+It profiles `HEAD` in a temporary detached worktree, `.claude/worktrees/tmp-test-profile-<stamp>`, running
+`./gradlew test --rerun -PtestJvms=1` with async-profiler sampling CPU every 5 ms through a Gradle init script, and
+removes the worktree when done. Three FunctionalTests of 0.5 to 3 s, or the smallest FunctionalTest sources when
+none has a recorded time, run first, so the JIT and the class loader are warm before the first class it reports.
+Each class's window is the test queue's record of it, from its claim file's time to its done file's
+(`.gradle/play/test-queue/run/`), and `jfrconv` cuts the recording to that window. The report, `report.md` in the
+output directory with the recording and each class's collapsed stacks, gives each class's wall time, CPU and busy
+cores, then its CPU by area (JIT compiler, garbage collector, class loading, H2, Hibernate, regex, logging, JSON, file
+system), the hottest frames and the nearest code outside the JDK calling each. Under half a core busy, it says the
+time is waits or child processes, which a CPU profile of the JVM cannot show.
+
+It refuses while a test JVM, a Gradle test run or a pre-push hook runs anywhere on the Mac, naming their process ids
+and never their command lines, so a profile never measures another run's load. It needs async-profiler's library
+(`/opt/homebrew/lib/libasyncProfiler.dylib`, or `ASYNC_PROFILER_LIB`) and `jfrconv` (on `PATH`, or `JFRCONV`).
+
+Exit 0 means every class passed and was profiled. Exit 1 means a class failed or did not run, or Gradle failed, and
+`run.log` in the output directory says why. Exit 2 means nothing was profiled: a malformed argument, an unknown class,
+no recorded times for `--top`, a missing profiler, another test run, a worktree or Gradle that could not start, or a
+run that wrote no recording.
 
 ## jira-release.mjs
 
