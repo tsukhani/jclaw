@@ -906,7 +906,8 @@ public class TaskTool implements ToolRegistry.Tool {
             final String taskIdParam = "taskId";
             for (var task : tasks) {
                 var taskId = task.id;
-                TaskWriteService.cancelFiresAfterCommit(taskId, ToolContext.taskRunId());
+                TaskWriteService.cancelFiresAfterCommit("r.task.id = :taskId",
+                        q -> q.setParameter(taskIdParam, taskId), ToolContext.taskRunId());
                 ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId",
                         q -> q.setParameter(taskIdParam, taskId));
                 SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));

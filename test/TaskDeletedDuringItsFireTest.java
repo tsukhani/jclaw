@@ -19,6 +19,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
 import services.TaskExecutor;
+import services.TaskRunRegistry;
 import services.TaskWriteService;
 import services.Tx;
 import tools.TaskTool;
@@ -30,6 +31,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -46,13 +48,14 @@ import java.util.regex.Pattern;
 /**
  * JF-862: deleting a task while one of its fires is going stops that fire at its next check once the delete commits,
  * unless the fire deleted its own task, and no picture the fire saves after the delete stays in the agent's workspace,
- * even one its tool was already taking.
+ * even one its tool was already taking. JF-885: deleting the task's agent, or an agent above it, stops the fire too.
  */
 class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     private static final String MODEL = "jf862-model";
     private static final String SNAP = "jf862_snap";
     private static final String SEND = "jf862_send";
+    private static final String WAIT = "jf885_wait";
     private static final String CLOSING = "Took two pictures.";
     private static final String NOT_SAVED = "[Tool image could not be read: it could not be saved in your workspace]";
     private static final long WAIT_SECONDS = 30;
@@ -66,10 +69,13 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     private final List<String> toolHeard = new CopyOnWriteArrayList<>();
     private final AtomicInteger snaps = new AtomicInteger();
     private final CountDownLatch snapping = new CountDownLatch(1);
+    private final CountDownLatch waiting = new CountDownLatch(1);
     private final CountDownLatch released = new CountDownLatch(1);
     private HttpServer llmServer;
     private String provider;
     private Agent agent;
+    /** Agents a test makes besides {@link #agent}, whose workspaces it removes. */
+    private final List<String> otherAgents = new ArrayList<>();
     private byte[] png;
 
     @BeforeEach
@@ -94,7 +100,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
                 + "\"contextWindow\":100000,\"maxTokens\":4096,\"supportsVision\":true}]");
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
-        ToolRegistryFixture.publishForTest(List.of(snapTool(), sendTool(), new TaskTool()));
+        ToolRegistryFixture.publishForTest(List.of(snapTool(), sendTool(), waitTool(), new TaskTool()));
         agent = Tx.run(() -> AgentService.create("jf862-" + suffix(), provider, MODEL));
     }
 
@@ -108,6 +114,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
             SubscriptionUsage.clearForTest(provider);
             ProviderRegistry.refresh();
             if (agent != null) deleteTree(AgentService.workspacePath(agent.name));
+            for (var name : otherAgents) deleteTree(AgentService.workspacePath(name));
         } finally {
             ToolRegistryFixture.release();
         }
@@ -251,6 +258,82 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         }));
     }
 
+    @Test
+    void deletingTheAgentStopsItsTasksFireSoTheModelIsAskedNothingMoreAndItsWorkspaceIsNotMadeAgain() {
+        script = n -> switch (n) {
+            case 1 -> toolCall(n, WAIT, "{}");
+            case 2 -> toolCall(n, SNAP, "{}");
+            default -> reply(CLOSING);
+        };
+        var task = task();
+        var workspace = AgentService.workspacePath(agent.name);
+        assertTrue(Files.isDirectory(workspace), "test precondition: the agent has a workspace");
+        var fire = fire(task);
+        var run = new AtomicReference<@Nullable Long>();
+
+        var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith(cancelLine(run.get())), _ -> {
+            try {
+                run.set(runOnceTheToolIsWaiting(task));
+                assertIsOk(DELETE("/api/agents/" + agent.id));
+                released.countDown();
+                fire.finish();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(1, requests.size(), "a request after the delete");
+        assertEquals(0, snaps.get(), "a picture taken after the delete");
+        assertFalse(Files.exists(workspace), "the deleted agent's workspace was made again");
+        assertEquals(List.of(cancelLine(run.get()) + "canceled: its task was deleted"),
+                logged.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void anAgentsDeleteCancelsItsOwnAndItsSubagentsFiresOnceItCommitsAndNoOtherAgentsFire() {
+        var child = Tx.run(() -> {
+            var made = AgentService.create("jf885-child-" + suffix(), provider, MODEL);
+            made.parentAgent = Agent.findById(agent.id);
+            made.save();
+            return made;
+        });
+        otherAgents.add(child.name);
+        var other = Tx.run(() -> AgentService.create("jf885-other-" + suffix(), provider, MODEL));
+        otherAgents.add(other.name);
+        var runs = List.of(runningRunOf(agent.id), runningRunOf(child.id), runningRunOf(other.id));
+        runs.forEach(TaskRunRegistry::register);
+        try {
+            var duringTheDelete = Tx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return cancelled(runs);
+            });
+
+            assertEquals(List.of(false, false, false), duringTheDelete);
+            assertEquals(List.of(true, true, false), cancelled(runs));
+        } finally {
+            runs.forEach(TaskRunRegistry::unregister);
+        }
+    }
+
+    @Test
+    void anAgentsDeleteThatRollsBackCancelsNoneOfItsFires() {
+        var run = runningRunOf(agent.id);
+        TaskRunRegistry.register(run);
+        try {
+            var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                throw new IllegalStateException("rolled back");
+            }));
+
+            assertEquals("rolled back", thrown.getMessage());
+            assertFalse(TaskRunRegistry.isCancelled(run));
+            assertEquals(1L, (long) Tx.run(() -> TaskRun.count("id = ?1", run)));
+        } finally {
+            TaskRunRegistry.unregister(run);
+        }
+    }
+
     // --- helpers ---
 
     /**
@@ -280,6 +363,22 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
                     }
                 }
                 return "Took a picture.";
+            }
+        };
+    }
+
+    /** Waits, saving nothing, until the test releases it, so the test can delete while the fire is in a tool. */
+    private ToolRegistry.Tool waitTool() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return WAIT; }
+            @Override public String description() { return "Waits."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent caller) {
+                waiting.countDown();
+                awaitRelease();
+                return "Waited.";
             }
         };
     }
@@ -349,6 +448,36 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     private Long runOnceTheToolIsTakingAPicture(Long taskId) throws InterruptedException {
         assertTrue(snapping.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called its tool");
         return Tx.run(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
+    }
+
+    /** The fire's run, once it has started its {@link #WAIT} tool. */
+    private Long runOnceTheToolIsWaiting(Long taskId) throws InterruptedException {
+        assertTrue(waiting.await(WAIT_SECONDS, TimeUnit.SECONDS), "the fire never called its tool");
+        return Tx.run(() -> TaskRun.<TaskRun>find("task.id = ?1", taskId).<TaskRun>first().id);
+    }
+
+    /** A RUNNING run of a new task of agent {@code agentId}, as a fire opens one. */
+    private static Long runningRunOf(Long agentId) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = Agent.findById(agentId);
+            task.name = "jf885-task-" + suffix();
+            task.description = "Run.";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.Status.RUNNING;
+            task.scheduledAt = AppClock.now();
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = AppClock.now();
+            run.status = TaskRun.Status.RUNNING;
+            run.save();
+            return run.id;
+        });
+    }
+
+    private static List<Boolean> cancelled(List<Long> runs) {
+        return runs.stream().map(TaskRunRegistry::isCancelled).toList();
     }
 
     private static String toolCall(int call, String tool, String argsJson) {

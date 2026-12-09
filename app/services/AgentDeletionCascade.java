@@ -84,6 +84,7 @@ public final class AgentDeletionCascade {
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
      *   <li>Hibernate's second-level cache of the rows the cascade deletes ({@link #CASCADE_CACHED_TYPES});</li>
      *   <li>the tool images of each conversation and task run the delete takes;</li>
+     *   <li>the subtree's task fires running on this JVM, asked to cancel once the delete commits;</li>
      *   <li>the commands the subtree's conversations and root workspaces left running;</li>
      *   <li>the running commands' secret grants, checked once the delete commits;</li>
      *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, what
@@ -123,6 +124,7 @@ public final class AgentDeletionCascade {
         ToolImageDeletion.deleteAfterCommit(deletedConversationIds);
         // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
+        TaskWriteService.cancelFiresAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:
