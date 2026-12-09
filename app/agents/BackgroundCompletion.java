@@ -25,7 +25,6 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -55,8 +54,11 @@ public final class BackgroundCompletion {
     // The held notices a turn has taken and is moving to the end, which no release or withdraw reaches. Changed only
     // inside HELD's compute for the notice's conversation, so a take and a release or withdraw never both win.
     private static final Set<Long> TAKING = ConcurrentHashMap.newKeySet();
-    // Takes finished, each counted before its notice stops being held (JF-821).
-    private static final AtomicLong TAKES_FINISHED = new AtomicLong();
+    // By conversation, the compaction plans reading its rows and the takes ended there since the first of them began,
+    // each counted before its notice stops being held (JF-821). Only a read in flight keeps an entry, so a count never
+    // goes back to a value a read saw before a take.
+    private static final ConcurrentHashMap<Long, PlanReads> PLAN_READS = new ConcurrentHashMap<>();
+    private record PlanReads(int plans, long takesEnded) {}
     private static final ConcurrentHashMap<Long, Runnable> UNREAD_DELIVERIES = new ConcurrentHashMap<>();
 
     private static final ScopedValue<Runnable> WHILE_TAKING_FOR_TEST = ScopedValue.newInstance();
@@ -128,9 +130,9 @@ public final class BackgroundCompletion {
 
     /**
      * The woken turn's first step, which owns the conversation: notice {@code noticeId} moves after every row saved
-     * so far. False when it was withdrawn, and the turn has nothing to read. Call outside a transaction: the notice
-     * stays held until its move commits, since a compaction that found it unheld before then would summarize it where
-     * it was saved, and the turn would read it there and again at the end (JF-821).
+     * so far. False when it was withdrawn, and the turn has nothing to read. The notice stays held until the move's
+     * transaction ends, the caller's when there is one: a compaction that found it unheld before the move committed
+     * would summarize it where it was saved, and the turn would read it there and again at the end (JF-821).
      */
     static boolean take(Long conversationId, Long noticeId) {
         if (!claim(conversationId, noticeId)) return false;
@@ -142,25 +144,29 @@ public final class BackgroundCompletion {
             EventLogger.warn(EVENT_CATEGORY, "Notice %d in conversation %d is read where it was saved: %s"
                     .formatted(noticeId, conversationId, e.getMessage()));
         } finally {
-            TAKES_FINISHED.incrementAndGet();
-            HELD.computeIfPresent(conversationId, (_, ids) -> {
-                TAKING.remove(noticeId);
-                return without(ids, noticeId);
-            });
+            Tx.afterCompletion(_ -> endTake(conversationId, noticeId));
         }
         return true;
     }
 
     /**
-     * {@code read}'s result, run again until no take finishes while it runs. A read that loaded a notice's row before
-     * its take's move committed and then found the notice unheld would put it in a summary where it was saved, while
-     * its turn reads it at the end (JF-821). Call outside a transaction, so a second run reads the rows afresh.
+     * {@code read}'s result, run again until no take in conversation {@code conversationId} ends while it runs. A read
+     * that loaded a notice's row before its take's move committed and then found the notice unheld would put it in a
+     * summary where it was saved, while its turn reads it at the end (JF-821). Call outside a transaction, so a second
+     * run reads the rows afresh.
      */
-    public static <T> T readBetweenTakes(Supplier<T> read) {
-        while (true) {
-            long before = TAKES_FINISHED.get();
-            var result = read.get();
-            if (TAKES_FINISHED.get() == before) return result;
+    public static <T> T readBetweenTakes(Long conversationId, Supplier<T> read) {
+        PLAN_READS.merge(conversationId, new PlanReads(1, 0),
+                (reads, _) -> new PlanReads(reads.plans() + 1, reads.takesEnded()));
+        try {
+            while (true) {
+                long before = takesEnded(conversationId);
+                var result = read.get();
+                if (takesEnded(conversationId) == before) return result;
+            }
+        } finally {
+            PLAN_READS.computeIfPresent(conversationId,
+                    (_, reads) -> reads.plans() == 1 ? null : new PlanReads(reads.plans() - 1, reads.takesEnded()));
         }
     }
 
@@ -271,6 +277,21 @@ public final class BackgroundCompletion {
             return ids;
         });
         return claimed.get();
+    }
+
+    /** End the take of notice {@code noticeId}: counted for each plan reading its conversation, then no longer held. */
+    private static void endTake(Long conversationId, Long noticeId) {
+        HELD.computeIfPresent(conversationId, (_, ids) -> {
+            TAKING.remove(noticeId);
+            PLAN_READS.computeIfPresent(conversationId,
+                    (_, reads) -> new PlanReads(reads.plans(), reads.takesEnded() + 1));
+            return without(ids, noticeId);
+        });
+    }
+
+    private static long takesEnded(Long conversationId) {
+        var reads = PLAN_READS.get(conversationId);
+        return reads == null ? 0 : reads.takesEnded();
     }
 
     private static boolean unhold(Long conversationId, Long noticeId) {

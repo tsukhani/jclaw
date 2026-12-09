@@ -32,6 +32,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.SessionCompactor;
 import services.SubagentRegistry;
 import services.TaskRunReports;
@@ -631,7 +632,8 @@ class BackgroundCompletionTest extends UnitTest {
     // A summary's store moves a held notice onto its floor in its own transaction while the woken turn can take it in
     // another. Reading committed rows only, as the live database does, the store's UPDATE matches the time the notice
     // was saved, waits on the take's row lock, and H2 tests its condition again on the row the take committed
-    // (DataChangeStatement.lockAndRecheckCondition in H2 2.5.252).
+    // (DataChangeStatement.lockAndRecheckCondition in H2 2.5.252). The take joins a transaction the turn holds open only
+    // so the store meets its row lock, and its notice stays held until that transaction commits (JF-821).
     @Test
     void aNoticeItsTurnTakesWhileACompactionMovesItOntoTheFloorKeepsTheTimeItsTurnGaveIt() throws Exception {
         var chat = chat("floor-race");
@@ -661,10 +663,12 @@ class BackgroundCompletionTest extends UnitTest {
         });
         var compaction = new AtomicReference<Thread>();
         boolean waited;
+        Set<Long> heldWhileUncommitted;
         // A failed wait must still let the take commit: its open transaction holds the notice's row lock, which the
         // next test's database reset would wait on.
         try {
             assertTrue(moved.await(30, TimeUnit.SECONDS), "the take moved the notice");
+            heldWhileUncommitted = BackgroundCompletion.untaken(chat.conversationId());
             compaction.set(Thread.ofPlatform().start(() -> {
                 try {
                     readingCommittedRowsOnly(() -> BackgroundCompletion.keepAboveFloor(Set.of(notice),
@@ -685,16 +689,16 @@ class BackgroundCompletionTest extends UnitTest {
         assertTrue(waited, "test precondition: the store's UPDATE waited on the take's row lock");
         assertEquals(takenAt, Tx.run(() -> ((Message) Message.findById(notice)).createdAt),
                 "the woken turn reads the notice last, where its take moved it");
+        assertEquals(Set.of(notice), heldWhileUncommitted, "held while the transaction holding its move is open");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "unheld once that one commits");
     }
 
     // A notice stays held until its take's move commits, so no compaction summarizes it where it was saved (JF-821), and
     // only its take unholds it: a withdraw then would leave its turn nothing to read, and a release would send it on.
     @Test
-    void aNoticeBeingTakenStaysHeldAndNeitherAWithdrawNorAReleaseReachesIt() throws Exception {
+    void aNoticeBeingTakenStaysHeldAndNeitherAWithdrawNorAReleaseReachesIt() {
         var chat = chat("taking");
         var notice = post(chat, "Scrape job 8 finished: 2 of 2 pages read.");
-        var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
-        take.setAccessible(true);
         var whileTaking = new ArrayList<Object>();
 
         var taken = BackgroundCompletion.callWithTakeHookForTest(() -> {
@@ -702,21 +706,98 @@ class BackgroundCompletionTest extends UnitTest {
             whileTaking.add(BackgroundCompletion.withdraw(chat.conversationId(), notice));
             BackgroundCompletion.release(chat.conversationId(), notice);
             whileTaking.add(BackgroundCompletion.untaken(chat.conversationId()));
-        }, () -> {
-            try {
-                return take.invoke(null, chat.conversationId(), notice);
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError(e);
-            }
-        });
+        }, () -> take(chat, notice));
 
-        assertEquals(true, taken);
+        assertTrue(taken);
         assertEquals(List.of(Set.of(notice), false, Set.of(notice)), whileTaking,
                 "held while it is taken, and the withdraw and the release each refused");
         assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "unheld once its move commits");
     }
 
+    // A take whose move fails still ends the hold, or its notice would stay hidden from every turn and summary until a
+    // restart, and still counts for a plan reading meanwhile, which may have read the held set after the hold ended.
+    @Test
+    void aTakeWhoseMoveFailsEndsTheHoldAndItsTurnReadsTheNoticeWhereItWasSaved() {
+        var chat = chat("move-fails");
+        var notice = post(chat, "Scrape job 9 finished: 1 of 3 pages read.");
+        var saved = Tx.run(() -> ((Message) Message.findById(notice)).createdAt);
+        var reads = new AtomicInteger();
+        var taken = new AtomicReference<Boolean>();
+
+        var events = EventLogger.captureForTest(() -> BackgroundCompletion.readBetweenTakes(chat.conversationId(), () -> {
+            if (reads.incrementAndGet() == 1) {
+                taken.set(BackgroundCompletion.callWithTakeHookForTest(() -> {
+                    throw new IllegalStateException("database unreachable");
+                }, () -> take(chat, notice)));
+            }
+            return reads.get();
+        }));
+
+        assertEquals(true, taken.get(), "the woken turn has the notice to read");
+        assertEquals(2, reads.get(), "the plan reading while the take ended reads again");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "no longer held");
+        assertFalse(BackgroundCompletion.withdraw(chat.conversationId(), notice), "nothing is left to withdraw");
+        assertEquals(saved, Tx.run(() -> ((Message) Message.findById(notice)).createdAt), "read where it was saved");
+        assertEquals(List.of(new EventLogger.Captured("WARN", "agent", null, null,
+                "Notice %d in conversation %d is read where it was saved: database unreachable"
+                        .formatted(notice, chat.conversationId()), null)), events);
+    }
+
+    // Only a take in the plan's own conversation can move a row the plan read, so only one there has it read again.
+    @Test
+    void aPlanReadsAgainWhenATakeInItsConversationEndsMeanwhileAndNotForOneElsewhere() {
+        var planned = chat("planned");
+        var elsewhere = chat("elsewhere");
+        var plannedNotice = post(planned, "Task 'digest' (run 5) completed.");
+        var elsewhereNotice = post(elsewhere, "Task 'digest' (run 6) completed.");
+        var reads = new AtomicInteger();
+
+        BackgroundCompletion.readBetweenTakes(planned.conversationId(), () -> {
+            if (reads.incrementAndGet() == 1) assertTrue(take(elsewhere, elsewhereNotice), "precondition: held");
+            return reads.get();
+        });
+        var readsBesideATakeElsewhere = reads.getAndSet(0);
+        BackgroundCompletion.readBetweenTakes(planned.conversationId(), () -> {
+            if (reads.incrementAndGet() == 1) assertTrue(take(planned, plannedNotice), "precondition: held");
+            return reads.get();
+        });
+
+        assertEquals(1, readsBesideATakeElsewhere, "a take in another conversation leaves the plan as read");
+        assertEquals(2, reads.get(), "a take in its own conversation has the plan read again");
+    }
+
+    // Two plans of one conversation reading at once: the first to end leaves the other still counting takes.
+    @Test
+    void aPlanStillReadsAgainForATakeEndingAfterAnotherPlanOfItsConversationEnded() {
+        var chat = chat("two-plans");
+        var notice = post(chat, "Task 'digest' (run 7) completed.");
+        var outerReads = new AtomicInteger();
+        var innerReads = new AtomicInteger();
+
+        BackgroundCompletion.readBetweenTakes(chat.conversationId(), () -> {
+            if (outerReads.incrementAndGet() == 1) {
+                BackgroundCompletion.readBetweenTakes(chat.conversationId(), innerReads::incrementAndGet);
+                assertTrue(take(chat, notice), "test precondition: the notice was held");
+            }
+            return outerReads.get();
+        });
+
+        assertEquals(1, innerReads.get(), "the plan that ended first read once");
+        assertEquals(2, outerReads.get(), "the plan still reading when the take ended reads again");
+    }
+
     // ==================== helpers ====================
+
+    /** {@code BackgroundCompletion.take}, which the woken turn's prologue calls, on this thread. */
+    private static boolean take(Chat chat, Long notice) {
+        try {
+            var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
+            take.setAccessible(true);
+            return (boolean) take.invoke(null, chat.conversationId(), notice);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
 
     /** {@code write} in a transaction whose connection reads committed rows only, as every one on the live database does. */
     private static void readingCommittedRowsOnly(Runnable write) {

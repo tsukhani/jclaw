@@ -1595,15 +1595,22 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var rows = allRows(conv.id);
         var seen = new ArrayList<ChatMessage>();
         var result = new AtomicReference<SessionCompactor.CompactionResult>();
+        // The take reads anything its hook throws as a failed move and logs it: kept here, it fails the test as itself.
+        var compactionFailure = new AtomicReference<Throwable>();
 
         try {
-            var taken = onAThreadOfItsOwn(() -> BackgroundCompletion.callWithTakeHookForTest(
-                    () -> result.set(SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            var taken = onAThreadOfItsOwn(() -> BackgroundCompletion.callWithTakeHookForTest(() -> {
+                try {
+                    result.set(SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
                         seen.add(msgs.getLast());
                         return asSummary("summary without the notice");
-                    })),
-                    () -> takeNotice(conv.id, notice.id)));
+                    }));
+                } catch (Throwable t) {
+                    compactionFailure.set(t);
+                }
+            }, () -> takeNotice(conv.id, notice.id)));
 
+            if (compactionFailure.get() != null) throw new AssertionError(compactionFailure.get());
             assertTrue(taken, "test precondition: the notice was held");
             assertTrue(result.get().compacted(), result.get().skipReason());
             assertTakenNoticeReadOnceLast(conv, rows, seen);

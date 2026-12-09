@@ -491,7 +491,7 @@ public final class SessionCompactor {
         @Nullable Instant floor = null;
         while (calls < maxCalls) {
             final boolean first = calls == 0;
-            var planOpt = BackgroundCompletion.readBetweenTakes(
+            var planOpt = BackgroundCompletion.readBetweenTakes(conversationId,
                     () -> Tx.run(() -> buildPlan(conversationId, force, callTokens, first)));
             if (planOpt.isEmpty()) {
                 if (first) return CompactionResult.skipped(NO_CUT_REASON);
