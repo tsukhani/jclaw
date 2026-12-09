@@ -143,11 +143,21 @@ describe('ChatQueueSideList', () => {
     expect(mark.classes().filter(c => c.includes('border-blue'))).toEqual([])
   })
 
-  it('makes each link a block, so its focus ring goes round the title, at least 24 px tall', async () => {
+  it('makes each link a box, so its focus ring goes round the title, at least 24 px tall', async () => {
     const w = await mountList({ sides: [ANSWERED] })
 
-    expect(w.find('[data-testid="queue-side-link"]').classes()).toEqual(expect.arrayContaining(['block', 'py-0.5',
+    expect(w.find('[data-testid="queue-side-link"]').classes()).toEqual(expect.arrayContaining(['flex', 'py-0.5',
       '-my-0.5', 'leading-5', 'focus-visible:outline-2']))
+  })
+
+  it('keeps the new-tab icon outside the clamp, so a title cut to two lines still ends in it', async () => {
+    const w = await mountList({ sides: [ANSWERED] })
+    const link = w.find('[data-testid="queue-side-link"]')
+
+    expect(link.findAll(':scope > *').map(c => c.element.tagName.toLowerCase())).toEqual(['span', 'svg', 'span'])
+    expect(link.find(':scope > span').classes()).toEqual(expect.arrayContaining(['line-clamp-2', 'min-w-0']))
+    expect(link.find(':scope > span').find('svg').exists()).toBe(false)
+    expect(link.find(':scope > svg').classes()).toEqual(expect.arrayContaining(['shrink-0']))
   })
 
   it('opens itself to a side this tab started once the side is listed, and says so once', async () => {

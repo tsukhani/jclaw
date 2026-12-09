@@ -21,6 +21,7 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.NotificationBus;
+import services.SessionCompactor;
 import services.Tx;
 import slash.Commands;
 import utils.AppClock;
@@ -51,6 +52,8 @@ class ApiSideConversationsTest extends FunctionalTest {
     private static final String ANSWERED = "It moved the data to the archive table.";
     private static final String PROMPT = "Which table did step two move the data to?";
     private static final String SIDE_REPLY = "The archive table.";
+    private static final String TOOL_RESULT = "3 tables";
+    private static final String ROUND_REPLY = "Step two moved the rows.";
     private final List<Long> sides = new ArrayList<>();
     private final List<String> toolImageAgents = new ArrayList<>();
 
@@ -170,8 +173,11 @@ class ApiSideConversationsTest extends FunctionalTest {
             var sideId = sideOf(chat.conversationId());
             awaitIdle(sideId);
 
+            assertEquals(List.of("user " + ASKED, "user Here are the configs.", "assistant They differ in one block.",
+                    "user " + PROMPT, "assistant " + SIDE_REPLY), transcript(sideId),
+                    "of the summarized rows only the user's words the quote reads are carried");
             assertEquals(List.of("user Here are the configs.", "assistant They differ in one block.", "user " + PROMPT,
-                    "assistant " + SIDE_REPLY), transcript(sideId), "only the rows after the summary are carried");
+                    "assistant " + SIDE_REPLY), loaded(sideId), "only the rows after the summary are loaded");
             var segments = Tx.run(() -> {
                 List<SessionCompaction> rows = SessionCompaction.find("conversation.id = ?1 ORDER BY id", sideId).fetch();
                 return rows.stream().map(s -> s.summary + " | " + s.coversFrom + " | " + s.coversTo + " | " + s.model)
@@ -198,8 +204,68 @@ class ApiSideConversationsTest extends FunctionalTest {
             var parentFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + chat.conversationId());
             assertEquals("the nginx configs", Files.readString(parentFolder.resolve(upload.uuid() + ".txt")),
                     "the parent keeps its own file");
-            assertEquals(java.util.Arrays.asList(null, null), inheritedUsage(sideId),
+            assertEquals(java.util.Arrays.asList(null, null, null), inheritedUsage(sideId),
                     "the parent's replies were paid for there, not again here");
+        }
+    }
+
+    @Test
+    void aSideOfACompactedParentSendsBeforeItsPromptWhatTheParentsNextTurnSendsBeforeItsOwn() throws Exception {
+        var next = "And step three?";
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return completion(SIDE_REPLY);
+        })) {
+            var chat = seed(model);
+            seedCompactedAtToolRound(chat);
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, next)))
+                    .get("status").getAsString());
+            awaitIdle(chat.conversationId());
+
+            assertEquals(2, requests.size(), "the side's call, then the parent's");
+            var sideRequest = requests.get(0);
+            var parentRequest = requests.get(1);
+            var parentSummary = summaryPart(system(parentRequest));
+            var blocks = List.of(parentSummary.split("\n\n"));
+            var quote = blocks.get(blocks.indexOf(SessionCompactor.VERBATIM_USER_HEADER) + 1);
+            assertEquals("> " + ASKED, quote.substring(quote.indexOf('\n') + 1),
+                    "the parent's next turn quotes the user's summarized words");
+            assertEquals(parentSummary, summaryPart(system(sideRequest)),
+                    "the side's prompt carries the parent's quote and summary as the parent's next turn does");
+            var parentWire = wire(parentRequest);
+            var sideWire = wire(sideRequest);
+            assertEquals(List.of("user " + SessionCompactor.LEADING_USER_NOTE, "assistant ", "tool " + TOOL_RESULT,
+                    "assistant " + ROUND_REPLY), parentWire.subList(1, parentWire.indexOf("user " + next)));
+            assertEquals(parentWire.subList(1, parentWire.indexOf("user " + next)),
+                    sideWire.subList(1, sideWire.indexOf("user " + PROMPT)),
+                    "the side's history is the parent's next turn's");
+        }
+    }
+
+    @Test
+    void aSideOfAParentCompactedAtAToolRoundOpensItsHistoryWithTheLeadingUserNote() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return completion(SIDE_REPLY);
+        })) {
+            var chat = seed(model);
+            seedCompactedAtToolRound(chat);
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            assertEquals(1, requests.size());
+            var sent = wire(requests.getFirst());
+            assertEquals(List.of("user " + SessionCompactor.LEADING_USER_NOTE, "assistant ", "tool " + TOOL_RESULT,
+                    "assistant " + ROUND_REPLY, "user " + PROMPT), sent.subList(1, sent.indexOf("user " + PROMPT) + 1),
+                    "a request never opens on a tool call: the side's turn says first where the earlier messages went");
         }
     }
 
@@ -729,6 +795,44 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     /**
+     * Summarizes the parent's exchange so far as a compaction would, then adds a tool round and its reply, and puts the
+     * floor on the round's call: the cut a compaction at a tool round leaves (JF-236).
+     */
+    private static void seedCompactedAtToolRound(Seeded chat) {
+        Tx.run(() -> {
+            Conversation conversation = Conversation.findById(chat.conversationId());
+            List<Message> rows = Message.find("conversation = ?1 ORDER BY id", conversation).fetch();
+            var segment = new SessionCompaction();
+            segment.conversation = conversation;
+            segment.turnCount = 1;
+            segment.summaryTokens = 10;
+            segment.model = "summary-model";
+            segment.summary = "They asked about step two, which moved the data to the archive table.";
+            segment.coversFrom = rows.getFirst().createdAt;
+            segment.coversTo = rows.getLast().createdAt;
+            segment.save();
+            var call = ConversationService.appendAssistantMessage(conversation, null,
+                    "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}]");
+            ConversationService.appendToolResult(conversation, "call_1", TOOL_RESULT);
+            ConversationService.appendAssistantMessage(conversation, ROUND_REPLY, null);
+            conversation.compactionSince = call.createdAt;
+            conversation.save();
+        });
+    }
+
+    /** The part of a system prompt a compaction adds: from its first note or header to the end. */
+    private static String summaryPart(String system) {
+        var at = Stream.of(SessionCompactor.SEARCHABLE_NOTE, SessionCompactor.VERBATIM_USER_HEADER,
+                        SessionCompactor.PRIOR_SUMMARY_HEADER)
+                .mapToInt(system::indexOf).filter(i -> i >= 0).min().orElse(system.length());
+        return system.substring(at);
+    }
+
+    private static String system(JsonObject request) {
+        return request.getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString();
+    }
+
+    /**
      * A side of {@code parent} titled {@code title}, holding {@code rows} as "role text": {@code tools} is a reply that
      * called a tool, {@code stop} a stop marker.
      */
@@ -859,6 +963,12 @@ class ApiSideConversationsTest extends FunctionalTest {
                     side.sideInheritedThrough).fetch();
             return rows.stream().map(m -> m.role + " " + m.content).toList();
         });
+    }
+
+    /** The rows a turn of {@code conversationId} loads, as "role text". */
+    private static List<String> loaded(long conversationId) {
+        return Tx.run(() -> ConversationService.loadRecentMessages(ConversationService.findById(conversationId)).stream()
+                .map(m -> m.role + " " + (m.content == null ? "" : m.content)).toList());
     }
 
     private static List<String> inheritedUsage(long sideId) {

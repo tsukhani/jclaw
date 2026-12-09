@@ -15,6 +15,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
+import services.SessionCompactor;
 import services.Tx;
 import utils.AppClock;
 import utils.ChannelErrorTemplates;
@@ -36,9 +37,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * Side conversations (JF-233): {@code /side} with a prompt starts one from a web conversation, a new conversation of
  * the same agent whose first turn answers the prompt beside the parent's, with the same tools. It starts from a copy
  * of the parent's compacted view at the fork (M1 D20), so it keeps working once the parent is deleted or compacts
- * again: the live summary segments, then the rows the parent's next turn would load, up to the turn running there,
- * each with its uploads and the tool images it names, and the parent's outside-content mark. Nothing it does is
- * written into the parent. Each runs at once, with its own queue (D19).
+ * again: the live summary segments and the summarized user messages the parent's next turn would quote beside them,
+ * behind a floor of its own, then the rows that turn would load, up to the turn running there, each with its uploads
+ * and the tool images it names, and the parent's outside-content mark. Nothing it does is written into the parent.
+ * Each runs at once, with its own queue (D19).
  */
 public final class SideConversations {
 
@@ -165,19 +167,36 @@ public final class SideConversations {
                 side.enabledToolNames = parent.enabledToolNames;
                 // In the transaction that copies the rows, which may hold the outside text that marked the parent.
                 if (ConversationService.hasReadOutsideContent(parent.id)) ConversationService.markReadOutsideContent(side.id);
-                for (var segment : SessionCompaction.findLive(parent)) copySegment(segment, side);
+                var segments = SessionCompaction.findLive(parent);
+                for (var segment : segments) copySegment(segment, side);
+                var copy = new RowCopy(side, workspace, new HashMap<>());
+                Message last = null;
+                // The parent's next turn quotes the user's summarized words beside the summary (JF-418): the side keeps
+                // the rows it would quote, at their own times, so they sit behind the side's floor as they do there.
+                if (!segments.isEmpty()) {
+                    var quote = AgentPromptPreparer.userQuote(parent);
+                    for (var row : SessionCompactor.quotedUserMessages(parent, quote).reversed()) {
+                        last = copy.keepingTime(row);
+                        side.messageCount++;
+                    }
+                }
                 // The running turn's request and what it has saved so far are its, not yet the conversation's. Read
                 // again after the rows: a turn that took the parent meanwhile may have put its request among them.
                 var rows = ConversationService.loadRecentMessagesBefore(parent, ConversationQueue.runningSince(parentId));
                 var forkAt = ConversationQueue.runningSince(parentId);
-                var copy = new RowCopy(side, workspace, new HashMap<>());
-                Long last = null;
+                Message firstLoaded = null;
                 for (var row : rows) {
                     if (forkAt != null && !row.createdAt.isBefore(forkAt)) break;
-                    last = copy.of(row).id;
+                    last = copy.of(row);
+                    if (firstLoaded == null) firstLoaded = last;
                     side.messageCount++;
                 }
-                side.sideInheritedThrough = last;
+                // A floor, as the parent has one: a history that opens past it on a tool call then leads with the note a
+                // provider needs before an assistant row (JF-236), and the quote reads the rows behind it.
+                if (parent.compactionSince != null) {
+                    side.compactionSince = firstLoaded != null ? firstLoaded.createdAt : AppClock.now();
+                }
+                side.sideInheritedThrough = last != null ? last.id : null;
                 side.save();
                 return new Started(side.id, side.preview, false);
             });
@@ -242,6 +261,17 @@ public final class SideConversations {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+            return row;
+        }
+
+        /** {@link #of}, dated as {@code from} is rather than now. */
+        Message keepingTime(Message from) {
+            var row = of(from);
+            JPA.em().createQuery("UPDATE Message m SET m.createdAt = :at WHERE m.id = :id")
+                    .setParameter("at", from.createdAt)
+                    .setParameter("id", row.id)
+                    .executeUpdate();
+            row.createdAt = from.createdAt;
             return row;
         }
 

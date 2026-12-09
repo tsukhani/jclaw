@@ -1613,16 +1613,35 @@ public final class SessionCompactor {
      * the prompt's own bracketed headers. Empty when the budget is 0 or less or no such message exists.
      */
     private static String verbatimUserMessages(Conversation conv, UserQuote quote) {
+        var picked = quotedUserWords(conv, quote);
+        if (picked.isEmpty()) return "";
+        var zone = TimezoneResolver.appZone();
+        return VERBATIM_USER_HEADER + "\n\n" + picked.reversed().stream()
+                .map(q -> "[" + LABEL_TIME.format(q.message().createdAt.atZone(zone)) + ", " + zone.getId() + "]\n"
+                        + quoted(q.text()))
+                .collect(Collectors.joining("\n\n"));
+    }
+
+    /**
+     * The rows {@link #verbatimUserMessages} quotes under {@code quote}, newest first: what a side conversation copies
+     * behind its floor so that its turns quote what {@code conv}'s next turn would (JF-233).
+     */
+    public static List<Message> quotedUserMessages(Conversation conv, UserQuote quote) {
+        return quotedUserWords(conv, quote).stream().map(Quoted::message).toList();
+    }
+
+    private record Quoted(Message message, String text) {}
+
+    private static List<Quoted> quotedUserWords(Conversation conv, UserQuote quote) {
         long room = Math.max(0, quote.tokens());
-        if (room == 0 || conv.compactionSince == null) return "";
+        if (room == 0 || conv.compactionSince == null) return List.of();
         var query = conv.contextSince == null
                 ? Message.find("conversation = ?1 AND role = ?2 AND createdAt < ?3 ORDER BY createdAt DESC, id DESC",
                         conv, MessageRole.USER.value, conv.compactionSince)
                 : Message.find("conversation = ?1 AND role = ?2 AND createdAt < ?3 AND createdAt >= ?4"
                         + " ORDER BY createdAt DESC, id DESC", conv, MessageRole.USER.value, conv.compactionSince,
                         conv.contextSince);
-        var zone = TimezoneResolver.appZone();
-        var picked = new ArrayList<String>();
+        var picked = new ArrayList<Quoted>();
         for (int offset = 0; room > 0; offset += VERBATIM_PAGE) {
             List<?> page = query.from(offset).fetch(VERBATIM_PAGE);
             for (int i = 0; i < page.size() && room > 0; i++) {
@@ -1639,12 +1658,11 @@ public final class SessionCompactor {
                     tokens = room;
                 }
                 room -= tokens;
-                picked.add("[" + LABEL_TIME.format(m.createdAt.atZone(zone)) + ", " + zone.getId() + "]\n" + quoted(text));
+                picked.add(new Quoted(m, text));
             }
             if (page.size() < VERBATIM_PAGE) break;
         }
-        if (picked.isEmpty()) return "";
-        return VERBATIM_USER_HEADER + "\n\n" + String.join("\n\n", picked.reversed());
+        return picked;
     }
 
     /**

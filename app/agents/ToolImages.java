@@ -29,6 +29,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -371,7 +372,9 @@ public final class ToolImages {
      * {@code text} with each image a conversation's turn saved that it names in {@link #FOLDER} replaced by a copy named
      * for conversation {@code into}, made in {@code workspace} (JF-233): a side conversation's copied rows name copies,
      * so deleting the conversation that took an image leaves the side's. {@code copied} maps each name met so far to
-     * the name that stands for it, so a name several rows hold is copied once. A name whose file is gone stays.
+     * the name that stands for it, so a name several rows hold is copied once. A name whose file is gone stays, and so
+     * does one whose copy's name a copy made earlier took: an image of another conversation taken in the same
+     * millisecond, whose copy would differ only in the conversation the name gives.
      *
      * @throws IOException when an image that is there cannot be copied
      */
@@ -394,7 +397,10 @@ public final class ToolImages {
         return out.toString();
     }
 
-    /** Copies regular file {@code from} of {@link #FOLDER} to new file {@code to} there; false when {@code from} is not one. */
+    /**
+     * Copies regular file {@code from} of {@link #FOLDER} to new file {@code to} there; false when {@code from} is not
+     * one, or a file is already at {@code to}.
+     */
     private static boolean copyInFolder(Path workspace, String from, String to) throws IOException {
         try (var folder = openFolder(workspace)) {
             var source = Path.of(from);
@@ -413,7 +419,7 @@ public final class ToolImages {
                 }
             }
             return true;
-        } catch (NoSuchFileException _) {
+        } catch (NoSuchFileException | FileAlreadyExistsException _) {
             return false;
         }
     }

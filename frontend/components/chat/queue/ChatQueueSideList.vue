@@ -144,19 +144,20 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
               />
             </span>
             <div class="ml-1 min-w-0 flex-1">
-              <!-- M1-23. A block, not inline: an inline link around the block clamp has empty boxes of its own, and its
-                   focus ring painted around nothing. -->
+              <!-- M1-23. A flex box, not inline: an inline link around the block clamp has empty boxes of its own, and
+                   its focus ring painted around nothing. The new-tab icon follows the clamp rather than sitting in it,
+                   where a title cut to two lines would cut the icon off with it. -->
               <a
                 :href="`/chat?conversation=${side.id}`"
                 target="_blank"
                 rel="noopener"
                 data-testid="queue-side-link"
-                class="group/link block py-0.5 -my-0.5 text-sm leading-5 text-fg-primary hover:text-fg-strong hover:underline underline-offset-2 rounded-sm
+                class="group/link flex items-end py-0.5 -my-0.5 text-sm leading-5 text-fg-primary hover:text-fg-strong hover:underline underline-offset-2 rounded-sm
                        focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
-              ><span class="line-clamp-2 break-words">{{ side.title }}<ArrowTopRightOnSquareIcon
-                class="inline w-3.5 h-3.5 ml-1 -mt-0.5 text-fg-muted group-hover/link:text-fg-strong"
+              ><span class="min-w-0 line-clamp-2 break-words">{{ side.title }}</span><ArrowTopRightOnSquareIcon
+                class="shrink-0 w-3.5 h-3.5 ml-1 mb-[3px] text-fg-muted group-hover/link:text-fg-strong"
                 aria-hidden="true"
-              /></span><span class="sr-only"> (opens in a new tab)</span></a>
+              /><span class="sr-only"> (opens in a new tab)</span></a>
               <div class="mt-0.5 flex items-start gap-1">
                 <!-- The answered time is a tab stop, as the Queue's sent time is: only its tooltip gives the full time. -->
                 <span
@@ -193,7 +194,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
       <!-- M1-72: the command is the only way in, so the subpanel names it. -->
       <p
         data-testid="queue-side-hint"
-        class="mx-3.5 mt-1 text-xs text-fg-muted"
+        class="px-3.5 pt-1.5 text-xs text-fg-muted"
       >
         <template v-if="sides.length">
           <kbd class="font-mono text-fg-primary">/side</kbd> and a prompt starts another. Each runs beside this

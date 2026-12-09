@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -734,6 +735,58 @@ class ToolImagesTest extends UnitTest {
         assertEquals(0, ToolImages.deleteTaken(workspace, TakenIn.CONVERSATION, Set.of(5L)));
         Files.createDirectories(workspace);
         assertEquals(0, ToolImages.deleteTaken(workspace, TakenIn.CONVERSATION, Set.of(5L)));
+    }
+
+    // --- what a side conversation's copied rows name (JF-233) ---
+
+    @Test
+    void aSidesCopyNamesACopyOfEachConversationImageOnceAndKeepsANameWhoseFileIsGone() throws IOException {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+        var folder = Files.createDirectories(workspace.resolve(ToolImages.FOLDER));
+        Files.writeString(folder.resolve("screenshot-1700000000000-c5.png"), "taken in 5");
+        Files.writeString(folder.resolve("shots-1700000000000-1-c5.png"), "saved in 5");
+        Files.writeString(folder.resolve("shots-1700000000000-2.png"), "saved outside a turn");
+        var copied = new HashMap<String, String>();
+
+        var first = ToolImages.copyConversationImages("See " + ToolImages.FOLDER + "/screenshot-1700000000000-c5.png and "
+                + ToolImages.FOLDER + "/shots-1700000000000-1-c5.png, not " + ToolImages.FOLDER
+                + "/shots-1700000000000-2.png or " + ToolImages.FOLDER + "/screenshot-1700000000009-c5.png.",
+                workspace, 9, copied);
+        var again = ToolImages.copyConversationImages("Again " + ToolImages.FOLDER + "/screenshot-1700000000000-c5.png.",
+                workspace, 9, copied);
+
+        assertEquals("See " + ToolImages.FOLDER + "/screenshot-1700000000000-c9.png and " + ToolImages.FOLDER
+                + "/shots-1700000000000-1-c9.png, not " + ToolImages.FOLDER + "/shots-1700000000000-2.png or "
+                + ToolImages.FOLDER + "/screenshot-1700000000009-c5.png.", first);
+        assertEquals("Again " + ToolImages.FOLDER + "/screenshot-1700000000000-c9.png.", again);
+        assertEquals(List.of("screenshot-1700000000000-c5.png", "screenshot-1700000000000-c9.png",
+                "shots-1700000000000-1-c5.png", "shots-1700000000000-1-c9.png", "shots-1700000000000-2.png"),
+                namesIn(folder));
+        assertEquals("taken in 5", Files.readString(folder.resolve("screenshot-1700000000000-c9.png")));
+        assertEquals("saved in 5", Files.readString(folder.resolve("shots-1700000000000-1-c9.png")));
+        assertNull(ToolImages.copyConversationImages(null, workspace, 9, copied));
+        assertEquals("No image here.", ToolImages.copyConversationImages("No image here.", workspace, 9, copied));
+    }
+
+    @Test
+    void twoImagesNamedAlikeButForTheirConversationsCopyTheFirstAndKeepTheSecondsNameRatherThanFail()
+            throws IOException {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+        var folder = Files.createDirectories(workspace.resolve(ToolImages.FOLDER));
+        Files.writeString(folder.resolve("screenshot-1700000000000-c5.png"), "taken in 5");
+        Files.writeString(folder.resolve("screenshot-1700000000000-c7.png"), "taken in 7");
+
+        var copied = ToolImages.copyConversationImages("First " + ToolImages.FOLDER + "/screenshot-1700000000000-c5.png"
+                + ", then " + ToolImages.FOLDER + "/screenshot-1700000000000-c7.png.", workspace, 9, new HashMap<>());
+
+        assertEquals("First " + ToolImages.FOLDER + "/screenshot-1700000000000-c9.png, then " + ToolImages.FOLDER
+                + "/screenshot-1700000000000-c7.png.", copied);
+        assertEquals(List.of("screenshot-1700000000000-c5.png", "screenshot-1700000000000-c7.png",
+                "screenshot-1700000000000-c9.png"), namesIn(folder));
+        assertEquals("taken in 5", Files.readString(folder.resolve("screenshot-1700000000000-c9.png")));
+        assertEquals("taken in 7", Files.readString(folder.resolve("screenshot-1700000000000-c7.png")));
     }
 
     @Test
