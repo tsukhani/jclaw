@@ -155,7 +155,7 @@ suite is Jenkins' job: anything further than the selected depth is caught there.
 
 Every consumer runs the list on Gradle's `test` task, the fork's JUnit Platform runner (PF-230, JF-12), as
 `./gradlew test --rerun --tests <Class> …` in `play1 { testJvms }` JVMs: the pre-push hook through
-`./jclaw.sh test`, `diagnostics.mjs --select`, and the factory's gate, as Jenkins runs the whole suite.
+`./jclaw.sh test`, `diagnostics.mjs --select`, and the factory's gate, as Jenkins runs the whole suite, there in 12 JVMs.
 
 `--rules` prints the rule checks alone, for `./jclaw.sh check-arch`, and needs no compiled classes.
 

@@ -369,10 +369,13 @@ pipeline {
                 stage('Backend') {
                     steps {
                         // Gradle's test task, the fork's JUnit Platform runner
-                        // (PF-230, JF-12), in the build's play1 { testJvms }
-                        // JVMs. --rerun so a reused workspace can never skip it
-                        // as up to date.
-                        sh './gradlew test --rerun'
+                        // (PF-230, JF-12), in 12 JVMs rather than the build's
+                        // default 6: timing replays on this host (2026-12-09)
+                        // took 351 s at 6, 220 s at 12 and 190 s at 16, where
+                        // the host, shared with other services, averaged a
+                        // load of 21 on its 24 cores. --rerun so a reused
+                        // workspace can never skip it as up to date.
+                        sh './gradlew test --rerun -PtestJvms=12'
                         // Convert the JaCoCo binary exec dump that the test
                         // JVMs wrote (via %test.javaagent.path=bin/jacocoagent.jar
                         // in conf/application.conf; each appends to it under a
