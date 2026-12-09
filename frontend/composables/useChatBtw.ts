@@ -43,7 +43,13 @@ export interface BtwEntry {
   /** Continue as a side conversation was pressed here and has not answered yet. */
   continuing?: boolean
   /** Why the last Continue as a side conversation pressed here started none. */
-  continueFailure?: string
+  continueFailure?: ContinueFailure
+}
+
+/** Why a Continue started no side conversation, and whether Retry can help (M1 F23). */
+export interface ContinueFailure {
+  reason: string
+  retry: boolean
 }
 
 /** `POST /api/conversations/{id}/btw/{exchangeId}/side`'s answer: the side, and the thread with the exchange marked. */
@@ -104,7 +110,7 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   /** The exchanges this tab is continuing as side conversations, by id. */
   const continuing = ref<ReadonlySet<number>>(new Set())
   /** Why a Continue pressed here started no side conversation, by exchange id. */
-  const continueFailures = ref<Readonly<Record<number, string>>>({})
+  const continueFailures = ref<Readonly<Record<number, ContinueFailure>>>({})
 
   const entries = computed<BtwEntry[]>(() => [
     ...thread.value.map(x => ({
@@ -273,12 +279,11 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
       announce('Continued as a side conversation')
       return answer.sideId
     }
-    const error = post.errorDetails.value
-    const why = error?.status == null ? 'JClaw didn\'t answer, so no side conversation started.' : error.message
+    const failure = continueFailureOf(post.errorDetails.value)
     // An exchange the server no longer keeps stays, with this reason under it, until the next read drops it (M1 F23):
     // dropping it now would take the reason off the screen and the focus of the pressed Continue with it.
-    continueFailures.value = { ...continueFailures.value, [exchange.id]: why }
-    announce(why)
+    continueFailures.value = { ...continueFailures.value, [exchange.id]: failure }
+    announce(failure.reason)
     return null
   }
 
@@ -350,6 +355,18 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
       revealKey.value = null
     },
   }
+}
+
+/**
+ * M1 F23's line for a Continue the server did not take. Only a refusal in the API's envelope says its own reason: the
+ * message of anything else is the transport's, naming the request, as is a 5xx's from Play's error page.
+ */
+export function continueFailureOf(error: ApiErrorDetails | null): ContinueFailure {
+  const status = error?.status ?? null
+  if (status == null) return { reason: 'JClaw didn\'t answer, so no side conversation started.', retry: true }
+  if (status >= 500) return { reason: 'JClaw couldn\'t save it, so no side conversation started.', retry: true }
+  if (error?.code != null && error.message) return { reason: error.message, retry: false }
+  return { reason: 'JClaw refused it, so no side conversation started.', retry: false }
 }
 
 function failureOf(answer: BtwTurnAnswer | null, error: ApiErrorDetails | null): BtwFailure {

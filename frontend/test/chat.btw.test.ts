@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { setResponseStatus } from 'h3'
+import { setResponseHeader, setResponseStatus } from 'h3'
 import { createFetchError } from 'ofetch'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
@@ -922,8 +922,8 @@ describe('Continue as a side conversation (JF-693)', () => {
   let continues: number
   /** Holds each continuation until it settles, when set. */
   let continueHold: Promise<void> | null
-  /** What the next continuation answers instead of the side, when set. */
-  let refusal: { status: number, code: string, message: string } | null
+  /** What the next continuation answers instead of the side, when set: the API's envelope, or `page`'s HTML as is. */
+  let refusal: { status: number, code?: string, message?: string, page?: string } | null
   let sideList: Array<{ id: number, title: string, state: string, at: string, reason: string | null }>
   let sideReads: number
 
@@ -946,6 +946,10 @@ describe('Continue as a side conversation (JF-693)', () => {
         if (continueHold) await continueHold
         if (refusal) {
           setResponseStatus(event, refusal.status)
+          if (refusal.page != null) {
+            setResponseHeader(event, 'content-type', 'text/html; charset=utf-8')
+            return refusal.page
+          }
           return { type: 'error', code: refusal.code, message: refusal.message, template: null }
         }
         thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
@@ -958,7 +962,25 @@ describe('Continue as a side conversation (JF-693)', () => {
   const entry = (c: VueWrapper, id: number) => c.find(`[data-entry-key="x${id}"]`)
   const continueButton = (c: VueWrapper, id: number) => entry(c, id).find<HTMLButtonElement>('[data-testid="chat-btw-continue"]')
   const sideLink = (c: VueWrapper, id: number) => entry(c, id).find<HTMLAnchorElement>('[data-testid="chat-btw-side-link"]')
+  const retryButton = (c: VueWrapper, id: number) => entry(c, id).find<HTMLButtonElement>('[data-testid="chat-btw-continue-retry"]')
+  const failureLine = (c: VueWrapper, id: number) => entry(c, id).find('[data-testid="chat-btw-continue-failure"]')
   const words = (el: { text: () => string }) => el.text().replace(/\s+/g, ' ').trim()
+  const UNANSWERED = 'JClaw didn\'t answer, so no side conversation started.'
+  const NOT_SAVED = 'JClaw couldn\'t save it, so no side conversation started.'
+  // app/views/errors/500.html and 404.html as Play renders them outside DEV: a fork that throws answers with the first.
+  const PLAY_500 = '<!DOCTYPE html>\n<html><head><title>Application error</title></head><body><h1>Oops, an error occurred</h1>'
+    + '<p>This exception has been logged with id <strong>8a1c0f3e2</strong>.</p></body></html>'
+  const PLAY_404 = '<!DOCTYPE html>\n<html><head><title>Not found</title></head><body><h1>Not found</h1>'
+    + '<p>POST /api/conversations/2130/btw/41/side</p></body></html>'
+
+  /** Each element the page scrolled into view from now on, with the options it gave; jsdom scrolls nothing itself. */
+  function watchScrolls(): Array<{ el: Element, options: unknown }> {
+    const scrolled: Array<{ el: Element, options: unknown }> = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options?: unknown) {
+      scrolled.push({ el: this, options })
+    })
+    return scrolled
+  }
 
   it('continues an answered exchange as a side conversation, keeps it in the thread linked to the side, and lists the side', async () => {
     const component = await openChat()
@@ -1029,6 +1051,7 @@ describe('Continue as a side conversation (JF-693)', () => {
     await flushPromises()
 
     expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]')).toBe(NOT_CHATS_OWN)
+    expect(retryButton(component, 41).exists()).toBe(false)
     expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
     expect(sideLink(component, 41).exists()).toBe(false)
     expect(entry(component, 40).find('[data-testid="chat-btw-continue-failure"]').exists()).toBe(false)
@@ -1059,6 +1082,7 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(threadReads).toBe(readsBefore)
     expect(entries(component).map(e => e.attributes('data-entry-key'))).toEqual(['x40', 'x41'])
     expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]')).toBe(NOT_HELD)
+    expect(retryButton(component, 41).exists()).toBe(false)
     expect(document.activeElement).toBe(continueButton(component, 41).element)
     expect(continueButton(component, 41).attributes('aria-disabled')).toBeUndefined()
 
@@ -1090,16 +1114,126 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(document.activeElement).toBe(entry(component, 40).element)
   })
 
-  it('says JClaw did not answer when the request goes unanswered', async () => {
+  it('says JClaw did not answer when the request goes unanswered, with Retry beside it', async () => {
     unreachable.add(CONTINUE)
+    const component = await openChat()
+    const said = listen(component)
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(words(failureLine(component, 41))).toBe(`${UNANSWERED} Retry`)
+    expect(retryButton(component, 41).attributes('aria-label')).toBe(`Retry: ${ASKED}`)
+    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+    await vi.waitFor(() => expect(said).toContain(UNANSWERED))
+  })
+
+  it.each([
+    ['Play\'s HTML error page', { status: 500, page: PLAY_500 }],
+    ['the API\'s own error envelope', { status: 500, code: 'internal_error', message: 'An unexpected error occurred.' }],
+    ['a gateway\'s 502', { status: 502, page: '<html><body>Bad Gateway</body></html>' }],
+  ])('says JClaw couldn\'t save it, with Retry, on a 5xx carrying %s, and never the request or the transport\'s words', async (_, answer) => {
+    refusal = answer
+    const component = await openChat()
+    const said = listen(component)
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(words(failureLine(component, 41))).toBe(`${NOT_SAVED} Retry`)
+    expect(retryButton(component, 41).attributes('aria-label')).toBe(`Retry: ${ASKED}`)
+    await vi.waitFor(() => expect(said).toContain(NOT_SAVED))
+    const everything = `${text(component, '[data-testid="chat-rail-section-btw"]')} ${said.join(' ')}`
+    for (const transport of ['/api/', 'POST', 'Internal Server Error', 'Bad Gateway', 'Oops', 'unexpected', `${answer.status}`]) {
+      expect(everything).not.toContain(transport)
+    }
+  })
+
+  it('starts the side on Retry after a 5xx, and the reason and Retry go with the link that takes their place', async () => {
+    refusal = { status: 500, page: PLAY_500 }
+    const component = await openChat()
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+    refusal = null
+
+    await retryButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(continues).toBe(2)
+    expect(sideLink(component, 41).attributes('href')).toBe(`/chat?conversation=${SIDE}`)
+    expect(failureLine(component, 41).exists()).toBe(false)
+    expect(retryButton(component, 41).exists()).toBe(false)
+  })
+
+  it('keeps focus on the exchange through a Retry: on Continue while it starts, back on Retry when it fails again, then on the link', async () => {
+    let release!: () => void
+    refusal = { status: 503, page: PLAY_500 }
+    const component = await openChat()
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+    retryButton(component, 41).element.focus()
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+
+    await retryButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(2))
+    await flushPromises()
+
+    expect(words(continueButton(component, 41))).toBe('Continuing…')
+    expect(document.activeElement).toBe(continueButton(component, 41).element)
+    release()
+    await vi.waitFor(() => expect(retryButton(component, 41).exists()).toBe(true))
+    await flushPromises()
+    expect(document.activeElement).toBe(retryButton(component, 41).element)
+
+    continueHold = null
+    refusal = null
+    await retryButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(document.activeElement).toBe(sideLink(component, 41).element)
+  })
+
+  it('says JClaw refused it, with no Retry, for a refusal that carries no reason of the server\'s', async () => {
+    refusal = { status: 404, page: PLAY_404 }
     const component = await openChat()
 
     await continueButton(component, 41).trigger('click')
     await flushPromises()
 
-    expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]'))
-      .toBe('JClaw didn\'t answer, so no side conversation started.')
-    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+    expect(words(failureLine(component, 41))).toBe('JClaw refused it, so no side conversation started.')
+    expect(retryButton(component, 41).exists()).toBe(false)
+  })
+
+  it.each([
+    ['goes unanswered', () => unreachable.add(CONTINUE)],
+    ['fails on the server', () => {
+      refusal = { status: 500, page: PLAY_500 }
+    }],
+    ['is refused as no longer kept', () => {
+      refusal = { status: 404, code: 'not_found', message: NOT_HELD }
+    }],
+  ])('scrolls the reason into view when a Continue %s, as the rail does an entry it reveals', async (_, fail) => {
+    fail()
+    const component = await openChat()
+    const scrolled = watchScrolls()
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(scrolled.at(-1)).toEqual({ el: failureLine(component, 41).element, options: { block: 'nearest' } })
+  })
+
+  it('scrolls nothing when a Continue starts the side', async () => {
+    const component = await openChat()
+    const scrolled = watchScrolls()
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(sideLink(component, 41).exists()).toBe(true)
+    expect(scrolled).toEqual([])
   })
 
   it('offers Continue unavailable, with its reason, on a conversation that began outside Chat', async () => {

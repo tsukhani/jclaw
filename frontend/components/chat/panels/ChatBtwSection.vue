@@ -84,18 +84,29 @@ watch(() => props.entries, (entries) => {
 }, { flush: 'post' })
 
 // Continue leaves with the button it is, once the side starts: the link that takes its place takes the focus it had. An
-// exchange a reread drops meanwhile, as one pushed past the thread's limit, hands it to the one now in its place (2.4.3).
-let continued: { key: string, index: number } | null = null
-function continueAsSide(entry: BtwEntry) {
-  continued = { key: entry.key, index: props.entries.findIndex(e => e.key === entry.key) }
+// exchange a reread drops meanwhile, as one pushed past the thread's limit, hands it to the one now in its place. Retry
+// leaves with the reason it sits beside, so its Continue holds the focus while the side starts, then hands it back to
+// Retry if it fails again (2.4.3).
+let continued: { key: string, index: number, retried: boolean } | null = null
+const continueEl = (key: string) => entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-continue"]') ?? null
+function continueAsSide(entry: BtwEntry, retried = false) {
+  continued = { key: entry.key, index: props.entries.findIndex(e => e.key === entry.key), retried }
+  if (retried) continueEl(entry.key)?.focus()
   emit('continue', entry.key)
 }
 watch(() => props.entries, (entries) => {
   if (!continued) return
-  const { key, index } = continued
+  const { key, index, retried } = continued
   const entry = entries.find(e => e.key === key)
   if (entry?.continuing) return
   continued = null
+  const held = entryEl(key)
+  // In the 390 px overlay the line lands below the rail's fold, where the operator would see no outcome at all.
+  if (entry?.continueFailure) held?.querySelector('[data-testid="chat-btw-continue-failure"]')?.scrollIntoView({ block: 'nearest' })
+  if (retried && entry?.continueFailure?.retry && document.activeElement === continueEl(key)) {
+    held?.querySelector<HTMLElement>('[data-testid="chat-btw-continue-retry"]')?.focus()
+    return
+  }
   if (document.activeElement && document.activeElement !== document.body) return
   if (!entry) {
     const neighbor = entries[Math.min(index, entries.length - 1)]
@@ -255,17 +266,30 @@ const now = () => Date.now()
               />
             </span>
           </div>
-          <p
+          <!-- M1-27's line: icon, the reason, then Retry where a retry can succeed (F23). Retry keeps M1-39's box, not
+               M1-27's -my-1: the line is what scrolls into view, and an overhang would leave Retry's edge past it. -->
+          <div
             v-if="entry.continueFailure && entry.sideId == null"
             data-testid="chat-btw-continue-failure"
-            class="flex items-start gap-1.5 text-xs font-medium text-danger"
+            class="flex items-start gap-1.5 text-xs"
           >
             <ExclamationCircleIcon
-              class="mt-px w-3.5 h-3.5 shrink-0"
+              class="mt-px w-3.5 h-3.5 shrink-0 text-danger"
               aria-hidden="true"
             />
-            <span>{{ entry.continueFailure }}</span>
-          </p>
+            <span class="flex-1 min-w-0 font-medium text-danger">{{ entry.continueFailure.reason }}</span>
+            <button
+              v-if="entry.continueFailure.retry"
+              type="button"
+              :aria-label="`Retry: ${entry.question}`"
+              data-testid="chat-btw-continue-retry"
+              class="shrink-0 h-6 px-1.5 rounded-md text-xs font-medium text-fg-primary border border-border hover:bg-muted hover:text-fg-strong
+                     focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+              @click="continueAsSide(entry, true)"
+            >
+              Retry
+            </button>
+          </div>
         </template>
       </li>
     </ul>
