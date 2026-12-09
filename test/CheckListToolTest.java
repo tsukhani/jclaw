@@ -5,6 +5,7 @@ import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.Conversation;
+import models.Message;
 import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -128,6 +129,26 @@ class CheckListToolTest extends TransactionalUnitTest {
     private void steer(String text, ConversationQueue.SteerForm form) {
         ConversationService.appendSteeredMessage(conversation,
                 new ConversationQueue.Steered(text, form, Instant.now(), null));
+    }
+
+    @Test
+    void aSideConversationsIncludedAnswerDoesNotAgeTheListWhetherQueuedOrSteeredIntoATurn() {
+        storeTwoItems(Instant.now().minusSeconds(60));
+        for (int i = 0; i < CheckListTool.ABANDONED_AFTER_USER_MESSAGES; i++) {
+            ConversationService.appendUserMessage(conversation, "unrelated " + i);
+        }
+        var line = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
+        var included = new Message.Kind("side_answer",
+                "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}");
+        ConversationService.appendUserMessage(conversation, line, null, null, included);
+        ConversationService.appendSteeredMessage(conversation,
+                new ConversationQueue.Steered(line, ConversationQueue.SteerForm.REDIRECT, Instant.now(), null, included));
+        ConversationService.appendSteeredMessage(conversation,
+                new ConversationQueue.Steered(line, ConversationQueue.SteerForm.ASK, Instant.now(), null, included));
+
+        assertNotNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
+                "a side's words are not a message the operator sent");
+        assertNotNull(reload().checklist);
     }
 
     @Test

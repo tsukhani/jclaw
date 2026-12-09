@@ -1675,11 +1675,11 @@ public final class SessionCompactor {
 
     /**
      * A message the user wrote: a subagent's result wakes its parent as a user row with a kind, and an inline child's
-     * rows carry its run id, so neither counts. A request the operator steered into a turn has a kind too, and counts.
+     * rows carry its run id, so neither counts. A request the operator steered into a turn has a kind too, and counts,
+     * but not a side conversation's answer they included, steered in or not: its words are the side's.
      */
     private static boolean usersOwnWords(Message m) {
-        return MessageRole.USER.value.equals(m.role)
-                && (m.messageKind == null || ConversationQueue.SteerForm.ofKind(m.messageKind) != null)
+        return MessageRole.USER.value.equals(m.role) && ConversationService.operatorWrote(m.messageKind, m.metadata)
                 && m.subagentRunId == null && m.content != null && !m.content.isBlank();
     }
 

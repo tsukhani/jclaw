@@ -249,6 +249,27 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anIncludedSideAnswerSeedsThePreviewWithItsLineAndAnswerWhetherQueuedOrSteeredIn() {
+        var agent = newAgent("conv-append-included");
+        var line = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
+        var included = new Message.Kind("side_answer",
+                "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}");
+        var queued = ConversationService.create(agent, "web", "u1");
+        var redirected = ConversationService.create(agent, "web", "u2");
+        var asked = ConversationService.create(agent, "web", "u3");
+
+        ConversationService.appendUserMessage(queued, line, null, null, included);
+        ConversationService.appendSteeredMessage(redirected, new ConversationQueue.Steered(
+                line, ConversationQueue.SteerForm.REDIRECT, Instant.now(), null, included));
+        ConversationService.appendSteeredMessage(asked, new ConversationQueue.Steered(
+                line, ConversationQueue.SteerForm.ASK, Instant.now(), null, included));
+
+        assertEquals(line, queued.preview);
+        assertEquals(line, redirected.preview);
+        assertEquals(line, asked.preview, "an Ask's framing stays out of it, as for a request the operator wrote");
+    }
+
+    @Test
     void appendUserMessageSecondTimeDoesNotOverwritePreview() {
         var agent = newAgent("conv-append-no-overwrite");
         var conv = ConversationService.create(agent, "web", "u");

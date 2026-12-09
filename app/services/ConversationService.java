@@ -1,9 +1,11 @@
 package services;
 
 import agents.BackgroundCompletion;
+import agents.SideConversations;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -445,6 +447,9 @@ public class ConversationService {
         var kind = steered.kind();
         msg.metadata = kind != null && kind.metadata() != null
                 ? kind.metadata() : GsonHolder.GSON.toJson(Map.of("text", steered.text()));
+        // The request as it waited: the row's content wraps an Ask in its framing, and an included answer's metadata
+        // drops the line naming its side, which the preview of one sent as a request keeps.
+        if (conversation.preview == null) conversation.preview = previewOf(steered.text());
         return append(conversation, msg);
     }
 
@@ -453,19 +458,37 @@ public class ConversationService {
      * Ask's content is the framing the model was sent around them; else the row's content.
      */
     public static @Nullable String operatorWords(Message m) {
-        var words = steeredWords(m.messageKind, m.metadata);
+        var words = operatorWrote(m.messageKind, m.metadata) ? steeredWords(m.messageKind, m.metadata) : null;
         return words != null ? words : m.content;
     }
 
     /**
-     * The operator's own words a row steered into a turn keeps in its metadata; null for a row of another kind, or one
-     * whose metadata holds none.
+     * The words a row steered into a turn keeps in its metadata, which its bubble shows: the operator's own, or a side
+     * conversation's answer they included (JF-692); null for a row of another kind, or one whose metadata holds none.
      */
     public static @Nullable String steeredWords(@Nullable String messageKind, @Nullable String metadata) {
-        if (ConversationQueue.SteerForm.ofKind(messageKind) == null || metadata == null) return null;
+        if (ConversationQueue.SteerForm.ofKind(messageKind) == null) return null;
+        var object = jsonObject(metadata);
+        return object == null ? null : JsonArgs.optString(object, "text");
+    }
+
+    /**
+     * Whether a USER row of {@code messageKind} holds words the operator wrote: a request, or one they steered into a
+     * turn. A side conversation's answer they included holds the side's words, queued or steered in (JF-692): steered,
+     * it takes the steer's kind and keeps the side's id in its {@code metadata}.
+     */
+    public static boolean operatorWrote(@Nullable String messageKind, @Nullable String metadata) {
+        if (messageKind == null) return true;
+        if (ConversationQueue.SteerForm.ofKind(messageKind) == null) return false;
+        var object = jsonObject(metadata);
+        return object == null || !(object.get(SideConversations.INCLUDED_SIDE_ID) instanceof JsonPrimitive id
+                && id.isNumber());
+    }
+
+    private static @Nullable JsonObject jsonObject(@Nullable String json) {
+        if (json == null) return null;
         try {
-            var parsed = JsonParser.parseString(metadata);
-            return parsed instanceof JsonObject object ? JsonArgs.optString(object, "text") : null;
+            return JsonParser.parseString(json) instanceof JsonObject object ? object : null;
         } catch (JsonParseException _) {
             return null;
         }

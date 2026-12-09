@@ -87,6 +87,12 @@ public final class SideConversations {
     /** The kind of the parent's row an included answer becomes (D22), whose metadata names the side and its title. */
     public static final String MESSAGE_KIND_INCLUDED = "side_answer";
 
+    /**
+     * The metadata key holding the side's id, which an included answer keeps steered into a reply too, as the steer's
+     * kind replaces {@link #MESSAGE_KIND_INCLUDED}.
+     */
+    public static final String INCLUDED_SIDE_ID = "sideId";
+
     /** What the parent's model reads above an included answer (D22). */
     static final String INCLUDED_FRAME = "From side conversation \u201c%s\u201d:\n\n%s";
 
@@ -277,7 +283,7 @@ public final class SideConversations {
         var found = Tx.run(() -> answerToInclude(parentId, sideId));
         if (!(found instanceof Answer answer)) return ((Refused) found).why();
         var metadata = new LinkedHashMap<String, Object>();
-        metadata.put("sideId", sideId);
+        metadata.put(INCLUDED_SIDE_ID, sideId);
         metadata.put("title", answer.title());
         metadata.put("text", answer.text());
         var request = new ConversationQueue.QueuedMessage(INCLUDED_FRAME.formatted(answer.title(), answer.text()),
