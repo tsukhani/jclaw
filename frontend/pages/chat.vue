@@ -629,6 +629,14 @@ watch(sides.outcomes, async () => {
   if (!chatShell.rail.value.shown && input.value === '') chatShell.toggle('rail', 'chat-message-input')
 })
 const sidesRunning = computed(() => queueIsOperators.value ? sides.sides.value.filter(s => s.state === 'running').length : 0)
+// By the way's Continue (JF-693): a side starts only from one of Chat's own conversations. Before the queue's read
+// names the channel, the server's refusal says so instead.
+const btwContinueRefusal = computed(() => queueChannel.value != null && !queueIsOperators.value
+  ? 'this conversation began outside Chat'
+  : null)
+async function continueBtw(key: string) {
+  if (await btw.continueAsSide(key) != null) void sides.reload()
+}
 watch(sidesRunning, (n) => {
   chatShell.setBadge('queue.sides', n, `${n} side ${n === 1 ? 'conversation' : 'conversations'} running`)
 }, { immediate: true })
@@ -2502,8 +2510,10 @@ function exportConversation() {
               :agent-id="selectedAgentId"
               :reveal-key="btw.revealKey.value"
               :arrivals="btw.arrivals.value"
+              :continue-refusal="btwContinueRefusal"
               @dismiss="btw.dismiss()"
               @retry="btw.retry"
+              @continue="continueBtw"
               @revealed="btw.revealed()"
             />
           </template>

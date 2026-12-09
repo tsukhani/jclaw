@@ -13,6 +13,8 @@ export interface BtwExchange {
   question: string
   answer: string
   askedAt: string
+  /** The side conversation it was continued as (JF-693); null until it is. */
+  sideId: number | null
 }
 
 /** `GET /api/conversations/{id}/btw`'s answer. */
@@ -36,6 +38,18 @@ export interface BtwEntry {
   askedAt: string
   answer?: string
   failure?: BtwFailure
+  /** An answered exchange's side conversation, once it is continued as one; null while it is not. */
+  sideId?: number | null
+  /** Continue as a side conversation was pressed here and has not answered yet. */
+  continuing?: boolean
+  /** Why the last Continue as a side conversation pressed here started none. */
+  continueFailure?: string
+}
+
+/** `POST /api/conversations/{id}/btw/{exchangeId}/side`'s answer: the side, and the thread with the exchange marked. */
+interface BtwContinued {
+  sideId: number
+  thread: BtwThread
 }
 
 /** `POST /api/chat/turn`'s answer to a `/btw`. */
@@ -87,9 +101,22 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   const known = new Set<number>()
   const usages = ref<MessageUsage[]>([])
   const usageReads = useLatestRequest()
+  /** The exchanges this tab is continuing as side conversations, by id. */
+  const continuing = ref<ReadonlySet<number>>(new Set())
+  /** Why a Continue pressed here started no side conversation, by exchange id. */
+  const continueFailures = ref<Readonly<Record<number, string>>>({})
 
   const entries = computed<BtwEntry[]>(() => [
-    ...thread.value.map(x => ({ key: `x${x.id}`, state: 'answered' as const, question: x.question, askedAt: x.askedAt, answer: x.answer })),
+    ...thread.value.map(x => ({
+      key: `x${x.id}`,
+      state: 'answered' as const,
+      question: x.question,
+      askedAt: x.askedAt,
+      answer: x.answer,
+      sideId: x.sideId ?? null,
+      continuing: continuing.value.has(x.id),
+      continueFailure: continueFailures.value[x.id],
+    })),
     ...local.value,
   ])
 
@@ -121,6 +148,10 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
       return
     }
     if (!reads.isCurrent(token) || selectedConvoId.value !== id) return
+    apply(read, id)
+  }
+
+  function apply(read: BtwThread, id: number) {
     const exchanges = Array.isArray(read.exchanges) ? read.exchanges : []
     let foreign = false
     for (const x of exchanges.filter(x => !known.has(x.id))) {
@@ -215,6 +246,42 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     return true
   }
 
+  /**
+   * Continues the answered exchange `key` as a side conversation (JF-693) and gives the side's id, or null when none
+   * started, which its entry then says why. The server marks the exchange with its side, which every tab shows.
+   */
+  async function continueAsSide(key: string): Promise<number | null> {
+    const conversationId = selectedConvoId.value
+    const exchange = thread.value.find(x => `x${x.id}` === key)
+    if (conversationId == null || !exchange || exchange.sideId != null || continuing.value.has(exchange.id)) return null
+    const { [exchange.id]: _, ...others } = continueFailures.value
+    continueFailures.value = others
+    continuing.value = new Set([...continuing.value, exchange.id])
+    const post = useApiMutation()
+    let answer: BtwContinued | null
+    try {
+      answer = await post.mutate<BtwContinued>(`/api/conversations/${conversationId}/btw/${exchange.id}/side`, { method: 'POST' })
+    }
+    finally {
+      continuing.value = new Set([...continuing.value].filter(id => id !== exchange.id))
+    }
+    if (selectedConvoId.value !== conversationId) return null
+    if (answer) {
+      // A read begun before the mark would answer without it.
+      reads.begin()
+      apply(answer.thread, conversationId)
+      announce('Continued as a side conversation')
+      return answer.sideId
+    }
+    const error = post.errorDetails.value
+    const why = error?.status == null ? 'JClaw didn\'t answer, so no side conversation started.' : error.message
+    continueFailures.value = { ...continueFailures.value, [exchange.id]: why }
+    announce(why)
+    // An exchange the thread no longer keeps leaves this tab as it left the others.
+    if (error?.status === 404) void load()
+    return null
+  }
+
   function retry(key: string) {
     const entry = local.value.find(e => e.key === key && e.state === 'error')
     if (entry) void ask(`/btw ${entry.question}`, entry.question, key)
@@ -245,6 +312,7 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     limit.value = null
     revealKey.value = null
     usages.value = []
+    continueFailures.value = {}
     known.clear()
     loadedFor.value = null
     void load()
@@ -276,6 +344,7 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     announcement,
     askSide,
     retry,
+    continueAsSide,
     dismiss,
     revealed: () => {
       revealKey.value = null

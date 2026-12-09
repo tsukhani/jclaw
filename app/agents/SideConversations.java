@@ -16,6 +16,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.SessionCompactor;
+import services.SideThreads;
 import services.Tx;
 import utils.AppClock;
 import utils.ChannelErrorTemplates;
@@ -40,7 +41,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * again: the live summary segments and the summarized user messages the parent's next turn would quote beside them,
  * behind a floor of its own, then the rows that turn would load, up to the turn running there, each with its uploads
  * and the tool images it names, and the parent's outside-content mark. Nothing it does is written into the parent.
- * Each runs at once, with its own queue (D19).
+ * Each runs at once, with its own queue (D19). A {@code /btw} exchange can start one too, holding that exchange after
+ * the copy ({@link #continueExchange}, JF-693).
  */
 public final class SideConversations {
 
@@ -55,6 +57,7 @@ public final class SideConversations {
     public static final String NOT_CHATS_OWN = "A side conversation starts only from one of Chat's own conversations, "
             + "and this one began outside Chat.";
     public static final String GONE = "This conversation was deleted, so no side conversation started.";
+    public static final String NOT_HELD = "This side answer is no longer kept, so no side conversation started.";
     public static final String STARTED = "Started a side conversation. It runs beside this one, and the Side list in "
             + "the Queue panel opens it.";
     public static final String NOT_STARTED = "The side conversation was saved, but its first turn could not start. "
@@ -87,7 +90,33 @@ public final class SideConversations {
     /** A side's parent, as its banner and the Conversations list name it; a deleted one by its title at the fork. */
     public record Parent(long id, String title, boolean deleted) {}
 
+    /** A {@code /btw} exchange continued as a side conversation (JF-693), or why it was not. */
+    public sealed interface Continuation {
+        /** {@code sideId} is the side it was continued as, by this request or an earlier one. */
+        record Continued(long sideId) implements Continuation {}
+
+        record Refused(Refusal refusal) implements Continuation {}
+    }
+
+    /** Why a {@code /btw} exchange was not continued, with what the operator is told. */
+    public enum Refusal {
+        /** The thread no longer holds it: dismissed, past the day or the limit, or lost to a restart. */
+        NOT_HELD(SideConversations.NOT_HELD),
+        NOT_CHATS_OWN(SideConversations.NOT_CHATS_OWN),
+        GONE(SideConversations.GONE);
+
+        public final String message;
+
+        Refusal(String message) {
+            this.message = message;
+        }
+    }
+
     private record Failure(Instant at, String reason) {}
+
+    // One continuation at a time, so a second Continue of an exchange, from another tab or a double click, finds the
+    // side the first started rather than forking another.
+    private static final Object CONTINUING = new Object();
 
     // A web turn's failure writes no row, so only this says why one failed; a restart leaves "ended without a reply".
     private static final Map<Long, Failure> FAILURES = new ConcurrentHashMap<>();
@@ -97,7 +126,7 @@ public final class SideConversations {
      * when {@code parent} was deleted first. The caller holds no transaction: the turn's thread reads the side.
      */
     public static @Nullable Started start(Agent agent, Conversation parent, String prompt, String peerId) {
-        var side = fork(agent, parent.id, prompt, peerId);
+        var side = fork(agent, parent.id, prompt, peerId, null);
         if (side == null) return null;
         var start = AgentRunner.startStreaming(agent, side.id(), peerId, prompt, callbacks(agent, parent.id, side.id()),
                 null, null).join();
@@ -108,6 +137,30 @@ public final class SideConversations {
                 .formatted(parent.id, side.id(), running ? "" : ", whose turn could not start: " + start.outcome()));
         publish(parent.id);
         return new Started(side.id(), side.title(), running);
+    }
+
+    /**
+     * Continues {@code parent}'s {@code /btw} exchange {@code exchangeId} as a side conversation (JF-693): one that starts
+     * from the copy a {@code /side} would, followed by that exchange's question and answer, and runs no turn until the
+     * operator sends it one. Only that exchange goes along (M1 D21), which stays in the thread marked with the side. An
+     * exchange already continued answers the side it was continued as. The caller holds no transaction, so the side is
+     * committed before the parent's pages are told of it.
+     */
+    public static Continuation continueExchange(Agent agent, Conversation parent, long exchangeId) {
+        if (!ChannelType.WEB.value.equals(parent.channelType)) return new Continuation.Refused(Refusal.NOT_CHATS_OWN);
+        synchronized (CONTINUING) {
+            var exchange = SideThreads.exchange(parent.id, exchangeId);
+            if (exchange == null) return new Continuation.Refused(Refusal.NOT_HELD);
+            if (exchange.sideId() != null) return new Continuation.Continued(exchange.sideId());
+            var side = fork(agent, parent.id, exchange.question(), parent.peerId, exchange);
+            if (side == null) return new Continuation.Refused(Refusal.GONE);
+            SideThreads.continued(parent.id, exchangeId, side.id());
+            EventLogger.info("slash", agent.name, ChannelType.WEB.value,
+                    "/btw exchange %d of conversation %d continued as side conversation %d"
+                            .formatted(exchangeId, parent.id, side.id()));
+            publish(parent.id);
+            return new Continuation.Continued(side.id());
+        }
     }
 
     /** {@code parentId}'s sides, newest first, each in its state now. */
@@ -147,9 +200,12 @@ public final class SideConversations {
     /** Drops what is held of the deleted conversations {@code ids}. */
     public static void forget(Collection<Long> ids) {
         ids.forEach(FAILURES::remove);
+        SideThreads.sidesDeleted(ids);
     }
 
-    private static @Nullable Started fork(Agent agent, long parentId, String prompt, String peerId) {
+    /** Copies the parent as {@link SideConversations} says, then adds {@code continued}'s question and answer, if any. */
+    private static @Nullable Started fork(Agent agent, long parentId, String title, String peerId,
+                                          SideThreads.@Nullable Exchange continued) {
         var made = new Long[1];
         var workspace = AgentService.workspacePath(agent.name);
         try {
@@ -160,7 +216,7 @@ public final class SideConversations {
                 made[0] = side.id;
                 side.sideOfId = parent.id;
                 side.sideOfTitle = parent.preview;
-                side.preview = ConversationService.previewOf(prompt);
+                side.preview = ConversationService.previewOf(title);
                 side.modelProviderOverride = parent.modelProviderOverride;
                 side.modelIdOverride = parent.modelIdOverride;
                 side.thinkingModeOverride = parent.thinkingModeOverride;
@@ -174,14 +230,23 @@ public final class SideConversations {
                 var quoted = segments.isEmpty() ? null : copyQuoted(parent, side, copy);
                 var loaded = copyBeforeRunningTurn(parentId, parent, side, copy);
                 var firstLoaded = loaded.first();
+                var lastLoaded = loaded.last();
+                var last = lastLoaded != null ? lastLoaded : quoted;
+                // Rows sort by date, so the exchange takes the newest inherited row's when a parent row saved after its
+                // question would otherwise sort behind it.
+                var exchangeAt = continued == null ? null
+                        : last != null && last.createdAt.isAfter(continued.askedAt()) ? last.createdAt : continued.askedAt();
                 // A floor, as the parent has one: a history that opens past it on a tool call then leads with the note a
                 // provider needs before an assistant row (JF-236), and the quote reads the rows behind it.
                 if (parent.compactionSince != null) {
-                    side.compactionSince = firstLoaded != null ? firstLoaded.createdAt : AppClock.now();
+                    side.compactionSince = firstLoaded != null ? firstLoaded.createdAt
+                            : exchangeAt != null ? exchangeAt : AppClock.now();
                 }
-                var lastLoaded = loaded.last();
-                var last = lastLoaded != null ? lastLoaded : quoted;
                 side.sideInheritedThrough = last != null ? last.id : null;
+                if (continued != null && exchangeAt != null) {
+                    datedAt(ConversationService.appendUserMessage(side, continued.question()), exchangeAt);
+                    datedAt(ConversationService.appendAssistantMessage(side, continued.answer(), null), exchangeAt);
+                }
                 side.save();
                 return new Started(side.id, side.preview, false);
             });
@@ -238,6 +303,15 @@ public final class SideConversations {
         }
     }
 
+    private static void datedAt(Message row, Instant at) {
+        // The column is not updatable, and a new row's @PrePersist dates it now.
+        JPA.em().createQuery("UPDATE Message m SET m.createdAt = :at WHERE m.id = :id")
+                .setParameter("at", at)
+                .setParameter("id", row.id)
+                .executeUpdate();
+        row.createdAt = at;
+    }
+
     private static void copySegment(SessionCompaction from, Conversation into) {
         var copy = new SessionCompaction();
         copy.conversation = into;
@@ -283,12 +357,7 @@ public final class SideConversations {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            // The column is not updatable, and a new row's @PrePersist dates it now.
-            JPA.em().createQuery("UPDATE Message m SET m.createdAt = :at WHERE m.id = :id")
-                    .setParameter("at", from.createdAt)
-                    .setParameter("id", row.id)
-                    .executeUpdate();
-            row.createdAt = from.createdAt;
+            datedAt(row, from.createdAt);
             return row;
         }
 

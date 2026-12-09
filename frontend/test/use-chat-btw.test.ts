@@ -59,7 +59,7 @@ async function answer(id: number, thread: Answer) {
   await flushPromises()
 }
 
-const exchange = (id: number): BtwExchange => ({ id, question: `Question ${id}?`, answer: `Answer ${id}.`, askedAt: '2026-12-08T09:00:00Z' })
+const exchange = (id: number): BtwExchange => ({ id, question: `Question ${id}?`, answer: `Answer ${id}.`, askedAt: '2026-12-08T09:00:00Z', sideId: null })
 const listing = (...ids: number[]): BtwThread => ({ limit: 20, exchanges: ids.map(exchange) })
 
 const scopes: EffectScope[] = []

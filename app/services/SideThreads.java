@@ -40,9 +40,9 @@ public final class SideThreads {
     /**
      * One side question and its answer. {@code id} counts up from the process's start in milliseconds, so a page can
      * name the exchange it acts on, across a restart too; {@code answer} is what the model wrote, without the label a
-     * channel shows it under.
+     * channel shows it under; {@code sideId} is the side conversation it was continued as (JF-693), null until then.
      */
-    public record Exchange(long id, String question, String answer, Instant askedAt) {}
+    public record Exchange(long id, String question, String answer, Instant askedAt, @Nullable Long sideId) {}
 
     /** {@code lastAskedNanos} is the ticker's reading when the newest exchange was added, which the day counts from. */
     private record Held(List<Exchange> exchanges, long lastAskedNanos) {}
@@ -119,7 +119,7 @@ public final class SideThreads {
      * it; null, keeping nothing, when its conversation was forgotten meanwhile.
      */
     public static @Nullable Exchange add(Asking asking, String question, String answer, Instant askedAt) {
-        var exchange = new Exchange(NEXT_ID.incrementAndGet(), question, answer, askedAt);
+        var exchange = new Exchange(NEXT_ID.incrementAndGet(), question, answer, askedAt, null);
         int limit = limit();
         synchronized (THREADS) {
             ASKING.remove(asking);
@@ -162,6 +162,57 @@ public final class SideThreads {
      */
     public static void dismiss(Long conversationId) {
         drop(List.of(conversationId));
+    }
+
+    /** {@code conversationId}'s exchange {@code exchangeId} as {@link #of} holds it; null when the thread holds none. */
+    public static @Nullable Exchange exchange(Long conversationId, long exchangeId) {
+        for (var exchange : of(conversationId)) {
+            if (exchange.id() == exchangeId) return exchange;
+        }
+        return null;
+    }
+
+    /**
+     * Mark {@code conversationId}'s exchange {@code exchangeId} continued as the side conversation {@code sideId}, which
+     * leaves it in the thread with a link to the side (M1 D21); false, marking nothing, when the thread no longer holds
+     * it.
+     */
+    public static boolean continued(Long conversationId, long exchangeId, long sideId) {
+        synchronized (THREADS) {
+            var held = THREADS.get(conversationId);
+            if (held == null || expired(held) || held.exchanges().stream().noneMatch(x -> x.id() == exchangeId)) {
+                return false;
+            }
+            var marked = held.exchanges().stream().map(x -> x.id() == exchangeId ? withSide(x, sideId) : x).toList();
+            THREADS.put(conversationId, new Held(marked, held.lastAskedNanos()));
+        }
+        changed(conversationId);
+        return true;
+    }
+
+    /**
+     * Unmark each exchange continued as one of {@code sideIds}, conversations just deleted, so none links to a side
+     * that is gone and each can be continued again.
+     */
+    public static void sidesDeleted(Collection<Long> sideIds) {
+        var gone = Set.copyOf(sideIds);
+        var unmarked = new ArrayList<Long>();
+        synchronized (THREADS) {
+            // setValue, not put: a put reorders this access-ordered map, which would throw in the middle of the walk.
+            for (var entry : THREADS.entrySet()) {
+                var exchanges = entry.getValue().exchanges();
+                if (exchanges.stream().noneMatch(x -> x.sideId() != null && gone.contains(x.sideId()))) continue;
+                var cleared = exchanges.stream()
+                        .map(x -> x.sideId() != null && gone.contains(x.sideId()) ? withSide(x, null) : x).toList();
+                entry.setValue(new Held(cleared, entry.getValue().lastAskedNanos()));
+                unmarked.add(entry.getKey());
+            }
+        }
+        unmarked.forEach(SideThreads::changed);
+    }
+
+    private static Exchange withSide(Exchange exchange, @Nullable Long sideId) {
+        return new Exchange(exchange.id(), exchange.question(), exchange.answer(), exchange.askedAt(), sideId);
     }
 
     private static void drop(Collection<Long> conversationIds) {

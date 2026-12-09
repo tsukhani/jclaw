@@ -70,7 +70,7 @@ const RATE_LIMITED = {
 const ANSWER_HTML = '<p>None yet. I\'m still reading <code>bin/hooks/reload-nginx.sh</code>, and I <strong>haven\'t</strong> changed it.</p>\n'
 
 const exchange = (id: number, question: string, answer: string, askedAt = '2026-12-05T07:35:20Z'): BtwExchange =>
-  ({ id, question, answer, askedAt })
+  ({ id, question, answer, askedAt, sideId: null })
 
 /** What GET /api/conversations/{CONVO}/btw answers, as the test sets it, and how often it was read. */
 let thread: { limit: number, exchanges: BtwExchange[] }
@@ -78,7 +78,7 @@ let threadReads: number
 let dismissals: number
 let dismissFails: boolean
 /** What GET /api/conversations/{CONVO}/queue answers. */
-let queue: { busy: boolean, queueSize: number, stoppable: boolean, pending: unknown[] }
+let queue: { busy: boolean, queueSize: number, stoppable: boolean, pending: unknown[], channel?: string }
 /** What GET /api/conversations/{CONVO}/btw/usage answers. */
 let sideUsage: Array<{ id: number, usage: object }>
 
@@ -908,5 +908,183 @@ describe('the context meter counts side answers (JF-729)', () => {
     await flushPromises()
 
     expect((await meterTotals(component))['Side answers']).toBeUndefined()
+  })
+})
+
+describe('Continue as a side conversation (JF-693)', () => {
+  const SIDE = 9306
+  const CONTINUE = `/api/conversations/${CONVO}/btw/41/side`
+  // SideConversations.NOT_HELD and NOT_CHATS_OWN, as the server sends them.
+  const NOT_HELD = 'This side answer is no longer kept, so no side conversation started.'
+  const NOT_CHATS_OWN = 'A side conversation starts only from one of Chat\'s own conversations, and this one began outside Chat.'
+  const OTHER = 'how many guests wrote in overnight?'
+
+  let continues: number
+  /** Holds each continuation until it settles, when set. */
+  let continueHold: Promise<void> | null
+  /** What the next continuation answers instead of the side, when set. */
+  let refusal: { status: number, code: string, message: string } | null
+  let sideList: Array<{ id: number, title: string, state: string, at: string, reason: string | null }>
+  let sideReads: number
+
+  beforeEach(() => {
+    continues = 0
+    continueHold = null
+    refusal = null
+    sideList = []
+    sideReads = 0
+    queue = { ...queue, channel: 'web' }
+    thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), exchange(41, ASKED, ANSWER)] }
+    registerEndpoint(`/api/conversations/${CONVO}/sides`, () => {
+      sideReads++
+      return structuredClone(sideList)
+    })
+    registerEndpoint(CONTINUE, {
+      method: 'POST',
+      handler: async (event) => {
+        continues++
+        if (continueHold) await continueHold
+        if (refusal) {
+          setResponseStatus(event, refusal.status)
+          return { type: 'error', code: refusal.code, message: refusal.message, template: null }
+        }
+        thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
+        sideList = [{ id: SIDE, title: ASKED, state: 'answered', at: '2026-12-05T07:35:20Z', reason: null }]
+        return { sideId: SIDE, thread: structuredClone(thread) }
+      },
+    })
+  })
+
+  const entry = (c: VueWrapper, id: number) => c.find(`[data-entry-key="x${id}"]`)
+  const continueButton = (c: VueWrapper, id: number) => entry(c, id).find<HTMLButtonElement>('[data-testid="chat-btw-continue"]')
+  const sideLink = (c: VueWrapper, id: number) => entry(c, id).find<HTMLAnchorElement>('[data-testid="chat-btw-side-link"]')
+  const words = (el: { text: () => string }) => el.text().replace(/\s+/g, ' ').trim()
+
+  it('continues an answered exchange as a side conversation, keeps it in the thread linked to the side, and lists the side', async () => {
+    const component = await openChat()
+    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+    const readsBefore = sideReads
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(continues).toBe(1)
+    expect(words(sideLink(component, 41))).toBe('Continued as a side conversation (opens in a new tab)')
+    expect(sideLink(component, 41).attributes('href')).toBe(`/chat?conversation=${SIDE}`)
+    expect(sideLink(component, 41).attributes('target')).toBe('_blank')
+    expect(continueButton(component, 41).exists()).toBe(false)
+    expect(words(continueButton(component, 40))).toBe('Continue as a side conversation')
+    expect(sideLink(component, 40).exists()).toBe(false)
+    expect(entries(component).map(e => e.attributes('data-entry-key'))).toEqual(['x40', 'x41'])
+    await vi.waitFor(() => expect(component.find('[data-testid="queue-side-link"]').exists()).toBe(true))
+    expect(component.find('[data-testid="queue-side-link"]').attributes('href')).toBe(`/chat?conversation=${SIDE}`)
+    expect(sideReads).toBe(readsBefore + 1)
+    await vi.waitFor(() => expect(announced(component)).toBe('Continued as a side conversation'))
+  })
+
+  it('hands the focus of the pressed Continue to the link that takes its place', async () => {
+    const component = await openChat()
+    continueButton(component, 41).element.focus()
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(document.activeElement).toBe(sideLink(component, 41).element)
+  })
+
+  it('reads Continuing… while the side starts, and a second press starts no other', async () => {
+    let release!: () => void
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+    const component = await openChat()
+
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(1))
+    await flushPromises()
+    expect(words(continueButton(component, 41))).toBe('Continuing…')
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+    release()
+
+    await vi.waitFor(() => expect(sideLink(component, 41).exists()).toBe(true))
+    expect(continues).toBe(1)
+  })
+
+  it('says under the exchange why no side conversation started, keeps Continue, and clears the reason on the next press', async () => {
+    refusal = { status: 409, code: 'conflict', message: NOT_CHATS_OWN }
+    const component = await openChat()
+    const said = listen(component)
+    const readsBefore = sideReads
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]')).toBe(NOT_CHATS_OWN)
+    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+    expect(sideLink(component, 41).exists()).toBe(false)
+    expect(entry(component, 40).find('[data-testid="chat-btw-continue-failure"]').exists()).toBe(false)
+    expect(sideReads).toBe(readsBefore)
+    await vi.waitFor(() => expect(said).toContain(NOT_CHATS_OWN))
+
+    refusal = null
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(sideLink(component, 41).exists()).toBe(true)
+    expect(entry(component, 41).find('[data-testid="chat-btw-continue-failure"]').exists()).toBe(false)
+  })
+
+  it('drops an exchange the server no longer keeps and says why', async () => {
+    refusal = { status: 404, code: 'not_found', message: NOT_HELD }
+    const component = await openChat()
+    const said = listen(component)
+    // Dismissed in another tab while this one still showed it.
+    thread = { limit: 20, exchanges: [] }
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => expect(entries(component)).toHaveLength(0))
+    await vi.waitFor(() => expect(said).toContain(NOT_HELD))
+  })
+
+  it('says JClaw did not answer when the request goes unanswered', async () => {
+    unreachable.add(CONTINUE)
+    const component = await openChat()
+
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+
+    expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]'))
+      .toBe('JClaw didn\'t answer, so no side conversation started.')
+    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+  })
+
+  it('offers Continue unavailable, with its reason, on a conversation that began outside Chat', async () => {
+    queue = { ...queue, channel: 'telegram' }
+    const component = await openChat()
+    const button = continueButton(component, 41)
+
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('aria-description')).toBe('Unavailable: this conversation began outside Chat')
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(continues).toBe(0)
+    await vi.waitFor(() => expect(describedAs(button.element))
+      .toBe('Continue as a side conversation: this conversation began outside Chat'))
+  })
+
+  it('shows an exchange another tab continued as its link once the thread is read again', async () => {
+    const component = await openChat()
+    thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
+
+    emitBus('conversation.btw', { conversationId: CONVO })
+
+    await vi.waitFor(() => expect(sideLink(component, 41).exists()).toBe(true))
+    expect(sideLink(component, 41).attributes('href')).toBe(`/chat?conversation=${SIDE}`)
+    expect(continueButton(component, 41).exists()).toBe(false)
+    expect(continues).toBe(0)
   })
 })

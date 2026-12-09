@@ -1,6 +1,7 @@
 package controllers;
 
 import agents.SideConversations;
+import agents.SideConversations.Continuation;
 import agents.ToolRegistry;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -828,6 +829,44 @@ public class ApiConversationsController extends Controller {
         requireConversation(id);
         SideThreads.dismiss(id);
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), List.of())));
+    }
+
+    /**
+     * A {@code /btw} exchange continued as a side conversation (JF-693).
+     *
+     * @param sideId the side conversation it was continued as
+     * @param thread the conversation's {@code /btw} thread now, the exchange marked with {@code sideId}
+     */
+    public record SideContinuationView(long sideId, SideThreadView thread) {}
+
+    /**
+     * POST /api/conversations/{id}/btw/{exchangeId}/side — continue a {@code /btw} exchange as a side conversation
+     * ({@link SideConversations#continueExchange}). 404 when the conversation was deleted or its thread no longer holds
+     * the exchange, 409 when the conversation did not start in Chat.
+     */
+    @NoTransaction
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SideContinuationView.class)))
+    @Operation(summary = "Continue a side question asked with /btw as a side conversation, which starts from this "
+            + "conversation's messages followed by that question and its answer and runs no turn; an exchange already "
+            + "continued answers the side it was continued as")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the operator's /btw panel on the chat page; /btw and /side are the operator's alone")
+    public static void continueSideAnswer(Long id, Long exchangeId) {
+        var conversation = Tx.run(() -> requireConversation(id));
+        if (exchangeId == null) {
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, SideConversations.NOT_HELD);
+            throw ApiResponses.unreachable();
+        }
+        switch (SideConversations.continueExchange(conversation.agent, conversation, exchangeId)) {
+            case Continuation.Continued(var sideId) -> renderJSON(gson.toJson(new SideContinuationView(sideId,
+                    new SideThreadView(SideThreads.limit(), SideThreads.of(id)))));
+            case Continuation.Refused(var refusal) -> {
+                if (refusal == SideConversations.Refusal.NOT_CHATS_OWN) {
+                    ApiResponses.error(409, ApiResponses.CONFLICT, refusal.message);
+                }
+                ApiResponses.error(404, ApiResponses.NOT_FOUND, refusal.message);
+            }
+        }
     }
 
     private static CompactionView compactionView(SessionCompaction s, Conversation conversation) {

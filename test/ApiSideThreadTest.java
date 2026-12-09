@@ -417,6 +417,7 @@ class ApiSideThreadTest extends FunctionalTest {
         exchange.addProperty("question", question);
         exchange.addProperty("answer", answer);
         exchange.addProperty("askedAt", askedAt);
+        exchange.add("sideId", com.google.gson.JsonNull.INSTANCE);
         return exchange;
     }
 

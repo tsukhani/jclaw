@@ -294,6 +294,85 @@ class SideThreadsTest extends UnitTest {
         assertEquals(List.of(newest), SideThreads.of(other + SideThreads.MAX_THREADS + 1));
     }
 
+    @Test
+    void aContinuedExchangeStaysInItsThreadMarkedWithItsSideAndTheOthersStayUnmarked() {
+        var first = ask(conversation, "How many guests wrote in?", "Fourteen.");
+        var second = ask(conversation, "Which file are you editing?", "None yet.");
+
+        assertTrue(SideThreads.continued(conversation, second.id(), 9306L));
+
+        assertEquals(List.of(first, withSide(second, 9306L)), SideThreads.of(conversation));
+        assertEquals(withSide(second, 9306L), SideThreads.exchange(conversation, second.id()));
+        assertEquals(first, SideThreads.exchange(conversation, first.id()));
+        assertNull(first.sideId());
+    }
+
+    @Test
+    void anExchangeTheThreadDoesNotHoldIsNeitherFoundNorMarked() {
+        var held = ask(conversation, "Which file are you editing?", "None yet.");
+
+        assertFalse(SideThreads.continued(conversation, held.id() + 1, 9306L));
+        assertFalse(SideThreads.continued(other, held.id(), 9306L), "another conversation's thread holds none of it");
+
+        assertNull(SideThreads.exchange(conversation, held.id() + 1));
+        assertNull(SideThreads.exchange(other, held.id()));
+        assertEquals(List.of(held), SideThreads.of(conversation));
+    }
+
+    @Test
+    void anExchangeOfAThreadADayIdleIsNeitherFoundNorMarked() {
+        var now = new AtomicLong(System.nanoTime());
+        SideThreads.setTickerForTest(now::get);
+        var held = ask(conversation, "Which file are you editing?", "None yet.");
+        now.addAndGet(SideThreads.IDLE.toNanos());
+
+        assertFalse(SideThreads.continued(conversation, held.id(), 9306L));
+        assertNull(SideThreads.exchange(conversation, held.id()));
+    }
+
+    @Test
+    void markingAnExchangeTellsTheOpenChatPagesOfItsThreadAndAMarkThatMissesTellsNoOne() {
+        var held = ask(conversation, "Which file are you editing?", "None yet.");
+
+        var heard = listen(() -> {
+            SideThreads.continued(conversation, held.id(), 9306L);
+            SideThreads.continued(other, held.id(), 9306L);
+        });
+
+        assertEquals(List.of(conversation), heard);
+    }
+
+    @Test
+    void deletingSidesUnmarksEachExchangeContinuedAsOneInEveryThreadAndNoOther() {
+        var mine = ask(conversation, "Which file are you editing?", "None yet.");
+        var kept = ask(conversation, "How many guests wrote in?", "Fourteen.");
+        var theirs = ask(other, "Which bot?", "The bookings bot.");
+        SideThreads.continued(conversation, mine.id(), 9306L);
+        SideThreads.continued(conversation, kept.id(), 9307L);
+        SideThreads.continued(other, theirs.id(), 9308L);
+
+        var heard = listen(() -> SideThreads.sidesDeleted(List.of(9306L, 9308L, 1L)));
+
+        assertEquals(List.of(mine, withSide(kept, 9307L)), SideThreads.of(conversation));
+        assertEquals(List.of(theirs), SideThreads.of(other));
+        assertEquals(List.of(conversation, other), heard);
+    }
+
+    @Test
+    void deletingConversationsNoExchangeWasContinuedAsTellsNoOne() {
+        var held = ask(conversation, "Which file are you editing?", "None yet.");
+        SideThreads.continued(conversation, held.id(), 9306L);
+
+        var heard = listen(() -> SideThreads.sidesDeleted(List.of(9307L)));
+
+        assertEquals(List.of(), heard);
+        assertEquals(List.of(withSide(held, 9306L)), SideThreads.of(conversation));
+    }
+
+    private static SideThreads.Exchange withSide(SideThreads.Exchange exchange, Long sideId) {
+        return new SideThreads.Exchange(exchange.id(), exchange.question(), exchange.answer(), exchange.askedAt(), sideId);
+    }
+
     private static SideThreads.Exchange ask(long conversationId, String question, String answer) {
         var exchange = SideThreads.add(SideThreads.asking(conversationId), question, answer, ASKED);
         assertNotNull(exchange);

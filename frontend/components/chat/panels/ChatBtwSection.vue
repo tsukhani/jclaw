@@ -3,8 +3,9 @@
 // answer never runs in the line and the thread exists while nothing is queued. Dismiss clears it on the server, so
 // every tab loses it too.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChatBubbleLeftEllipsisIcon, CheckIcon, ClipboardIcon, ExclamationCircleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { ArrowTopRightOnSquareIcon, ChatBubbleLeftEllipsisIcon, CheckIcon, ClipboardIcon, ExclamationCircleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import ChatBtwAnswer from '~/components/chat/panels/ChatBtwAnswer.vue'
+import ChatBtwContinueButton from '~/components/chat/panels/ChatBtwContinueButton.vue'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { BtwEntry } from '~/composables/useChatBtw'
@@ -18,8 +19,10 @@ const props = defineProps<{
   /** The entry to bring into view, expanding the section: one the operator asked here. */
   revealKey: string | null
   arrivals: number
+  /** Why no side conversation starts from the open conversation; null when one can. */
+  continueRefusal: string | null
 }>()
-const emit = defineEmits<{ dismiss: [], retry: [key: string], revealed: [] }>()
+const emit = defineEmits<{ dismiss: [], retry: [key: string], continue: [key: string], revealed: [] }>()
 
 const section = ref<InstanceType<typeof ChatRailSection> | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -78,6 +81,23 @@ watch(() => props.entries, (entries) => {
   if (document.activeElement && document.activeElement !== document.body) return
   const answered = entries.findLast(e => e.state === 'answered' && e.question === question)
   if (answered) entryEl(answered.key)?.focus()
+}, { flush: 'post' })
+
+// Continue leaves with the button it is, once the side starts: the link that takes its place takes the focus it had.
+let continued: string | null = null
+function continueAsSide(entry: BtwEntry) {
+  continued = entry.key
+  emit('continue', entry.key)
+}
+watch(() => props.entries, (entries) => {
+  if (!continued) return
+  const key = continued
+  const entry = entries.find(e => e.key === key)
+  if (entry?.continuing) return
+  continued = null
+  if (entry?.sideId == null) return
+  if (document.activeElement && document.activeElement !== document.body) return
+  entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-side-link"]')?.focus()
 }, { flush: 'post' })
 
 const now = () => Date.now()
@@ -209,8 +229,38 @@ const now = () => Date.now()
                   />
                 </button>
               </ChatShellTip>
+              <!-- M1-37: the exchange stays in the thread, linked to the side it was continued as (D21). -->
+              <a
+                v-if="entry.sideId != null"
+                :href="`/chat?conversation=${entry.sideId}`"
+                target="_blank"
+                rel="noopener"
+                data-testid="chat-btw-side-link"
+                class="inline-flex items-center gap-1 h-6 px-1 rounded-md text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2
+                       focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current"
+              >Continued as a side conversation<ArrowTopRightOnSquareIcon
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              /><span class="sr-only"> (opens in a new tab)</span></a>
+              <ChatBtwContinueButton
+                v-else
+                :continuing="entry.continuing === true"
+                :disabled-reason="continueRefusal"
+                @press="continueAsSide(entry)"
+              />
             </span>
           </div>
+          <p
+            v-if="entry.continueFailure && entry.sideId == null"
+            data-testid="chat-btw-continue-failure"
+            class="flex items-start gap-1.5 text-xs font-medium text-danger"
+          >
+            <ExclamationCircleIcon
+              class="mt-px w-3.5 h-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span>{{ entry.continueFailure }}</span>
+          </p>
         </template>
       </li>
     </ul>

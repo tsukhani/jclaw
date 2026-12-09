@@ -192,6 +192,8 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     outcomes,
     announcement,
     startSide,
+    /** Reads the list again, for a side started elsewhere on this page, which should not wait on the bus. */
+    reload: load,
     revealed: () => {
       revealId.value = null
     },
