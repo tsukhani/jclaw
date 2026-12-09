@@ -2162,12 +2162,18 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * Variables a host line sets that hold no credential leave the inventory as it is: an address, a port, a user, a
-     * key file's path, a quoted phrase beside no credential's name and a reference to an Ansible Vault variable.
+     * key file's path, with or without an extension or a space, a quoted phrase beside a name that is no
+     * credential's, even one the redactor masks, as {@code password_policy} and {@code vault_token_hint} are, and a
+     * reference to an Ansible Vault variable.
      */
     @Test
     void anInventoryHostLinesVariablesHoldingNoCredentialLeaveItUnchanged() throws Exception {
         var inventory = "[web]\nweb1.example.com ansible_host=10.0.0.5 ansible_port=2222 ansible_user=deploy\n"
                 + "web2.example.com ansible_ssh_private_key_file=~/.ssh/deploy.pem motd=\"welcome to web two\"\n"
+                + "web3.example.com ansible_ssh_private_key_file=~/.ssh/id_rsa\n"
+                + "web4.example.com ansible_ssh_private_key_file=/home/ops/.ssh/id_ed25519\n"
+                + "web5.example.com ansible_ssh_private_key_file=\"/home/me/my keys/deploy.pem\"\n"
+                + "web6.example.com password_policy=\"at least twelve chars\" vault_token_hint=\"ask the ops team\"\n"
                 + "10.0.0.7:2222 ansible_become_password=\"{{ vault_become_password }}\" # from the vault\n\n"
                 + "[db]\ndb1.example.com\n";
         var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory);
@@ -2203,6 +2209,88 @@ class SkillVaultConverterTest extends UnitTest {
                 + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
                 + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n```\n",
                 "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A host written as a range, as {@code web[01:03]}, {@code db-[a:f]} or {@code app[01:10:2]} is, and a host line
+     * written indented, since Ansible strips each line it reads, are host lines as a plain name is: a quoted password
+     * of several words on one is replaced in place, and one of one word takes the inventory to the vault whole.
+     */
+    @Test
+    void anInventorysRangedOrIndentedHostLineIsReadAsAPlainOneIs() throws Exception {
+        var inventory = "[web]\nweb[01:03].example.com ansible_password=\"%s\"\n"
+                + "  web9.example.com ansible_become_password=\"%s\" ansible_port=22\n  web10.example.com\n"
+                + "app[01:10:2].example.com\n\n[all:children]\nweb\n";
+        var hosts = "[db]\n  db-[a:f].example.com ansible_password=hunter ansible_port=22\n  db9.example.com\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts,
+                "tools/inventory.ini", inventory.formatted("correct horse battery", "battery staple horse"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts.ini (the whole file)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 2)"),
+                new Declared("ANSIBLE_BECOME_PASSWORD", SECRET, "tools/inventory.ini (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts.ini", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/inventory.ini", "keys-replaced",
+                        List.of("ANSIBLE_PASSWORD", "ANSIBLE_BECOME_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n"
+                + "ANSIBLE_BECOME_PASSWORD=   # From tools/inventory.ini (line 3)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD", "$ANSIBLE_BECOME_PASSWORD")),
+                written(converted));
+    }
+
+    /**
+     * An inventory saved with Windows line ends reads as one with Unix line ends does: a quoted password on a host line
+     * ending in a comment is replaced in place, the line ends kept.
+     */
+    @Test
+    void anInventoryHostLineWithWindowsLineEndsIsReadAsWithUnixOnes() throws Exception {
+        var inventory = "[web]\r\nweb1.example.com ansible_password=\"%s\" # prod\r\nweb2.example.com\r\n";
+        var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory.formatted("correct horse battery"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/inventory.ini", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
+     * Ansible splits a host line as a shell would, so a backslash escapes a quote inside double quotes and a space
+     * outside them, and a word quoting only part of itself is one word: a password written any of these ways is the
+     * variable's whole value, and is replaced in place.
+     */
+    @Test
+    void anInventoryHostLinesPasswordHoldingAnEscapeOrInnerQuotesIsReplacedInPlace() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_password=\"%s\" ansible_port=22\n"
+                + "web2.example.com ansible_become_password=%s\nweb3.example.com db_password=%s ansible_port=22\n"
+                + "web4.example.com\n";
+        var dir = skill("SKILL.md", HEAD, "tools/inventory.ini",
+                inventory.formatted("correct \\\"horse\\\" battery", "correct\\ horse\\ staple", "pa\"ss wo\"rd"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 2)"),
+                new Declared("ANSIBLE_BECOME_PASSWORD", SECRET, "tools/inventory.ini (line 3)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/inventory.ini (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/inventory.ini", "keys-replaced",
+                List.of("ANSIBLE_PASSWORD", "ANSIBLE_BECOME_PASSWORD", "DB_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 2)\n"
+                + "ANSIBLE_BECOME_PASSWORD=   # From tools/inventory.ini (line 3)\n"
+                + "DB_PASSWORD=   # From tools/inventory.ini (line 4)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD", "$ANSIBLE_BECOME_PASSWORD", "$DB_PASSWORD")),
+                written(converted));
     }
 
     /**

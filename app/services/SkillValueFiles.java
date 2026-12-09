@@ -55,17 +55,24 @@ final class SkillValueFiles {
     private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".cnf", ".toml");
     /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
+    /** A range of an inventory's hosts, as {@code [01:50]}, {@code [a:f]} or, with a step, {@code [01:50:2]}. */
+    private static final String HOST_RANGE = "\\[[A-Za-z0-9]*+:[A-Za-z0-9]++(?::\\d++)?+]";
     /**
      * An option a section names with no value, as mysqldump's {@code quick} in MySQL's option files, or a host in an
-     * Ansible inventory's group, by name or by address and with its port, as {@code 10.0.0.6:2222}: a flag.
+     * Ansible inventory's group, by name, by a range of names, as {@code web[01:03].example.com}, or by address, and
+     * with its port, as {@code 10.0.0.6:2222}: a flag.
      */
-    private static final Pattern BARE_OPTION = Pattern.compile("\\w[\\w.-]{0,127}+(?::\\d{1,5}+)?+");
+    private static final Pattern BARE_OPTION = Pattern.compile("(?:\\w|" + HOST_RANGE + ")(?:[\\w.-]|" + HOST_RANGE
+            + "){0,127}+(?::\\d{1,5}+)?+");
     /**
      * A variable an inventory's host line sets, as {@code ansible_port=2222} or {@code ansible_password="a b c"}:
-     * Ansible splits the line as a shell would, so a value is one word or the whole text of its quotes.
+     * Ansible splits the line as a shell would, so a value is one word or the whole text of its quotes, a backslash
+     * escaping the character after it outside single quotes, and a word quoting only part of itself, as
+     * {@code pa"ss wo"rd}, is one word, quotes and all.
      */
-    private static final Pattern HOST_VARIABLE = Pattern.compile(
-            "([A-Za-z_]\\w{0,127}+)=(?:\"([^\"]*+)\"|'([^']*+)'|([^\\s\"']*+))");
+    private static final Pattern HOST_VARIABLE = Pattern.compile("([A-Za-z_]\\w{0,127}+)=(?:"
+            + "\"((?:[^\"\\\\]|\\\\.)*+)\"(?=\\s|$)|'([^']*+)'(?=\\s|$)"
+            + "|((?:[^\\s\"'\\\\]|\\\\.|\"(?:[^\"\\\\]|\\\\.)*+\"|'[^']*+')*+))");
     /** A host with variables set on its line, and the comment Ansible allows after them. */
     private static final Pattern HOST_LINE = Pattern.compile(
             BARE_OPTION.pattern() + "((?:\\s++" + HOST_VARIABLE.pattern() + ")++)\\s*+(?:#.*+)?+");
@@ -410,13 +417,15 @@ final class SkillValueFiles {
      * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
      * {@code sections}, a section header, is no such line. In an INI-family file at {@code path}, a {@code ;} starts
      * a comment too and an option a section names alone is a flag, as is a host an inventory's section names with
-     * variables set on its line, each of them a value. A key two sections share is named with its
+     * variables set on its line, each of them a value, indented or not. A key two sections share is named with its
      * section in front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
      */
     private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, String path) {
         boolean ini = isSectioned(path);
-        // MySQL strips the space before an option; configparser reads an indented line as the value above it.
-        boolean indentedFlags = lowerOriginal(path).endsWith(".cnf");
+        // MySQL strips the space before an option, as Ansible does each line of an inventory, which a host line
+        // setting variables marks; configparser reads an indented line as the value above it.
+        boolean indentedFlags = lowerOriginal(path).endsWith(".cnf")
+                || ini && text.lines().anyMatch(l -> hostVariables(l.strip()) != null);
         var found = new ArrayList<Assignment>();
         boolean flags = false;
         String section = null;
@@ -437,8 +446,7 @@ final class SkillValueFiles {
             }
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) {
-                var hostVariables = ini && section != null
-                        ? hostVariables(indentedFlags ? trimmed : line.stripTrailing()) : null;
+                var hostVariables = ini && section != null ? hostVariables(trimmed) : null;
                 if (hostVariables == null) return null;
                 flags = true;
                 for (var v : hostVariables) found.add(new Assignment(section, v.name(), v.value()));
@@ -456,7 +464,7 @@ final class SkillValueFiles {
     record HostVariable(String name, String value, int start, int end) {}
 
     /**
-     * The variables {@code line} sets when it is an inventory's host line, as
+     * The variables {@code line}, stripped as Ansible strips it, sets when it is an inventory's host line, as
      * {@code web1 ansible_port=2222 ansible_password="a b c"} is, in order; null when it is no such line, or is a
      * {@code NAME=value} line, as {@code export PASSWORD="a b"} is.
      */

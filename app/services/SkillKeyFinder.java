@@ -105,10 +105,13 @@ final class SkillKeyFinder {
     private static final Pattern PATH = Pattern.compile("(?:" + SHELL_VARIABLE + "|" + OPENSSL_VARIABLE + "|"
             + WINDOWS_VARIABLE + "|" + DRIVE + ")?" + FOLDERS_AND_FILE);
     /**
-     * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension
-     * tells such a path from a password holding a slash, as {@code $Xk9/aB3q7Zp} is.
+     * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension, the
+     * {@code .ssh} folder or an SSH key's own name, as {@code ~/.ssh/id_ed25519} gives it, tells such a path from a
+     * password holding a slash, as {@code $Xk9/aB3q7Zp} is.
      */
-    private static final Pattern KEY_FILE = Pattern.compile("(?i)\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$");
+    private static final Pattern KEY_FILE = Pattern.compile(
+            "(?i)\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$"
+            + "|(?:^|[/\\\\])(?:\\.ssh[/\\\\]|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?+$)");
     private static final String COMMENT_START = "<!--";
     private static final String COMMENT_END = "-->";
     private static final String INSTRUCTION_START = "<?";
@@ -190,11 +193,12 @@ final class SkillKeyFinder {
     /**
      * A range of the text: {@code [start, end)}. Not {@code exact} when it is a whole line the redactor changed but
      * whose masks could not be placed: all of it is then taken as the key. {@code bounded} when it is an XML element's
-     * whole text, which the element's tags end where the value ends, or a value an inventory's host line sets, which
-     * its quotes or the space after it end, {@code element} then being the name the element or the variable gives it
-     * as a name reaching SKILL.md, or null when it gives none. {@code phrase} when an element's text is several words
-     * in a data file not known as XML: no value JClaw replaces, but one a check names. {@code value}: the value an
-     * element's text holds when comments, instructions or CDATA sections in it are not part of it, else null.
+     * whole text, which the element's tags end where the value ends, or the value an inventory's host line sets for a
+     * credential, which Ansible's split of the line ends, {@code element} then being the name the element or the
+     * variable gives it as a name reaching SKILL.md, or null when it gives none. {@code phrase} when an element's text
+     * is several words in a data file not known as XML: no value JClaw replaces, but one a check names. {@code value}:
+     * the value an element's text holds when comments, instructions or CDATA sections in it are not part of it, else
+     * null.
      */
     record Span(int start, int end, boolean exact, boolean bounded, boolean phrase, @Nullable String element,
                 @Nullable String value) {
@@ -233,24 +237,34 @@ final class SkillKeyFinder {
     }
 
     /**
-     * {@code masked} with each run that is the whole value a host line's variable sets bounded, as the quoted
-     * {@code correct horse battery} of {@code web1 ansible_password="correct horse battery"} is: Ansible reads the
-     * quotes' whole text as the value, so its words are the value's, not prose the mask ran into.
+     * {@code masked} with each run that is the whole value a host line's variable named for a credential sets bounded,
+     * as the quoted {@code correct horse battery} of {@code web1 ansible_password="correct horse battery"} is: Ansible
+     * reads the quotes' whole text as the value, so its words are the value's, not prose the mask ran into. The name
+     * must be a credential's, as an element's must, since the redactor also masks the phrase beside
+     * {@code password_policy} or {@code vault_token_hint}, which bounded would read as a passphrase.
      */
     private static List<Span> withHostVariables(String text, List<Span> masked) {
         var out = new ArrayList<Span>(masked.size());
         int lineStart = -1;
+        int valuesFrom = 0;
         List<SkillValueFiles.HostVariable> variables = null;
         for (var span : masked) {
             int start = text.lastIndexOf('\n', Math.max(0, span.start() - 1)) + 1;
             if (start != lineStart) {
                 lineStart = start;
                 int end = text.indexOf('\n', span.start());
-                variables = SkillValueFiles.hostVariables(text.substring(start, end < 0 ? text.length() : end));
+                var line = text.substring(start, end < 0 ? text.length() : end);
+                int lead = 0;
+                while (lead < line.length() && Character.isWhitespace(line.charAt(lead))) lead++;
+                valuesFrom = start + lead;
+                variables = SkillValueFiles.hostVariables(line.strip());
             }
-            boolean whole = span.exact() && variables != null && variables.stream()
-                    .anyMatch(v -> start + v.start() == span.start() && start + v.end() == span.end());
-            out.add(whole ? new Span(span.start(), span.end(), true, true, false, besideName(text, span.start()), null)
+            int from = valuesFrom;
+            var variable = !span.exact() || variables == null ? null : variables.stream()
+                    .filter(v -> from + v.start() == span.start() && from + v.end() == span.end())
+                    .findFirst().orElse(null);
+            out.add(variable != null && namesACredential(variable.name())
+                    ? new Span(span.start(), span.end(), true, true, false, nameOf(variable.name()), null)
                     : span);
         }
         return out;
@@ -279,13 +293,17 @@ final class SkillKeyFinder {
             var reading = reading(value, source);
             if (reading == Reading.NONE || local.equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
             if (out == null) out = new ArrayList<>(masked);
-            var name = SkillValueFiles.name(local);
-            var element = name.isEmpty() || NO_NAME.contains(name) ? null : name;
-            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, element, run.value()));
+            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, nameOf(local), run.value()));
         }
         if (out == null) return masked;
         out.sort(Comparator.comparingInt(Span::start));
         return out;
+    }
+
+    /** The name an element or a variable called {@code local} gives its value in SKILL.md; null when it gives none. */
+    private static @Nullable String nameOf(String local) {
+        var name = SkillValueFiles.name(local);
+        return name.isEmpty() || NO_NAME.contains(name) ? null : name;
     }
 
     /**
