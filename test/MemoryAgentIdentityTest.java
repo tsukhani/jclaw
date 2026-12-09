@@ -8,6 +8,12 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.stream.Stream;
+
 /**
  * JCLAW-531: agent memory is partitioned on the immutable agent id, not the
  * mutable {@code agent.name}. These regression tests pin the two failure modes
@@ -18,6 +24,9 @@ import services.ConfigService;
  */
 class MemoryAgentIdentityTest extends TransactionalUnitTest {
 
+    private static final String[] NAMES = {
+        "identity-alpha", "identity-beta", "identity-reuse", "identity-reuse-old", "identity-del"};
+
     @BeforeEach
     void setup() {
         // Storing a memory triggers Memory @PostPersist Lucene indexing; force the
@@ -26,11 +35,24 @@ class MemoryAgentIdentityTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         MemoryStoreFactory.reset();
+        // A rename refuses a target folder that exists, and an earlier run's folders outlive its database rows.
+        for (var n : NAMES) rmWorkspace(n);
     }
 
     @AfterEach
     void release() {
         LuceneTestIndex.release();
+        for (var n : NAMES) rmWorkspace(n);
+    }
+
+    private static void rmWorkspace(String name) {
+        var dir = AgentService.workspacePath(name);
+        if (!Files.exists(dir)) return;
+        try (Stream<Path> paths = Files.walk(dir)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.delete(p); } catch (IOException _) { /* best-effort */ }
+            });
+        } catch (IOException _) { /* best-effort */ }
     }
 
     private void storeCore(Agent agent, String text) {
