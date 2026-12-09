@@ -218,7 +218,7 @@ public class ConversationSink implements AgentExecutionSink {
             return;
         }
         savedRequestId = ConversationService.appendUserMessage(managed, content, attachments,
-                PendingInbound.earliestArrival(pendingIds)).id;
+                PendingInbound.earliestArrival(pendingIds), PendingInbound.kindOf(pendingIds)).id;
         PendingInbound.deleteByIds(pendingIds);
     }
 

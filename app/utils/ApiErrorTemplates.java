@@ -267,6 +267,12 @@ public final class ApiErrorTemplates {
             e(ApiResponses.QUEUE_FILE_MISSING, "The message was not queued again: a file it was sent with is gone.",
                     "It would run without that file, so it stays under Interrupted.",
                     "Dismiss it, then send it again with the file attached."),
+            e(ApiResponses.SIDE_NOT_ANSWERED, "The side conversation has no answer to include.",
+                    "It is still running, it failed, or it has not answered yet.",
+                    "Wait for its answer, or open it and ask again."),
+            e(ApiResponses.SIDE_ALREADY_INCLUDED, "The side conversation's latest answer is already included.",
+                    "Each answer is included once; a new answer can be included again.",
+                    null),
 
             // --- Steer (JF-205) ---
             e(ApiResponses.STEER_NO_TURN, "Nothing was steered: no reply is running, or another one runs now.",

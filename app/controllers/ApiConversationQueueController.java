@@ -1,5 +1,6 @@
 package controllers;
 
+import agents.SideConversations;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -30,7 +31,8 @@ import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static utils.GsonHolder.GSON;
 
 /**
- * Chat's Queue panel (JF-228): what the operator does to the requests waiting in a web conversation's line. Each write
+ * Chat's Queue panel (JF-228): what the operator does to the requests waiting in a web conversation's line, and to the
+ * side conversations its Side subpanel lists (JF-692): include one's answer in the line, or reorder the list. Each write
  * changes the server's line, so every tab open on the conversation reads the same one (the conversation stream's
  * {@code queue} cue starts their reads). A request a write names by its id that no longer waits answers 409
  * {@link ApiResponses#QUEUE_ITEM_GONE} and changes nothing. Another channel's conversation answers 400: its waiting
@@ -66,6 +68,12 @@ public class ApiConversationQueueController extends Controller {
      *              refuses the move
      */
     public record MoveRequest(int to, List<Long> order) {}
+
+    /**
+     * @param to    the place to move it to, 0 first, among the sides {@code order} lists
+     * @param order the side conversations' ids in the order the page lists them
+     */
+    public record SideMoveRequest(int to, List<Long> order) {}
 
     private static final String ALWAYS_INTERRUPT_WEB_ONLY = "Always interrupt is offered only on web conversations.";
     private static final String HISTORY_WEB_ONLY = "Only a web conversation keeps answered and interrupted requests.";
@@ -173,7 +181,7 @@ public class ApiConversationQueueController extends Controller {
     public static void move(Long id, @Nullable Long itemId) {
         requireWebConversation(id);
         long item = requireItemId(itemId);
-        var move = readMove(JsonBodyReader.readJsonBody());
+        var move = readMove(JsonBodyReader.readJsonBody(), "request");
         ConversationQueue.ItemChange change;
         try {
             change = ConversationQueue.move(id, item, move.to(), move.order());
@@ -304,6 +312,68 @@ public class ApiConversationQueueController extends Controller {
         renderJSON(GSON.toJson(new ChangedResponse(cleared)));
     }
 
+    /**
+     * POST /api/conversations/{id}/sides/{sideId}/include — Include (JF-692, M1 D22): the side's latest answer goes to
+     * the end of this conversation's line as the operator's request, under a line naming the side, and runs at once when
+     * nothing runs. 404 when it is no side of this conversation, 409 {@code side_not_answered} while it runs, once it
+     * failed or before it answered, 409 {@code side_already_included} for an answer already included, and 409
+     * {@code queue_full} at the limit, which an included answer counts toward (D6).
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Queue a side conversation's latest answer in the conversation it was started from")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
+    @NoTransaction
+    public static void includeSide(Long id, @Nullable Long sideId) {
+        conversationChannel(id);
+        switch (SideConversations.include(id, requireSideId(sideId))) {
+            case QUEUED -> renderJSON(GSON.toJson(new ResultResponse("queued")));
+            case STARTED -> renderJSON(GSON.toJson(new ResultResponse("started")));
+            case FULL -> ApiResponses.error(409, ApiResponses.QUEUE_FULL,
+                    "%d messages are waiting.".formatted(ConversationQueue.MAX_QUEUE_SIZE));
+            case NOT_A_SIDE -> sideGone();
+            case NO_ANSWER -> ApiResponses.error(409, ApiResponses.SIDE_NOT_ANSWERED,
+                    "It has no answer to include: it is still running, it failed, or it has not answered yet.");
+            case ALREADY_INCLUDED -> ApiResponses.error(409, ApiResponses.SIDE_ALREADY_INCLUDED,
+                    "Its latest answer is already included.");
+        }
+    }
+
+    /**
+     * POST /api/conversations/{id}/sides/{sideId}/move — the Side list's drag-and-drop, Move menu and Alt+arrows (M1
+     * D19): only the list's order changes, in every tab, and every side runs as it did.
+     */
+    @RequestBody(content = @Content(schema = @Schema(implementation = SideMoveRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Move a side conversation to another place in its parent's Side list")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
+    @NoTransaction
+    public static void moveSide(Long id, @Nullable Long sideId) {
+        conversationChannel(id);
+        long side = requireSideId(sideId);
+        var move = readMove(JsonBodyReader.readJsonBody(), "side conversation");
+        boolean moved;
+        try {
+            moved = SideConversations.move(id, side, move.to(), move.order());
+        } catch (IllegalArgumentException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, String.valueOf(e.getMessage()));
+            throw ApiResponses.unreachable();
+        }
+        if (!moved) sideGone();
+        done();
+    }
+
+    private static void sideGone() {
+        ApiResponses.error(404, ApiResponses.NOT_FOUND, "It's no side conversation of this one: it may have been deleted.");
+    }
+
+    private static long requireSideId(@Nullable Long sideId) {
+        if (sideId == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The side conversation id is not a number.");
+            throw ApiResponses.unreachable();
+        }
+        return sideId;
+    }
+
     private static void interruptedGone() {
         ApiResponses.error(409, ApiResponses.QUEUE_ITEM_GONE,
                 "It's no longer listed: it was queued again or dismissed.");
@@ -315,7 +385,8 @@ public class ApiConversationQueueController extends Controller {
         done();
     }
 
-    private static MoveRequest readMove(@Nullable JsonObject body) {
+    /** @param what the noun the order's ids name, which a refusal says */
+    private static MoveRequest readMove(@Nullable JsonObject body, String what) {
         var to = body != null ? JsonArgs.optInteger(body, "to") : null;
         JsonElement order = body != null ? body.get("order") : null;
         if (to == null || order == null || !order.isJsonArray()) {
@@ -325,7 +396,7 @@ public class ApiConversationQueueController extends Controller {
         var ids = new ArrayList<Long>();
         for (JsonElement e : (JsonArray) order) {
             if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
-                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "order lists request ids.");
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "order lists " + what + " ids.");
                 throw ApiResponses.unreachable();
             }
             ids.add(e.getAsLong());

@@ -84,6 +84,42 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(c.text()).not.toContain('[Replying to the agent]')
   })
 
+  const INCLUDED_ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+  const included = (o: Partial<Message> = {}) => msg({ id: 5, role: 'user', messageKind: 'side_answer',
+    content: `From side conversation “Find which certbot hook reloads nginx”:\n\n${INCLUDED_ANSWER}`,
+    metadata: { sideId: 9306, title: 'Find which certbot hook reloads nginx', text: INCLUDED_ANSWER }, ...o } as Partial<Message>)
+
+  it('an included side answer shows a link to its side above the answer alone, not the line the model read (JF-692)', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(included()) })
+
+    const link = c.find('[data-testid="included-label"] a')
+    expect(link.text()).toBe('Included from side conversation “Find which certbot hook reloads nginx” (opens in a new tab)')
+    expect([link.attributes('href'), link.attributes('target'), link.attributes('rel')])
+      .toEqual(['/chat?conversation=9306', '_blank', 'noopener'])
+    expect(link.find('.sr-only').text()).toBe('(opens in a new tab)')
+    expect(link.classes()).toEqual(expect.arrayContaining(['inline-block', 'py-1', '-my-1', 'text-xs', 'text-fg-muted',
+      'hover:text-fg-strong', 'hover:underline']))
+    expect(c.find('[data-testid="included-text"]').html()).toContain(`<p>${INCLUDED_ANSWER}</p>`)
+    expect(c.find('[data-testid="included-text"]').text()).toBe(INCLUDED_ANSWER)
+    expect(c.text()).not.toContain('From side conversation')
+  })
+
+  it('renders an included answer\'s markdown, as its side showed the reply', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(included({
+      metadata: { sideId: 9306, title: 'Hooks', text: 'Two hooks:\n\n- **deploy**\n- `post`' },
+    } as Partial<Message>)) })
+
+    const bubble = c.find('[data-testid="included-text"]')
+    expect(bubble.findAll('li').map(li => li.html())).toEqual(['<li><strong>deploy</strong></li>', '<li><code>post</code></li>'])
+  })
+
+  it('shows an included row whose metadata names no side as the request it is', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(included({ metadata: null } as Partial<Message>)) })
+
+    expect(c.find('[data-testid="included-label"]').exists()).toBe(false)
+    expect(c.text()).toContain('From side conversation “Find which certbot hook reloads nginx”:')
+  })
+
   it('renders a user message\'s plain-text content', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ role: 'user', content: 'howdy there' })) })
     expect(c.text()).toContain('howdy there')

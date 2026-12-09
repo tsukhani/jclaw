@@ -10,6 +10,7 @@ import io.opentelemetry.context.Context;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
+import models.Message;
 import models.PendingInbound;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -98,13 +99,23 @@ public class ConversationQueue {
      *                       reply goes to its channel, or nowhere
      * @param notice         JF-206: the {@link BackgroundCompletion} notice a wake's turn reads; null for any other
      *                       message
+     * @param kind           JF-692: the kind its USER row is saved with, kept on its stored row, which the turn reads it
+     *                       from; null for a plain request
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
                                 @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
-                                @Nullable Waiter waiter, @Nullable Long notice) {
+                                @Nullable Waiter waiter, @Nullable Long notice, Message.@Nullable Kind kind) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
+        }
+
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId, @Nullable Waiter waiter,
+                             @Nullable Long notice) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    waiter, notice, null);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
@@ -154,7 +165,7 @@ public class ConversationQueue {
 
         private QueuedMessage withPendingId(@Nullable Long id) {
             return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
-                    senderId, waiter, notice);
+                    senderId, waiter, notice, kind);
         }
 
         public List<String> attachmentNames() {
@@ -1586,7 +1597,7 @@ public class ConversationQueue {
         List<AttachmentService.Input> attachments = row.attachments == null
                 ? List.of() : GsonHolder.GSON.fromJson(row.attachments, ATTACHMENT_LIST);
         return new QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false, attachments, row.id, false,
-                row.senderId);
+                row.senderId, null, null, row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata));
     }
 
     /**
@@ -1656,6 +1667,10 @@ public class ConversationQueue {
             row.senderId = message.senderId();
             row.text = message.text();
             row.attachments = message.attachments().isEmpty() ? null : GsonHolder.GSON.toJson(message.attachments());
+            if (message.kind() != null) {
+                row.messageKind = message.kind().messageKind();
+                row.metadata = message.kind().metadata();
+            }
             row.save();
             return row.id;
         });
@@ -1827,16 +1842,17 @@ public class ConversationQueue {
     }
 
     /**
-     * Queue again (JF-689 D1): {@code message}, a request a stop listed as interrupted, goes to the end of the line,
-     * unpaused, and starts at once when nothing runs. Refused at {@link #MAX_QUEUE_SIZE}, as a Chat send is (D6).
+     * Queue again (JF-689 D1), and a side conversation's Include (JF-692): {@code message}, a request a stop listed as
+     * interrupted or a side's answer, goes to the end of the line, unpaused, and starts at once when nothing runs.
+     * Refused at {@link #MAX_QUEUE_SIZE}, as a Chat send is (D6).
      *
-     * @param take takes it off the Interrupted list, under the lock and before it waits, so a failure or a crash never
-     *             leaves it both listed and waiting: a second Queue again would run it twice, and a Dismiss would
-     *             delete the staged files it waits with. False, and nothing is queued, when it is no longer listed or
-     *             could not be taken off.
+     * @param take takes it off the Interrupted list, or marks the side's answer included, under the lock and before it
+     *             waits, so a failure or a crash never leaves it both listed and waiting: a second Queue again would run
+     *             it twice, and a Dismiss would delete the staged files it waits with. False, and nothing is queued,
+     *             when it is no longer listed, or already included, or could not be taken off.
      * @return {@code FULL} at the limit, {@code GONE} when {@code take} was false, else {@code QUEUED} or {@code STARTED}
      */
-    static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, BooleanSupplier take) {
+    public static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, BooleanSupplier take) {
         var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
         Handed handed;
         boolean busy;

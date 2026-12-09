@@ -68,6 +68,14 @@ public class PendingInbound extends Model {
     @Column(name = "queue_order")
     public Integer queueOrder;
 
+    /** The kind its USER row is saved with, as a side's included answer's is (JF-692 D22); null for a plain request. */
+    @Column(name = "message_kind")
+    public String messageKind;
+
+    /** The metadata JSON its USER row is saved with beside {@link #messageKind}. */
+    @Column(columnDefinition = "TEXT")
+    public String metadata;
+
     @PrePersist
     void onCreate() {
         if (createdAt == null) createdAt = AppClock.now();
@@ -93,6 +101,16 @@ public class PendingInbound extends Model {
                 "UPDATE PendingInbound p SET p.queueOrder = :order, p.paused = :paused WHERE p.id = :id");
         places.forEach((id, place) -> update.setParameter("order", place.order()).setParameter("paused", place.paused())
                 .setParameter("id", id).executeUpdate());
+    }
+
+    /**
+     * The kind and metadata the one request {@code ids} names is to be saved with; null when it is a plain request, or
+     * the ids name none or several, which a batch of plain channel messages always is.
+     */
+    public static Message.@Nullable Kind kindOf(Collection<Long> ids) {
+        if (ids.size() != 1) return null;
+        PendingInbound row = PendingInbound.findById(ids.iterator().next());
+        return row == null || row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata);
     }
 
     public static void deleteByIds(Collection<Long> ids) {

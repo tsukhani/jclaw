@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowPathIcon,
+  ArrowTopRightOnSquareIcon,
   ArrowTurnDownRightIcon,
   ArrowUturnLeftIcon,
   ArrowsRightLeftIcon,
@@ -31,6 +32,7 @@ import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/ut
 import { markScrollRegion } from '~/utils/scroll-region'
 import { SELF_EDIT_KIND } from '~/utils/self-edit'
 import { steeredOf, wordsOf } from '~/utils/steered-message'
+import { includedOf } from '~/utils/included-answer'
 import { mcpImageFiles, withToolImages } from '~/utils/tool-images'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
@@ -116,6 +118,7 @@ const emit = defineEmits<{
 // JavaScript, where a `!` assertion is a parse error that drops the expression from its analysis.
 const quoted = computed(() => quotedParts(props.msg))
 const steered = computed(() => (props.msg.role === 'user' ? steeredOf(props.msg) : null))
+const included = computed(() => (props.msg.role === 'user' ? includedOf(props.msg) : null))
 const route = computed(() => routeOf(props.msg))
 
 const PROSE_REGION_LABEL = 'Reply content, scrolls sideways'
@@ -336,6 +339,24 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
             {{ steered.label }}
           </span>
         </p>
+        <!-- M1-64, VA12: the side it came from, above the answer; py-1 -my-1 makes a 24 px target that moves nothing (F27). -->
+        <p
+          v-if="included"
+          data-testid="included-label"
+          class="flex justify-end mb-1"
+        >
+          <a
+            :href="`/chat?conversation=${included.sideId}`"
+            target="_blank"
+            rel="noopener"
+            data-testid="included-link"
+            class="inline-block py-1 -my-1 rounded-sm text-xs text-right text-fg-muted hover:text-fg-strong underline-offset-2 hover:underline
+                   focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+          >Included from side conversation “{{ included.title }}”<ArrowTopRightOnSquareIcon
+            class="inline w-3.5 h-3.5 ml-1 -mt-0.5"
+            aria-hidden="true"
+          /><span class="sr-only"> (opens in a new tab)</span></a>
+        </p>
         <!-- JCLAW-279: persisted attachment chips, rendered on conversation reload.
              Placed above the message bubble so the hover-action icons that sit below
              the bubble unambiguously apply to the message text rather than the
@@ -367,6 +388,18 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-youtube-embeds
           class="prose-chat inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base break-words"
           v-html="renderMarkdown(msg.content ?? '', agentId)"
+        />
+        <!-- The answer alone, without the line the model read above it (D22). The side's agent wrote it, so it renders
+             as that agent's reply did. -->
+        <div
+          v-else-if="included"
+          v-structure-viewers="agentId"
+          v-equation-regions
+          v-visual-figures
+          v-youtube-embeds
+          data-testid="included-text"
+          class="prose-chat inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base break-words"
+          v-html="renderMarkdown(included.text, agentId)"
         />
         <!-- eslint-enable vue/no-v-html -->
         <div

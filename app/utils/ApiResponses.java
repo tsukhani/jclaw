@@ -119,6 +119,10 @@ public final class ApiResponses {
     public static final String STEER_NOT_YOURS = "steer_not_yours";
     /** 422 — a request with attachments cannot join a running reply (JF-205). */
     public static final String STEER_ATTACHMENTS = "steer_attachments";
+    /** 409 — an Include found the side conversation running, failed, or not yet answered (JF-692). */
+    public static final String SIDE_NOT_ANSWERED = "side_not_answered";
+    /** 409 — an Include found the side conversation's latest answer already included (JF-692). */
+    public static final String SIDE_ALREADY_INCLUDED = "side_already_included";
 
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";

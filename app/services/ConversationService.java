@@ -495,7 +495,25 @@ public class ConversationService {
     public static Message appendUserMessage(Conversation conversation, String content,
                                              @Nullable List<AttachmentService.Input> attachments,
                                              @Nullable Instant receivedAt) {
-        var msg = appendMessage(conversation, MessageRole.USER, content, null, null, null, null, receivedAt);
+        return appendUserMessage(conversation, content, attachments, receivedAt, null);
+    }
+
+    /**
+     * {@link #appendUserMessage(Conversation, String, List, Instant)} for a request whose row carries {@code kind}, as a
+     * side conversation's included answer does (JF-692); null for a plain one.
+     */
+    public static Message appendUserMessage(Conversation conversation, String content,
+                                             @Nullable List<AttachmentService.Input> attachments,
+                                             @Nullable Instant receivedAt, Message.@Nullable Kind kind) {
+        var msg = new Message();
+        msg.role = MessageRole.USER.value;
+        msg.content = content;
+        msg.receivedAt = receivedAt;
+        if (kind != null) {
+            msg.messageKind = kind.messageKind();
+            msg.metadata = kind.metadata();
+        }
+        append(conversation, msg);
         if (attachments != null && !attachments.isEmpty()) {
             for (var input : attachments) {
                 var att = AttachmentService.finalizeAttachment(conversation.agent, msg, input);

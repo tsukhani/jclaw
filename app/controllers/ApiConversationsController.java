@@ -781,10 +781,14 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), SideThreads.of(id))));
     }
 
-    /** GET /api/conversations/{id}/sides — the side conversations {@code /side} started from it, newest first (JF-233). */
+    /**
+     * GET /api/conversations/{id}/sides — the side conversations {@code /side} started from it (JF-233), in the order the
+     * operator gave the list, newest first until then (JF-692).
+     */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = SideConversations.Side.class))))
-    @Operation(summary = "List the side conversations started from a conversation with /side, newest first, each "
-            + "running, answered or failed with its reason")
+    @Operation(summary = "List the side conversations started from a conversation with /side, in the order the "
+            + "operator gave the list, newest first until then, each running, answered, included or failed with its "
+            + "reason")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
     public static void getSides(Long id) {

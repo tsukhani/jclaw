@@ -1,15 +1,16 @@
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useApiMutation } from '~/composables/useApiMutation'
+import { firstWords, moved, movedTo, target, type MoveWhere } from '~/composables/useChatQueueActions'
 import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ApiErrorDetails } from '~/types/api'
 
-/** One side conversation as `GET /api/conversations/{id}/sides` lists it (JF-233, D25; Included is JF-692's). */
+/** One side conversation as `GET /api/conversations/{id}/sides` lists it (JF-233, JF-692, D25). */
 export interface SideConversation {
   id: number
   title: string
-  state: 'running' | 'answered' | 'failed'
-  /** When it started running, was answered, or failed, ISO-8601. */
+  state: 'running' | 'answered' | 'included' | 'failed'
+  /** When it started running, was answered, was included, or failed, ISO-8601. */
   at: string
   /** Why it failed; null in the other states. */
   reason: string | null
@@ -20,6 +21,42 @@ export interface StartedSide {
   id: number
   title: string
   running: boolean
+}
+
+/** M1-27: an Include or a move the server did not take, said under the side it concerns. */
+export interface SideNote {
+  text: string
+  /** Only where a second try can succeed: the server never answered, or failed to save. */
+  retry?: () => void
+}
+
+const SIDE_GONE = 'it was deleted'
+
+/** F23's reason an Include failed, whether Retry can help, and whether the side has left the list. */
+export function includeFailure(details: Readonly<ApiErrorDetails> | null): { reason: string, retry: boolean, gone: boolean, full: boolean } {
+  const status = details?.status ?? null
+  if (status == null) return { reason: 'JClaw didn’t answer', retry: true, gone: false, full: false }
+  if (status >= 500) return { reason: 'JClaw couldn’t save it', retry: true, gone: false, full: false }
+  // M1-69's wording: the line holds as many as it may, and only the operator can make room.
+  if (details?.code === 'queue_full') {
+    return { reason: `${(details.message ?? '').replace(/\.$/, '')}. Cancel or run one first`, retry: false, gone: false, full: true }
+  }
+  if (details?.code === 'side_already_included') return { reason: 'its latest answer is already included', retry: false, gone: false, full: false }
+  // The list showed it answered; another tab gave it a new prompt, or that prompt failed, before the Include arrived.
+  if (details?.code === 'side_not_answered') return { reason: 'it has no answer to include now', retry: false, gone: false, full: false }
+  if (status === 404) return { reason: SIDE_GONE, retry: false, gone: true, full: false }
+  const message = (details?.message ?? '').replace(/\.$/, '')
+  return { reason: message ? message.charAt(0).toLowerCase() + message.slice(1) : 'JClaw refused it', retry: false, gone: false, full: false }
+}
+
+/** F23's reason a move of a side failed, whether Retry can help, and whether the side has left the list. */
+export function sideMoveFailure(details: Readonly<ApiErrorDetails> | null): { reason: string, retry: boolean, gone: boolean } {
+  const status = details?.status ?? null
+  if (status == null) return { reason: 'JClaw didn’t answer', retry: true, gone: false }
+  if (status >= 500) return { reason: 'JClaw couldn’t save it', retry: true, gone: false }
+  if (status === 404) return { reason: SIDE_GONE, retry: false, gone: true }
+  const message = (details?.message ?? '').replace(/\.$/, '')
+  return { reason: message ? message.charAt(0).toLowerCase() + message.slice(1) : 'JClaw refused it', retry: false, gone: false }
 }
 
 function failureOf(error: Readonly<ApiErrorDetails> | null): string {
@@ -53,6 +90,9 @@ export interface UseChatSidesDeps {
  * tab shows the same list: it is read when the conversation opens, on each `conversation.sides` event for it, on each
  * `conversation.busy` event for a side it lists, whose state that changes, and when the bus reconnects.
  *
+ * Include queues an answered side's latest answer in the open conversation's line (JF-692, D22), and a move sets only
+ * the list's order, in every tab (D19); either one the server did not take is said under its side (M1-27).
+ *
  * A `/side` this tab sends is taken out of the transcript, as nothing a side does is written into its parent: the
  * started side is announced and revealed in the list, and a side that could not start says why under the Side heading.
  */
@@ -75,6 +115,12 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
   const reads = useLatestRequest()
   const known = new Set<number>()
   const starting = ref(0)
+  /** M1-27's line under each side whose last Include or move was not taken. */
+  const notes = ref<Record<number, SideNote>>({})
+  /** The sides an Include was sent for and not yet answered: a second press sends nothing. */
+  const including = ref<ReadonlySet<number>>(new Set())
+  // Each move waits for the one before, so it is sent against the order that one left.
+  let moveChain: Promise<void> = Promise.resolve()
 
   let announceTimer: ReturnType<typeof setTimeout> | undefined
   if (getCurrentScope()) onScopeDispose(() => clearTimeout(announceTimer))
@@ -112,6 +158,10 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     if (!first && fresh.length && starting.value === 0) arrivals.value++
     sides.value = listed
     loadedFor.value = id
+    const ids = new Set(listed.map(s => s.id))
+    if (Object.keys(notes.value).some(key => !ids.has(Number(key)))) {
+      notes.value = Object.fromEntries(Object.entries(notes.value).filter(([key]) => ids.has(Number(key))))
+    }
   }
 
   async function start(text: string) {
@@ -148,6 +198,79 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     outcomes.value++
   }
 
+  function setNote(id: number, value: SideNote | null) {
+    const rest = Object.fromEntries(Object.entries(notes.value).filter(([key]) => Number(key) !== id))
+    notes.value = value ? { ...rest, [id]: value } : rest
+  }
+
+  /** Include (M1-29): queues the side's latest answer at the end of the open conversation's line, or runs it now. */
+  async function include(side: SideConversation): Promise<void> {
+    const conversationId = selectedConvoId.value
+    if (conversationId == null || side.state !== 'answered' || including.value.has(side.id)) return
+    setNote(side.id, null)
+    note.value = null
+    including.value = new Set([...including.value, side.id])
+    const post = useApiMutation()
+    let answer: { result: string } | null
+    try {
+      answer = await post.mutate<{ result: string }>(`/api/conversations/${conversationId}/sides/${side.id}/include`, { method: 'POST' })
+    }
+    finally {
+      const next = new Set(including.value)
+      next.delete(side.id)
+      including.value = next
+    }
+    if (selectedConvoId.value !== conversationId) return
+    void load()
+    const subject = firstWords(side.title)
+    if (answer) {
+      announce(answer.result === 'started'
+        ? `Running the answer of “${subject}” now`
+        : `Queued the answer of “${subject}” at the end of the line`)
+      return
+    }
+    const { reason, retry, gone, full } = includeFailure(post.errorDetails.value)
+    const text = full ? `Couldn’t include it: ${reason}.` : `Couldn’t include it: ${reason}. Nothing changed.`
+    // A side no longer listed has no item to say it under: the heading says it.
+    if (gone) note.value = `Couldn’t include “${subject}”: ${reason}. Nothing changed.`
+    else setNote(side.id, { text, retry: retry ? () => void include(side) : undefined })
+    announce(`Couldn’t include the answer of “${subject}”: ${reason}`)
+  }
+
+  /** M1-25: moves the side to another place in the list, shown at once and put back if the server does not take it. */
+  function move(side: SideConversation, where: MoveWhere | number): Promise<void> {
+    const run = async () => {
+      const conversationId = selectedConvoId.value
+      const order = sides.value.map(s => s.id)
+      const from = order.indexOf(side.id)
+      const to = target(order, from, where)
+      if (conversationId == null || from < 0 || to < 0 || to >= order.length || to === from) return
+      setNote(side.id, null)
+      const next = moved(order, side.id, to)
+      const byId = new Map(sides.value.map(s => [s.id, s]))
+      sides.value = next.map(id => byId.get(id)!)
+      const post = useApiMutation()
+      const answer = await post.mutate(`/api/conversations/${conversationId}/sides/${side.id}/move`, {
+        method: 'POST',
+        body: { to, order },
+      })
+      if (selectedConvoId.value !== conversationId) return
+      if (answer) {
+        announce(movedTo(next, side.id))
+        return
+      }
+      await load()
+      const { reason, retry, gone } = sideMoveFailure(post.errorDetails.value)
+      const subject = firstWords(side.title)
+      if (gone) note.value = `Couldn’t move “${subject}”: ${reason}. Nothing changed.`
+      else setNote(side.id, { text: `Couldn’t move it: ${reason}. Nothing changed.`, retry: retry ? () => void move(side, to) : undefined })
+      announce(`Couldn’t move “${subject}”: ${reason}`)
+    }
+    const queued = moveChain.then(run)
+    moveChain = queued.catch(() => {})
+    return queued
+  }
+
   /**
    * Takes the message the operator sent when it starts a side conversation of the open one; the page then leaves it
    * out of the transcript. A bare `/side`, one in a New conversation or in a channel's conversation is the server's to
@@ -168,6 +291,7 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     loadedFor.value = null
     revealId.value = null
     note.value = null
+    notes.value = {}
     known.clear()
     void load()
   }, { immediate: true })
@@ -191,9 +315,13 @@ export function useChatSides({ selectedConvoId, selectedAgentId, startsSides }: 
     note,
     outcomes,
     announcement,
+    notes,
+    including,
     startSide,
     /** Reads the list again, for a side started elsewhere on this page, which should not wait on the bus. */
     reload: load,
+    include,
+    move,
     revealed: () => {
       revealId.value = null
     },

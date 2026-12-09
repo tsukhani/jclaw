@@ -259,4 +259,59 @@ describe('Side conversations in Chat (JF-233)', () => {
     expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(false)
     expect(component.find('[data-testid="chat-side-start-divider"]').exists()).toBe(false)
   })
+
+  // ── JF-692 ──
+
+  it('includes an answered side\'s answer from the Side list, and moves a side from it, through the server', async () => {
+    sides = [
+      { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+      { id: 9299, title: 'Price the rooms', state: 'failed', at: '2026-12-05T07:26:40Z', reason: 'It ended without a reply.' },
+    ]
+    const posts: Array<{ path: string, body: unknown }> = []
+    for (const [id, verb] of [[9306, 'include'], [9306, 'move']] as const) {
+      const path = `/api/conversations/${PARENT}/sides/${id}/${verb}`
+      registerEndpoint(path, {
+        method: 'POST',
+        handler: async (event) => {
+          const { readBody } = await import('h3')
+          posts.push({ path, body: verb === 'move' ? await readBody(event) : null })
+          if (verb === 'include') sides = [{ ...sides[0]!, state: 'included' }, sides[1]!]
+          else sides = [sides[1]!, sides[0]!]
+          return verb === 'include' ? { result: 'queued' } : { result: 'done' }
+        },
+      })
+    }
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 answered', '9299 failed']), { timeout: 3000 })
+
+    await component.find('[data-testid="queue-side-9306"] [data-testid="queue-side-include"]').trigger('click')
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 included', '9299 failed']))
+    await component.find('[data-testid="queue-side-9306"] [data-testid="queue-item-handle"]')
+      .trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await vi.waitFor(() => expect(posts).toHaveLength(2))
+
+    expect(posts).toEqual([
+      { path: `/api/conversations/${PARENT}/sides/9306/include`, body: null },
+      { path: `/api/conversations/${PARENT}/sides/9306/move`, body: { to: 1, order: [9306, 9299] } },
+    ])
+    expect(sideItems(component)).toEqual(['9299 failed', '9306 included'])
+  })
+
+  it('shows an included answer in the transcript under a link to its side, without the line the model read', async () => {
+    const answer = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+    serveConversation(PARENT, [
+      { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+      { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+      { id: 3, role: 'user', content: `From side conversation “Find which certbot hook reloads nginx”:\n\n${answer}`,
+        messageKind: 'side_answer', metadata: { sideId: 9306, title: 'Find which certbot hook reloads nginx', text: answer },
+        createdAt: '2026-12-05T07:41:00Z' },
+    ] as never)
+    const component = await openChat(PARENT)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="included-link"]').exists()).toBe(true))
+    expect(component.find('[data-testid="included-link"]').attributes('href')).toBe('/chat?conversation=9306')
+    expect([words(component, '[data-testid="included-link"]'), words(component, '[data-message-id="3"] [data-testid="included-text"]')])
+      .toEqual(['Included from side conversation “Find which certbot hook reloads nginx” (opens in a new tab)', answer])
+    expect(transcript(component)).not.toContain('From side conversation')
+  })
 })

@@ -178,17 +178,17 @@ export function queuedStatus(place: number): string {
 }
 
 /** A move said by the row it lands on among every waiting request, as the Move menu counts them (M1-14, M1-25). */
-function movedTo(ids: readonly number[], id: number): string {
+export function movedTo(ids: readonly number[], id: number): string {
   return `Moved to position ${ids.indexOf(id) + 1} of ${ids.length}.`
 }
 
-function moved(ids: readonly number[], id: number, to: number): number[] {
+export function moved(ids: readonly number[], id: number, to: number): number[] {
   const next = ids.filter(other => other !== id)
   next.splice(to, 0, id)
   return next
 }
 
-function target(ids: number[], from: number, where: MoveWhere | number) {
+export function target(ids: number[], from: number, where: MoveWhere | number) {
   if (typeof where === 'number') return where
   if (where === 'top') return 0
   if (where === 'bottom') return ids.length - 1

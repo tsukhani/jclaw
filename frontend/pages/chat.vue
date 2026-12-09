@@ -2490,7 +2490,10 @@ function exportConversation() {
                   :note="sides.note.value"
                   :reveal-id="sides.revealId.value"
                   :timezone="queueTimezone"
+                  :notes="sides.notes.value"
                   @revealed="sides.revealed()"
+                  @include="sides.include($event)"
+                  @move="(side, where) => sides.move(side, where)"
                 />
               </template>
             </ChatQueueSection>

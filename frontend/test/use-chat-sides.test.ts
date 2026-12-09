@@ -3,8 +3,8 @@ import { mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { createFetchError } from 'ofetch'
 import { setResponseStatus } from 'h3'
-import { effectScope, nextTick, ref, type EffectScope } from 'vue'
-import { sidePromptOf, useChatSides, type SideConversation } from '~/composables/useChatSides'
+import { effectScope, nextTick, ref, watch, type EffectScope } from 'vue'
+import { includeFailure, sidePromptOf, sideMoveFailure, useChatSides, type SideConversation } from '~/composables/useChatSides'
 
 /**
  * JF-233: the open conversation's side conversations for the Queue's Side subpanel, read from the server and kept up
@@ -347,5 +347,256 @@ describe('useChatSides', () => {
 
     expect(t.sides.revealId.value).toBeNull()
     expect(t.sides.sides.value).toEqual([])
+  })
+})
+
+describe('useChatSides Include and moves (JF-692)', () => {
+  /** Each POST to a side's include or move route, and what the next one of each answers. */
+  let posts: Array<{ path: string, body: unknown }>
+  let includeAnswer: (event: Parameters<typeof setResponseStatus>[0]) => object | Promise<object>
+  let moveAnswer: (event: Parameters<typeof setResponseStatus>[0]) => object | Promise<object>
+
+  function serveWrites(sideId: number) {
+    for (const verb of ['include', 'move'] as const) {
+      const path = `/api/conversations/${PARENT}/sides/${sideId}/${verb}`
+      registerEndpoint(path, {
+        method: 'POST',
+        handler: async (event) => {
+          const { readBody } = await import('h3')
+          posts.push({ path, body: verb === 'move' ? await readBody(event) : null })
+          return verb === 'include' ? includeAnswer(event) : moveAnswer(event)
+        },
+      })
+    }
+  }
+
+  function refuse(status: number, code: string, message: string) {
+    return (event: Parameters<typeof setResponseStatus>[0]) => {
+      setResponseStatus(event, status)
+      return { type: 'error', code, message, template: null }
+    }
+  }
+
+  /** The live region's words once the announcement's 100 ms pause has passed. */
+  async function heard() {
+    await new Promise(resolve => setTimeout(resolve, 150))
+    return lastAnnouncement
+  }
+  let lastAnnouncement: string | null = null
+
+  beforeEach(() => {
+    posts = []
+    includeAnswer = () => ({ result: 'queued' })
+    moveAnswer = () => ({ result: 'done' })
+    for (const id of [9306, 9307, 9308]) serveWrites(id)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  async function setupWatched() {
+    const t = await setup()
+    lastAnnouncement = null
+    watch(t.sides.announcement, (value) => {
+      if (value) lastAnnouncement = value
+    })
+    return t
+  }
+
+  it('queues an answered side\'s answer, says so, and reads the list again', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setupWatched()
+    listed.set(PARENT, [{ ...side(9306), state: 'included' }])
+
+    await t.sides.include(side(9306))
+    await settle()
+
+    expect(posts).toEqual([{ path: `/api/conversations/${PARENT}/sides/9306/include`, body: null }])
+    expect(t.sides.sides.value).toEqual([{ ...side(9306), state: 'included' }])
+    expect(t.sides.notes.value).toEqual({})
+    expect(await heard()).toBe('Queued the answer of “Side 9306” at the end of the line')
+  })
+
+  it('says the answer runs now when nothing ran in the conversation', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setupWatched()
+    includeAnswer = () => ({ result: 'started' })
+
+    await t.sides.include(side(9306))
+
+    expect(await heard()).toBe('Running the answer of “Side 9306” now')
+  })
+
+  it.each([['running'], ['included'], ['failed']] as const)('sends no Include for a %s side', async (state) => {
+    const t = await setup()
+
+    await t.sides.include(side(9306, state))
+
+    expect(posts).toEqual([])
+  })
+
+  it('sends one Include however often it is pressed before the server answers', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setup()
+    let answer!: () => void
+    includeAnswer = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'queued' })
+    })
+
+    const first = t.sides.include(side(9306))
+    await vi.waitFor(() => expect(posts).toHaveLength(1))
+    expect(t.sides.including.value.has(9306)).toBe(true)
+    await t.sides.include(side(9306))
+    answer()
+    await first
+
+    expect(posts).toHaveLength(1)
+    expect(t.sides.including.value.has(9306)).toBe(false)
+  })
+
+  it.each([
+    ['the line is full', refuse(409, 'queue_full', '20 messages are waiting.'),
+      'Couldn’t include it: 20 messages are waiting. Cancel or run one first.', 'Couldn’t include the answer of “Side 9306”: 20 messages are waiting. Cancel or run one first'],
+    ['its answer is already included', refuse(409, 'side_already_included', 'Its latest answer is already included.'),
+      'Couldn’t include it: its latest answer is already included. Nothing changed.', 'Couldn’t include the answer of “Side 9306”: its latest answer is already included'],
+    ['it runs again', refuse(409, 'side_not_answered', 'It has no answer to include.'),
+      'Couldn’t include it: it has no answer to include now. Nothing changed.', 'Couldn’t include the answer of “Side 9306”: it has no answer to include now'],
+  ])('says under the side that nothing was queued when %s, with no Retry', async (_, answer, note, said) => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setupWatched()
+    includeAnswer = answer
+
+    await t.sides.include(side(9306))
+
+    expect(t.sides.notes.value[9306]).toEqual({ text: note, retry: undefined })
+    expect(t.sides.note.value).toBeNull()
+    expect(await heard()).toBe(said)
+  })
+
+  it('offers Retry when JClaw did not answer, which queues it and takes the note away', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setupWatched()
+    const path = `/api/conversations/${PARENT}/sides/9306/include`
+    unreachable.add(path)
+
+    await t.sides.include(side(9306))
+    expect(t.sides.notes.value[9306]?.text).toBe('Couldn’t include it: JClaw didn’t answer. Nothing changed.')
+
+    unreachable.delete(path)
+    t.sides.notes.value[9306]!.retry!()
+    await settle()
+
+    expect(posts).toHaveLength(1)
+    expect(t.sides.notes.value).toEqual({})
+    expect(await heard()).toBe('Queued the answer of “Side 9306” at the end of the line')
+  })
+
+  it('says under the Side heading that a deleted side was not included, as it has no item to say it under', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setup()
+    includeAnswer = refuse(404, 'not_found', 'It\'s no side conversation of this one: it may have been deleted.')
+    listed.set(PARENT, [])
+
+    await t.sides.include(side(9306))
+    await settle()
+
+    expect(t.sides.note.value).toBe('Couldn’t include “Side 9306”: it was deleted. Nothing changed.')
+    expect(t.sides.notes.value).toEqual({})
+    expect(t.sides.sides.value).toEqual([])
+  })
+
+  it('moves a side at once, sends the order it was moved in, and says its new place once the server took it', async () => {
+    listed.set(PARENT, [side(9306), side(9307), side(9308)])
+    const t = await setupWatched()
+    let answer!: () => void
+    moveAnswer = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'done' })
+    })
+
+    const moving = t.sides.move(side(9308), 'top')
+    await vi.waitFor(() => expect(posts).toHaveLength(1))
+    expect(t.sides.sides.value.map(s => s.id)).toEqual([9308, 9306, 9307])
+    expect(lastAnnouncement).toBeNull()
+    answer()
+    await moving
+
+    expect(posts).toEqual([{ path: `/api/conversations/${PARENT}/sides/9308/move`, body: { to: 0, order: [9306, 9307, 9308] } }])
+    expect(await heard()).toBe('Moved to position 1 of 3.')
+  })
+
+  it('sends each move against the order the one before it left', async () => {
+    listed.set(PARENT, [side(9306), side(9307), side(9308)])
+    const t = await setup()
+
+    void t.sides.move(side(9306), 'down')
+    await t.sides.move(side(9306), 'down')
+
+    expect(posts.map(p => p.body)).toEqual([{ to: 1, order: [9306, 9307, 9308] }, { to: 2, order: [9307, 9306, 9308] }])
+    expect(t.sides.sides.value.map(s => s.id)).toEqual([9307, 9308, 9306])
+  })
+
+  it.each([
+    ['up from the top', 9306, 'up'],
+    ['down from the bottom', 9308, 'down'],
+    ['to where it is', 9307, 1],
+  ] as const)('sends no move %s', async (_, id, where) => {
+    listed.set(PARENT, [side(9306), side(9307), side(9308)])
+    const t = await setup()
+
+    await t.sides.move(side(id), where)
+
+    expect(posts).toEqual([])
+    expect(t.sides.sides.value.map(s => s.id)).toEqual([9306, 9307, 9308])
+  })
+
+  it('puts the list back as the server holds it when a move fails, and offers Retry when JClaw did not answer', async () => {
+    listed.set(PARENT, [side(9306), side(9307), side(9308)])
+    const t = await setupWatched()
+    moveAnswer = refuse(503, 'internal_error', 'Unavailable.')
+
+    await t.sides.move(side(9308), 'top')
+
+    expect(t.sides.sides.value.map(s => s.id)).toEqual([9306, 9307, 9308])
+    expect(t.sides.notes.value[9308]?.text).toBe('Couldn’t move it: JClaw couldn’t save it. Nothing changed.')
+    expect(await heard()).toBe('Couldn’t move “Side 9308”: JClaw couldn’t save it')
+
+    moveAnswer = () => ({ result: 'done' })
+    t.sides.notes.value[9308]!.retry!()
+    await settle()
+
+    expect(posts.map(p => p.body)).toEqual([{ to: 0, order: [9306, 9307, 9308] }, { to: 0, order: [9306, 9307, 9308] }])
+    expect(t.sides.sides.value.map(s => s.id)).toEqual([9308, 9306, 9307])
+    expect(t.sides.notes.value).toEqual({})
+  })
+
+  it('forgets the notes when another conversation opens', async () => {
+    listed.set(PARENT, [side(9306)])
+    const t = await setup()
+    includeAnswer = refuse(409, 'side_already_included', 'Its latest answer is already included.')
+    await t.sides.include(side(9306))
+    expect(Object.keys(t.sides.notes.value)).toEqual(['9306'])
+
+    t.selectedConvoId.value = OTHER
+    await settle()
+
+    expect(t.sides.notes.value).toEqual({})
+  })
+})
+
+describe('includeFailure and sideMoveFailure', () => {
+  it.each([
+    [null, { reason: 'JClaw didn’t answer', retry: true, gone: false, full: false }],
+    [{ status: 502, code: null, message: 'Bad gateway', template: null }, { reason: 'JClaw couldn’t save it', retry: true, gone: false, full: false }],
+    [{ status: 400, code: 'invalid_request', message: 'The side conversation id is not a number.', template: null },
+      { reason: 'the side conversation id is not a number', retry: false, gone: false, full: false }],
+  ])('reads an Include\'s failure %j', (details, expected) => {
+    expect(includeFailure(details)).toEqual(expected)
+  })
+
+  it.each([
+    [null, { reason: 'JClaw didn’t answer', retry: true, gone: false }],
+    [{ status: 404, code: 'not_found', message: 'Gone.', template: null }, { reason: 'it was deleted', retry: false, gone: true }],
+    [{ status: 400, code: 'invalid_request', message: 'to is no place in order.', template: null },
+      { reason: 'to is no place in order', retry: false, gone: false }],
+  ])('reads a move\'s failure %j', (details, expected) => {
+    expect(sideMoveFailure(details)).toEqual(expected)
   })
 })

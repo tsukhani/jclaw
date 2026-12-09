@@ -1,0 +1,470 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Conversation;
+import models.Message;
+import models.PendingInbound;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.ConversationQueue;
+import services.ConversationService;
+import services.NotificationBus;
+import services.Tx;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * JF-692 over HTTP: Include queues a side conversation's latest answer in its parent's line as the operator's request,
+ * under a line naming the side, saved with a kind the transcript labels and links by, and only once per answer; the
+ * Side list shows it included, and the operator reorders that list without changing how any side runs.
+ */
+class ApiSideIncludeTest extends FunctionalTest {
+
+    private static final String TITLE = "Find which certbot hook reloads nginx";
+    private static final String OLD_ANSWER = "The deploy hook, I think.";
+    private static final String ANSWER = "Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.";
+    private static final String FRAMED = "From side conversation \u201c" + TITLE + "\u201d:\n\n" + ANSWER;
+    private final List<Long> used = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        used.forEach(ConversationQueue::forgetForTest);
+    }
+
+    @Test
+    void includingAnAnswerWhileNothingRunsInTheParentRunsItThereUnderALineNamingTheSide() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return HeldModel.replyCompletion();
+        })) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER,
+                    "user Check the deploy folder too.", "assistant " + ANSWER);
+            var heard = new CopyOnWriteArrayList<Object>();
+            var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+                if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+            });
+            try {
+                assertBody("{\"result\":\"started\"}", include(parent, side));
+                awaitIdle(parent.id);
+            } finally {
+                unsubscribe.run();
+            }
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(1, requests.size());
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
+                    wire(requests.getFirst()).subList(1, 4), "the parent's model reads the answer under its line");
+            var row = savedRow(parent.id, FRAMED);
+            assertEquals("side_answer", row.get("messageKind").getAsString());
+            assertEquals(metadata(side, ANSWER), row.get("metadata"));
+            var listed = new JsonArray();
+            listed.add(sideJson(side, "included", includedAt(side), null));
+            assertEquals(listed, sides(parent));
+            assertEquals(List.of(parent.id), heard, "a page open on the parent heard the side's state change");
+        }
+    }
+
+    @Test
+    void anAnswerIncludedWhileTheParentsReplyRunsWaitsInItsLineAndRunsInItsTurn() throws Exception {
+        try (var model = new HeldModel((held, exchange, request) -> {
+            // The parent's own turn, the first call; the included answer's turn answers at once.
+            if (!wire(request).contains("user " + FRAMED)) held.awaitRelease();
+            LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
+        })) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(parent,
+                    "Summarize the incident."))).get("status").getAsString());
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
+
+            assertBody("{\"result\":\"queued\"}", include(parent, side));
+
+            var pending = queue(parent).getAsJsonArray("pending");
+            assertEquals(1, pending.size());
+            assertEquals(FRAMED, pending.get(0).getAsJsonObject().get("text").getAsString());
+            var stored = storedRow(parent.id);
+            assertEquals("side_answer", stored.messageKind);
+            assertEquals(metadata(side, ANSWER), JsonParser.parseString(stored.metadata));
+            assertEquals(new Message.Kind("side_answer", stored.metadata), ConversationQueue.restore(stored).kind(),
+                    "a restart runs it as an included answer too");
+            model.release();
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user Summarize the incident.",
+                    "assistant " + HeldModel.REPLY, "user " + FRAMED, "assistant " + HeldModel.REPLY),
+                    transcript(parent.id));
+            assertEquals(metadata(side, ANSWER), savedRow(parent.id, FRAMED).get("metadata"));
+        }
+    }
+
+    @Test
+    void anAnswerIsIncludedOnceUntilTheSideAnswersAgain() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+
+            assertError(409, "side_already_included", "Its latest answer is already included.", include(parent, side));
+            assertEquals(4, transcript(parent.id).size(), "nothing more was queued");
+
+            var newer = append(side, "user Check the deploy folder too.", "assistant " + ANSWER);
+            var answered = new JsonArray();
+            answered.add(sideJson(side, "answered", newer, null));
+            assertEquals(answered, sides(parent), "a new answer makes it answered again");
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+
+            var rows = transcript(parent.id);
+            assertEquals(List.of("user From side conversation \u201c" + TITLE + "\u201d:\n\n" + OLD_ANSWER,
+                    "assistant " + HeldModel.REPLY, "user " + FRAMED, "assistant " + HeldModel.REPLY),
+                    rows.subList(2, 6));
+        }
+    }
+
+    @Test
+    void aSideThatRunsFailedOrHasNotAnsweredHasNothingToIncludeAndNothingChanges() {
+        var parent = seedParent("no-such-provider");
+        var stopped = seedSide(parent, "stopped", "user Check it.", "stop Stopped.");
+        var unanswered = seedSide(parent, "unanswered", "user Is it up?");
+        var empty = seedSide(parent, "empty");
+        var running = seedSide(parent, "running", "user Is it up?", "assistant It is.");
+        assertTrue(ConversationQueue.tryAcquire(running.id(), new ConversationQueue.QueuedMessage("Again?", "web",
+                "admin", parent.agent)));
+        used.add(running.id());
+
+        var message = "It has no answer to include: it is still running, it failed, or it has not answered yet.";
+        for (var side : List.of(stopped, unanswered, empty, running)) {
+            assertError(409, "side_not_answered", message, include(parent, side));
+        }
+
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+        assertEquals(0, queue(parent).getAsJsonArray("pending").size());
+        assertEquals(List.of("running", "failed", "failed", "failed"), states(parent));
+    }
+
+    @Test
+    void anIncludeWithNineteenWaitingQueuesItAndWithTwentyIsRefusedAndChangesNothing() {
+        var parent = seedParent("no-such-provider");
+        var first = seedSide(parent, "first", "user Is it up?", "assistant It is up.");
+        var second = seedSide(parent, "second", "user Is it down?", "assistant It is not.");
+        busyWith(parent, 19);
+
+        assertBody("{\"result\":\"queued\"}", include(parent, first));
+        assertError(409, "queue_full", "20 messages are waiting.", include(parent, second));
+
+        var pending = queue(parent).getAsJsonArray("pending");
+        assertEquals(20, pending.size());
+        assertEquals("From side conversation \u201cfirst\u201d:\n\nIt is up.",
+                pending.get(19).getAsJsonObject().get("text").getAsString());
+        assertEquals(List.of("answered", "included"), states(parent), "the refused side can be included later");
+    }
+
+    @Test
+    void anIncludeNamingNoSideOfTheConversationIsNotFound() {
+        var parent = seedParent("no-such-provider");
+        var other = seedParent("no-such-provider");
+        var ofOther = seedSide(other, "of another", "user Is it up?", "assistant It is up.");
+
+        var gone = "It's no side conversation of this one: it may have been deleted.";
+        assertError(404, "not_found", gone, include(parent, ofOther));
+        assertError(404, "not_found", gone, POST("/api/conversations/" + parent.id + "/sides/999999/include",
+                "application/json", "{}"));
+        assertError(404, "not_found", gone, POST("/api/conversations/" + ofOther.id() + "/sides/" + parent.id
+                + "/include", "application/json", "{}"));
+        assertError(400, "invalid_request", "The side conversation id is not a number.",
+                POST("/api/conversations/" + parent.id + "/sides/abc/include", "application/json", "{}"));
+        assertIsNotFound(POST("/api/conversations/999999/sides/" + ofOther.id() + "/include", "application/json", "{}"));
+        assertEquals(List.of("user Is the hook fixed?"), transcript(parent.id).subList(0, 1));
+        assertEquals(List.of("answered"), states(other));
+    }
+
+    @Test
+    void aSideThatReadOutsideTextMarksTheParentItsAnswerIsIncludedInAndAnotherSideDoesNot() {
+        var marked = seedParent("no-such-provider");
+        var plain = seedParent("no-such-provider");
+        var markedSide = seedSide(marked, "marked", "user Read the page.", "assistant It says hello.");
+        var plainSide = seedSide(plain, "plain", "user Is it up?", "assistant It is up.");
+        ConversationService.markReadOutsideContent(markedSide.id());
+        busyWith(marked, 0);
+        busyWith(plain, 0);
+
+        assertBody("{\"result\":\"queued\"}", include(marked, markedSide));
+        assertBody("{\"result\":\"queued\"}", include(plain, plainSide));
+
+        assertEquals(List.of(true, false), Tx.run(() -> List.of(
+                Conversation.<Conversation>findById(marked.id).readOutsideContent,
+                Conversation.<Conversation>findById(plain.id).readOutsideContent)));
+    }
+
+    @Test
+    void reorderingTheSideListChangesOnlyItsOrderAndTellsEveryPage() {
+        var parent = seedParent("no-such-provider");
+        var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
+        var b = seedSide(parent, "b", "user Is it down?", "assistant It is not.");
+        var c = seedSide(parent, "c", "user Is it slow?", "assistant It is fast.");
+        assertEquals(List.of("c", "b", "a"), titles(parent), "newest first until the operator orders them");
+        var heard = new CopyOnWriteArrayList<Object>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+        });
+        try {
+            assertBody("{\"result\":\"done\"}", move(parent, a, 0, c, b, a));
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of("a", "c", "b"), titles(parent));
+        assertEquals(List.of(parent.id), heard);
+        assertEquals(List.of("answered", "answered", "answered"), states(parent), "every side is as it was");
+        assertBody("{\"result\":\"done\"}", move(parent, a, 2, a, c, b));
+        assertEquals(List.of("c", "b", "a"), titles(parent), "to the bottom");
+
+        seedSide(parent, "d", "user Is it new?", "assistant It is.");
+        assertEquals(List.of("d", "c", "b", "a"), titles(parent), "a side started since lists first");
+        assertBody("{\"result\":\"done\"}", move(parent, b, 0, c, b, a));
+        assertEquals(List.of("d", "b", "c", "a"), titles(parent),
+                "a move from a page that had not read it yet leaves it ahead of the ones placed");
+    }
+
+    @Test
+    void aMoveTheListCannotTakeIsRefusedAndChangesNothing() {
+        var parent = seedParent("no-such-provider");
+        var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
+        var b = seedSide(parent, "b", "user Is it down?", "assistant It is not.");
+        var ofOther = seedSide(seedParent("no-such-provider"), "other", "user Is it slow?", "assistant It is.");
+        var path = "/api/conversations/" + parent.id + "/sides/" + a.id() + "/move";
+
+        assertError(400, "invalid_request", "A move needs to and order.", POST(path, "application/json", "{\"to\":0}"));
+        assertError(400, "invalid_request", "order lists side conversation ids.",
+                POST(path, "application/json", "{\"to\":0,\"order\":[\"x\"]}"));
+        assertError(400, "invalid_request", "order does not list the side conversation moved.",
+                move(parent, a, 0, b));
+        assertError(400, "invalid_request", "order lists a side conversation twice.", move(parent, a, 0, a, a, b));
+        assertError(400, "invalid_request", "to is no place in order.", move(parent, a, 2, b, a));
+        assertError(400, "invalid_request", "to is no place in order.", move(parent, a, -1, b, a));
+        assertError(404, "not_found", "It's no side conversation of this one: it may have been deleted.",
+                move(parent, ofOther, 0, ofOther, b, a));
+
+        assertEquals(List.of("b", "a"), titles(parent));
+        assertBody("{\"result\":\"done\"}", move(parent, a, 1, a, b));
+        assertEquals(List.of("b", "a"), titles(parent), "the last place is one");
+    }
+
+    // --- helpers ---
+
+    private record Side(long id, String title) {}
+
+    /** An agent on {@code provider} and its web conversation holding one exchange. */
+    private Conversation seedParent(String provider) {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-include-" + UUID.randomUUID().toString().substring(0, 8), provider,
+                    HeldModel.MODEL);
+            agent.enabled = true;
+            agent.save();
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, "Is the hook fixed?");
+            ConversationService.appendAssistantMessage(conversation, "Not yet.", null);
+            return conversation;
+        });
+        used.add(parent.id);
+        return parent;
+    }
+
+    /** A side of {@code parent} holding {@code rows} as "role text", {@code stop} a stop marker. */
+    private Side seedSide(Conversation parent, String title, String... rows) {
+        long id = Tx.run(() -> {
+            Conversation owner = Conversation.findById(parent.id);
+            var side = ConversationService.create(owner.agent, "web", "admin");
+            side.sideOfId = parent.id;
+            side.preview = title;
+            side.save();
+            return side.id;
+        });
+        var made = new Side(id, title);
+        append(made, rows);
+        return made;
+    }
+
+    /** Appends {@code rows} to the side; returns the last one's time. */
+    private static String append(Side side, String... rows) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(side.id());
+            String last = conversation.createdAt.toString();
+            for (var row : rows) {
+                var cut = row.indexOf(' ');
+                var text = row.substring(cut + 1);
+                var message = switch (row.substring(0, cut)) {
+                    case "user" -> ConversationService.appendUserMessage(conversation, text);
+                    case "assistant" -> ConversationService.appendAssistantMessage(conversation, text, null);
+                    case "stop" -> {
+                        var marker = ConversationService.appendAssistantMessage(conversation, text, null);
+                        marker.messageKind = ConversationService.MESSAGE_KIND_STOP_MARKER;
+                        marker.save();
+                        yield marker;
+                    }
+                    default -> throw new IllegalArgumentException(row);
+                };
+                last = message.createdAt.toString();
+            }
+            return last;
+        });
+    }
+
+    /** Holds {@code parent} as if a turn ran, with {@code waiting} requests behind it, so nothing it queues runs. */
+    private static void busyWith(Conversation parent, int waiting) {
+        assertTrue(ConversationQueue.tryAcquireOwnership(parent.id, request(parent, "running"), new AtomicBoolean())
+                >= 0);
+        for (int i = 1; i <= waiting; i++) ConversationQueue.tryAcquire(parent.id, request(parent, "Msg " + i));
+    }
+
+    private static ConversationQueue.QueuedMessage request(Conversation parent, String text) {
+        return new ConversationQueue.QueuedMessage(text, "web", "admin", parent.agent);
+    }
+
+    private static Http.Response include(Conversation parent, Side side) {
+        return POST("/api/conversations/" + parent.id + "/sides/" + side.id() + "/include", "application/json", "{}");
+    }
+
+    private static Http.Response move(Conversation parent, Side side, int to, Side... order) {
+        var ids = new JsonArray();
+        for (var s : order) ids.add(s.id());
+        var body = new JsonObject();
+        body.addProperty("to", to);
+        body.add("order", ids);
+        return POST("/api/conversations/" + parent.id + "/sides/" + side.id() + "/move", "application/json",
+                body.toString());
+    }
+
+    private static JsonArray sides(Conversation parent) {
+        var response = GET("/api/conversations/" + parent.id + "/sides");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonArray();
+    }
+
+    private static List<String> titles(Conversation parent) {
+        var out = new ArrayList<String>();
+        sides(parent).forEach(s -> out.add(s.getAsJsonObject().get("title").getAsString()));
+        return out;
+    }
+
+    private static List<String> states(Conversation parent) {
+        var out = new ArrayList<String>();
+        sides(parent).forEach(s -> out.add(s.getAsJsonObject().get("state").getAsString()));
+        return out;
+    }
+
+    private static JsonObject queue(Conversation parent) {
+        var response = GET("/api/conversations/" + parent.id + "/queue");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    /** The parent's saved row holding {@code content}, as the messages read returns it. */
+    private static JsonObject savedRow(long conversationId, String content) {
+        var response = GET("/api/conversations/" + conversationId + "/messages");
+        assertIsOk(response);
+        for (var element : JsonParser.parseString(getContent(response)).getAsJsonArray()) {
+            var row = element.getAsJsonObject();
+            if (row.has("content") && content.equals(row.get("content").getAsString())) return row;
+        }
+        throw new AssertionError("no row holds " + content);
+    }
+
+    private static PendingInbound storedRow(long conversationId) {
+        return Tx.run(() -> {
+            List<PendingInbound> rows = PendingInbound.find("conversation.id = ?1", conversationId).fetch();
+            assertEquals(1, rows.size(), "the waiting answer is stored for a restart");
+            return rows.getFirst();
+        });
+    }
+
+    private static JsonObject metadata(Side side, String text) {
+        var metadata = new JsonObject();
+        metadata.addProperty("sideId", side.id());
+        metadata.addProperty("title", side.title());
+        metadata.addProperty("text", text);
+        return metadata;
+    }
+
+    private static String includedAt(Side side) {
+        return Tx.run(() -> Conversation.<Conversation>findById(side.id()).sideIncludedAt.toString());
+    }
+
+    private static JsonObject sideJson(Side side, String state, String at, String reason) {
+        var json = new JsonObject();
+        json.addProperty("id", side.id());
+        json.addProperty("title", side.title());
+        json.addProperty("state", state);
+        json.addProperty("at", at);
+        json.addProperty("reason", reason);
+        return json;
+    }
+
+    private static String turnBody(Conversation parent, String message) {
+        return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
+                .formatted(parent.agent.id, parent.id, new com.google.gson.Gson().toJson(message));
+    }
+
+    private static JsonObject json(Http.Response response) {
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private static void assertBody(String expected, Http.Response response) {
+        assertIsOk(response);
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(getContent(response)));
+    }
+
+    private static void assertError(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of(code, message), List.of(body.get("code").getAsString(), body.get("message").getAsString()));
+    }
+
+    /** Each message the request carried, as its role and text. */
+    private static List<String> wire(JsonObject request) {
+        var out = new ArrayList<String>();
+        for (var element : request.getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            var content = message.get("content");
+            out.add(message.get("role").getAsString() + " "
+                    + (content == null || content instanceof JsonNull ? "" : content.isJsonPrimitive()
+                    ? content.getAsString() : content.toString()));
+        }
+        return out;
+    }
+
+    private static void awaitIdle(long conversationId) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
+    }
+
+    private static List<String> transcript(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return rows.stream().map(m -> m.role + " " + (m.content == null ? "" : m.content)).toList();
+        });
+    }
+}

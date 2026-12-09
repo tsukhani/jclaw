@@ -20,6 +20,7 @@ import services.SideThreads;
 import services.Tx;
 import utils.AppClock;
 import utils.ChannelErrorTemplates;
+import utils.GsonHolder;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,7 +28,9 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,9 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * of the parent's compacted view at the fork (M1 D20), so it keeps working once the parent is deleted or compacts
  * again: the live summary segments and the summarized user messages the parent's next turn would quote beside them,
  * behind a floor of its own, then the rows that turn would load, up to the turn running there, each with its uploads
- * and the tool images it names, and the parent's outside-content mark. Nothing it does is written into the parent.
- * Each runs at once, with its own queue (D19). A {@code /btw} exchange can start one too, holding that exchange after
- * the copy ({@link #continueExchange}, JF-693).
+ * and the tool images it names, and the parent's outside-content mark. Nothing it does is written into the parent
+ * until the operator includes its answer there (JF-692). Each runs at once, with its own queue (D19). A {@code /btw}
+ * exchange can start one too, holding that exchange after the copy ({@link #continueExchange}, JF-693).
  */
 public final class SideConversations {
 
@@ -68,17 +71,41 @@ public final class SideConversations {
     public static final String STOPPED = "It was stopped before it finished.";
     public static final String COULD_NOT_START = "Its first turn could not start. Open it to send the prompt again.";
 
-    /** The states a side shows in its parent's Side list (D25); Included is JF-692's. */
+    /** The states a side shows in its parent's Side list (D25). */
     public enum State {
         @SerializedName("running") RUNNING,
         @SerializedName("answered") ANSWERED,
+        /** Its latest answer was included in the parent; a new answer makes it answered again. */
+        @SerializedName("included") INCLUDED,
         @SerializedName("failed") FAILED
+    }
+
+    /** The kind of the parent's row an included answer becomes (D22), whose metadata names the side and its title. */
+    public static final String MESSAGE_KIND_INCLUDED = "side_answer";
+
+    /** What the parent's model reads above an included answer (D22). */
+    static final String INCLUDED_FRAME = "From side conversation \u201c%s\u201d:\n\n%s";
+
+    /** What an Include did (JF-692). */
+    public enum Include {
+        /** It waits at the end of the parent's line. */
+        QUEUED,
+        /** Nothing ran in the parent, so it started at once. */
+        STARTED,
+        /** {@link ConversationQueue#MAX_QUEUE_SIZE} requests already wait in the parent (D6). Nothing changed. */
+        FULL,
+        /** No side of that conversation has that id. */
+        NOT_A_SIDE,
+        /** It runs, failed, or has no answer yet. Nothing changed. */
+        NO_ANSWER,
+        /** Its latest answer is already included, or another tab is including it. Nothing changed. */
+        ALREADY_INCLUDED
     }
 
     /**
      * One side as its parent's Side list shows it.
      *
-     * @param at     when it started running, was answered, or failed, ISO-8601
+     * @param at     when it started running, was answered, was included, or failed, ISO-8601
      * @param reason why it failed: the failed turn's {@link utils.ErrorTemplate#whatBroke()}, or {@link #NO_REPLY},
      *               {@link #STOPPED} or {@link #COULD_NOT_START}; null in the other states
      */
@@ -120,6 +147,9 @@ public final class SideConversations {
 
     // A web turn's failure writes no row, so only this says why one failed; a restart leaves "ended without a reply".
     private static final Map<Long, Failure> FAILURES = new ConcurrentHashMap<>();
+
+    // Sides an Include is acting on: a second tab's Include of the same answer is refused rather than queued twice.
+    private static final Set<Long> INCLUDING = ConcurrentHashMap.newKeySet();
 
     /**
      * Starts a side of {@code parent} answering {@code prompt}, and returns it once its first turn has started; null
@@ -163,14 +193,136 @@ public final class SideConversations {
         }
     }
 
-    /** {@code parentId}'s sides, newest first, each in its state now. */
+    /**
+     * {@code parentId}'s sides in the order the operator gave them, each in its state now. A side no reorder has placed
+     * yet, which every side is until the first, comes first, newest first.
+     */
     public static List<Side> list(long parentId) {
         return Tx.run(() -> {
-            List<Conversation> sides = Conversation.find("sideOfId = ?1 ORDER BY id DESC", parentId).fetch();
-            var out = new ArrayList<Side>(sides.size());
-            for (Conversation side : sides) out.add(stateOf(side));
+            var out = new ArrayList<Side>();
+            for (Conversation side : ordered(parentId)) out.add(stateOf(side));
             return out;
         });
+    }
+
+    /**
+     * Moves side {@code sideId} of {@code parentId} to place {@code to}, 0 first, of {@code order}, the sides as the
+     * operator's page lists them (D19). Only the list's order changes: every side runs as it did. A side {@code order}
+     * misses, as one started since the page last read the list, stays ahead of the placed ones, as a new side lists.
+     *
+     * @return false when {@code sideId} is no side of {@code parentId}
+     * @throws IllegalArgumentException when {@code order} does not list {@code sideId} once, lists an id twice, or
+     *                                  {@code to} is no place in it
+     */
+    public static boolean move(long parentId, long sideId, int to, List<Long> order) {
+        if (order.stream().distinct().count() != order.size()) {
+            throw new IllegalArgumentException("order lists a side conversation twice.");
+        }
+        if (!order.contains(sideId)) throw new IllegalArgumentException("order does not list the side conversation moved.");
+        if (to < 0 || to >= order.size()) throw new IllegalArgumentException("to is no place in order.");
+        boolean moved = Tx.run(() -> {
+            var sides = new HashMap<Long, Conversation>();
+            for (Conversation side : ordered(parentId)) sides.put(side.id, side);
+            if (!sides.containsKey(sideId)) return false;
+            var placed = new ArrayList<>(order);
+            placed.remove(sideId);
+            placed.add(to, sideId);
+            int place = 0;
+            for (var id : placed) {
+                if (!sides.containsKey(id)) continue;
+                // An update of the one column: a side's own running turn saves its row too.
+                JPA.em().createQuery("UPDATE Conversation c SET c.sideOrder = :place WHERE c.id = :id")
+                        .setParameter("place", place++).setParameter("id", id).executeUpdate();
+            }
+            return true;
+        });
+        if (moved) publish(parentId);
+        return moved;
+    }
+
+    /**
+     * Include (D22): queues side {@code sideId}'s latest answer in its parent {@code parentId} as the operator's request,
+     * under a line naming the side, and saved with {@link #MESSAGE_KIND_INCLUDED}, so the transcript shows the answer
+     * under a link to the side. It waits in the parent's line as any request does, counted toward its limit (D6), and
+     * starts at once when nothing runs there. Only the latest answer goes, never the side's thread, and once only:
+     * the side shows it included until it answers again. A side that read outside text marks the parent as having read
+     * it, as its answer may carry that text.
+     */
+    public static Include include(long parentId, long sideId) {
+        if (!INCLUDING.add(sideId)) return Include.ALREADY_INCLUDED;
+        try {
+            var found = Tx.run(() -> answerToInclude(parentId, sideId));
+            if (!(found instanceof Answer answer)) return ((Refused) found).why();
+            var metadata = new LinkedHashMap<String, Object>();
+            metadata.put("sideId", sideId);
+            metadata.put("title", answer.title());
+            metadata.put("text", answer.text());
+            var request = new ConversationQueue.QueuedMessage(INCLUDED_FRAME.formatted(answer.title(), answer.text()),
+                    ChannelType.WEB.value, answer.peerId(), answer.agent(), false, List.of(), null, false, null, null,
+                    null, new Message.Kind(MESSAGE_KIND_INCLUDED, GsonHolder.GSON.toJson(metadata)));
+            var queued = ConversationQueue.queueAgain(parentId, request, () -> markIncluded(parentId, sideId,
+                    answer.messageId()));
+            var outcome = switch (queued) {
+                case QUEUED -> Include.QUEUED;
+                case STARTED -> Include.STARTED;
+                case FULL -> Include.FULL;
+                default -> Include.ALREADY_INCLUDED;
+            };
+            if (outcome == Include.QUEUED || outcome == Include.STARTED) {
+                EventLogger.info("queue", answer.agent().name, ChannelType.WEB.value,
+                        "Included the answer of side conversation %d in conversation %d".formatted(sideId, parentId));
+                publish(parentId);
+            }
+            return outcome;
+        } finally {
+            INCLUDING.remove(sideId);
+        }
+    }
+
+    private sealed interface ToInclude permits Answer, Refused {}
+
+    /** The answer an Include sends, with what the parent's request is queued as. */
+    private record Answer(long messageId, String title, String text, Agent agent, String peerId) implements ToInclude {}
+
+    private record Refused(Include why) implements ToInclude {}
+
+    /** The side's latest answer, or why there is none to include; in the caller's transaction. */
+    private static ToInclude answerToInclude(long parentId, long sideId) {
+        Conversation side = Conversation.findById(sideId);
+        Conversation parent = Conversation.findById(parentId);
+        if (side == null || parent == null || !Long.valueOf(parentId).equals(side.sideOfId)) {
+            return new Refused(Include.NOT_A_SIDE);
+        }
+        var state = stateOf(side);
+        if (state.state() == State.INCLUDED) return new Refused(Include.ALREADY_INCLUDED);
+        var last = latestRow(side);
+        if (state.state() != State.ANSWERED || last == null || last.content == null) return new Refused(Include.NO_ANSWER);
+        return new Answer(last.id, state.title(), last.content, parent.agent, parent.peerId);
+    }
+
+    /**
+     * Under the parent's queue lock, before its request waits: marks {@code answerId} included, unless it already is,
+     * and the parent as having read outside text where the side has.
+     */
+    private static boolean markIncluded(long parentId, long sideId, long answerId) {
+        boolean marked = Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = :answer,"
+                        + " c.sideIncludedAt = :at WHERE c.id = :id"
+                        + " AND (c.sideIncludedThrough IS NULL OR c.sideIncludedThrough <> :answer)")
+                .setParameter("answer", answerId).setParameter("at", AppClock.now()).setParameter("id", sideId)
+                .executeUpdate() > 0);
+        if (marked && ConversationService.hasReadOutsideContent(sideId)) {
+            ConversationService.markReadOutsideContent(parentId);
+        }
+        return marked;
+    }
+
+    /** {@code parentId}'s sides as {@link #list} orders them; in the caller's transaction. */
+    private static List<Conversation> ordered(long parentId) {
+        List<Conversation> sides = Conversation.find("sideOfId = ?1 ORDER BY id DESC", parentId).fetch();
+        var out = new ArrayList<>(sides);
+        out.sort(Comparator.comparing((Conversation c) -> c.sideOrder, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(c -> -c.id));
+        return out;
     }
 
     /** Each side among {@code conversations} by id, with its parent; the caller's transaction reads the parents. */
@@ -387,15 +539,20 @@ public final class SideConversations {
                 () -> publish(parentId));
     }
 
-    private static Side stateOf(Conversation side) {
-        var title = side.preview != null ? side.preview : "";
-        var since = ConversationQueue.runningSince(side.id);
-        if (since != null) return new Side(side.id, title, State.RUNNING, since.toString(), null);
+    /** The side's newest row of its own, a request, a reply or a tool result; null when it has none. */
+    private static @Nullable Message latestRow(Conversation side) {
         var floor = side.sideInheritedThrough != null ? side.sideInheritedThrough : 0L;
         List<Message> newest = Message.find("conversation = ?1 AND id > ?2 AND role IN (?3, ?4, ?5)"
                         + " ORDER BY createdAt DESC, id DESC", side, floor, MessageRole.USER.value,
                 MessageRole.ASSISTANT.value, MessageRole.TOOL.value).fetch(1);
-        var last = newest.isEmpty() ? null : newest.getFirst();
+        return newest.isEmpty() ? null : newest.getFirst();
+    }
+
+    private static Side stateOf(Conversation side) {
+        var title = side.preview != null ? side.preview : "";
+        var since = ConversationQueue.runningSince(side.id);
+        if (since != null) return new Side(side.id, title, State.RUNNING, since.toString(), null);
+        var last = latestRow(side);
         var failure = FAILURES.get(side.id);
         if (failure != null && (last == null || !failure.at().isBefore(last.createdAt))) {
             return new Side(side.id, title, State.FAILED, failure.at().toString(), failure.reason());
@@ -408,6 +565,9 @@ public final class SideConversations {
         }
         if (reply && last.content != null && !last.content.isBlank()
                 && (last.toolCalls == null || last.toolCalls.isBlank())) {
+            if (last.id.equals(side.sideIncludedThrough) && side.sideIncludedAt != null) {
+                return new Side(side.id, title, State.INCLUDED, side.sideIncludedAt.toString(), null);
+            }
             return new Side(side.id, title, State.ANSWERED, at, null);
         }
         return new Side(side.id, title, State.FAILED, at, NO_REPLY);

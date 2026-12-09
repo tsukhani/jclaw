@@ -1,12 +1,18 @@
 <script setup lang="ts">
-// M1-21..M1-23, M1-72: the Queue section's Side subpanel (JF-233), each side conversation of the open one, newest first,
-// with its state and a link that opens it in a new tab. Sides run at once, so nothing here orders or runs them.
+// M1-21..M1-23, M1-29, M1-72: the Queue section's Side subpanel (JF-233, JF-692), each side conversation of the open
+// one, newest first until the operator orders them, with its state, a link that opens it in a new tab, and Include for
+// its answer. Sides run at once: the handle orders only the list (D19).
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { ArrowTopRightOnSquareIcon, ChevronDownIcon, ExclamationTriangleIcon } from '@heroicons/vue/24/outline'
 import { CheckCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
+import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
+import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
+import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
+import ChatQueueSideInclude from '~/components/chat/queue/ChatQueueSideInclude.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import type { SideConversation } from '~/composables/useChatSides'
+import type { SideConversation, SideNote } from '~/composables/useChatSides'
+import { firstWords, type MoveWhere } from '~/composables/useChatQueueActions'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime, isoWithOffset } from '~/utils/outline-time'
@@ -19,8 +25,14 @@ const props = withDefaults(defineProps<{
   /** The side this tab just started, which the subpanel opens to and brings into view. */
   revealId?: number | null
   timezone?: string | null
-}>(), { note: null, revealId: null, timezone: null })
-const emit = defineEmits<{ revealed: [] }>()
+  /** M1-27's line under each side whose last Include or move was not taken. */
+  notes?: Record<number, SideNote>
+}>(), { note: null, revealId: null, timezone: null, notes: () => ({}) })
+const emit = defineEmits<{
+  revealed: []
+  include: [side: SideConversation]
+  move: [side: SideConversation, where: MoveWhere | number]
+}>()
 
 const open = ref(true)
 const list = ref<HTMLElement | null>(null)
@@ -49,10 +61,161 @@ onBeforeUnmount(() => {
 
 const rows = computed(() => props.sides.map(side => ({
   side,
+  subject: firstWords(side.title),
   elapsed: side.state === 'running' ? formatElapsed(now.value - Date.parse(side.at)) : '',
   at: side.state === 'running' ? '' : compactTime(side.at, today.value, props.timezone),
   full: fullTime(side.at, props.timezone),
 })))
+
+// ── Moving (M1-25, M1-26) ──
+/** The control focus goes back to once a move re-renders the list: a moved node drops focus in Chromium. */
+let refocus: { id: number, el: HTMLElement | null } | null = null
+watch(() => props.sides, () => {
+  const want = refocus
+  if (!want) return
+  refocus = null
+  void nextTick(() => {
+    if (want.el?.isConnected && document.activeElement === want.el) return
+    const el = want.el?.isConnected
+      ? want.el
+      : list.value?.querySelector<HTMLElement>(`[data-side-id="${want.id}"] [data-testid="queue-item-handle"]`)
+    el?.focus()
+  })
+})
+function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
+  refocus = { id: side.id, el: keep }
+  emit('move', side, where)
+}
+function onItemKey(e: KeyboardEvent) {
+  if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+  const id = Number((e.target as HTMLElement | null)?.closest<HTMLElement>('[data-side-id]')?.dataset.sideId)
+  const side = props.sides.find(s => s.id === id)
+  if (!side) return
+  // Caught on the way down, so the handle's menu trigger never sees it: reka opens a menu on ArrowDown whatever the
+  // modifiers.
+  e.preventDefault()
+  e.stopPropagation()
+  moveSide(side, e.key === 'ArrowUp' ? 'up' : 'down', e.target as HTMLElement)
+}
+const items = ref<HTMLElement | null>(null)
+// Listened for on the list rather than bound on each item, which would make every item an interactive element.
+watch(items, (el, was) => {
+  was?.removeEventListener('keydown', onItemKey, true)
+  el?.addEventListener('keydown', onItemKey, true)
+})
+
+/** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
+interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean }
+const drag = ref<Drag | null>(null)
+const DRAG_START_PX = 4
+function onDragStart(e: PointerEvent, side: SideConversation) {
+  if (e.button !== 0) return
+  const row = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[data-side-id]')
+  drag.value = { id: side.id, startY: e.clientY, active: false, before: null, height: row?.offsetHeight ?? 52 }
+  // Captured: an open tip's box stops the moves over it from bubbling (ChatShellTip), which would freeze the drop line.
+  window.addEventListener('pointermove', onDragMove, true)
+  window.addEventListener('pointerup', onDragEnd)
+  window.addEventListener('pointercancel', onDragCancel)
+  window.addEventListener('keydown', onDragKey, true)
+}
+function dropBefore(y: number, draggedId: number): number | null {
+  for (const row of items.value?.querySelectorAll<HTMLElement>('[data-side-id]') ?? []) {
+    const id = Number(row.dataset.sideId)
+    if (id === draggedId) continue
+    const box = row.getBoundingClientRect()
+    if (y < box.top + box.height / 2) return id
+  }
+  return null
+}
+function onDragMove(e: PointerEvent) {
+  const d = drag.value
+  if (!d || d.escaped) return
+  if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
+  d.active = true
+  d.before = dropBefore(e.clientY, d.id)
+}
+function stopListening() {
+  window.removeEventListener('pointermove', onDragMove, true)
+  window.removeEventListener('pointerup', onDragEnd)
+  window.removeEventListener('pointercancel', onDragCancel)
+  window.removeEventListener('keydown', onDragKey, true)
+}
+function onDragEnd() {
+  stopListening()
+  const d = drag.value
+  drag.value = null
+  if (!d || (!d.active && !d.escaped)) return
+  // The drag ends in a click on the handle, which would open its Move menu.
+  const el = items.value
+  el?.addEventListener('click', swallowClick, true)
+  setTimeout(() => el?.removeEventListener('click', swallowClick, true), 0)
+  if (!d.active) return
+  const side = props.sides.find(s => s.id === d.id)
+  if (!side) return
+  const rest = props.sides.filter(s => s.id !== d.id)
+  const at = d.before == null ? rest.length : rest.findIndex(s => s.id === d.before)
+  const handle = items.value?.querySelector<HTMLElement>(`[data-side-id="${d.id}"] [data-testid="queue-item-handle"]`) ?? null
+  if (at >= 0 && at !== props.sides.indexOf(side)) moveSide(side, at, handle)
+}
+function onDragCancel() {
+  stopListening()
+  drag.value = null
+}
+// Escape puts the side back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
+function onDragKey(e: KeyboardEvent) {
+  const d = drag.value
+  if (e.key !== 'Escape' || !d?.active) return
+  e.preventDefault()
+  e.stopPropagation()
+  drag.value = { ...d, active: false, before: null, escaped: true }
+}
+function swallowClick(e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
+onBeforeUnmount(() => {
+  stopListening()
+  items.value?.removeEventListener('keydown', onItemKey, true)
+})
+const dragging = computed(() => (drag.value?.active ? drag.value : null))
+const draggedSide = computed(() => {
+  const side = dragging.value ? props.sides.find(s => s.id === dragging.value?.id) : null
+  return side ? { text: side.title, attachmentNames: [] } : null
+})
+// Its place in the list if dropped here.
+const draggedRank = computed(() => {
+  const d = dragging.value
+  if (!d) return 0
+  const rest = props.sides.filter(s => s.id !== d.id)
+  const at = d.before == null ? rest.length : rest.findIndex(s => s.id === d.before)
+  return at + 1
+})
+/** M1-14 highlighted: the Move menu covers part of its item, so the ring says which one it acts on. */
+const menuFor = ref<number | null>(null)
+
+// ── Keeping focus (WCAG 2.4.3) ──
+// A Retry leaves with its note, and Include with the answered state, so focus would fall to the page: it goes to the
+// same side's Include, else its handle, else the nearest side's handle.
+let focusedIn: { el: HTMLElement, id: number } | null = null
+function onFocusIn(e: FocusEvent) {
+  const el = e.target as HTMLElement
+  const row = el.closest<HTMLElement>('[data-side-id]')
+  focusedIn = row ? { el, id: Number(row.dataset.sideId) } : null
+}
+let shownIds = props.sides.map(s => s.id)
+watch([() => props.sides, () => props.notes], () => {
+  const was = focusedIn
+  const before = shownIds
+  shownIds = props.sides.map(s => s.id)
+  if (!was || was.el.isConnected) return
+  if (document.activeElement && document.activeElement !== document.body) return
+  const control = (id: number | undefined, action: string) =>
+    id == null ? null : items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"] [data-action="${action}"]`) ?? null
+  const at = before.indexOf(was.id)
+  const near = before.slice(at + 1).find(id => shownIds.includes(id))
+    ?? before.slice(0, Math.max(at, 0)).reverse().find(id => shownIds.includes(id))
+  ;(control(was.id, 'include') ?? control(was.id, 'handle') ?? control(near, 'handle'))?.focus()
+}, { flush: 'post' })
 
 watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
   if (id == null || !props.sides.some(s => s.id === id)) return
@@ -111,84 +274,133 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
         :delay-duration="100"
       >
         <ol
+          ref="items"
           aria-label="Side conversations"
           class="px-2"
+          @focusin="onFocusIn"
         >
-          <!-- M1-22 -->
-          <li
-            v-for="{ side, elapsed, at, full } in rows"
+          <template
+            v-for="({ side, subject, elapsed, at, full }, index) in rows"
             :key="side.id"
-            :data-side-id="side.id"
-            :data-testid="`queue-side-${side.id}`"
-            :data-state="side.state"
-            :class="[itemRow, 'hover:bg-muted/70 focus-within:bg-muted/70']"
           >
-            <!-- The handle's column, which the Queued and Interrupted items share, so the three lists line up. -->
-            <span class="w-6 shrink-0" />
-            <span class="w-5 h-6 shrink-0 inline-flex items-center justify-center">
-              <!-- border-current, as the Queue's spinner: a dark: border colour would also paint the gap's side. -->
-              <span
-                v-if="side.state === 'running'"
-                aria-hidden="true"
-                class="w-3 h-3 rounded-full border-2 border-current border-t-transparent text-blue-700 dark:text-blue-300 animate-spin motion-reduce:animate-none"
-              />
-              <CheckCircleIcon
-                v-else-if="side.state === 'answered'"
-                class="w-4 h-4 text-ok"
-                aria-hidden="true"
-              />
-              <XCircleIcon
-                v-else
-                class="w-4 h-4 text-danger"
-                aria-hidden="true"
-              />
-            </span>
-            <div class="ml-1 min-w-0 flex-1">
-              <!-- M1-23. A flex box, not inline: an inline link around the block clamp has empty boxes of its own, and
-                   its focus ring painted around nothing. The new-tab icon follows the clamp rather than sitting in it,
-                   where a title cut to two lines would cut the icon off with it. -->
-              <a
-                :href="`/chat?conversation=${side.id}`"
-                target="_blank"
-                rel="noopener"
-                data-testid="queue-side-link"
-                class="group/link flex items-end py-0.5 -my-0.5 text-sm leading-5 text-fg-primary hover:text-fg-strong hover:underline underline-offset-2 rounded-sm
-                       focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
-              ><span class="min-w-0 line-clamp-2 break-words">{{ side.title }}</span><ArrowTopRightOnSquareIcon
-                class="shrink-0 w-3.5 h-3.5 ml-1 mb-[3px] text-fg-muted group-hover/link:text-fg-strong"
-                aria-hidden="true"
-              /><span class="sr-only"> (opens in a new tab)</span></a>
-              <div class="mt-0.5 flex items-start gap-1">
-                <!-- The answered time is a tab stop, as the Queue's sent time is: only its tooltip gives the full time. -->
-                <span
-                  v-if="side.state === 'answered'"
-                  data-testid="queue-side-state"
-                  :class="metaLine"
-                >Answered · <ChatShellTip
-                  :text="`Answered ${full}`"
-                  info
-                ><time
-                  tabindex="0"
-                  :datetime="isoWithOffset(side.at)"
-                  :class="[metaTrigger, 'tabular-nums']"
-                >{{ at }}</time></ChatShellTip></span>
-                <!-- A failure's reason wraps to two lines rather than truncating: no tooltip holds the rest, and the side
-                     conversation the link opens says the whole failure (F29). -->
-                <span
-                  v-else
-                  data-testid="queue-side-state"
-                  class="min-w-0 text-xs"
-                  :class="side.state === 'running' ? 'text-blue-700 dark:text-blue-300 truncate' : 'text-danger line-clamp-2'"
-                >
-                  <template v-if="side.state === 'running'">Running · <span
-                    class="tabular-nums"
+            <ChatQueueDropLine
+              v-if="dragging && dragging.before === side.id"
+              :item="draggedSide"
+              :rank="draggedRank"
+            />
+            <!-- M1-22; while dragged, the gap it left. -->
+            <li
+              :data-side-id="side.id"
+              :data-testid="`queue-side-${side.id}`"
+              :data-state="side.state"
+              :class="dragging?.id === side.id
+                ? 'rounded-md border border-dashed border-border'
+                : [itemRow, dragging ? '' : 'hover:bg-muted/70 focus-within:bg-muted/70', menuFor === side.id ? 'bg-muted/70 ring-1 ring-border' : '']"
+              :style="dragging?.id === side.id ? { height: `${dragging.height}px` } : undefined"
+            >
+              <template v-if="dragging?.id !== side.id">
+                <ChatQueueMoveMenu
+                  :subject="subject"
+                  :position="index + 1"
+                  :total="sides.length"
+                  :still="dragging != null"
+                  @move="moveSide(side, $event)"
+                  @dragstart="onDragStart($event, side)"
+                  @update:open="menuFor = $event ? side.id : menuFor === side.id ? null : menuFor"
+                />
+                <span class="w-5 h-6 shrink-0 inline-flex items-center justify-center">
+                  <!-- border-current, as the Queue's spinner: a dark: border color would also paint the gap's side. -->
+                  <span
+                    v-if="side.state === 'running'"
                     aria-hidden="true"
-                  >{{ elapsed }}</span><span class="sr-only">since {{ full }}</span></template>
-                  <template v-else>Failed · {{ side.reason }}</template>
+                    class="w-3 h-3 rounded-full border-2 border-current border-t-transparent text-blue-700 dark:text-blue-300 animate-spin motion-reduce:animate-none"
+                  />
+                  <CheckCircleIcon
+                    v-else-if="side.state === 'answered' || side.state === 'included'"
+                    class="w-4 h-4 text-ok"
+                    aria-hidden="true"
+                  />
+                  <XCircleIcon
+                    v-else
+                    class="w-4 h-4 text-danger"
+                    aria-hidden="true"
+                  />
                 </span>
-              </div>
-            </div>
-          </li>
+                <div class="ml-1 min-w-0 flex-1">
+                  <!-- M1-23. A flex box, not inline: an inline link around the block clamp has empty boxes of its own, and
+                       its focus ring painted around nothing. The new-tab icon follows the clamp rather than sitting in it,
+                       where a title cut to two lines would cut the icon off with it. -->
+                  <a
+                    :href="`/chat?conversation=${side.id}`"
+                    target="_blank"
+                    rel="noopener"
+                    data-testid="queue-side-link"
+                    class="group/link flex items-end py-0.5 -my-0.5 text-sm leading-5 text-fg-primary hover:text-fg-strong hover:underline underline-offset-2 rounded-sm
+                           focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+                  ><span class="min-w-0 line-clamp-2 break-words">{{ side.title }}</span><ArrowTopRightOnSquareIcon
+                    class="shrink-0 w-3.5 h-3.5 ml-1 mb-[3px] text-fg-muted group-hover/link:text-fg-strong"
+                    aria-hidden="true"
+                  /><span class="sr-only"> (opens in a new tab)</span></a>
+                  <div class="mt-0.5 flex items-start gap-1">
+                    <!-- The answered and included times are tab stops, as the Queue's sent time is: only the tooltip gives
+                         the full time. -->
+                    <span
+                      v-if="side.state === 'answered' || side.state === 'included'"
+                      data-testid="queue-side-state"
+                      :class="metaLine"
+                    >{{ side.state === 'answered' ? 'Answered' : 'Included' }} · <ChatShellTip
+                      :text="`${side.state === 'answered' ? 'Answered' : 'Included'} ${full}`"
+                      info
+                    ><time
+                      tabindex="0"
+                      :datetime="isoWithOffset(side.at)"
+                      :class="[metaTrigger, 'tabular-nums']"
+                    >{{ at }}</time></ChatShellTip></span>
+                    <!-- A failure's reason wraps to two lines rather than truncating: no tooltip holds the rest, and the
+                         side conversation the link opens says the whole failure (F29). -->
+                    <span
+                      v-else
+                      data-testid="queue-side-state"
+                      class="min-w-0 text-xs"
+                      :class="side.state === 'running' ? 'text-blue-700 dark:text-blue-300 truncate' : 'text-danger line-clamp-2'"
+                    >
+                      <template v-if="side.state === 'running'">Running · <span
+                        class="tabular-nums"
+                        aria-hidden="true"
+                      >{{ elapsed }}</span><span class="sr-only">since {{ full }}</span></template>
+                      <template v-else>Failed · {{ side.reason }}</template>
+                    </span>
+                    <!-- M1-29: an included answer is in the line already, and a failed side has none. -->
+                    <span
+                      v-if="side.state === 'running' || side.state === 'answered'"
+                      class="ml-auto shrink-0"
+                    >
+                      <ChatQueueSideInclude
+                        :subject="subject"
+                        :waiting="side.state === 'running'"
+                        @press="emit('include', side)"
+                      />
+                    </span>
+                  </div>
+                  <ChatQueueNote
+                    v-if="notes[side.id]"
+                    data-testid="queue-side-item-note"
+                    class="mt-1"
+                    :note="{ tone: 'danger', text: notes[side.id]!.text, retry: notes[side.id]!.retry }"
+                    :retry-label="`Retry: ${subject}`"
+                    retry-testid="queue-side-retry"
+                    then="include"
+                  />
+                </div>
+              </template>
+            </li>
+          </template>
+          <ChatQueueDropLine
+            v-if="dragging && dragging.before === null"
+            :item="draggedSide"
+            :rank="draggedRank"
+            at-end
+          />
         </ol>
       </TooltipProvider>
       <!-- M1-72: the command is the only way in, so the subpanel names it. -->

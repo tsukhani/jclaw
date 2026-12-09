@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
-import type { SideConversation } from '~/composables/useChatSides'
+import type { SideConversation, SideNote } from '~/composables/useChatSides'
 
 /**
  * M1-21..M1-23, M1-72: the Queue's Side subpanel (JF-233), as the mockup's `queue-all-paused` state draws every state
@@ -21,6 +21,8 @@ const ANSWERED: SideConversation = { id: 9306, title: 'Find which certbot hook r
   state: 'answered', at: '2026-12-05T07:34:12.123456Z', reason: null }
 const FAILED: SideConversation = { id: 9299, title: 'Price the Agoda rooms for 12–14 Dec without the proxy pool',
   state: 'failed', at: '2026-12-05T07:26:40Z', reason: FAILURE }
+const INCLUDED: SideConversation = { id: 9302, title: 'List the cron jobs on this host',
+  state: 'included', at: '2026-12-05T07:29:05Z', reason: null }
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -31,7 +33,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function mountList(props: { sides: SideConversation[], note?: string | null, revealId?: number | null }) {
+interface ListProps {
+  sides: SideConversation[]
+  note?: string | null
+  revealId?: number | null
+  notes?: Record<number, SideNote>
+}
+
+async function mountList(props: ListProps) {
   const wrapper = await mountSuspended(ChatQueueSideList, { props: { timezone: ZONE, ...props }, attachTo: document.body })
   await flushPromises()
   return wrapper
@@ -180,5 +189,149 @@ describe('ChatQueueSideList', () => {
     expect(w.find('[data-testid="queue-side-toggle"]').attributes('aria-expanded')).toBe('true')
     expect(scrolled).toEqual(['9311'])
     expect(w.emitted('revealed')).toHaveLength(1)
+  })
+
+  // ── JF-692: Include (M1-29), the included state, and the list's order (M1-25, D19) ──
+
+  const include = (w: VueWrapper, id: number) => item(w, id).find('[data-testid="queue-side-include"]')
+
+  it('offers Include on an answered side, waits on a running one, and offers none on an included or failed one', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, INCLUDED, FAILED] })
+
+    expect([9311, 9306, 9302, 9299].map(id => include(w, id).exists())).toEqual([true, true, false, false])
+    const answered = include(w, 9306)
+    expect(words(answered)).toBe('Include')
+    expect(answered.attributes('aria-label')).toBe('Include the answer of “Find which certbot hook reloads nginx…”')
+    expect([answered.attributes('aria-disabled'), answered.attributes('aria-description')]).toEqual([undefined, undefined])
+    expect(answered.classes()).toEqual(expect.arrayContaining(['h-6', 'px-1.5', 'text-xs', 'font-medium', 'border-border',
+      'hover:bg-muted', 'hover:text-fg-strong']))
+    const running = include(w, 9311)
+    expect([running.attributes('aria-disabled'), running.attributes('aria-description')])
+      .toEqual(['true', 'Unavailable: waiting for its answer'])
+    expect(running.classes()).toEqual(expect.arrayContaining(['border-dashed', 'text-fg-muted', 'cursor-not-allowed']))
+    expect(running.element.closest('span')?.classList.contains('ml-auto')).toBe(true)
+  })
+
+  it('asks for an answered side\'s answer on Include, and on a running side only says why it waits', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED] })
+
+    await include(w, 9311).trigger('click')
+    for (let i = 0; i < 20; i++) await flushPromises()
+    expect(w.emitted('include')).toBeUndefined()
+    expect([...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim()))
+      .toEqual(['Include: waiting for its answer'])
+
+    await include(w, 9306).trigger('click')
+
+    expect(w.emitted('include')).toEqual([[ANSWERED]])
+  })
+
+  it('names Include\'s effect in its tooltip', async () => {
+    const w = await mountList({ sides: [ANSWERED] })
+
+    include(w, 9306).element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    for (let i = 0; i < 20; i++) await flushPromises()
+
+    expect([...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim()))
+      .toEqual(['Queue its latest answer in this conversation'])
+  })
+
+  it('shows an included side as included at the time it was, with the answered mark', async () => {
+    const w = await mountList({ sides: [INCLUDED] })
+
+    expect(words(item(w, 9302).find('[data-testid="queue-side-state"]'))).toBe('Included · 3:29 pm')
+    expect(item(w, 9302).find('time').attributes('datetime')).toBe('2026-12-05T07:29:05+00:00')
+    expect(item(w, 9302).find('svg.text-ok').exists()).toBe(true)
+  })
+
+  it('gives each side a handle named for it, whose Move menu says its place among the sides', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+
+    expect(w.findAll('[data-testid="queue-item-handle"]').map(h => h.attributes('aria-label'))).toEqual([
+      'Reorder: Check every channel binding for tokens…',
+      'Reorder: Find which certbot hook reloads nginx…',
+      'Reorder: Price the Agoda rooms for 12–14…',
+    ])
+    await item(w, 9306).find('[data-testid="queue-item-handle"]').trigger('click')
+    for (let i = 0; i < 10; i++) await flushPromises()
+    const menu = document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!
+    expect(menu.textContent?.replace(/\s+/g, ' ')).toContain('Move, now 2 of 3')
+
+    menu.querySelectorAll<HTMLElement>('[role="menuitem"]')[0]!.click()
+    await flushPromises()
+
+    expect(w.emitted('move')).toEqual([[ANSWERED, 'top']])
+  })
+
+  it('moves a side with Alt+Up and Alt+Down from any of its controls, and with no other arrow', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+
+    await include(w, 9306).trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await item(w, 9299).find('[data-testid="queue-side-link"]').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await include(w, 9306).trigger('keydown', { key: 'ArrowDown' })
+
+    expect(w.emitted('move')).toEqual([[ANSWERED, 'down'], [FAILED, 'up']])
+  })
+
+  it('drags a side to the place the line marks, and back where it was on Escape', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    w.findAll('[data-side-id]').forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 60, height: 52, bottom: 152 + i * 60,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 60, toJSON: () => ({}) } as DOMRect)
+    })
+
+    await item(w, 9299).find('[data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 110 }))
+    await flushPromises()
+    expect(w.findAll('ol > li').map(li => li.attributes('data-testid'))).toEqual(['queue-drop-line', 'queue-side-9311',
+      'queue-side-9306', 'queue-side-9299'])
+    const copy = w.find('[data-testid="queue-drop-line"]')
+    expect([copy.find('span.rounded-full.border').text(), copy.find('p').text()])
+      .toEqual(['1', 'Price the Agoda rooms for 12–14 Dec without the proxy pool'])
+    expect(item(w, 9299).classes()).toEqual(expect.arrayContaining(['border-dashed']))
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 110 }))
+    await flushPromises()
+
+    expect(w.emitted('move')).toEqual([[FAILED, 0]])
+
+    await item(w, 9311).find('[data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 110 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 250 }))
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 250 }))
+    await flushPromises()
+
+    expect(w.emitted('move')).toEqual([[FAILED, 0]])
+    expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
+  })
+
+  it('says under a side why its Include or move was not taken, with Retry where a second try can work', async () => {
+    const retry = vi.fn()
+    const w = await mountList({ sides: [ANSWERED, FAILED], notes: {
+      9306: { text: 'Couldn’t include it: JClaw didn’t answer. Nothing changed.', retry },
+      9299: { text: 'Couldn’t move it: it was deleted. Nothing changed.' },
+    } })
+
+    expect(words(item(w, 9306).find('[data-testid="queue-side-item-note"]'))).toBe('Couldn’t include it: JClaw didn’t answer. Nothing changed. Retry')
+    expect(item(w, 9306).find('[data-testid="queue-side-item-note"]').classes()).toContain('text-danger')
+    expect(item(w, 9306).find('[data-testid="queue-side-retry"]').attributes('aria-label')).toBe('Retry: Find which certbot hook reloads nginx…')
+    expect(words(item(w, 9299).find('[data-testid="queue-side-item-note"]'))).toBe('Couldn’t move it: it was deleted. Nothing changed.')
+    expect(item(w, 9299).find('[data-testid="queue-side-retry"]').exists()).toBe(false)
+
+    await item(w, 9306).find('[data-testid="queue-side-retry"]').trigger('click')
+
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts focus back on the side\'s Include once its Retry leaves with the note', async () => {
+    const w = await mountList({ sides: [ANSWERED], notes: { 9306: { text: 'Couldn’t include it: JClaw didn’t answer. Nothing changed.', retry: () => {} } } })
+    const retryButton = item(w, 9306).find('[data-testid="queue-side-retry"]').element as HTMLElement
+    retryButton.focus()
+
+    await w.setProps({ notes: {} })
+    await flushPromises()
+
+    expect(document.activeElement).toBe(include(w, 9306).element)
   })
 })

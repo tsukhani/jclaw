@@ -4,7 +4,7 @@ import { ExclamationTriangleIcon, InformationCircleIcon } from '@heroicons/vue/2
 import type { QueueItemNote } from '~/composables/useChatQueueActions'
 
 defineProps<{
-  note: QueueItemNote
+  note: Pick<QueueItemNote, 'tone' | 'text' | 'retry'>
   retryLabel: string
   retryTestid: string
   /** The `data-action` of the control focus goes to once the Retry leaves with its note. */

@@ -16,6 +16,7 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
+import org.jspecify.annotations.Nullable;
 import play.db.jpa.Model;
 import services.ConversationService;
 import services.search.LuceneIndexer;
@@ -131,6 +132,9 @@ public class Message extends Model {
      */
     @Column(name = "metadata", columnDefinition = "TEXT")
     public String metadata;
+
+    /** A row's {@link #messageKind} with its {@link #metadata}, carried to the row a waiting request becomes. */
+    public record Kind(String messageKind, @Nullable String metadata) {}
 
     /** JSON-serialized usage metrics (tokens, cost, duration) from the LLM response. */
     @Column(name = "usage_json", columnDefinition = "TEXT")

@@ -209,6 +209,20 @@ public class Conversation extends TimestampedModel {
     public Long sideInheritedThrough;
 
     /**
+     * The side's answer its parent's Include last queued (JF-692 D22), so the Side list shows it included until the side
+     * answers again; null until one was.
+     */
+    @Column(name = "side_included_through")
+    public Long sideIncludedThrough;
+
+    @Column(name = "side_included_at")
+    public Instant sideIncludedAt;
+
+    /** Its place in its parent's Side list once the operator reordered the list, 0 first (D19); null until then. */
+    @Column(name = "side_order")
+    public Integer sideOrder;
+
+    /**
      * Inherited parent-conversation summary stamped at spawn time when the
      * parent calls {@code subagent_spawn} with {@code context="inherit"}
      * (JCLAW-268). Hard-capped at 8000 characters by the spawn path.

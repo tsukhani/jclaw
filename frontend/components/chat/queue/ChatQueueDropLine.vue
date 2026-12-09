@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // M1-26's drop line: 2 px emerald (3:1 on both rail backgrounds), a node at its start, and the lifted copy of the
-// dragged request with the place it would run in (VA11).
-import { displayWords, type QueueLineItem } from '~/composables/useChatQueueActions'
+// dragged request with the place it would run in (VA11), or of the dragged side with its place in the list.
+import { displayWords } from '~/composables/useChatQueueActions'
 
 defineProps<{
-  item: QueueLineItem | null
+  item: { text: string | null, attachmentNames: string[] } | null
   rank: number
   /** Past the last request the copy rises above the line, staying inside the list rather than below its end. */
   atEnd?: boolean

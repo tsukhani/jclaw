@@ -309,6 +309,8 @@ GET     /api/conversations/{id}/btw/usage       ApiConversationsController.getSi
 DELETE  /api/conversations/{id}/btw             ApiConversationsController.dismissSideThread
 POST    /api/conversations/{id}/btw/{exchangeId}/side ApiConversationsController.continueSideAnswer
 GET     /api/conversations/{id}/sides           ApiConversationsController.getSides
+POST    /api/conversations/{id}/sides/{sideId}/include  ApiConversationQueueController.includeSide
+POST    /api/conversations/{id}/sides/{sideId}/move     ApiConversationQueueController.moveSide
 DELETE  /api/conversations/{id}/messages/{mid}  ApiConversationsController.deleteMessage
 GET     /api/conversations/{id}/queue           ApiConversationsController.getQueueStatus
 GET     /api/conversations/{id}/background-work ApiConversationsController.getBackgroundWork
