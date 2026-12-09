@@ -52,6 +52,7 @@ import { useConversationSummaries } from '~/composables/useConversationSummaries
 import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, type SummaryMarker } from '~/utils/summary-markers'
 import { useChatReplyHandoff } from '~/composables/useChatReplyHandoff'
 import { QUOTE_KIND_LABELS, quoteFor, splitQuotedReply } from '~/utils/quoted-reply'
+import { steeredOf } from '~/utils/steered-message'
 import { useStreamProgress } from '~/composables/useStreamProgress'
 import { findProviderModel, isLocalProvider, modelSupportsTools } from '~/composables/useProviders'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
@@ -1359,7 +1360,9 @@ function exportConversation() {
   const lines: string[] = [`# ${title}\n`]
   for (const msg of displayMessages.value) {
     if (msg.role === 'user') {
-      lines.push(`## User\n\n${msg.content}\n`)
+      // A steered Ask's content is the framing the model was sent, not what the operator wrote.
+      const steered = steeredOf(msg)
+      lines.push(steered ? `## User (${steered.label})\n\n${steered.text}\n` : `## User\n\n${msg.content}\n`)
     }
     else if (msg.role === 'assistant') {
       lines.push(`## Assistant\n\n${msg.content}\n`)

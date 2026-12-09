@@ -158,7 +158,7 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     if (idx < 0) return
     const userIdx = findPriorUserMessageIdx(idx)
     if (userIdx < 0) return
-    const userContent = messages.value[userIdx]!.content ?? ''
+    const userContent = wordsOf(messages.value[userIdx]!)
     actionError.value = null
     if (convoId && !(await deleteServerMessagesFrom(convoId, userIdx))) return
     messages.value = messages.value.slice(0, userIdx)

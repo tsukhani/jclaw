@@ -133,6 +133,25 @@ describe('useChatMessageActions', () => {
     expect(sendMessage).toHaveBeenCalledOnce()
   })
 
+  it('regenerateMessage on the reply after a request steered in as an Ask re-sends the operator\'s words, not the framing',
+    async () => {
+      registerEndpoint('/api/conversations/5/messages/9', { method: 'DELETE', handler: () => ({}) })
+      const messages = shallowRef<Message[]>([
+        msg({ id: 8, role: 'user', content: 'Check the three configs, then summarise them.' }),
+        FRAMED_ASK,
+        msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
+      ])
+      const input = ref('')
+      const sendMessage = vi.fn()
+      const { api } = await mountActions({ messages, input, sendMessage })
+
+      await api.regenerateMessage(messages.value[2]!)
+
+      expect(messages.value.map(m => m.id)).toEqual([8])
+      expect(input.value).toBe('Only staging, skip production.')
+      expect(sendMessage).toHaveBeenCalledOnce()
+    })
+
   it('regenerateMessage is a no-op while streaming', async () => {
     const messages = shallowRef<Message[]>([msg({ id: 10, role: 'user' }), msg({ id: 11 })])
     const sendMessage = vi.fn()

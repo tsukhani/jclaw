@@ -67,6 +67,23 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(c.text()).not.toContain('The operator asked this')
   })
 
+  it.each([
+    ['steer_ask', 'The operator asked this while you were working.\n\nQuestion: '],
+    ['steer_redirect', ''],
+  ])('a %s row sent as a Reply shows its quote apart from the words under it, as any quoted request does', async (kind, framing) => {
+    const words = '[Replying to the agent]\n> Staging and production both renew on the 12th.\n\nOnly staging?'
+    const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 4, role: 'user', messageKind: kind,
+      content: framing + words, metadata: { text: words } } as Partial<Message>)) })
+
+    const quote = c.find('[data-testid="steered-text"] [data-testid="message-quote"]')
+    expect(quote.find('span').text()).toBe('Replying to the agent')
+    expect(quote.attributes('title')).toBe('Staging and production both renew on the 12th.')
+    expect(c.find('[data-testid="steered-text"]').text())
+      .toBe('Replying to the agentStaging and production both renew on the 12th.Only staging?')
+    expect(c.text()).not.toContain('> Staging')
+    expect(c.text()).not.toContain('[Replying to the agent]')
+  })
+
   it('renders a user message\'s plain-text content', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ role: 'user', content: 'howdy there' })) })
     expect(c.text()).toContain('howdy there')

@@ -35,6 +35,11 @@ function focusFirstItem(e: Event) {
 }
 const open = ref(false)
 watch(open, value => emit('update:open', value))
+// A reread can make Steer unavailable while its menu is open: the menu goes, and must not come back by itself, focus
+// and all, once Steer is offered again.
+watch(() => props.disabledReason, (reason) => {
+  if (reason) open.value = false
+})
 // The trigger goes with the running reply, so an item must not keep the open menu's highlight once it has.
 onBeforeUnmount(() => {
   if (open.value) emit('update:open', false)

@@ -332,6 +332,35 @@ describe('Steer: the open menu and focus', () => {
   })
 })
 
+describe('Steer: made unavailable while its menu is open', () => {
+  it('closes the menu and drops the ring, and offering Steer again does not reopen it or move focus', async () => {
+    line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
+    const w = await mountQueue({ attach: true })
+    const ringed = () => [44, 45].filter(id => w.find(`[data-item-id="${id}"]`).classes().includes('ring-1'))
+    await steerButton(w, 44).trigger('click')
+    await settle()
+    expect(ringed()).toEqual([44])
+
+    line = [item(44, TICKET, { steerRefusal: 'not_yours' }), item(45, 'Also check the staging cert', { position: 2 })]
+    await rereadNow()
+    await settle()
+
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(steerButton(w, 44).attributes('aria-disabled')).toBe('true')
+    expect(ringed()).toEqual([])
+
+    line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
+    await rereadNow()
+    await settle()
+
+    expect(steerButton(w, 44).attributes('aria-disabled')).toBeUndefined()
+    expect(steerButton(w, 44).attributes('aria-expanded')).toBe('false')
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('data-testid')).not.toBe('queue-steer-redirect')
+    expect(ringed()).toEqual([])
+  })
+})
+
 describe('The running reply: who started it (M1-13)', () => {
   const startedBy = (w: Wrapper) => w.find('[data-testid="queue-running-started-by"]')
 

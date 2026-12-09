@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { readBody, type H3Event } from 'h3'
 import Chat from '~/pages/chat.vue'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, streamOn } from './conversation-stream'
@@ -90,9 +91,8 @@ async function openConversation(rows: Row[]) {
   return page
 }
 
-const transcript = (page: VueWrapper) => page.find('[data-testid="chat-messages"]').exists()
-  ? page.find('[data-testid="chat-messages"]').text()
-  : page.text()
+// The message list alone: the Queue panel and the live region also quote the request.
+const transcript = (page: VueWrapper) => page.get('[data-testid="chat-messages-scroll"]').text()
 
 const times = (text: string, part: string) => text.split(part).length - 1
 
@@ -191,5 +191,128 @@ describe('Chat page — a request steered into the running reply', () => {
     await vi.waitFor(() => expect(page.find('[data-testid="steered-label"]').exists()).toBe(true))
     expect(page.find('[data-testid="steered-label"]').text()).toBe('Redirected the reply')
     expect(page.find('[data-testid="steered-text"]').text()).toBe(WORDS)
+  })
+})
+
+// jsdom lays nothing out, so the frame's ResizeObserver is fed the width that docks the Activity rail beside the chat.
+const observers: Array<{ callback: ResizeObserverCallback, targets: Element[] }> = []
+class ResizeObserverStub {
+  private readonly entry: { callback: ResizeObserverCallback, targets: Element[] }
+  constructor(callback: ResizeObserverCallback) {
+    this.entry = { callback, targets: [] }
+    observers.push(this.entry)
+  }
+
+  observe(target: Element) {
+    this.entry.targets.push(target)
+  }
+
+  unobserve() {}
+  disconnect() {
+    this.entry.targets = []
+  }
+}
+
+async function dockRail() {
+  for (const { callback, targets } of observers) {
+    const entries = targets.map((target) => {
+      const height = (target as HTMLElement).dataset.testid === 'chat-shell' ? 800 : 600
+      return { target, contentRect: { width: 1440, height } } as unknown as ResizeObserverEntry
+    })
+    callback(entries, {} as ResizeObserver)
+  }
+  await flushPromises()
+}
+
+describe('Chat page — Steer from the Queue panel, through to the transcript', () => {
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+  })
+  afterEach(() => {
+    observers.length = 0
+  })
+
+  it.each([
+    ['redirect' as const, 'steer_redirect', WORDS, 'Steered as a Redirect', 'Redirected the reply'],
+    ['ask' as const, 'steer_ask', FRAMED, 'Steered as an Ask', 'Asked during the reply'],
+  ])('%s: sends its form for the running turn, then the request leaves the line and shows where it joined, labeled',
+    async (form, kind, saved, steeredAs, label) => {
+      pending = [{ id: 61, text: WORDS, attachmentNames: [], position: 1, paused: false,
+        queuedAt: '2026-12-09T07:39:05Z', steer: null, steerRefusal: null }]
+      const steers: unknown[] = []
+      registerEndpoint('/api/conversations/5/queue/61/steer', {
+        method: 'POST',
+        handler: async (event: H3Event) => {
+          const body = await readBody<{ form: string }>(event)
+          steers.push(body)
+          pending = pending.map(p => ({ ...p, steer: body.form }))
+          return { result: 'steered' }
+        },
+      })
+      const rows: Row[] = [{ id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' }]
+      const page = await openConversation(rows)
+      await dockRail()
+      const stream = streamOn(5)
+      stream.open()
+      stream.send({ type: 'init', conversationId: 5 })
+      stream.send({ type: 'token', content: 'Reading the configs.' })
+      stream.send({ type: 'tool_call', id: 'a', name: 'exec', arguments: '{"command":"cat staging.conf"}', resultText: 'ok' })
+      const steerButton = () => page.find('[data-item-id="61"] [data-testid="queue-item-steer"]')
+      await vi.waitFor(() => expect(steerButton().exists()).toBe(true), { timeout: 3000 })
+
+      await steerButton().trigger('click')
+      await flushPromises()
+      document.querySelector<HTMLElement>(`[data-testid="queue-steer-${form}"]`)!.click()
+
+      await vi.waitFor(() => expect(steers).toEqual([{ form, turn: 9 }]))
+      await vi.waitFor(() => expect(page.find('[data-item-id="61"] [data-testid="queue-item-note"]').text())
+        .toBe(`${steeredAs}: it joins before the reply’s next model call.`))
+
+      rows.push(...ROUND_ONE, { id: 4, role: 'user', content: saved, createdAt: '2026-12-09T07:39:20Z', messageKind: kind,
+        metadata: { text: WORDS } })
+      pending = []
+      clears = 1
+      // As the server's take sends them: the turn's frame, then the busy cue every tab rereads the line on.
+      stream.send({ type: 'status', content: '{"steered":1}' })
+      emitBus('conversation.busy', { conversationId: 5, busy: true })
+
+      await vi.waitFor(() => expect(page.find('[data-testid="steered-label"]').exists()).toBe(true))
+      await vi.waitFor(() => expect(page.find('[data-item-id="61"]').exists()).toBe(false))
+      expect(page.find('[data-testid="steered-label"]').text()).toBe(label)
+      expect(page.find('[data-testid="steered-text"]').text()).toBe(WORDS)
+      stream.send({ type: 'token', content: ' Staging is fine.' })
+      await vi.waitFor(() => expect(transcript(page)).toContain('Staging is fine.'))
+      const text = transcript(page)
+      expect(text).not.toContain('The operator asked this while you were working')
+      expect(times(text, WORDS)).toBe(1)
+      expect(text.indexOf('cat staging.conf')).toBeLessThan(text.indexOf(label))
+      expect(text.indexOf(label)).toBeLessThan(text.indexOf(WORDS))
+      expect(text.indexOf(WORDS)).toBeLessThan(text.indexOf('Staging is fine.'))
+    })
+})
+
+describe('Chat page — export of a steered request', () => {
+  it.each([
+    ['steer_ask', FRAMED, 'Asked during the reply'],
+    ['steer_redirect', WORDS, 'Redirected the reply'],
+  ])('a %s row exports as the operator\'s words under its label, not what the model was sent', async (kind, saved, label) => {
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      blobs.push(blob as Blob)
+      return 'blob:test'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const page = await openConversation([
+      { id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' },
+      { id: 4, role: 'user', content: saved, createdAt: '2026-12-09T07:39:20Z', messageKind: kind, metadata: { text: WORDS } },
+      { id: 5, role: 'assistant', content: 'Staging is fine.', createdAt: '2026-12-09T07:39:30Z' },
+    ])
+
+    await page.find('button[title="Export as Markdown"]').trigger('click')
+    await flushPromises()
+
+    expect(blobs).toHaveLength(1)
+    expect(await blobs[0]!.text()).toBe(`# conversation\n\n## User\n\n${TASK}\n\n## User (${label})\n\n${WORDS}\n\n`
+      + '## Assistant\n\nStaging is fine.\n')
   })
 })

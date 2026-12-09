@@ -30,7 +30,7 @@ import { thinkingHeaderLabel } from '~/utils/thinking'
 import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 import { markScrollRegion } from '~/utils/scroll-region'
 import { SELF_EDIT_KIND } from '~/utils/self-edit'
-import { steeredOf } from '~/utils/steered-message'
+import { steeredOf, wordsOf } from '~/utils/steered-message'
 import { mcpImageFiles, withToolImages } from '~/utils/tool-images'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
@@ -136,7 +136,8 @@ const STOPPED_REPLY_NOTE = '(Stopped by the user before finishing this reply.)'
 /** A reply's quoted block: stored in its text, or held client-side on an optimistic row (JCLAW-1299). */
 function quotedParts(msg: Message): QuotedReplyParts | null {
   if (msg._quote) return { label: QUOTE_KIND_LABELS[msg._quote.kind], quoted: msg._quote.text, reply: msg.content ?? '' }
-  return splitQuotedReply(msg.content)
+  // A steered Ask's content starts with the framing, so its quote block is found in the operator's words.
+  return splitQuotedReply(wordsOf(msg))
 }
 
 /**
@@ -367,16 +368,9 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-html="renderMarkdown(msg.content ?? '', agentId)"
         />
         <!-- eslint-enable vue/no-v-html -->
-        <!-- The operator's own words: an Ask's row holds the framing the model was sent (D15). -->
-        <div
-          v-else-if="steered"
-          data-testid="steered-text"
-          class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
-        >
-          {{ steered.text }}
-        </div>
         <div
           v-else-if="quoted"
+          :data-testid="steered ? 'steered-text' : undefined"
           class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
         >
           <blockquote
@@ -386,6 +380,14 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           >
             <span class="block text-xs font-medium">{{ quoted.label }}</span>{{ quoted.quoted }}
           </blockquote>{{ quoted.reply }}
+        </div>
+        <!-- The operator's own words: an Ask's row holds the framing the model was sent (D15). -->
+        <div
+          v-else-if="steered"
+          data-testid="steered-text"
+          class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
+        >
+          {{ steered.text }}
         </div>
         <!-- A prompt of files alone has no words, and its chips stand without an empty bubble. -->
         <div
