@@ -512,6 +512,51 @@ public final class AttachmentService {
         return new Restaged(out, null);
     }
 
+    /**
+     * A copy of {@code source} for {@code into}, a row of another conversation of the same agent (JF-233), with a uuid
+     * of its own. A file in {@code source}'s conversation folder is copied into {@code into}'s, so deleting either
+     * conversation leaves the other's; one that is gone, or no file of its own there, leaves the copy marked deleted.
+     * Not saved; the caller's transaction holds both rows.
+     */
+    public static MessageAttachment copyInto(MessageAttachment source, Message into) throws IOException {
+        var agentName = into.conversation.agent.name;
+        var copy = new MessageAttachment();
+        copy.message = into;
+        copy.uuid = UUID.randomUUID().toString();
+        copy.originalFilename = source.originalFilename;
+        copy.mimeType = source.mimeType;
+        copy.sizeBytes = source.sizeBytes;
+        copy.kind = source.kind;
+        copy.transcript = source.transcript;
+        copy.caption = source.caption;
+        copy.videoSummary = source.videoSummary;
+        copy.generated = source.generated;
+        copy.generationMetadata = source.generationMetadata;
+        // A job still running finds its row by this id and fills that one only, so the copy keeps none.
+        copy.generationJobId = null;
+        copy.deleted = source.deleted;
+        copy.storagePath = source.storagePath;
+        var folderPrefix = toStoragePath(agentName, source.message.conversation.id, "");
+        if (source.deleted || source.storagePath == null || !source.storagePath.startsWith(folderPrefix)) return copy;
+        var leaf = source.storagePath.substring(folderPrefix.length());
+        var rest = leaf.startsWith(source.uuid) ? leaf.substring(source.uuid.length()) : "-" + leaf;
+        copy.storagePath = toStoragePath(agentName, into.conversation.id, copy.uuid + rest);
+        var sourceDir = AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + source.message.conversation.id);
+        var file = ownFile(sourceDir, leaf);
+        if (file == null) {
+            copy.deleted = true;
+            return copy;
+        }
+        var targetDir = AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + into.conversation.id);
+        Files.createDirectories(targetDir);
+        var target = WorkspacePathGuard.acquireContained(targetDir, copy.uuid + rest);
+        // O_NOFOLLOW: a link put at the name since ownFile looked is refused rather than followed.
+        try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            Files.copy(in, target);
+        }
+        return copy;
+    }
+
     private static Restaged dropCopies(String agentName, List<Input> made, String missing) throws IOException {
         discardStaged(agentName, made);
         return new Restaged(List.of(), missing);

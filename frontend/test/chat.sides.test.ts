@@ -1,0 +1,222 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import type { ChatShellFrame } from '~/composables/useChatShell'
+import type { SideConversation } from '~/composables/useChatSides'
+import type { Conversation } from '~/types/api'
+import { serveConversation } from './conversation-endpoint'
+import { fakeConversationStreams, serveTurnStart } from './conversation-stream'
+
+/**
+ * JF-233: `/side` in Chat starts a side conversation the Queue's Side subpanel lists, apart from the transcript; a side
+ * conversation, opened from that list, names the conversation it started from and marks where its own rows begin.
+ */
+
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
+}))
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => {
+    const on = (type: string, handler: (data: unknown, type: string) => void) => {
+      bus.handlers.push({ type, handler })
+    }
+    return { on, off: () => {}, onEvent: on, onOpen: () => {} }
+  },
+}))
+function emitBus(type: string, data: unknown) {
+  for (const entry of bus.handlers) {
+    if (entry.type === type) entry.handler(data, type)
+  }
+}
+
+enableAutoUnmount(afterEach)
+afterAll(() => {
+  for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
+})
+
+const PARENT = 2330
+const SIDE = 9311
+const PROMPT = 'Check every channel binding for tokens older than 90 days'
+const STARTED = 'Started a side conversation. It runs beside this one, and the Side list in the Queue panel opens it.'
+
+const row = (id: number, title: string, extra: Partial<Conversation> = {}): Conversation => ({
+  id, agentId: 1, agentName: 'main', channelType: 'web', peerId: 'admin', messageCount: 2, preview: title,
+  createdAt: '2026-12-05T07:00:00Z', updatedAt: '2026-12-05T07:00:00Z', ...extra,
+})
+
+/** What GET /api/conversations/{PARENT}/sides answers, and how often it was read. */
+let sides: SideConversation[]
+let sideReads: number
+/** The rows the sidebar lists, as GET /api/conversations answers. */
+let listed: Conversation[]
+
+function serveQueue(convoId: number, channel = 'web') {
+  registerEndpoint(`/api/conversations/${convoId}/queue`, () => ({
+    busy: false, queueSize: 0, stoppable: false, stopDropsQueue: false, pending: [], clears: 0, running: null, limit: 20,
+    channel,
+  }))
+}
+
+beforeEach(() => {
+  fakeConversationStreams()
+  bus.handlers.length = 0
+  localStorage.clear()
+  clearNuxtData()
+  sides = []
+  sideReads = 0
+  listed = [row(PARENT, 'Plan the migration')]
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/config', () => ({ entries: [] }))
+  registerEndpoint('/api/conversations', () => structuredClone(listed))
+  registerEndpoint('/api/subagent-runs', () => [])
+  registerEndpoint('/api/mcp-servers/elicitations', () => [])
+  registerEndpoint(`/api/conversations/${PARENT}/btw`, () => ({ limit: 20, exchanges: [] }))
+  registerEndpoint(`/api/conversations/${PARENT}/btw/usage`, () => [])
+  registerEndpoint(`/api/conversations/${PARENT}/sides`, () => {
+    sideReads++
+    return structuredClone(sides)
+  })
+  registerEndpoint(`/api/conversations/${SIDE}/sides`, () => [])
+  registerEndpoint(`/api/conversations/${SIDE}/btw`, () => ({ limit: 20, exchanges: [] }))
+  registerEndpoint(`/api/conversations/${SIDE}/btw/usage`, () => [])
+  serveQueue(PARENT)
+  serveQueue(SIDE)
+  serveConversation(PARENT, [
+    { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+    { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+  ])
+  serveConversation(SIDE, [
+    { id: 40, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:37:00Z' },
+    { id: 41, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:37:00Z' },
+    { id: 42, role: 'user', content: PROMPT, createdAt: '2026-12-05T07:37:01Z' },
+    { id: 43, role: 'assistant', content: 'Two bindings hold tokens older than 90 days.', createdAt: '2026-12-05T07:37:30Z' },
+  ])
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+const frame = (c: VueWrapper) => (c.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+
+async function openChat(convoId: number, width = 1440): Promise<VueWrapper> {
+  const component = await mountSuspended(Chat, { attachTo: document.body })
+  await flushPromises()
+  const shell = frame(component)
+  shell.width.value = width
+  shell.hostHeight.value = 600
+  await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(convoId)
+  await flushPromises()
+  return component
+}
+
+async function send(component: VueWrapper, text: string) {
+  await component.find<HTMLTextAreaElement>('#chat-message-input').setValue(text)
+  await component.find('form').trigger('submit.prevent')
+  await flushPromises()
+}
+
+const words = (c: VueWrapper, selector: string) => c.find(selector).text().replace(/\s+/g, ' ').trim()
+const transcript = (c: VueWrapper) => words(c, '[data-testid="chat-messages-scroll"]')
+const sideItems = (c: VueWrapper) => c.findAll('[data-side-id]').map(li => `${li.attributes('data-side-id')} ${li.attributes('data-state')}`)
+
+describe('Side conversations in Chat (JF-233)', () => {
+  it('starts a /side apart from the transcript and lists it running in the Queue, which docks to show it', async () => {
+    const bodies = serveTurnStart(() => {
+      sides = [{ id: SIDE, title: PROMPT, state: 'running', at: new Date().toISOString(), reason: null }]
+      return { status: 'command', conversationId: PARENT, content: STARTED, saved: false, side: { id: SIDE, title: PROMPT, running: true } }
+    })
+    const component = await openChat(PARENT)
+    const before = transcript(component)
+    await vi.waitFor(() => expect(sideReads).toBe(1))
+    expect(component.find('[data-testid="queue-side-head"]').exists()).toBe(false)
+
+    await send(component, `/side ${PROMPT}`)
+
+    await vi.waitFor(() => expect(sideItems(component)).toEqual([`${SIDE} running`]), { timeout: 3000 })
+    expect(bodies).toEqual([{ agentId: 1, conversationId: PARENT, message: `/side ${PROMPT}` }])
+    expect(component.find<HTMLTextAreaElement>('#chat-message-input').element.value).toBe('')
+    expect(transcript(component)).toBe(before)
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(words(component, '[data-testid="queue-side-toggle"]')).toBe('Side 1')
+    expect(component.find('[data-testid="queue-side-link"]').attributes('href')).toBe(`/chat?conversation=${SIDE}`)
+    await vi.waitFor(() => expect(words(component, '[data-testid="chat-progress-announcer"]')).toBe(`Side conversation started: ${PROMPT}`))
+  })
+
+  it('lists the sides a conversation already has when it opens, and follows them as the server says they change', async () => {
+    sides = [
+      { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+      { id: 9299, title: 'Price the rooms', state: 'failed', at: '2026-12-05T07:26:40Z', reason: 'It ended without a reply.' },
+    ]
+    const component = await openChat(PARENT)
+
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 answered', '9299 failed']), { timeout: 3000 })
+    expect(words(component, '[data-testid="queue-side-9299"] [data-testid="queue-side-state"]')).toBe('Failed · It ended without a reply.')
+
+    sides = [{ id: SIDE, title: PROMPT, state: 'running', at: new Date().toISOString(), reason: null }, ...sides]
+    emitBus('conversation.sides', { conversationId: PARENT })
+    await vi.waitFor(() => expect(sideItems(component)).toEqual([`${SIDE} running`, '9306 answered', '9299 failed']))
+
+    sides = [{ ...sides[0]!, state: 'answered', at: '2026-12-05T07:40:00Z' }, ...sides.slice(1)]
+    emitBus('conversation.busy', { conversationId: SIDE, busy: false })
+    await vi.waitFor(() => expect(sideItems(component)).toEqual([`${SIDE} answered`, '9306 answered', '9299 failed']))
+  })
+
+  it('leaves /side in a channel\'s conversation to the server, which answers it in the transcript, and lists no sides', async () => {
+    serveQueue(PARENT, 'telegram')
+    const bodies = serveTurnStart(() => ({ status: 'command', conversationId: PARENT,
+      content: 'A side conversation starts from one of Chat\'s own conversations, and this one is a telegram conversation.', saved: false }))
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(sideReads).toBe(1))
+
+    await send(component, `/side ${PROMPT}`)
+
+    await vi.waitFor(() => expect(transcript(component)).toContain('this one is a telegram conversation.'))
+    expect(bodies.map(b => b.message)).toEqual([`/side ${PROMPT}`])
+    expect(component.find('[data-testid="queue-side-head"]').exists()).toBe(false)
+  })
+
+  it('names the conversation a side started from, with Back to it, and marks where the side\'s own rows begin', async () => {
+    listed = [row(SIDE, PROMPT, { sideOf: { id: PARENT, title: 'Plan the migration', deleted: false }, sideInheritedThrough: 41 }),
+      row(PARENT, 'Plan the migration')]
+    const component = await openChat(SIDE)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(true))
+    expect(words(component, '[data-testid="side-conversation-banner"]')).toBe('Side conversation of “Plan the migration” ← Back')
+    expect(component.find('[data-testid="side-conversation-back"]').attributes('href')).toBe(`/chat?conversation=${PARENT}`)
+    const divider = component.find('[data-testid="chat-side-start-divider"]')
+    expect(words(component, '[data-testid="chat-side-start-divider"]')).toBe('Started from “Plan the migration”')
+    expect(component.find('[data-testid="chat-side-start-link"]').attributes('href')).toBe(`/chat?conversation=${PARENT}`)
+    const rows = [...component.find('[data-testid="chat-messages-scroll"]').element.querySelectorAll('[data-message-id], [data-testid="chat-side-start-divider"]')]
+      .map(el => el.getAttribute('data-message-id') ?? 'divider')
+    expect([...new Set(rows)]).toEqual(['40', '41', 'divider', '42', '43'])
+    expect(component.findAll('[data-testid="chat-side-start-divider"]')).toHaveLength(1)
+    expect(divider.exists()).toBe(true)
+  })
+
+  it('says a side\'s parent was deleted, with no way back to it', async () => {
+    listed = [row(SIDE, PROMPT, { sideOf: { id: PARENT, title: 'Plan the migration', deleted: true }, sideInheritedThrough: 41 })]
+    const component = await openChat(SIDE)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(true))
+    expect(words(component, '[data-testid="side-conversation-banner"]')).toBe('Side conversation of “Plan the migration”, which was deleted')
+    expect(component.find('[data-testid="side-conversation-back"]').exists()).toBe(false)
+    expect(words(component, '[data-testid="chat-side-start-divider"]')).toBe('Started from “Plan the migration”, since deleted')
+    expect(component.find('a[data-testid="chat-side-start-link"]').exists()).toBe(false)
+  })
+
+  it('shows no banner or divider on a conversation that is no side', async () => {
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(sideReads).toBe(1))
+
+    expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(false)
+    expect(component.find('[data-testid="chat-side-start-divider"]').exists()).toBe(false)
+  })
+})

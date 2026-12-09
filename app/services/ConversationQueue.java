@@ -2415,6 +2415,15 @@ public class ConversationQueue {
         return state != null && state.isProcessing();
     }
 
+    /** When the turn now running in {@code conversationId} took it; null while none runs. */
+    public static @Nullable Instant runningSince(Long conversationId) {
+        var state = queues.get(conversationId);
+        if (state == null) return null;
+        synchronized (state) {
+            return state.processing ? state.ownerStartedAt : null;
+        }
+    }
+
     /**
      * Periodic sweep that removes idle {@link QueueState} entries whose
      * {@code lastActivityMs} is older than {@code olderThanMs} ago AND which

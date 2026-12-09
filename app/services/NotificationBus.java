@@ -71,6 +71,9 @@ public class NotificationBus {
      *  answer was not kept had its tokens saved, so an open chat page re-reads the thread and what its side answers
      *  cost (JF-729). Payload carries {@code conversationId}. */
     public static final String BUS_CONVERSATION_BTW = "conversation.btw";
+    /** A side conversation of a conversation started, ended a turn or was deleted (JF-233), so a chat page open on that
+     *  conversation re-reads its Side list. Payload carries {@code conversationId}, the parent's. */
+    public static final String BUS_CONVERSATION_SIDES = "conversation.sides";
     /** A summary model began or finished reading a part of a conversation for its outline's topics (JF-691). Payload
      *  carries {@code conversationId} and {@code summarizing}; the open chat reloads the outline on either. */
     public static final String BUS_CONVERSATION_OUTLINE = "conversation.outline";

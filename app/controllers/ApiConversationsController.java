@@ -1,5 +1,6 @@
 package controllers;
 
+import agents.SideConversations;
 import agents.ToolRegistry;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -98,7 +99,9 @@ public class ApiConversationsController extends Controller {
                                    long compactionCount,
                                    long messageRowCount,
                                    long userPromptCount,
-                                   JsonArray checklist) {}
+                                   JsonArray checklist,
+                                   SideConversations.Parent sideOf,
+                                   Long sideInheritedThrough) {}
 
     /**
      * Documents the {@code GET /messages} response shape. The actual emission
@@ -258,11 +261,11 @@ public class ApiConversationsController extends Controller {
      * not worth the unbounded fetch cost.
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
-    @Operation(summary = "List conversations with optional channel, agent, name, peer, starred, pinned, and full-text (q) filters, paginated")
+    @Operation(summary = "List conversations with optional channel, agent, name, peer, starred, pinned, side, and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     public static void listConversations(String channel, Long agentId, String name, String peer,
-                                          String q, Boolean starred, Boolean pinned,
+                                          String q, Boolean starred, Boolean pinned, Boolean side,
                                           String sort, String dir, Integer limit, Integer offset) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
@@ -306,6 +309,7 @@ public class ApiConversationsController extends Controller {
         var fullWhere = dynamicWhere.isEmpty()
                 ? ConversationService.TOP_LEVEL
                 : ConversationService.TOP_LEVEL + " AND " + dynamicWhere;
+        fullWhere = fullWhere + ConversationService.sideClause(side);
         if (ftsConvIds != null) {
             // Empty result set from FTS short-circuits to "no rows" —
             // the JPQL `IN (:fts)` with an empty collection would throw,
@@ -367,10 +371,12 @@ public class ApiConversationsController extends Controller {
         }
         final var counts = compactionCounts;
         final var rowsByConversation = messageRows;
+        var parents = SideConversations.parentsOf(convos);
         var result = convos.stream()
                 .map(c -> {
                     var perRow = rowsByConversation.getOrDefault(c.id, new long[] {0L, 0L});
-                    return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1]);
+                    return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1],
+                            parents.get(c.id));
                 })
                 .toList();
 
@@ -446,7 +452,8 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(conversationToMap(conversation,
                 SessionCompaction.count("conversation = ?1", conversation),
                 Message.count("conversation = ?1", conversation),
-                Message.count("conversation = ?1 AND role = ?2", conversation, MessageRole.USER.value))));
+                Message.count("conversation = ?1 AND role = ?2", conversation, MessageRole.USER.value),
+                SideConversations.parentsOf(List.of(conversation)).get(conversation.id))));
     }
 
     /**
@@ -773,6 +780,17 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), SideThreads.of(id))));
     }
 
+    /** GET /api/conversations/{id}/sides — the side conversations {@code /side} started from it, newest first (JF-233). */
+    @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = SideConversations.Side.class))))
+    @Operation(summary = "List the side conversations started from a conversation with /side, newest first, each "
+            + "running, answered or failed with its reason")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
+    public static void getSides(Long id) {
+        requireConversation(id);
+        renderJSON(gson.toJson(SideConversations.list(id)));
+    }
+
     /**
      * One {@code /btw} side answer's token usage (JF-729), which the chat's cost meter and the conversation page add to
      * the replies'.
@@ -1075,7 +1093,7 @@ public class ApiConversationsController extends Controller {
      * <ul>
      *   <li>{@code {"ids": [1, 2, 3]}} — delete the listed ids.</li>
      *   <li>{@code {"filter": {"channel": "...", "agentId": ..., "name": "...",
-     *       "peer": "...", "starred": true, "q": "..."}}} — delete every row
+     *       "peer": "...", "starred": true, "side": true, "q": "..."}}} — delete every row
      *       matching the filter, using the same predicates as the listing
      *       endpoint, {@code q} included: the page quotes a filtered count in
      *       its confirm dialog, so every key it can filter by has to narrow the
@@ -1119,6 +1137,7 @@ public class ApiConversationsController extends Controller {
             String name = stringField(f, "name");
             String peer = stringField(f, "peer");
             Boolean starred = booleanField(f, STARRED);
+            Boolean side = booleanField(f, "side");
             String q = stringField(f, "q");
             List<Long> ftsIds = null;
             if (q != null) {
@@ -1136,7 +1155,7 @@ public class ApiConversationsController extends Controller {
                 }
             }
             int deleted = ConversationService.deleteByFilter(channel, agentId, name, peer,
-                    starred, ftsIds);
+                    starred, side, ftsIds);
             renderJSON(gson.toJson(new DeletedCountResponse(deleted)));
             return;
         }
@@ -1451,7 +1470,8 @@ public class ApiConversationsController extends Controller {
      * for elsewhere.
      */
     private static Map<String, Object> conversationToMap(Conversation c, long compactionCount, long messageRowCount,
-                                                         long userPromptCount) {
+                                                         long userPromptCount,
+                                                         SideConversations.@Nullable Parent sideOf) {
         var map = new HashMap<String, Object>();
         map.put("id", c.id);
         map.put(AGENT_ID, c.agent.id);
@@ -1493,6 +1513,12 @@ public class ApiConversationsController extends Controller {
         map.put("userPromptCount", userPromptCount);
         var checklist = CheckListTool.storedItems(c.checklist);
         if (checklist != null) map.put("checklist", checklist);
+        // A side conversation (JF-233): its parent, for the chat's banner and the list's "Side of", and its last
+        // inherited row, which the chat heads with "Started from".
+        if (sideOf != null) {
+            map.put("sideOf", sideOf);
+            map.put("sideInheritedThrough", c.sideInheritedThrough);
+        }
         return map;
     }
 

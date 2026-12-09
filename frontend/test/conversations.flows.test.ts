@@ -379,6 +379,57 @@ describe('Conversations — starred filter scope', () => {
   })
 })
 
+describe('Conversations — side conversations (JF-233)', () => {
+  it('narrows both lists to side conversations with side:true and carries it into the delete-all payload', async () => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+    capturedQueries = []
+
+    await commitFilter(component, 'side:true')
+
+    const sides = capturedQueries.filter(q => q.side === 'true')
+    expect(sides.map(q => q.pinned).sort()).toEqual(['false', 'true'])
+
+    await component.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
+    await flushPromises()
+    const gateInput = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')
+    gateInput!.value = 'delete'
+    gateInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(b => (b.textContent ?? '').trim() === 'Delete 2')!.click()
+    await vi.waitFor(() => expect(deleteBody).not.toBeNull())
+
+    expect(deleteBody!.filter).toEqual({ side: true })
+  })
+
+  it('reads side:false as the conversations that are no side, and sends no side constraint without the chip', async () => {
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+    expect(lastListQuery().side).toBeUndefined()
+    capturedQueries = []
+
+    await commitFilter(component, 'side:false')
+
+    expect(lastListQuery().side).toBe('false')
+  })
+
+  it('names the conversation each side started from, and says when that one was deleted', async () => {
+    listRows = [
+      convo({ id: 101, preview: 'Check the bindings', sideOf: { id: 90, title: 'Plan the migration', deleted: false } }),
+      convo({ id: 102, preview: 'Price the rooms', sideOf: { id: 91, title: 'Trip to Penang', deleted: true } }),
+      convo({ id: 103, preview: 'Plan the migration' }),
+    ]
+    totalCount = 3
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+
+    const labels = component.findAll('[data-testid="side-of"]')
+    expect(labels.map(l => l.text())).toEqual(['Side of “Plan the migration”', 'Side of “Trip to Penang” (deleted)'])
+    expect(labels.map(l => l.attributes('title'))).toEqual(['Side of “Plan the migration”', 'Side of “Trip to Penang” (deleted)'])
+  })
+})
+
 describe('Conversations — server-side sort', () => {
   it('clicking a column header refetches with sort/dir params (manual sorting)', async () => {
     const component = await mountSuspended(Conversations)

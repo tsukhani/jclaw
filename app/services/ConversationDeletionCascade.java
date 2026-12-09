@@ -1,5 +1,6 @@
 package services;
 
+import agents.SideConversations;
 import models.Agent;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
@@ -122,6 +123,13 @@ public final class ConversationDeletionCascade {
         // A page still open on a deleted conversation's stream would otherwise keep it, heartbeats and all, for 24 h.
         Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
         Tx.afterCommit(() -> SideThreads.forget(conversationIds));
+        // A deleted side leaves its parent's Side list (M1 D23); a parent deleted with it has no list to tell.
+        List<Long> sideParents = em.createQuery("SELECT DISTINCT c.sideOfId FROM Conversation c WHERE c.id IN :ids"
+                + " AND c.sideOfId IS NOT NULL", Long.class).setParameter("ids", ids).getResultList();
+        Tx.afterCommit(() -> {
+            SideConversations.forget(conversationIds);
+            sideParents.stream().filter(p -> !conversationIds.contains(p)).forEach(SideConversations::publish);
+        });
         Tx.afterCommit(() -> conversationIds.forEach(ConversationTopics::forget));
         // Requests the operator paused in Chat's Queue would otherwise wait in memory until a restart (JF-228).
         Tx.afterCommit(() -> ConversationQueue.forgetDeleted(conversationIds));

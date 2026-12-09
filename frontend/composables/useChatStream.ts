@@ -181,7 +181,10 @@ export interface UseChatStreamDeps {
   refreshAgents: () => Promise<void> | void
   /** JCLAW-1569: the list the turn in flight last set; cleared when a turn starts, when the stored row takes over. */
   liveChecklist?: Ref<ChecklistItem[] | null>
-  /** Takes a `/btw` side question the rail answers apart from the transcript (useChatBtw); true when it took it. */
+  /**
+   * Takes a `/btw` side question (useChatBtw) or a `/side` conversation (useChatSides), which the rail shows apart from
+   * the transcript; true when it took it.
+   */
   askSide?: (text: string) => boolean
 }
 
@@ -1075,8 +1078,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (subagentTranscript.value) return
     const rawText = input.value.trim()
     if (!rawText && !attachedFiles.value.length) return
-    // A side question never enters the conversation, so the box gives up its text only: attachments and a quote wait
-    // for the next message.
+    // A side question or side conversation never enters this conversation, so the box gives up its text only:
+    // attachments and a quote wait for the next message.
     if (deps.askSide?.(rawText)) {
       input.value = ''
       if (chatInput.value) chatInput.value.style.height = 'auto'

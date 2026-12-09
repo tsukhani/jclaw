@@ -20,7 +20,8 @@ import java.util.List;
         @Index(name = "idx_conversation_agent_channel_peer", columnList = "agent_id,channel_type,peer_id"),
         // Indexed where starred is not: the pinned section is fetched on every
         // conversations-page load, while the starred filter is opt-in.
-        @Index(name = "idx_conversation_pinned", columnList = "pinned")
+        @Index(name = "idx_conversation_pinned", columnList = "pinned"),
+        @Index(name = "idx_conversation_side_of", columnList = "side_of_id")
 })
 public class Conversation extends TimestampedModel {
 
@@ -193,6 +194,21 @@ public class Conversation extends TimestampedModel {
     public Conversation parentConversation;
 
     /**
+     * The conversation a {@code /side} started this one from (JF-233); null for every other conversation. A bare id
+     * with no foreign key: deleting the parent leaves its sides, saved on their own (M1 D23).
+     */
+    @Column(name = "side_of_id")
+    public Long sideOfId;
+
+    /** The parent's title when the side started, which its banner names once the parent is deleted. */
+    @Column(name = "side_of_title", length = 100)
+    public String sideOfTitle;
+
+    /** The last row the side copied from its parent (M1 D20): rows up to this id are inherited; null when none were. */
+    @Column(name = "side_inherited_through")
+    public Long sideInheritedThrough;
+
+    /**
      * Inherited parent-conversation summary stamped at spawn time when the
      * parent calls {@code subagent_spawn} with {@code context="inherit"}
      * (JCLAW-268). Hard-capped at 8000 characters by the spawn path.
@@ -247,11 +263,13 @@ public class Conversation extends TimestampedModel {
      * so the ordering change only affects Telegram / other inbound-driven channels.
      */
     public static Conversation findByAgentChannelPeer(Agent agent, String channelType, String peerId) {
+        // A side shares its parent's channel and peer, and is no one's current conversation: the newest row would
+        // otherwise make each /side the conversation a later message without an id lands in.
         if (peerId == null) {
-            return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId IS NULL ORDER BY id DESC",
-                    agent, channelType).first();
+            return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId IS NULL AND sideOfId IS NULL"
+                    + " ORDER BY id DESC", agent, channelType).first();
         }
-        return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId = ?3 ORDER BY id DESC",
+        return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId = ?3 AND sideOfId IS NULL ORDER BY id DESC",
                 agent, channelType, peerId).first();
     }
 

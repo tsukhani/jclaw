@@ -1116,7 +1116,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     @Test
     void theTelegramMenuListsEveryCommandInOrderQueueAmongThem() {
         assertEquals(List.of("new", "reset", "compact", "help", "model", "think", "usage", "stop", "queue", "btw",
-                        "subagent", "prompt"),
+                        "side", "subagent", "prompt"),
                 jobs.TelegramCommandsRegistrationJob.toBotCommands().stream()
                         .map(org.telegram.telegrambots.meta.api.objects.commands.BotCommand::getCommand).toList());
     }
@@ -1144,6 +1144,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 • !stop — Stop the current reply
                 • !queue — Show or clear your waiting messages
                 • !btw — Ask a side question without interrupting the reply
+                • !side — Start a side conversation in web chat
                 • !subagent — Inspect, kill, or read transcripts of subagent runs
                 • !prompt — Use a saved prompt from your library
                 """, Commands.helpTextFor("slack"));
@@ -1177,6 +1178,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
             "QUEUE,    -,                     telegram, false",
             "BTW,      -,                     web,      false",
             "BTW,      -,                     telegram, false",
+            "SIDE,     -,                     web,      false",
+            "SIDE,     a side prompt,         telegram, false",
     })
     void aCommandSaysItSavedItsReplyExactlyWhenItAddedARowHoldingIt(Commands.Command command, String args,
                                                                     String channelType, boolean saved) {
@@ -1219,7 +1222,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
     // too: with no provider its no-provider reply answers before it looks for the conversation, and with one it says
     // the conversation was deleted, which a live one never answers (the test below).
     @ParameterizedTest
-    @ValueSource(strings = {"HELP", "MODEL", "THINK", "USAGE", "PROMPT", "SUBAGENT", "RESET", "STOP", "QUEUE", "BTW"})
+    @ValueSource(strings = {"HELP", "MODEL", "THINK", "USAGE", "PROMPT", "SUBAGENT", "RESET", "STOP", "QUEUE", "BTW",
+            "SIDE"})
     void aCommandWhoseConversationIsGoneGivesItsUsualReplyAndSavesNothing(Commands.Command command) {
         var live = ConversationService.create(agent, "web", "twin");
         var usual = Commands.execute(command, agent, "web", "twin", live, null, true).responseText();
@@ -1918,7 +1922,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertTrue(p.toLowerCase().contains("introduce yourself"),
                 "must instruct a self-introduction: " + p);
         for (var cmd : new String[]{"/new", "/reset", "/compact", "/help", "/model", "/usage", "/stop", "/queue",
-                "/btw", "/subagent"}) {
+                "/btw", "/side", "/subagent"}) {
             assertTrue(p.contains(cmd), "intro prompt must list " + cmd);
         }
     }

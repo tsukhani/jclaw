@@ -4,6 +4,7 @@ import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.DangerousActionGate;
 import agents.PromptAnchor;
+import agents.SideConversations;
 import agents.SideQuestion;
 import agents.SummaryModels;
 import agents.SystemPromptAssembler;
@@ -116,6 +117,7 @@ public final class Commands {
         STOP("/stop", "Stop the current reply"),
         QUEUE("/queue", "Show or clear your waiting messages"),
         BTW("/btw", "Ask a side question without interrupting the reply"),
+        SIDE("/side", "Start a side conversation in web chat"),
         SUBAGENT("/subagent", "Inspect, kill, or read transcripts of subagent runs"),
         // Deliberately channel-neutral: the web composer inserts the text for
         // editing, every other channel replies with it to copy — a bot cannot
@@ -146,6 +148,7 @@ public final class Commands {
             • /stop — interrupt the current generation (in a group, only a reply to your own message)
             • /queue — show the waiting messages (/queue clear drops them; in a group, only your own)
             • /btw — ask a side question; the answer is not saved to the conversation (/btw your-question)
+            • /side — start a side conversation beside this one, in web chat (/side your-prompt)
             • /subagent — inspect, kill, or read transcripts (list, info ID, log ID, kill ID, history ID)
             • /prompt — use a saved prompt from your library (/prompt search-words)""";
 
@@ -212,10 +215,18 @@ public final class Commands {
      *                      for the page to hold as that conversation's pick ({@link #executeInNewChat}); null otherwise
      * @param sideAnswer    the exchange a {@code /btw} added to the conversation's side thread; null otherwise
      * @param sideFailure   the template a {@code /btw} whose model call failed rendered its reply from; null otherwise
+     * @param side          the side conversation a {@code /side} started; null otherwise
      */
     public record Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                          @Nullable Pick pick, @Nullable CompactionOutcome compaction,
-                         SideThreads.@Nullable Exchange sideAnswer, @Nullable ErrorTemplate sideFailure) {
+                         SideThreads.@Nullable Exchange sideAnswer, @Nullable ErrorTemplate sideFailure,
+                         SideConversations.@Nullable Started side) {
+        public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
+                      @Nullable Pick pick, @Nullable CompactionOutcome compaction,
+                      SideThreads.@Nullable Exchange sideAnswer, @Nullable ErrorTemplate sideFailure) {
+            this(conversation, responseText, command, saved, pick, compaction, sideAnswer, sideFailure, null);
+        }
+
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                       @Nullable Pick pick, @Nullable CompactionOutcome compaction) {
             this(conversation, responseText, command, saved, pick, compaction, null, null);
@@ -461,6 +472,7 @@ public final class Commands {
             case STOP -> executeStop(agent, channelType, current, stopTurn, memberInGroup(channelType, peerId, ownerInitiated));
             case QUEUE -> executeQueue(agent, channelType, peerId, current, args);
             case BTW -> executeBtw(agent, channelType, current, args);
+            case SIDE -> executeSide(agent, channelType, peerId, current, args);
             case SUBAGENT -> executeSubagent(agent, channelType, current, args);
             case PROMPT -> executePrompt(agent, channelType, current, args);
         };
@@ -558,11 +570,12 @@ public final class Commands {
     }
 
     /** {@code /subagent} reaches every run on the instance, {@code /prompt} returns the
-     *  operator's library and {@code /btw} spends a model call over the conversation (JF-213); of the
+     *  operator's library, {@code /btw} spends a model call over the conversation (JF-213) and {@code /side} a turn
+     *  with its tools over a copy of it (JF-233); of the
      *  {@code /model} forms only the writes (NAME, reset) qualify — bare and {@code status} just read. */
     private static boolean ownerOnly(Command cmd, @Nullable String args) {
         return switch (cmd) {
-            case SUBAGENT, PROMPT, BTW -> true;
+            case SUBAGENT, PROMPT, BTW, SIDE -> true;
             case MODEL -> args != null && !args.isBlank() && !args.equalsIgnoreCase("status");
             case NEW, RESET, COMPACT, HELP, THINK, USAGE, STOP, QUEUE -> false;
         };
@@ -577,7 +590,7 @@ public final class Commands {
         return switch (cmd) {
             case NEW, RESET, COMPACT, THINK -> (ChannelType.TELEGRAM.value.equals(channelType)
                     || ChannelType.WHATSAPP.value.equals(channelType)) && isGroupChat(channelType, peerId);
-            case HELP, USAGE, MODEL, STOP, QUEUE, BTW, SUBAGENT, PROMPT -> false;
+            case HELP, USAGE, MODEL, STOP, QUEUE, BTW, SIDE, SUBAGENT, PROMPT -> false;
         };
     }
 
@@ -628,6 +641,7 @@ public final class Commands {
                 • /stop — interrupt a response in progress
                 • /queue — show or clear the messages waiting for a reply
                 • /btw — ask a side question without interrupting a reply
+                • /side — start a side conversation, in web chat
                 • /subagent — inspect, kill, or read subagent transcripts
                 • /prompt — use a saved prompt from your library
                 Keep it concise and friendly.""";
@@ -684,6 +698,24 @@ public final class Commands {
             case SideQuestion.Unanswered(var reply, var failure) -> new Result(current, reply, Command.BTW, false,
                     null, null, null, failure);
         };
+    }
+
+    /**
+     * {@code /side <prompt>} — start a side conversation of {@code current} answering the prompt (JF-233), which
+     * {@link SideConversations} runs beside it; nothing is saved here. Web chat's alone: elsewhere it says so (M1 D24).
+     */
+    private static Result executeSide(Agent agent, String channelType, String peerId, @Nullable Conversation current,
+                                      @Nullable String prompt) {
+        if (!ChannelType.WEB.value.equals(channelType)) return new Result(current, SideConversations.WEB_ONLY, Command.SIDE);
+        if (prompt == null || prompt.isBlank()) return new Result(current, SideConversations.USAGE, Command.SIDE);
+        if (current == null) return new Result(null, SideConversations.NO_CONVERSATION, Command.SIDE);
+        if (!ChannelType.WEB.value.equals(current.channelType)) {
+            return new Result(current, SideConversations.NOT_CHATS_OWN.formatted(current.channelType), Command.SIDE);
+        }
+        var started = SideConversations.start(agent, current, prompt.strip(), peerId);
+        if (started == null) return new Result(current, SideConversations.GONE, Command.SIDE);
+        return new Result(current, started.running() ? SideConversations.STARTED : SideConversations.NOT_STARTED,
+                Command.SIDE, false, null, null, null, null, started);
     }
 
     /**

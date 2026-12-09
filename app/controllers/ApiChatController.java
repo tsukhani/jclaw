@@ -493,7 +493,8 @@ public class ApiChatController extends Controller {
      * pick as {@code pick}.
      * A {@code /btw} adds the exchange it answered as {@code btw}, without the label its {@code content} carries, or,
      * when its model call failed, the template {@code content} was rendered from as {@code btwFailure}; it starts no
-     * turn (JF-213).
+     * turn (JF-213). A {@code /side} adds the side conversation it started as {@code side}, whose turn runs there,
+     * not here (JF-233).
      *
      * <p>{@code @NoTransaction}, as {@link #streamChat}: the turn's own thread reads the conversation this request may
      * create, so nothing may wait on a request transaction's commit.
@@ -526,6 +527,7 @@ public class ApiChatController extends Controller {
                 if (slashResult.compaction() != null) answer.put("compaction", slashResult.compaction());
                 if (slashResult.sideAnswer() != null) answer.put("btw", slashResult.sideAnswer());
                 if (slashResult.sideFailure() != null) answer.put("btwFailure", slashResult.sideFailure());
+                if (slashResult.side() != null) answer.put("side", slashResult.side());
                 renderJSON(gson.toJson(answer));
             }
             handedOn = true;
@@ -622,7 +624,8 @@ public class ApiChatController extends Controller {
      * JCLAW-26: run {@code messageText} as a slash command, or return null when it is none, so it runs as normal
      * text. A missing {@code conversationId} addresses the agent's web conversation with {@code username}, created if
      * there is none, except for /new, which creates a fresh one; the others mutate or query that conversation. No turn
-     * starts: only {@code /compact}, for its summary, and {@code /btw}, for its side answer, call a model. A
+     * starts in it: only {@code /compact}, for its summary, and {@code /btw}, for its side answer, call a model, and
+     * {@code /side} starts its turn in the side conversation it creates. A
      * {@code /stop} stops only the turn {@code stopTurn} names, when it does (JF-226).
      */
     private static Commands.@Nullable Result runSlashCommand(Agent agent, String messageText,

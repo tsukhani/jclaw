@@ -1,3 +1,4 @@
+import agents.SideConversations;
 import controllers.ApiConversationsController;
 import controllers.ApiConversationsController.ConversationView;
 import controllers.ApiConversationsController.MessageAttachmentView;
@@ -142,8 +143,11 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
         conv.modelIdOverride = "gpt-5";
         conv.parentConversation = parent;
 
+        conv.sideInheritedThrough = 40L;
+
         Map<String, Object> emitted = invoke("conversationToMap",
-                new Class<?>[]{Conversation.class, long.class, long.class, long.class}, conv, 2L, 9L, 5L);
+                new Class<?>[]{Conversation.class, long.class, long.class, long.class, SideConversations.Parent.class},
+                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false));
 
         var allowed = componentNames(ConversationView.class);
         assertTrue(allowed.containsAll(emitted.keySet()),

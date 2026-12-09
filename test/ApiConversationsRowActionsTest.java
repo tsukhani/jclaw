@@ -251,7 +251,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
         assertIsOk(PUT("/api/conversations/" + ids[0] + "/pin", "application/json", ""));
 
         int deleted = Tx.run(() ->
-                ConversationService.deleteByFilter(null, null, null, null, null, null));
+                ConversationService.deleteByFilter(null, null, null, null, null, null, null));
         assertEquals(1, deleted, "only the unpinned conversation is in scope");
 
         assertTrue(Tx.run(() -> Conversation.findById(ids[0]) != null),
@@ -270,7 +270,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
         assertIsOk(PUT("/api/conversations/" + ids[0] + "/star", "application/json", ""));
 
         int deleted = Tx.run(() ->
-                ConversationService.deleteByFilter(null, null, null, null, Boolean.TRUE, null));
+                ConversationService.deleteByFilter(null, null, null, null, Boolean.TRUE, null, null));
         assertEquals(1, deleted);
 
         assertTrue(Tx.run(() -> Conversation.findById(ids[0]) == null));

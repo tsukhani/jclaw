@@ -101,6 +101,8 @@ function filterParams(): URLSearchParams {
   if (peer) params.set('peer', peer)
   const starred = getFilterFlag('starred')
   if (starred !== undefined) params.set('starred', String(starred))
+  const side = getFilterFlag('side')
+  if (side !== undefined) params.set('side', String(side))
   if (sortState.value.length) {
     params.set('sort', sortState.value[0]!.id)
     params.set('dir', sortState.value[0]!.desc ? 'desc' : 'asc')
@@ -260,6 +262,7 @@ interface DeleteFilterPayload {
   name?: string
   peer?: string
   starred?: boolean
+  side?: boolean
   q?: string
 }
 
@@ -286,6 +289,8 @@ function activeFilterPayload(): DeleteFilterPayload {
   if (peer) out.peer = peer
   const starred = getFilterFlag('starred')
   if (starred !== undefined) out.starred = starred
+  const side = getFilterFlag('side')
+  if (side !== undefined) out.side = side
   if (agent) {
     const a = agentList.value?.find((ag: Agent) => ag.name.toLowerCase() === agent.toLowerCase())
     if (a) out.agentId = a.id
@@ -483,6 +488,11 @@ const columns: DataTableColumn<Conversation>[] = [
           ? h('span', { class: 'text-fg-primary truncate max-w-56 block', title: v }, v)
           : h('span', { class: 'text-fg-muted' }, '—'),
       ]
+      // D23: a side conversation names the one it started from, which it outlives.
+      if (convo.sideOf) {
+        const said = `Side of “${convo.sideOf.title}”${convo.sideOf.deleted ? ' (deleted)' : ''}`
+        children.push(h('span', { 'class': 'text-xs text-fg-muted truncate max-w-48', 'title': said, 'data-testid': 'side-of' }, said))
+      }
       if (parentId != null) {
         children.push(
           h('span', {
@@ -700,7 +710,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         <FilterBar
           storage-key="conversations"
           placeholder="Filter... (e.g., q:morning agent:main starred:true)"
-          :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'starred']"
+          :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'starred', 'side']"
           @update:filters="onFiltersChanged"
           @export="exportAllConversations"
         />

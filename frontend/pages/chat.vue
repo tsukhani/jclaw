@@ -76,6 +76,9 @@ import ChatBtwSection from '~/components/chat/panels/ChatBtwSection.vue'
 import { useChatBtw } from '~/composables/useChatBtw'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
+import ChatSideStartDivider from '~/components/chat/ChatSideStartDivider.vue'
+import { useChatSides } from '~/composables/useChatSides'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { displayWords, firstWords, queuedStatus, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
@@ -567,6 +570,9 @@ const queueIsOperators = computed(() => queueChannel.value === 'web')
 const queueIsReadOnly = computed(() => isChannelQueue(queueChannel.value))
 const queueShown = computed(() => queueIsOperators.value || queueIsReadOnly.value)
 chatShell.expectReport('rail', 'queue')
+// The Queue's Side subpanel (JF-233). A side starts only from one of Chat's own conversations, whose Queue lists it.
+const sides = useChatSides({ selectedConvoId, selectedAgentId, startsSides: queueIsOperators })
+const sidesListed = computed(() => queueIsOperators.value && (sides.sides.value.length > 0 || sides.note.value != null))
 const queueActions = useChatQueueActions({
   conversationId: selectedConvoId,
   line: queueLine,
@@ -600,7 +606,9 @@ watch(queueLine, () => {
 // Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering; so do
 // answered and interrupted requests, which never open it (D10).
 const queueKeepsRail = computed(() => queueRunning.value != null || queueAnswered.value.length > 0 || queueInterrupted.value.length > 0)
-const queueHasContent = computed(() => queueWaiting.value > 0 || (queueKeepsRail.value && chatShell.rail.value.shown))
+// Side conversations are kept, as the By the way thread is, so they bring the rail as its exchanges do.
+const queueHasContent = computed(() => queueWaiting.value > 0 || sidesListed.value
+  || (queueKeepsRail.value && chatShell.rail.value.shown))
 watch([selectedConvoId, queueLoadedFor, queueIsOperators, queueShown, queueHasContent, queueWaiting], () => {
   if (queueLoadedFor.value == null || queueLoadedFor.value !== selectedConvoId.value) return
   chatShell.setReachable('rail', queueIsOperators.value, 'queue')
@@ -670,6 +678,17 @@ const meterCompactAt = computed(() => {
 // again when useChatStream, set up below, hears that a compaction outside a turn changed it.
 const meterRowRevision = ref(0)
 const meterConversation = useOpenConversationRow(selectedConvoId, currentConversation, streaming, meterRowRevision)
+const sideOf = computed(() => meterConversation.value?.sideOf ?? null)
+/** The last row a side conversation copied from its parent, which the "Started from" divider follows; -1 for none shown. */
+const sideStartIdx = computed(() => {
+  const through = meterConversation.value?.sideInheritedThrough
+  if (sideOf.value == null || through == null) return -1
+  let last = -1
+  displayMessages.value.forEach((m, i) => {
+    if (typeof m.id === 'number' && m.id <= through) last = i
+  })
+  return last
+})
 
 // Deep-link: if ?conversation=ID is present, load that conversation and switch
 // to its agent on mount.
@@ -924,7 +943,7 @@ const {
   applyPick,
   quote: pendingQuote,
   liveChecklist,
-  askSide: btw.askSide,
+  askSide: text => btw.askSide(text) || sides.startSide(text),
 })
 watch(compactedTick, (tick) => {
   meterRowRevision.value = tick
@@ -1124,6 +1143,7 @@ watch([streamProgressLabel, selectedConvoId, streamingMessageKey], () => {
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
 const progressAnnouncement = computed(() => {
   if (btw.announcement.value != null) return btw.announcement.value
+  if (sides.announcement.value != null) return sides.announcement.value
   if (queuedAnnouncement.value) return queuedAnnouncement.value
   if (checklistAnnouncement.value) return checklistAnnouncement.value.text
   if (backgroundAnnouncement.value) return backgroundAnnouncement.value
@@ -1579,6 +1599,27 @@ function exportConversation() {
             </NuxtLink>
           </div>
         </div>
+        <!-- D23: a side conversation names the one it started from, which it outlives. -->
+        <div
+          v-else-if="sideOf"
+          data-testid="side-conversation-banner"
+          class="mx-auto w-full max-w-3xl px-4 pt-3"
+        >
+          <div
+            class="flex items-center gap-2 px-3 py-2 text-xs bg-blue-50 dark:bg-blue-400/10
+                   border border-blue-200 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 rounded"
+          >
+            <span class="min-w-0 truncate">Side conversation of <strong>“{{ sideOf.title }}”</strong><template v-if="sideOf.deleted">, which was deleted</template></span>
+            <NuxtLink
+              v-if="!sideOf.deleted"
+              :to="`/chat?conversation=${sideOf.id}`"
+              data-testid="side-conversation-back"
+              class="ml-auto shrink-0 underline-offset-2 hover:underline"
+            >
+              ← Back
+            </NuxtLink>
+          </div>
+        </div>
       </template>
       <template #transcript>
         <!--
@@ -1679,6 +1720,10 @@ function exportConversation() {
                 :key="`summary-${marker.compaction.id}`"
                 :marker="marker"
                 :conversation-id="selectedConvoId!"
+              />
+              <ChatSideStartDivider
+                v-if="sideOf && msgIdx === sideStartIdx"
+                :parent="sideOf"
               />
             </template>
             <!--
@@ -2403,12 +2448,23 @@ function exportConversation() {
               :running="queueRunning"
               :limit="queueLimit"
               :timezone="queueTimezone"
-              :arrivals="queueArrivals"
+              :arrivals="queueArrivals + sides.arrivals.value"
               :answered="queueAnswered"
               :interrupted="queueInterrupted"
               :reveal-interrupt="queueRevealInterrupt"
+              :reveal-side="sides.revealId.value"
               @revealed="queueRevealInterrupt = false"
-            />
+            >
+              <template #side>
+                <ChatQueueSideList
+                  :sides="sides.sides.value"
+                  :note="sides.note.value"
+                  :reveal-id="sides.revealId.value"
+                  :timezone="queueTimezone"
+                  @revealed="sides.revealed()"
+                />
+              </template>
+            </ChatQueueSection>
             <ChatQueueChannelSection
               v-else-if="selectedConvoId != null && queueIsReadOnly && queueChannel"
               :actions="queueActions"

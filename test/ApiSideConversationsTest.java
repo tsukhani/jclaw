@@ -1,0 +1,664 @@
+import agents.SideConversations;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import models.Conversation;
+import models.Message;
+import models.MessageAttachment;
+import models.SessionCompaction;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.AttachmentService;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationService;
+import services.NotificationBus;
+import services.Tx;
+import slash.Commands;
+import utils.LlmErrorTemplates;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * JF-233 over HTTP: {@code /side} with a prompt, sent as a chat turn, starts a new conversation of the same agent that
+ * answers it from a copy of the parent's saved messages, beside a reply running in the parent, and writes nothing
+ * there; {@code GET /api/conversations/{id}/sides} lists the parent's sides in their states; a side names its parent,
+ * and the Conversations list filters by it.
+ */
+class ApiSideConversationsTest extends FunctionalTest {
+
+    private static final String ASKED = "What did step two change?";
+    private static final String ANSWERED = "It moved the data to the archive table.";
+    private static final String PROMPT = "Which table did step two move the data to?";
+    private static final String SIDE_REPLY = "The archive table.";
+    private final List<Long> sides = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        SideConversations.forget(sides);
+    }
+
+    @Test
+    void aSideStartsAConversationOfTheSameAgentThatAnswersFromTheParentsSavedMessagesAndWritesNothingThere()
+            throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return completion(SIDE_REPLY);
+        })) {
+            var chat = seed(model);
+            var parentBefore = transcript(chat.conversationId());
+
+            var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            var expected = new JsonObject();
+            expected.addProperty("status", "command");
+            expected.addProperty("conversationId", chat.conversationId());
+            expected.addProperty("content", SideConversations.STARTED);
+            expected.addProperty("saved", false);
+            expected.add("side", startedJson(sideId, PROMPT, true));
+            assertEquals(expected, answer);
+            assertEquals(parentBefore, transcript(chat.conversationId()), "nothing was written into the parent");
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + PROMPT, "assistant " + SIDE_REPLY),
+                    transcript(sideId));
+            assertEquals(chat.agentId(), (long) Tx.run(() -> ConversationService.findById(sideId).agent.id));
+            assertEquals(1, requests.size(), "one call, the side's turn");
+            var sent = wire(requests.getFirst());
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + PROMPT),
+                    sent.subList(1, 4), "the side's call carried the parent's saved messages, then its prompt");
+            assertFalse(ConversationQueue.isBusy(chat.conversationId()), "no turn ran in the parent");
+
+            var listed = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
+            var side = new JsonArray();
+            side.add(sideJson(sideId, PROMPT, "answered", lastReplyAt(sideId), null));
+            assertEquals(side, listed);
+            var view = json(GET("/api/conversations/" + sideId));
+            assertEquals(parentJson(chat.conversationId(), ASKED, false), view.get("sideOf"));
+            assertEquals(lastInheritedId(sideId), view.get("sideInheritedThrough").getAsLong());
+            assertEquals(PROMPT, view.get("preview").getAsString());
+        }
+    }
+
+    @Test
+    void aSideStartedWhileTheParentsReplyRunsLeavesThatReplyRunningAndDoesNotSeeIt() throws Exception {
+        var running = "Summarize the incident for the owners.";
+        var sideRequests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = new HeldModel((held, exchange, request) -> {
+            if (wire(request).contains("user " + running)) {
+                held.awaitRelease();
+                LlmReplyFixture.send(exchange, completion("The summary."));
+                return;
+            }
+            sideRequests.add(request);
+            LlmReplyFixture.send(exchange, completion(SIDE_REPLY));
+        })) {
+            var chat = seed(model);
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, running)))
+                    .get("status").getAsString());
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the parent's turn never called the model");
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            boolean parentStillRunning = ConversationQueue.isBusy(chat.conversationId());
+            var listedMeanwhile = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
+            model.release();
+            awaitIdle(chat.conversationId());
+
+            assertTrue(parentStillRunning, "the side answered while the parent's reply still ran");
+            var side = new JsonArray();
+            side.add(sideJson(sideId, PROMPT, "answered", lastReplyAt(sideId), null));
+            assertEquals(side, listedMeanwhile);
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + running, "assistant The summary."),
+                    transcript(chat.conversationId()));
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + PROMPT, "assistant " + SIDE_REPLY),
+                    transcript(sideId), "the running turn's request and reply stayed the parent's");
+            assertEquals(1, sideRequests.size());
+            assertFalse(sideRequests.getFirst().toString().contains(running), "the side never saw the running request");
+        }
+    }
+
+    @Test
+    void aSideCarriesTheParentsLiveSummaryTheRowsAfterItAndCopiesOfTheirUploads() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return completion(SIDE_REPLY);
+        })) {
+            var chat = seed(model);
+            var summary = "They rotated the bot token and registered the webhook again.";
+            var upload = seedSummaryAndUpload(chat, summary);
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            assertEquals(List.of("user Here are the configs.", "assistant They differ in one block.", "user " + PROMPT,
+                    "assistant " + SIDE_REPLY), transcript(sideId), "only the rows after the summary are carried");
+            var segments = Tx.run(() -> {
+                List<SessionCompaction> rows = SessionCompaction.find("conversation.id = ?1 ORDER BY id", sideId).fetch();
+                return rows.stream().map(s -> s.summary + " | " + s.coversFrom + " | " + s.coversTo + " | " + s.model)
+                        .toList();
+            });
+            assertEquals(List.of(summary + " | " + upload.coversFrom() + " | " + upload.coversTo() + " | summary-model"),
+                    segments);
+            var system = requests.getFirst().getAsJsonArray("messages").get(0).getAsJsonObject().get("content")
+                    .getAsString();
+            assertTrue(system.contains(summary), "the side's prompt reads the parent's summary");
+            var copied = Tx.run(() -> {
+                List<MessageAttachment> rows = MessageAttachment.find("message.conversation.id = ?1", sideId).fetch();
+                return rows;
+            });
+            assertEquals(1, copied.size());
+            var copy = copied.getFirst();
+            assertNotEquals(upload.uuid(), copy.uuid);
+            var agentName = Tx.run(() -> ConversationService.findById(sideId).agent.name);
+            assertEquals(agentName + "/attachments/" + sideId + "/" + copy.uuid + ".txt", copy.storagePath);
+            assertEquals(List.of("notes.txt", "text/plain", "FILE", "false"),
+                    List.of(copy.originalFilename, copy.mimeType, copy.kind, String.valueOf(copy.deleted)));
+            var sideFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + sideId);
+            assertEquals("the nginx configs", Files.readString(sideFolder.resolve(copy.uuid + ".txt")));
+            var parentFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + chat.conversationId());
+            assertEquals("the nginx configs", Files.readString(parentFolder.resolve(upload.uuid() + ".txt")),
+                    "the parent keeps its own file");
+            assertEquals(java.util.Arrays.asList(null, null), inheritedUsage(sideId),
+                    "the parent's replies were paid for there, not again here");
+        }
+    }
+
+    @Test
+    void aSideCarriesOnlyTheRowsTheParentsNextTurnWouldLoad() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            try {
+                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
+                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+                var whole = sideOf(chat.conversationId());
+                awaitIdle(whole);
+                ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "1");
+                json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+                var cut = sideIds(chat.conversationId()).getLast();
+                sides.add(cut);
+                awaitIdle(cut);
+
+                assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(whole));
+                assertEquals(List.of("assistant " + ANSWERED), inherited(cut), "a limit of one leaves the oldest out");
+            } finally {
+                CompactionDefaults.reset();
+            }
+        }
+    }
+
+    @Test
+    void theSideListShowsASideRunningWhileItsTurnRunsThenFailedWithTheFailedTurnsReason() throws Exception {
+        var detail = "upstream-request-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var model = new HeldModel((held, exchange, request) -> {
+            held.awaitRelease();
+            refuse(exchange, detail);
+        })) {
+            var chat = seed(model);
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the side's turn never called the model");
+            var startedAt = ConversationQueue.runningSince(sideId);
+            var whileRunning = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
+            var heard = new CopyOnWriteArrayList<Object>();
+            var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+                if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+            });
+            try {
+                model.release();
+                awaitIdle(sideId);
+                for (int i = 0; i < 100 && heard.isEmpty(); i++) Thread.sleep(50);
+            } finally {
+                unsubscribe.run();
+            }
+            var afterwards = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
+
+            var running = new JsonArray();
+            running.add(sideJson(sideId, PROMPT, "running", startedAt.toString(), null));
+            assertEquals(running, whileRunning);
+            var reason = LlmErrorTemplates.forFailure(new LlmErrorTemplates.Failure(
+                    LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider, HeldModel.MODEL, null, null)).whatBroke();
+            assertEquals(1, afterwards.size());
+            var failed = afterwards.get(0).getAsJsonObject();
+            assertEquals(List.of("failed", reason), List.of(failed.get("state").getAsString(),
+                    failed.get("reason").getAsString()));
+            assertFalse(afterwards.toString().contains(detail), afterwards.toString());
+            assertEquals(List.of(chat.conversationId()), heard, "the parent's page heard the side end");
+        }
+    }
+
+    @Test
+    void aSidesStateComesFromItsOwnRowsWhenNothingElseSaysIt() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-states-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            return ConversationService.create(agent, "web", "admin");
+        });
+        var empty = seedSide(parent, "empty");
+        var unanswered = seedSide(parent, "unanswered", "user Is it up?");
+        var midTools = seedSide(parent, "mid-tools", "user Check it.", "tools Checking.");
+        var stopped = seedSide(parent, "stopped", "user Check it.", "stop Stopped.");
+        var answered = seedSide(parent, "answered", "user Is it up?", "assistant It is up.");
+
+        var listed = jsonArray(GET("/api/conversations/" + parent.id + "/sides"));
+
+        var expected = new JsonArray();
+        expected.add(sideJson(answered.id(), "answered", "answered", answered.lastAt(), null));
+        expected.add(sideJson(stopped.id(), "stopped", "failed", stopped.lastAt(), SideConversations.STOPPED));
+        expected.add(sideJson(midTools.id(), "mid-tools", "failed", midTools.lastAt(), SideConversations.NO_REPLY));
+        expected.add(sideJson(unanswered.id(), "unanswered", "failed", unanswered.lastAt(), SideConversations.NO_REPLY));
+        expected.add(sideJson(empty.id(), "empty", "failed", empty.lastAt(), SideConversations.NO_REPLY));
+        assertEquals(expected, listed);
+        assertEquals("[]", getContent(GET("/api/conversations/" + answered.id() + "/sides")), "a side's own list");
+        assertIsNotFound(GET("/api/conversations/999999/sides"));
+    }
+
+    @Test
+    void deletingASideTakesItOffItsParentsListAndTellsTheParentsPage() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-delete-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            return ConversationService.create(agent, "web", "admin");
+        });
+        var kept = seedSide(parent, "kept", "user Is it up?", "assistant It is up.");
+        var deleted = seedSide(parent, "deleted", "user Is it down?", "assistant It is not.");
+        var heard = new CopyOnWriteArrayList<Object>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+        });
+        try {
+            assertIsOk(DELETE("/api/conversations/" + deleted.id()));
+        } finally {
+            unsubscribe.run();
+        }
+
+        var expected = new JsonArray();
+        expected.add(sideJson(kept.id(), "kept", "answered", kept.lastAt(), null));
+        assertEquals(expected, jsonArray(GET("/api/conversations/" + parent.id + "/sides")));
+        assertEquals(List.of(parent.id), heard);
+    }
+
+    @Test
+    void deletingTheParentLeavesItsSidesWhichNameItAsDeleted() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-orphan-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, ASKED);
+            return conversation;
+        });
+        var side = seedSide(parent, "kept", "user Is it up?", "assistant It is up.");
+        Tx.run(() -> {
+            Conversation row = Conversation.findById(side.id());
+            row.sideOfTitle = ASKED;
+            row.save();
+        });
+
+        assertIsOk(DELETE("/api/conversations/" + parent.id));
+
+        var view = json(GET("/api/conversations/" + side.id()));
+        assertEquals(parentJson(parent.id, ASKED, true), view.get("sideOf"));
+        assertEquals(List.of("user Is it up?", "assistant It is up."), transcript(side.id()));
+    }
+
+    @Test
+    void theConversationsListFiltersSidesAndNamesEachOnesParent() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-list-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, ASKED);
+            return conversation;
+        });
+        var side = seedSide(parent, "the side", "user Is it up?");
+
+        var onlySides = jsonArray(GET("/api/conversations?side=true"));
+        var noSides = jsonArray(GET("/api/conversations?side=false"));
+        var both = jsonArray(GET("/api/conversations"));
+
+        assertEquals(List.of(side.id()), ids(onlySides));
+        assertEquals(parentJson(parent.id, ASKED, false), onlySides.get(0).getAsJsonObject().get("sideOf"));
+        assertEquals(List.of(parent.id), ids(noSides));
+        assertFalse(noSides.get(0).getAsJsonObject().has("sideOf"), "a conversation that is no side names no parent");
+        assertEquals(List.of(side.id(), parent.id), ids(both));
+    }
+
+    @Test
+    void aSideIsNeverTheConversationAMessageNamingNoneLandsIn() {
+        var parent = Tx.run(() -> {
+            var agent = AgentService.create("side-peer-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            return ConversationService.create(agent, "web", "admin");
+        });
+        seedSide(parent, "newer", "user Is it up?");
+
+        var found = Tx.run(() -> ConversationService.findOrCreate(ConversationService.findById(parent.id).agent,
+                "web", "admin").id);
+
+        assertEquals(parent.id, found);
+    }
+
+    @Test
+    void aSideWithoutAPromptOrAConversationOfChatsOwnStartsNothingAndSaysWhy() {
+        var seeded = Tx.run(() -> {
+            var agent = AgentService.create("side-refused-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            agent.enabled = true;
+            agent.save();
+            var web = ConversationService.create(agent, "web", "admin");
+            var telegram = ConversationService.create(agent, "telegram", "4242");
+            return new long[] {agent.id, web.id, telegram.id};
+        });
+        var web = new Seeded(seeded[0], seeded[1]);
+        var telegram = new Seeded(seeded[0], seeded[2]);
+
+        var bare = json(POST("/api/chat/turn", "application/json", turnBody(web, "/side")));
+        var blank = json(POST("/api/chat/turn", "application/json", turnBody(web, "/side    ")));
+        var channels = json(POST("/api/chat/turn", "application/json", turnBody(telegram, "/side " + PROMPT)));
+        var newChat = json(POST("/api/chat/turn", "application/json",
+                "{\"agentId\": %d, \"message\": \"/side %s\"}".formatted(web.agentId(), PROMPT)));
+
+        assertEquals(commandAnswer(web.conversationId(), SideConversations.USAGE), bare);
+        assertEquals(commandAnswer(web.conversationId(), SideConversations.USAGE), blank);
+        assertEquals(commandAnswer(telegram.conversationId(), SideConversations.NOT_CHATS_OWN.formatted("telegram")),
+                channels);
+        assertEquals(commandAnswer(null, SideConversations.NO_CONVERSATION), newChat);
+        assertEquals(List.of(), sideIds(web.conversationId()));
+        assertEquals(List.of(), sideIds(telegram.conversationId()));
+        assertEquals(2L, (long) Tx.run(() -> Conversation.count("agent.id = ?1", web.agentId())),
+                "no conversation was created");
+    }
+
+    @Test
+    void aSideOnAChannelSaysSidesAreWebChatsAndAGuestIsRefusedFirst() {
+        var telegram = Tx.run(() -> {
+            var agent = AgentService.create("side-channel-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider", "no-model");
+            return ConversationService.create(agent, "telegram", "4242");
+        });
+        for (var channel : List.of("telegram", "slack", "whatsapp", "voice")) {
+            var owner = Tx.run(() -> Commands.execute(Commands.Command.SIDE, ConversationService.findById(telegram.id)
+                    .agent, channel, "4242", ConversationService.findById(telegram.id), PROMPT, true));
+            assertEquals(List.of(SideConversations.WEB_ONLY, "false"),
+                    List.of(owner.responseText(), String.valueOf(owner.saved())), channel);
+            assertNull(owner.side(), channel);
+        }
+        var guest = Tx.run(() -> Commands.execute(Commands.Command.SIDE, ConversationService.findById(telegram.id)
+                .agent, "telegram", "4242", ConversationService.findById(telegram.id), PROMPT, false));
+
+        assertEquals("Only the operator can use this command.", guest.responseText());
+        assertEquals(List.of(), transcript(telegram.id));
+        assertEquals(List.of(), sideIds(telegram.id));
+    }
+
+    // --- helpers ---
+
+    private record Seeded(long agentId, long conversationId) {}
+
+    private record Upload(String uuid, Instant coversFrom, Instant coversTo) {}
+
+    private record SeededSide(long id, String lastAt) {}
+
+    /** An agent on {@code model} and its web conversation holding one exchange. */
+    private Seeded seed(HeldModel model) {
+        return Tx.run(() -> {
+            var agent = AgentService.create("side-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
+                    model.provider, HeldModel.MODEL);
+            agent.enabled = true;
+            agent.save();
+            var conversation = ConversationService.create(agent, "web", "admin");
+            ConversationService.appendUserMessage(conversation, ASKED);
+            ConversationService.appendAssistantMessage(conversation, ANSWERED, null,
+                    "{\"prompt\":120,\"completion\":9,\"total\":129}", null);
+            return new Seeded(agent.id, conversation.id);
+        });
+    }
+
+    /**
+     * Summarizes the parent's rows so far as a compaction would, and adds after them an upload and a reply: the summary
+     * becomes the parent's live segment and its floor the upload's row.
+     */
+    private Upload seedSummaryAndUpload(Seeded chat, String summary) throws IOException {
+        var uuid = UUID.randomUUID().toString();
+        var agentName = Tx.run(() -> ConversationService.findById(chat.conversationId()).agent.name);
+        var staging = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        Files.createDirectories(staging);
+        Files.writeString(staging.resolve(uuid + ".txt"), "the nginx configs");
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(chat.conversationId());
+            List<Message> rows = Message.find("conversation = ?1 ORDER BY id", conversation).fetch();
+            var segment = new SessionCompaction();
+            segment.conversation = conversation;
+            segment.turnCount = 1;
+            segment.summaryTokens = summary.length() / 4;
+            segment.model = "summary-model";
+            segment.summary = summary;
+            segment.coversFrom = rows.getFirst().createdAt;
+            segment.coversTo = rows.getLast().createdAt;
+            segment.save();
+            var kept = ConversationService.appendUserMessage(conversation, "Here are the configs.",
+                    List.of(new AttachmentService.Input(uuid, "notes.txt", "text/plain", 17, "file")));
+            ConversationService.appendAssistantMessage(conversation, "They differ in one block.", null,
+                    "{\"prompt\":300,\"completion\":7,\"total\":307}", null);
+            conversation.compactionSince = kept.createdAt;
+            conversation.save();
+            return new Upload(uuid, segment.coversFrom, segment.coversTo);
+        });
+    }
+
+    /**
+     * A side of {@code parent} titled {@code title}, holding {@code rows} as "role text": {@code tools} is a reply that
+     * called a tool, {@code stop} a stop marker.
+     */
+    private SeededSide seedSide(Conversation parent, String title, String... rows) {
+        var side = Tx.run(() -> {
+            Conversation owner = Conversation.findById(parent.id);
+            var conversation = ConversationService.create(owner.agent, "web", "admin");
+            conversation.sideOfId = parent.id;
+            conversation.preview = title;
+            conversation.save();
+            var lastAt = conversation.createdAt;
+            for (var row : rows) {
+                var cut = row.indexOf(' ');
+                var role = row.substring(0, cut);
+                var text = row.substring(cut + 1);
+                var message = switch (role) {
+                    case "user" -> ConversationService.appendUserMessage(conversation, text);
+                    case "assistant" -> ConversationService.appendAssistantMessage(conversation, text, null);
+                    case "tools" -> ConversationService.appendAssistantMessage(conversation, text,
+                            "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}]");
+                    case "stop" -> {
+                        var marker = ConversationService.appendAssistantMessage(conversation, text, null);
+                        marker.messageKind = ConversationService.MESSAGE_KIND_STOP_MARKER;
+                        marker.save();
+                        yield marker;
+                    }
+                    default -> throw new IllegalArgumentException(role);
+                };
+                lastAt = message.createdAt;
+            }
+            return new SeededSide(conversation.id, lastAt.toString());
+        });
+        sides.add(side.id());
+        return side;
+    }
+
+    private long sideOf(long parentId) {
+        var ids = sideIds(parentId);
+        assertEquals(1, ids.size(), "one side started");
+        sides.addAll(ids);
+        return ids.getFirst();
+    }
+
+    private static List<Long> sideIds(long parentId) {
+        return Tx.run(() -> {
+            List<Conversation> rows = Conversation.find("sideOfId = ?1 ORDER BY id", parentId).fetch();
+            return rows.stream().map(c -> c.id).toList();
+        });
+    }
+
+    private static long lastInheritedId(long sideId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", sideId).fetch();
+            return rows.get(1).id;
+        });
+    }
+
+    private static String lastReplyAt(long sideId) {
+        return Tx.run(() -> {
+            Message last = Message.find("conversation.id = ?1 ORDER BY createdAt DESC, id DESC", sideId).first();
+            return last.createdAt.toString();
+        });
+    }
+
+    private static List<String> inherited(long sideId) {
+        return Tx.run(() -> {
+            Conversation side = Conversation.findById(sideId);
+            List<Message> rows = Message.find("conversation = ?1 AND id <= ?2 ORDER BY id", side,
+                    side.sideInheritedThrough).fetch();
+            return rows.stream().map(m -> m.role + " " + m.content).toList();
+        });
+    }
+
+    private static List<String> inheritedUsage(long sideId) {
+        return Tx.run(() -> {
+            Conversation side = Conversation.findById(sideId);
+            List<Message> rows = Message.find("conversation = ?1 AND id <= ?2 ORDER BY id", side,
+                    side.sideInheritedThrough).fetch();
+            var out = new ArrayList<String>();
+            rows.forEach(m -> out.add(m.usageJson));
+            return out;
+        });
+    }
+
+    private static JsonObject startedJson(long id, String title, boolean running) {
+        var started = new JsonObject();
+        started.addProperty("id", id);
+        started.addProperty("title", title);
+        started.addProperty("running", running);
+        return started;
+    }
+
+    private static JsonObject sideJson(long id, String title, String state, String at, String reason) {
+        var side = new JsonObject();
+        side.addProperty("id", id);
+        side.addProperty("title", title);
+        side.addProperty("state", state);
+        side.addProperty("at", at);
+        side.addProperty("reason", reason);
+        return side;
+    }
+
+    private static JsonObject parentJson(long id, String title, boolean deleted) {
+        var parent = new JsonObject();
+        parent.addProperty("id", id);
+        parent.addProperty("title", title);
+        parent.addProperty("deleted", deleted);
+        return parent;
+    }
+
+    private static JsonObject commandAnswer(Long conversationId, String content) {
+        var answer = new JsonObject();
+        answer.addProperty("status", "command");
+        answer.addProperty("conversationId", conversationId);
+        answer.addProperty("content", content);
+        answer.addProperty("saved", false);
+        return answer;
+    }
+
+    private static List<Long> ids(JsonArray rows) {
+        var out = new ArrayList<Long>();
+        rows.forEach(r -> out.add(r.getAsJsonObject().get("id").getAsLong()));
+        return out;
+    }
+
+    private static void refuse(HttpExchange exchange, String detail) throws IOException {
+        var body = ("{\"error\":{\"message\":\"model overloaded, request " + detail
+                + "\",\"type\":\"invalid_request\"}}").getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(400, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
+
+    private static String turnBody(Seeded chat, String message) {
+        return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
+                .formatted(chat.agentId(), chat.conversationId(), new com.google.gson.Gson().toJson(message));
+    }
+
+    private JsonObject json(play.mvc.Http.Response response) {
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private JsonArray jsonArray(play.mvc.Http.Response response) {
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonArray();
+    }
+
+    private static String completion(String content) {
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", content);
+        var choice = new JsonObject();
+        choice.addProperty("index", 0);
+        choice.add("message", message);
+        choice.addProperty("finish_reason", "stop");
+        var choices = new JsonArray();
+        choices.add(choice);
+        var completion = new JsonObject();
+        completion.add("choices", choices);
+        return completion.toString();
+    }
+
+    /** Each message the request carried, as its role and text. */
+    private static List<String> wire(JsonObject request) {
+        var out = new ArrayList<String>();
+        for (var element : request.getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            var content = message.get("content");
+            out.add(message.get("role").getAsString() + " "
+                    + (content == null || content instanceof JsonNull ? "" : content.isJsonPrimitive()
+                    ? content.getAsString() : content.toString()));
+        }
+        return out;
+    }
+
+    private static void awaitIdle(long conversationId) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
+    }
+
+    private static List<String> transcript(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return rows.stream().map(m -> m.role + " " + (m.content == null ? "" : m.content)).toList();
+        });
+    }
+}

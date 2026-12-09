@@ -379,6 +379,7 @@ public final class ConfigKeyCatalog {
             conversation.compacted
             conversation.compaction
             conversation.outline
+            conversation.sides
             db.driver
             db.pass
             db.url

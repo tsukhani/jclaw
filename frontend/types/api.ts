@@ -175,6 +175,13 @@ export interface WhatsAppBindingSummary {
 }
 
 /** A conversation between a user and an agent. */
+/** A side conversation's parent (JF-233); one that was deleted keeps the title it had when the side started. */
+export interface SideParent {
+  id: number
+  title: string
+  deleted: boolean
+}
+
 export interface Conversation {
   id: number
   agentId: number
@@ -205,6 +212,10 @@ export interface Conversation {
    *  runs from user-initiated chats at a glance. Null/absent for top-level
    *  conversations. */
   parentConversationId?: number | null
+  /** JF-233: the conversation `/side` started this one from, present only on a side conversation. */
+  sideOf?: SideParent
+  /** JF-233: the last row a side copied from its parent; rows up to this id are inherited. Null when none were. */
+  sideInheritedThrough?: number | null
   /** Number of SessionCompaction rows for this conversation. Surfaced in
    *  the chat-header context meter so the operator can tell whether the
    *  displayed "current context" reading reflects a fresh prompt or a

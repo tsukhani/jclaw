@@ -60,10 +60,13 @@ class ApiSlashCommandsControllerTest extends FunctionalTest {
         body.forEach(e -> literals.add(e.getAsJsonObject().get("literal").getAsString()));
 
         assertEquals(java.util.List.of("/new", "/reset", "/compact", "/help", "/model", "/think", "/usage", "/stop",
-                "/queue", "/btw", "/subagent", "/prompt"), literals);
+                "/queue", "/btw", "/side", "/subagent", "/prompt"), literals);
         assertEquals(com.google.gson.JsonParser.parseString(
                         "{\"literal\":\"/queue\",\"name\":\"queue\",\"description\":\"Show or clear your waiting messages\"}"),
                 body.get(literals.indexOf("/queue")));
+        assertEquals(com.google.gson.JsonParser.parseString(
+                        "{\"literal\":\"/side\",\"name\":\"side\",\"description\":\"Start a side conversation in web chat\"}"),
+                body.get(literals.indexOf("/side")));
     }
 
     @Test

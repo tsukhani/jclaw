@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // M1-09..M1-20, M1-25..M1-28, M1-33, M1-67..M1-69, M1-77: the Activity rail's Queue section on a web conversation, its
 // Always interrupt, its Queued subpanel with the answered requests, its Interrupted subpanel, and the place the Side
-// subpanel (JF-233) fills. Every item action sits in the item's second line,
+// subpanel (JF-233, ChatQueueSideList) fills. Every item action sits in the item's second line,
 // always rendered, so touch and keyboard users reach what hover shows.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -43,6 +43,7 @@ import {
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
+import { itemRow, subBtn, subHead } from '~/utils/queue-classes'
 import { fullTime } from '~/utils/outline-time'
 
 const props = withDefaults(defineProps<{
@@ -59,7 +60,9 @@ const props = withDefaults(defineProps<{
   interrupted?: InterruptedRequestView[]
   /** The composer's Interrupts chip was pressed: expand the section and put focus on Always interrupt. */
   revealInterrupt?: boolean
-}>(), { arrivals: 0, timezone: null, answered: () => [], interrupted: () => [], revealInterrupt: false })
+  /** The side conversation this tab just started: the section expands, so its Side subpanel shows it; focus stays put. */
+  revealSide?: number | null
+}>(), { arrivals: 0, timezone: null, answered: () => [], interrupted: () => [], revealInterrupt: false, revealSide: null })
 const emit = defineEmits<{ revealed: [] }>()
 
 const { items, notes, bulkNote, sending, alwaysInterrupt, interruptedNotes, interruptedNote, interruptedSending } = props.actions
@@ -161,6 +164,11 @@ async function reveal(on: boolean) {
 }
 onMounted(() => void reveal(props.revealInterrupt))
 watch(() => props.revealInterrupt, reveal, { flush: 'post' })
+function expandForSide(id: number | null) {
+  if (id != null) section.value?.expand()
+}
+onMounted(() => expandForSide(props.revealSide))
+watch(() => props.revealSide, expandForSide, { flush: 'post' })
 
 const answeredTimes = computed(() => new Map(props.answered.map(a => [a.id, compactTime(a.answeredAt, today.value, props.timezone)])))
 const interruptedRows = computed(() => props.interrupted.map(entry => ({
@@ -176,9 +184,6 @@ const interruptedOpen = ref(true)
 const entryBusy = (entry: InterruptedRequestView) => (interruptedSending.value.has(entry.id) ? 'it’s being sent now' : undefined)
 
 const queuedOpen = ref(true)
-const subHead = 'flex items-center gap-1 h-7 pl-1.5 pr-2 mt-1'
-const subBtn = 'flex flex-1 min-w-0 items-center gap-1.5 h-7 px-1.5 rounded-md text-left text-xs uppercase tracking-wider font-medium text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
-const itemRow = 'relative flex gap-1 rounded-md pl-1 pr-1.5 py-1.5'
 // 24 px tall with the ring inside. Its -ml-1 lines its text up with the column, and metaLine's -ml-1 pl-1 moves the
 // truncating line's clip edge (its padding edge) out with it, so neither clips the ring.
 const metaTrigger = 'inline-flex items-center h-6 px-1 -ml-1 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
@@ -1012,7 +1017,7 @@ const draggedRank = computed(() => {
       </TooltipProvider>
     </template>
 
-    <!-- The Side subpanel's place, which JF-233 fills. -->
+    <!-- The Side subpanel (M1-21), which the page fills: its sides are the page's, read beside the line. -->
     <slot name="side" />
   </ChatRailSection>
 </template>

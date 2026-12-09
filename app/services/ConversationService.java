@@ -396,12 +396,7 @@ public class ConversationService {
         var role = MessageRole.fromValue(msg.role);
         var content = role == MessageRole.USER ? operatorWords(msg) : msg.content;
         if (role == MessageRole.USER && content != null && conversation.preview == null) {
-            // Budget is the @Column(length=100) cap on Conversation.preview, not
-            // the input length — so truncate to 97 and reserve 3 chars for the
-            // ellipsis marker so the UI can show "real prompt was longer."
-            conversation.preview = content.length() <= 100
-                    ? content
-                    : content.substring(0, 97) + "...";
+            conversation.preview = previewOf(content);
         }
 
         // Only save conversation for user/final-assistant messages to avoid redundant
@@ -411,6 +406,23 @@ public class ConversationService {
         }
 
         return msg;
+    }
+
+    /**
+     * The listing's {@code side} filter as a JPQL clause to append (JF-233): {@code TRUE} keeps only side conversations,
+     * {@code FALSE} leaves them out, and null, no constraint, adds nothing.
+     */
+    public static String sideClause(@Nullable Boolean side) {
+        if (side == null) return "";
+        return side ? " AND c.sideOfId IS NOT NULL" : " AND c.sideOfId IS NULL";
+    }
+
+    /** {@code text} as a conversation's title: the whole of it, or its start and "..." past the column's 100 characters. */
+    public static String previewOf(String text) {
+        // Budget is the @Column(length=100) cap on Conversation.preview, not
+        // the input length — so truncate to 97 and reserve 3 chars for the
+        // ellipsis marker so the UI can show "real prompt was longer."
+        return text.length() <= 100 ? text : text.substring(0, 97) + "...";
     }
 
     public static Message appendUserMessage(Conversation conversation, String content) {
@@ -960,6 +972,7 @@ public class ConversationService {
      *                 null/blank for any peer
      * @param starred  {@code TRUE} to delete only starred conversations, or
      *                 null for any
+     * @param side     {@code TRUE} for side conversations only, {@code FALSE} for none of them, null for either
      * @param conversationIds already-resolved id set to intersect with (the
      *                 caller's {@code q} keyword search), or null for no such
      *                 constraint. An empty list means the keyword matched
@@ -968,7 +981,7 @@ public class ConversationService {
      */
     public static int deleteByFilter(@Nullable String channel, @Nullable Long agentId,
                                      @Nullable String name, @Nullable String peer,
-                                     @Nullable Boolean starred,
+                                     @Nullable Boolean starred, @Nullable Boolean side,
                                      @Nullable List<Long> conversationIds) {
         // Resolved-but-empty is the dangerous case: `IN ()` is invalid JPQL, and
         // dropping the predicate instead would delete everything the other
@@ -988,7 +1001,7 @@ public class ConversationService {
         // section, outside the paginated set the N came from). Per-id deletes
         // still reach both — those are explicit, scoped operator actions.
         var dynamicWhere = filter.toWhereClause();
-        var baseWhere = TOP_LEVEL + " AND c.pinned = false";
+        var baseWhere = TOP_LEVEL + " AND c.pinned = false" + sideClause(side);
         var fullWhere = dynamicWhere.isEmpty() ? baseWhere : baseWhere + " AND " + dynamicWhere;
         if (conversationIds != null) fullWhere = fullWhere + " AND c.id IN :ids";
         String jpql = "SELECT c.id FROM Conversation c WHERE " + fullWhere;
