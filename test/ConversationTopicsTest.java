@@ -264,15 +264,19 @@ class ConversationTopicsTest extends UnitTest {
                 "{\"continues\": false, \"heading\": \"Drafting the FAQ\"}");
 
         var announced = new CopyOnWriteArrayList<Object>();
+        var ended = new CompletableFuture<Void>();
         var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
             if (NotificationBus.BUS_CONVERSATION_OUTLINE.equals(type)
                     && Long.valueOf(seeded.conversationId()).equals(data.get("conversationId"))) {
                 announced.add(data.get("summarizing"));
+                if (Boolean.FALSE.equals(data.get("summarizing"))) ended.complete(null);
             }
         });
         try {
             assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
             awaitSummary(seeded.conversationId());
+            // The run's future completes before its end is announced, and the bus delivers on a thread of its own.
+            ended.orTimeout(30, TimeUnit.SECONDS).join();
         } finally {
             unsubscribe.run();
         }
