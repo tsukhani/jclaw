@@ -877,6 +877,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       applyCompactionFrame(event.content)
       return
     }
+    // A request steered into the turn is saved between its tool rows and its reply (JF-205): read it now, so it shows
+    // above the reply still streaming, in every tab watching the turn.
+    if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"steered"')) {
+      void mergeRows()
+      return
+    }
     // A trim comes from the prologue too, or from a resend mid-turn, and shows by the composer, not in the bubble.
     if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"contextTrim"')) {
       applyTrimFrame(event.content)

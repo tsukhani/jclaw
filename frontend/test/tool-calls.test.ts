@@ -13,6 +13,40 @@ import { hydrateToolCalls, settledRowId, turnWindowStart } from '~/utils/tool-ca
  *     actual content (the final response), not on the intermediate row.
  */
 describe('hydrateToolCalls', () => {
+  it('shows the calls of the round a request was steered after above it, not on the reply below it (JF-205)', () => {
+    const call = (id: string) => [{ id, type: 'function', function: { name: 'exec', arguments: '{}' } }]
+    const msgs = [
+      { role: 'user', content: 'Check the three configs', id: 1 },
+      { role: 'assistant', id: 2, content: null, toolCalls: call('a') },
+      { role: 'tool', id: 3, content: 'a done', toolResults: 'a' },
+      { role: 'user', id: 4, content: 'Only staging', messageKind: 'steer_redirect', metadata: { text: 'Only staging' } },
+      { role: 'assistant', id: 5, content: null, toolCalls: call('b') },
+      { role: 'tool', id: 6, content: 'b done', toolResults: 'b' },
+      { role: 'assistant', id: 7, content: 'Staging is fine.' },
+    ]
+
+    hydrateToolCalls(msgs as unknown as Array<Record<string, unknown>>)
+
+    const calls = msgs.map(m => (m as unknown as { toolCalls?: Array<{ id: string }> | null }).toolCalls?.map(tc => tc.id) ?? null)
+    expect(calls).toEqual([null, ['a'], null, null, null, null, ['b']])
+  })
+
+  it('carries calls past a plain user row as before, since only a steered one joins a running turn', () => {
+    const call = (id: string) => [{ id, type: 'function', function: { name: 'exec', arguments: '{}' } }]
+    const msgs = [
+      { role: 'user', content: 'go', id: 1 },
+      { role: 'assistant', id: 2, content: null, toolCalls: call('a') },
+      { role: 'tool', id: 3, content: 'a done', toolResults: 'a' },
+      { role: 'user', id: 4, content: 'and then?' },
+      { role: 'assistant', id: 5, content: 'Done.' },
+    ]
+
+    hydrateToolCalls(msgs as unknown as Array<Record<string, unknown>>)
+
+    const calls = msgs.map(m => (m as unknown as { toolCalls?: Array<{ id: string }> | null }).toolCalls?.map(tc => tc.id) ?? null)
+    expect(calls).toEqual([null, null, null, null, ['a']])
+  })
+
   it('carries a tool-call row\'s round text onto its call, and none onto a call whose row has none (JF-568)', () => {
     const call = (id: string) => [{ id, type: 'function', function: { name: 'exec', arguments: '{}' } }]
     const msgs = [
@@ -260,6 +294,17 @@ describe('hydrateToolCalls', () => {
 })
 
 describe('turnWindowStart', () => {
+  it('never opens a window at a steered request, which belongs to the turn it joined (JF-205)', () => {
+    const rows: Array<Record<string, unknown>> = [
+      { id: 2, role: 'assistant', content: 'done' },
+      { id: 3, role: 'user', content: 'Only staging', messageKind: 'steer_ask' },
+      { id: 4, role: 'assistant', content: 'reply' },
+      { id: 5, role: 'user', content: 'next' },
+    ]
+
+    expect(turnWindowStart(rows, false)).toBe(3)
+  })
+
   const call = (id: string) => ({ id, type: 'function', function: { name: 'exec', arguments: '{}' } })
   // A run whose calls wait past a queued user row for the reply that takes them, then a stopped turn, then two turns.
   const conversation = (): Array<Record<string, unknown>> => [

@@ -113,6 +113,12 @@ public final class ApiResponses {
     public static final String QUEUE_LINE_CHANGED = "queue_line_changed";
     /** 422 — Queue again found a file the interrupted request was sent with gone, so it was not queued (JF-689). */
     public static final String QUEUE_FILE_MISSING = "queue_file_missing";
+    /** 409 — a Steer found no reply running, or another than the one it named (JF-205). */
+    public static final String STEER_NO_TURN = "steer_no_turn";
+    /** 409 — a Steer into a reply that did not start from the operator: the request runs as its own turn (JF-205). */
+    public static final String STEER_NOT_YOURS = "steer_not_yours";
+    /** 422 — a request with attachments cannot join a running reply (JF-205). */
+    public static final String STEER_ATTACHMENTS = "steer_attachments";
 
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";

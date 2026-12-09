@@ -24,12 +24,15 @@ import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue
 import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
 import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
+import ChatQueueSteerMenu from '~/components/chat/queue/ChatQueueSteerMenu.vue'
 import type { AnsweredRequestView, InterruptedRequestView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
 import {
   displayWords,
   firstWords,
   requestWords,
   runPlaces,
+  steerDisabledReason,
+  steerNote,
   subjectOf,
   type MoveWhere,
   type QueueLineItem,
@@ -124,6 +127,8 @@ const sectionCount = computed(() => {
 const sectionCountShort = computed(() => (allPaused.value || !pausedCount.value ? undefined : `${waitingCount.value} waiting`))
 const runOrder = (item: QueueLineItem) => places.value[items.value.indexOf(item)] ?? 0
 const busyReason = (item: QueueLineItem) => (sending.value.has(item.id) ? 'it’s being sent now' : undefined)
+/** A write's own note first; else what the server says about the request's Steer (D17). */
+const itemNote = (item: QueueLineItem) => notes.value[item.id] ?? steerNote(item)
 /** The control a Retry hands focus to once it leaves with its note: the one whose write it repeats. */
 const itemAction = (verb: QueueVerb) => {
   if (verb === 'resume') return 'pause'
@@ -732,6 +737,13 @@ const draggedRank = computed(() => {
                         :disabled-reason="busyReason(item)"
                         @press="actions.setPaused(item, !item.paused)"
                       />
+                      <!-- Hidden while no reply runs, since there is nothing to join (D16). -->
+                      <ChatQueueSteerMenu
+                        v-if="running"
+                        :subject="subject"
+                        :disabled-reason="steerDisabledReason(item, sending.has(item.id))"
+                        @steer="form => actions.steer(item, form)"
+                      />
                       <ChatQueueIconButton
                         :label="`Cancel: ${subject}`"
                         tip="Cancel"
@@ -744,13 +756,13 @@ const draggedRank = computed(() => {
                     </span>
                   </div>
                   <ChatQueueNote
-                    v-if="notes[item.id]"
+                    v-if="itemNote(item)"
                     data-testid="queue-item-note"
                     class="mt-1"
-                    :note="notes[item.id]!"
+                    :note="itemNote(item)!"
                     :retry-label="`Retry: ${subject}`"
                     retry-testid="queue-item-retry"
-                    :then="itemAction(notes[item.id]!.verb)"
+                    :then="itemAction(itemNote(item)!.verb)"
                   />
                 </div>
               </template>

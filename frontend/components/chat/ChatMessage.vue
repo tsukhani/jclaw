@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowPathIcon,
+  ArrowTurnDownRightIcon,
   ArrowUturnLeftIcon,
   ArrowsRightLeftIcon,
   CheckIcon,
@@ -9,6 +10,7 @@ import {
   ExclamationTriangleIcon,
   PencilIcon,
   PhotoIcon,
+  QuestionMarkCircleIcon,
   SpeakerWaveIcon,
   SpeakerXMarkIcon,
   TrashIcon,
@@ -28,6 +30,7 @@ import { thinkingHeaderLabel } from '~/utils/thinking'
 import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 import { markScrollRegion } from '~/utils/scroll-region'
 import { SELF_EDIT_KIND } from '~/utils/self-edit'
+import { steeredOf } from '~/utils/steered-message'
 import { mcpImageFiles, withToolImages } from '~/utils/tool-images'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
@@ -112,6 +115,7 @@ const emit = defineEmits<{
 // Resolved once so the template narrows them under v-if; CodeQL reads template expressions as plain
 // JavaScript, where a `!` assertion is a parse error that drops the expression from its analysis.
 const quoted = computed(() => quotedParts(props.msg))
+const steered = computed(() => (props.msg.role === 'user' ? steeredOf(props.msg) : null))
 const route = computed(() => routeOf(props.msg))
 
 const PROSE_REGION_LABEL = 'Reply content, scrolls sideways'
@@ -316,6 +320,20 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         v-if="msg.role === 'user'"
         class="group"
       >
+        <p
+          v-if="steered"
+          data-testid="steered-label"
+          class="flex justify-end mb-1"
+        >
+          <span class="text-xs text-fg-muted inline-flex items-center gap-1">
+            <component
+              :is="steered.form === 'ask' ? QuestionMarkCircleIcon : ArrowTurnDownRightIcon"
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            />
+            {{ steered.label }}
+          </span>
+        </p>
         <!-- JCLAW-279: persisted attachment chips, rendered on conversation reload.
              Placed above the message bubble so the hover-action icons that sit below
              the bubble unambiguously apply to the message text rather than the
@@ -349,6 +367,14 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-html="renderMarkdown(msg.content ?? '', agentId)"
         />
         <!-- eslint-enable vue/no-v-html -->
+        <!-- The operator's own words: an Ask's row holds the framing the model was sent (D15). -->
+        <div
+          v-else-if="steered"
+          data-testid="steered-text"
+          class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
+        >
+          {{ steered.text }}
+        </div>
         <div
           v-else-if="quoted"
           class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"

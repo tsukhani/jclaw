@@ -1,0 +1,302 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AttachmentService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
+import services.Tx;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Chat's Steer (JF-205) over HTTP: what {@code POST .../queue/{itemId}/steer} answers for each form and each refusal,
+ * and what the Queue panel's read then says about the request.
+ */
+class ApiConversationQueueSteerTest extends FunctionalTest {
+
+    private static final String RUNNING = "Draft the release notes for v1.1";
+    private static final String WAITING = "Use the changelog from main, not the branch";
+    private static final String GONE = "It's no longer waiting: it already ran or was canceled.";
+    private static final String NO_TURN = "No reply is running, or another one runs now: nothing was steered.";
+    private static final String NOT_YOURS =
+            "The running reply didn't start from you, so it can't take your message. It runs as its own turn.";
+
+    private final List<Long> used = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void forget() {
+        used.forEach(ConversationQueue::forgetForTest);
+    }
+
+    /** {@code modelProvider} names no configured provider: a request handed on fails before reaching any model. */
+    private Conversation seed(String channelType) {
+        var convo = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf205-" + channelType;
+            agent.modelProvider = "jf205-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var c = new Conversation();
+            c.agent = agent;
+            c.channelType = channelType;
+            c.peerId = "admin";
+            c.save();
+            return c;
+        });
+        used.add(convo.id);
+        return convo;
+    }
+
+    /** {@code running} takes the conversation on a flag the test holds; {@code waiting} waits behind it. */
+    private static long busyWith(Conversation convo, QueuedMessage running, QueuedMessage waiting) {
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, running, flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, waiting));
+        return ConversationQueue.snapshot(convo.id, convo.channelType).running().turn();
+    }
+
+    private static QueuedMessage queued(Conversation convo, String text) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent);
+    }
+
+    /** A request whose sender's trust differs from the operator's Chat sends (JF-148). */
+    private static QueuedMessage trusted(Conversation convo, String text) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false, List.of(), null, true,
+                null);
+    }
+
+    private static String steerPath(Conversation convo) {
+        long item = ConversationQueue.snapshot(convo.id, convo.channelType).pending().getFirst().id();
+        return "/api/conversations/" + convo.id + "/queue/" + item + "/steer";
+    }
+
+    private static Http.Response steer(Conversation convo, String body) {
+        return POST(steerPath(convo), "application/json", body);
+    }
+
+    /** The waiting request as the Queue panel reads it: its text, its steer and why a Steer would be refused. */
+    private static String item(Conversation convo) {
+        var response = GET("/api/conversations/" + convo.id + "/queue");
+        assertIsOk(response);
+        var pending = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("pending");
+        if (pending.isEmpty()) return "(none)";
+        var o = pending.get(0).getAsJsonObject();
+        return o.get("text").getAsString() + " | steer=" + text(o, "steer") + " | refusal=" + text(o, "steerRefusal")
+                + (o.get("paused").getAsBoolean() ? " | paused" : "");
+    }
+
+    private static String text(JsonObject o, String field) {
+        return o.get(field).isJsonNull() ? "null" : o.get(field).getAsString();
+    }
+
+    private static void assertBody(String expected, Http.Response response) {
+        assertIsOk(response);
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(getContent(response)));
+    }
+
+    private static void assertError(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(code, body.get("code").getAsString());
+        assertEquals(message, body.get("message").getAsString());
+    }
+
+    // ── Each form ──
+
+    @Test
+    void aRedirectIntoTheNamedTurnIsMarkedAndTheReadSaysSo() {
+        var convo = seed("web");
+        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\",\"turn\":" + turn + "}"));
+
+        assertEquals(WAITING + " | steer=redirect | refusal=null", item(convo));
+    }
+
+    @Test
+    void anAskIsMarkedAndAPausedRequestSteeredIsResumed() {
+        var convo = seed("web");
+        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
+        ConversationQueue.setPaused(convo.id, item, true);
+        assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
+
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\",\"turn\":" + turn + "}"));
+
+        assertEquals(WAITING + " | steer=ask | refusal=null", item(convo));
+    }
+
+    @Test
+    void steeringAgainChangesTheForm() {
+        var convo = seed("web");
+        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
+
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\"}"));
+
+        assertEquals(WAITING + " | steer=redirect | refusal=null", item(convo));
+    }
+
+    // ── After the turn's last model call (D17) ──
+
+    @Test
+    void aSteerAfterTheReplyIsSavedIsMissedAndTheRequestStaysInLine() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, flag, () -> {}));
+
+        assertBody("{\"result\":\"missed\"}", steer(convo, "{\"form\":\"redirect\"}"));
+
+        assertEquals(WAITING + " | steer=missed | refusal=null", item(convo));
+        assertEquals(List.of(), ConversationQueue.takeSteered(convo.id, flag, _ -> true),
+                "a turn that saved its reply takes nothing at a boundary");
+    }
+
+    @Test
+    void aSteerMarkedBeforeTheReplyIsSavedReadsAsMissedOnceItIs() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
+
+        assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, flag, () -> {}));
+
+        assertEquals(WAITING + " | steer=missed | refusal=null", item(convo));
+    }
+
+    @Test
+    void whenAnotherTurnStartsTheMissedSteerClearsAndSteerIsOfferedAgain() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, "Next up")));
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long steered = ConversationQueue.snapshot(convo.id, "web").pending().get(1).id();
+        assertEquals(ConversationQueue.SteerResult.MARKED,
+                ConversationQueue.steer(convo.id, steered, ConversationQueue.SteerForm.ASK, null));
+        assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, generation, flag, () -> {}));
+
+        var next = ConversationQueue.drain(convo.id, generation);
+
+        assertEquals(List.of("Next up"), next.stream().map(QueuedMessage::text).toList());
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    // ── Refused ──
+
+    @Test
+    void aSteerForATurnThatEndedIsRefusedAndChangesNothing() {
+        var convo = seed("web");
+        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+
+        assertError(409, "steer_no_turn", NO_TURN, steer(convo, "{\"form\":\"ask\",\"turn\":" + (turn + 1) + "}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    @Test
+    void aSteerWithNothingRunningIsRefused() {
+        var convo = seed("web");
+        long turn = busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
+        ConversationQueue.setPaused(convo.id, item, true);
+        long generation = ConversationQueue.currentGeneration(convo.id);
+        assertEquals(List.of(), ConversationQueue.drain(convo.id, generation), "test precondition: nothing runs");
+
+        assertError(409, "steer_no_turn", NO_TURN, steer(convo, "{\"form\":\"redirect\",\"turn\":" + turn + "}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
+    }
+
+    @Test
+    void aRequestWithAttachmentsIsRefusedAndTheReadSaysWhyBeforeTheClick() {
+        var convo = seed("web");
+        var files = List.of(new AttachmentService.Input("staged-1", "floor-plan.pdf", "application/pdf", 1024L, "file"));
+        busyWith(convo, queued(convo, RUNNING),
+                new QueuedMessage(WAITING, convo.channelType, convo.peerId, convo.agent, files));
+        assertEquals(WAITING + " | steer=null | refusal=attachments", item(convo));
+
+        assertError(422, "steer_attachments", "A message with attachments can't join a running reply.",
+                steer(convo, "{\"form\":\"redirect\"}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=attachments", item(convo));
+    }
+
+    @Test
+    void aSteerIntoATurnWhoseTrustDiffersIsRefusedAndTheRequestRunsAsItsOwnTurn() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, trusted(convo, RUNNING), flag);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertEquals(WAITING + " | steer=null | refusal=not_yours", item(convo));
+
+        assertError(409, "steer_not_yours", NOT_YOURS, steer(convo, "{\"form\":\"ask\"}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=not_yours", item(convo));
+        var next = ConversationQueue.drain(convo.id, generation);
+        assertEquals(List.of(WAITING), next.stream().map(QueuedMessage::text).toList(), "it runs as its own turn");
+    }
+
+    @Test
+    void aSteerIntoASubagentResultsTurnIsRefused() {
+        var convo = seed("web");
+        var wake = new QueuedMessage("[subagent result] the report is ready", convo.channelType, convo.peerId,
+                convo.agent, true, List.of());
+        busyWith(convo, wake, queued(convo, WAITING));
+
+        assertError(409, "steer_not_yours", NOT_YOURS, steer(convo, "{\"form\":\"redirect\"}"));
+    }
+
+    @Test
+    void aRequestNoLongerWaitingIsGone() {
+        var convo = seed("web");
+        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+        var path = steerPath(convo);
+        long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
+        assertEquals(ConversationQueue.ItemChange.DONE, ConversationQueue.cancel(convo.id, item));
+
+        assertError(409, "queue_item_gone", GONE, POST(path, "application/json", "{\"form\":\"ask\"}"));
+    }
+
+    @Test
+    void aFormOtherThanRedirectOrAskIsRefused() {
+        var convo = seed("web");
+        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+
+        assertError(400, "invalid_request", "form must be redirect or ask.", steer(convo, "{\"form\":\"interrupt\"}"));
+        assertError(400, "invalid_request", "form must be redirect or ask.", steer(convo, "{}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    @Test
+    void aTelegramConversationOffersNoSteer() {
+        var convo = seed("telegram");
+        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+
+        assertStatus(400, steer(convo, "{\"form\":\"ask\"}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+}

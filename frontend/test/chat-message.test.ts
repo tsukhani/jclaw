@@ -54,6 +54,19 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(c.text()).not.toContain('Tell the user')
   })
 
+  it.each([
+    ['steer_ask', 'Asked during the reply'],
+    ['steer_redirect', 'Redirected the reply'],
+  ])('a %s row shows its label above the operator\'s own words, not what the model was sent (JF-205)', async (kind, label) => {
+    const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 4, role: 'user', messageKind: kind,
+      content: 'The operator asked this while you were working.\n\nQuestion: Only staging?',
+      metadata: { text: 'Only staging?' } } as Partial<Message>)) })
+
+    expect(c.find('[data-testid="steered-label"]').text()).toBe(label)
+    expect(c.find('[data-testid="steered-text"]').text()).toBe('Only staging?')
+    expect(c.text()).not.toContain('The operator asked this')
+  })
+
   it('renders a user message\'s plain-text content', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ role: 'user', content: 'howdy there' })) })
     expect(c.text()).toContain('howdy there')

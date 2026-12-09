@@ -24,6 +24,7 @@ import utils.JsonArgs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static utils.GsonHolder.GSON;
@@ -49,6 +50,12 @@ public class ApiConversationQueueController extends Controller {
 
     /** @param turn the id of the turn the page shows running, which Run now stops; omitted, nothing is stopped */
     public record RunNowRequest(@Nullable Long turn) {}
+
+    /**
+     * @param form {@code redirect} or {@code ask}
+     * @param turn the id of the turn the page shows running; omitted, the request joins whatever runs
+     */
+    public record SteerRequest(String form, @Nullable Long turn) {}
 
     /**
      * @param to    the place to move it to, 0 first, among the requests {@code order} lists
@@ -81,6 +88,38 @@ public class ApiConversationQueueController extends Controller {
         var result = ConversationQueue.runNow(id, ChannelType.WEB.value, item, turn);
         if (result == ConversationQueue.RunNow.GONE) gone();
         renderJSON(GSON.toJson(new ResultResponse(result.name().toLowerCase(Locale.ROOT))));
+    }
+
+    /**
+     * POST /api/conversations/{id}/queue/{itemId}/steer — Steer (JF-205): the request joins the reply the body's
+     * {@code turn} names after that reply's current tool round, before its next model call, as a Redirect, written as
+     * sent, or an Ask, framed to be answered before the reply carries on. {@code missed} when the reply has already made
+     * its last model call: the request stays in line and runs as its own turn (D17). A request with attachments, or a
+     * reply that did not start from the operator, is refused, and the request runs as its own turn.
+     */
+    @RequestBody(content = @Content(schema = @Schema(implementation = SteerRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Steer a waiting request into the running reply, before its next model call")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void steer(Long id, @Nullable Long itemId) {
+        requireWebConversation(id);
+        long item = requireItemId(itemId);
+        var body = JsonBodyReader.readJsonBody();
+        var form = ConversationQueue.SteerForm.of(body != null ? JsonArgs.optString(body, "form") : null);
+        if (form == null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "form must be redirect or ask.");
+        var turn = body != null ? JsonArgs.optLong(body, "turn") : null;
+        switch (ConversationQueue.steer(id, item, Objects.requireNonNull(form), turn)) {
+            case MARKED -> renderJSON(GSON.toJson(new ResultResponse("steered")));
+            case MISSED -> renderJSON(GSON.toJson(new ResultResponse("missed")));
+            case GONE -> gone();
+            case NO_TURN -> ApiResponses.error(409, ApiResponses.STEER_NO_TURN,
+                    "No reply is running, or another one runs now: nothing was steered.");
+            case ATTACHMENTS -> ApiResponses.error(422, ApiResponses.STEER_ATTACHMENTS,
+                    "A message with attachments can't join a running reply.");
+            case NOT_YOURS -> ApiResponses.error(409, ApiResponses.STEER_NOT_YOURS,
+                    "The running reply didn't start from you, so it can't take your message. It runs as its own turn.");
+        }
     }
 
     /** POST /api/conversations/{id}/queue/{itemId}/pause — it keeps its place and is skipped until resumed. */

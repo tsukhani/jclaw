@@ -1,0 +1,262 @@
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { readBody, setResponseStatus, type H3Event } from 'h3'
+import { computed, defineComponent, h, ref } from 'vue'
+import { TooltipProvider } from 'reka-ui'
+import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import { STEER_MISSED_NOTE, STEER_NOT_YOURS_NOTE, useChatQueueActions } from '~/composables/useChatQueueActions'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+
+/**
+ * Steer in the Queue panel (JF-205, M1-24): the menu's two forms, what each sends, what the item says once the server
+ * reads it as steered, and each reason Steer is unavailable, against a fake of the server's line.
+ */
+const CONVO = 8
+const BASE = `/api/conversations/${CONVO}/queue`
+const TICKET = 'Then open a JF ticket for the cert-renewal hook so this can\'t recur'
+const SUBJECT = 'Then open a JF ticket for…'
+
+let requests: Array<{ path: string, body: unknown }>
+let line: QueuedMessageView[]
+let running: RunningRequestView | null
+let announced: string[]
+/** The answer the steer route gives instead of the fake's own. */
+let refusal: ((event: H3Event) => unknown) | null
+let unregister: Array<() => void> = []
+/** Reads the queue as another tab's write, or the page's next read, would. */
+let rereadNow: () => Promise<unknown>
+
+function item(id: number, text: string, extra: Partial<QueuedMessageView> = {}): QueuedMessageView {
+  return { id, text, attachmentNames: [], position: 1, paused: false, queuedAt: '2026-12-05T07:39:05Z', steer: null,
+    steerRefusal: null, ...extra }
+}
+
+function status(): ConversationQueueStatus {
+  return { busy: running != null, queueSize: line.length, stoppable: true, stopDropsQueue: false, pending: line,
+    clears: 0, running, limit: 20, channel: 'web' }
+}
+
+function serveLine() {
+  unregister.push(registerEndpoint(BASE, () => status()))
+  for (const q of line) {
+    unregister.push(registerEndpoint(`${BASE}/${q.id}/steer`, {
+      method: 'POST',
+      handler: async (event: H3Event) => {
+        const body = await readBody(event) as { form: 'redirect' | 'ask' }
+        requests.push({ path: event.path.replace(/^\/_/, ''), body })
+        if (refusal) return refusal(event)
+        line = line.map(x => (x.id === q.id ? { ...x, steer: body.form } : x))
+        return { result: 'steered' }
+      },
+    }))
+  }
+}
+
+function refuse(statusCode: number, code: string, message: string) {
+  return (event: H3Event) => {
+    setResponseStatus(event, statusCode)
+    return { type: 'error', code, message }
+  }
+}
+
+/** Holds the panel's actions as the chat page does, over the line its reread brings back. */
+const Host = defineComponent({
+  setup() {
+    const shown = ref<ConversationQueueStatus>(status())
+    async function reread() {
+      try {
+        shown.value = await $fetch<ConversationQueueStatus>(BASE)
+        return shown.value
+      }
+      catch {
+        return null
+      }
+    }
+    rereadNow = reread
+    const actions = useChatQueueActions({
+      conversationId: ref(CONVO),
+      line: computed(() => shown.value.pending ?? []),
+      running: computed(() => shown.value.running ?? null),
+      limit: computed(() => 20),
+      interrupted: computed(() => []),
+      answered: computed(() => []),
+      alwaysInterrupt: computed(() => false),
+      reread,
+      announce: text => announced.push(text),
+    })
+    return () => h(TooltipProvider, null, () => h(ChatQueueSection, { actions, running: shown.value.running ?? null,
+      limit: 20 }))
+  },
+})
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await flushPromises()
+}
+
+async function mountQueue() {
+  serveLine()
+  const wrapper = await mountSuspended(Host)
+  await settle()
+  return wrapper
+}
+
+type Wrapper = Awaited<ReturnType<typeof mountQueue>>
+const steerButton = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-steer"]`)
+const note = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-note"]`)
+
+/** Opens the item's Steer menu and picks `form`. */
+async function steer(w: Wrapper, id: number, form: 'redirect' | 'ask') {
+  await steerButton(w, id).trigger('click')
+  await settle()
+  document.querySelector<HTMLElement>(`[data-testid="queue-steer-${form}"]`)!.click()
+  await settle()
+}
+
+beforeEach(() => {
+  requests = []
+  announced = []
+  refusal = null
+  running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+  line = [item(44, TICKET)]
+})
+enableAutoUnmount(afterEach)
+afterEach(() => {
+  unregister.forEach(off => off())
+  unregister = []
+})
+
+describe('Steer: the menu and its two forms', () => {
+  it('offers Redirect and Ask, each with its meaning, under the menu\'s label and above its footer', async () => {
+    const w = await mountQueue()
+    expect(steerButton(w, 44).attributes('aria-label')).toBe(`Steer: ${SUBJECT}`)
+    expect(steerButton(w, 44).text()).toBe('Steer')
+
+    await steerButton(w, 44).trigger('click')
+    await settle()
+
+    const menu = document.querySelector<HTMLElement>('[data-testid="queue-steer-menu"]')!
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => [...i.querySelectorAll('span > span')].map(s => s.textContent)))
+      .toEqual([['Redirect', 'Change what the reply is doing'], ['Ask', 'Answer this, then carry on with the task']])
+    expect(menu.textContent).toContain('Steer into the running reply')
+    expect(menu.textContent).toContain('Joins before the reply’s next model call.')
+    expect(requests).toEqual([])
+  })
+
+  it('a Redirect sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
+    const w = await mountQueue()
+
+    await steer(w, 44, 'redirect')
+
+    expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'redirect', turn: 41 } }])
+    expect(note(w, 44).text()).toBe('Steered as a Redirect: it joins before the reply’s next model call.')
+    expect(note(w, 44).classes()).toContain('text-info')
+    expect(announced).toEqual([`Redirected the reply with “${SUBJECT}”`])
+  })
+
+  it('an Ask sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
+    const w = await mountQueue()
+
+    await steer(w, 44, 'ask')
+
+    expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'ask', turn: 41 } }])
+    expect(note(w, 44).text()).toBe('Steered as an Ask: it joins before the reply’s next model call.')
+    expect(announced).toEqual([`Asked “${SUBJECT}” during the reply`])
+  })
+
+  it('is hidden while no reply runs, since there is nothing to join', async () => {
+    running = null
+    const w = await mountQueue()
+
+    expect(w.find('[data-item-id="44"]').exists()).toBe(true)
+    expect(steerButton(w, 44).exists()).toBe(false)
+  })
+})
+
+describe('Steer: unavailable, with its reason', () => {
+  it.each([
+    ['a request with attachments', { attachmentNames: ['floor-plan.pdf'], steerRefusal: 'attachments' as const },
+      'a message with attachments can’t join a running reply'],
+    ['a reply that did not start from the operator', { steerRefusal: 'not_yours' as const },
+      'the running reply didn’t start from you'],
+    ['a request whose Steer missed the last reply', { steer: 'missed' as const },
+      'its Steer missed the last reply, so it runs as its own turn'],
+  ])('%s: aria-disabled, says why, and a press sends nothing', async (_, extra, reason) => {
+    line = [item(44, TICKET, extra)]
+    const w = await mountQueue()
+
+    const button = steerButton(w, 44)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('aria-description')).toBe(`Unavailable: ${reason}`)
+    await button.trigger('click')
+    await settle()
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(requests).toEqual([])
+  })
+
+  it('a Steer the reply\'s last model call left behind says it runs as its own turn, once', async () => {
+    line = [item(44, TICKET, { steer: 'ask' })]
+    const w = await mountQueue()
+    expect(announced).toEqual([])
+
+    line = [item(44, TICKET, { steer: 'missed' })]
+    await rereadNow()
+    await settle()
+    await rereadNow()
+    await settle()
+
+    expect(note(w, 44).text()).toBe(STEER_MISSED_NOTE)
+    expect(note(w, 44).classes()).toContain('text-info')
+    expect(announced).toEqual([`“${SUBJECT}”: ${STEER_MISSED_NOTE}`])
+  })
+})
+
+describe('Steer: refused or failed', () => {
+  it('a reply that did not start from the operator: says, as information, that it runs as its own turn', async () => {
+    refusal = refuse(409, 'steer_not_yours',
+      'The running reply didn\'t start from you, so it can\'t take your message. It runs as its own turn.')
+    const w = await mountQueue()
+
+    await steer(w, 44, 'ask')
+
+    expect(note(w, 44).text()).toBe(STEER_NOT_YOURS_NOTE)
+    expect(note(w, 44).classes()).toContain('text-info')
+    expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
+    expect(announced).toEqual([`“${SUBJECT}”: ${STEER_NOT_YOURS_NOTE}`])
+  })
+
+  it('a save that failed says so with Retry, and Retry sends the same form again', async () => {
+    refusal = refuse(500, 'internal_error', 'boom')
+    const w = await mountQueue()
+
+    await steer(w, 44, 'ask')
+
+    expect(note(w, 44).text()).toBe('Couldn’t steer it: JClaw couldn’t save it. Nothing changed. Retry')
+    expect(note(w, 44).classes()).toContain('text-danger')
+    refusal = null
+    await note(w, 44).find('[data-testid="queue-item-retry"]').trigger('click')
+    await settle()
+    expect(requests.map(r => r.body)).toEqual([{ form: 'ask', turn: 41 }, { form: 'ask', turn: 41 }])
+    expect(note(w, 44).text()).toBe('Steered as an Ask: it joins before the reply’s next model call.')
+  })
+
+  it('a reply that ended before the Steer reached it says so, with no Retry', async () => {
+    refusal = refuse(409, 'steer_no_turn', 'No reply is running, or another one runs now: nothing was steered.')
+    const w = await mountQueue()
+
+    await steer(w, 44, 'redirect')
+
+    expect(note(w, 44).text()).toBe('Couldn’t steer it: the reply it was for has ended. Nothing changed.')
+    expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
+  })
+
+  it('a request that left the line says it is no longer waiting, with no Retry', async () => {
+    refusal = refuse(409, 'queue_item_gone', 'It\'s no longer waiting: it already ran or was canceled.')
+    const w = await mountQueue()
+
+    await steer(w, 44, 'redirect')
+
+    expect(note(w, 44).text()).toBe('Couldn’t steer it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
+    expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
+  })
+})

@@ -1,4 +1,5 @@
 import type { ToolCall, ToolCallResultStructured } from '~/types/api'
+import { isSteered } from '~/utils/steered-message'
 
 /**
  * JCLAW-170: merge tool-role message rows into the following assistant
@@ -185,6 +186,7 @@ interface LoadedRow {
   toolCalls?: unknown[] | null
   attachments?: unknown[] | null
   subagentRunId?: number | null
+  messageKind?: string | null
 }
 
 // True once a row leaves nothing for hydrateToolCalls to carry forward, false while calls wait for a content row.
@@ -206,7 +208,8 @@ export function turnWindowStart(rows: ReadonlyArray<RawRow | LoadedRow>, opensCo
   let settled = false
   for (let i = 0; i < rows.length; i++) {
     const m = rows[i]!
-    if (settled && m.role === 'user' && !m.subagentRunId) return i
+    // A steered request is part of the turn it joined, so it never opens a window either.
+    if (settled && m.role === 'user' && !m.subagentRunId && !isSteered(m)) return i
     settled = settlesAt(m, settled)
   }
   return -1
@@ -224,7 +227,14 @@ export function settledRowId(rows: ReadonlyArray<RawRow | LoadedRow>): number | 
 export function hydrateToolCalls(msgs: RawRow[]): void {
   const resultsByCallId = indexToolResults(msgs)
   const pending: Pending = { calls: [], attachments: [] }
-  for (const m of msgs) {
+  for (const [i, m] of msgs.entries()) {
+    // A request steered into the turn joined after these calls ran: they show above it, not on the reply below (JF-205).
+    if (m.role === 'user' && isSteered(m) && !pendingIsEmpty(pending)) {
+      attachLeftoverPending(msgs.slice(0, i), pending.calls, pending.attachments)
+      pending.calls = []
+      pending.attachments = []
+      continue
+    }
     if (m.role !== 'assistant') continue
     drainIntermediateRow(m, resultsByCallId, pending)
     flushIntoContentRow(m, pending)

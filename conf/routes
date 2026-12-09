@@ -321,6 +321,7 @@ DELETE  /api/conversations/{id}/queue/interrupted  ApiConversationQueueControlle
 POST    /api/conversations/{id}/queue/interrupted/{entryId}/requeue  ApiConversationQueueController.requeueInterrupted
 DELETE  /api/conversations/{id}/queue/interrupted/{entryId}  ApiConversationQueueController.dismissInterrupted
 POST    /api/conversations/{id}/queue/{itemId}/run    ApiConversationQueueController.runNow
+POST    /api/conversations/{id}/queue/{itemId}/steer  ApiConversationQueueController.steer
 POST    /api/conversations/{id}/queue/{itemId}/pause  ApiConversationQueueController.pause
 POST    /api/conversations/{id}/queue/{itemId}/resume ApiConversationQueueController.resume
 POST    /api/conversations/{id}/queue/{itemId}/move   ApiConversationQueueController.move

@@ -258,6 +258,7 @@ public final class ToolCallLoopRunner {
                     fallback, currentMessages, tools, sink, round, taskRunId, overflow, frames, turnCancel,
                     toolImages, weave);
             if (roundOutcome != null) return roundOutcome;
+            SteerJoin.join(conversationId, turnCancel, sink, currentMessages, null);
         }
 
         return closeAtRoundCap(agent, conversation, primary, fallback, currentMessages, overflow, maxRounds, weave);
@@ -920,6 +921,7 @@ public final class ToolCallLoopRunner {
             }
         }
 
+        SteerJoin.join(ctx.conversationId(), ctx.isCancelled(), ctx.sink(), currentMessages, ctx.cb().onStatus());
         ctx.cb().onStatus().accept("Processing results (round %d)...".formatted(round + 1));
         EventLogger.info("llm", ctx.agent().name, null,
                 "Streaming round %d: continuing LLM call after tool results".formatted(round + 1));

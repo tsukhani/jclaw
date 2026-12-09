@@ -7,6 +7,7 @@ import type {
   InterruptedRequestView,
   QueuedMessageView,
   RunningRequestView,
+  SteerForm,
 } from '~/composables/useChatBackgroundTurn'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
@@ -14,7 +15,7 @@ import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 /** A request in the Queue panel's line: one the server listed, so its writes can name it. */
 export type QueueLineItem = QueuedMessageView & { id: number }
 
-export type QueueVerb = 'run' | 'pause' | 'resume' | 'cancel' | 'move' | 'clear'
+export type QueueVerb = 'run' | 'pause' | 'resume' | 'cancel' | 'move' | 'clear' | 'steer'
   | 'requeue' | 'dismiss' | 'clear-interrupted' | 'remove-answered' | 'always-interrupt'
 export type MoveWhere = 'top' | 'up' | 'down' | 'bottom'
 
@@ -60,6 +61,8 @@ export interface UseChatQueueActions {
   /** Requests whose Run now the server has not answered yet, or whose line it took has not been read back (M1-77, F24). */
   sending: Ref<Set<number>>
   runNow: (item: QueueLineItem) => Promise<void>
+  /** Steer it into the running reply as a Redirect or an Ask (JF-205). */
+  steer: (item: QueueLineItem, form: SteerForm) => Promise<void>
   setPaused: (item: QueueLineItem, paused: boolean) => Promise<void>
   setAllPaused: (paused: boolean) => Promise<void>
   cancel: (item: QueueLineItem) => Promise<void>
@@ -131,6 +134,29 @@ export function runPlaces(line: readonly { position: number, paused?: boolean }[
   })
 }
 
+/** M1-27, D17: said under a request whose Steer the reply's last model call left behind. */
+export const STEER_MISSED_NOTE = 'Will run as its own turn: the reply made no further model call.'
+/** M1-27, F20: a Steer the server refused because the running reply did not start from the operator. */
+export const STEER_NOT_YOURS_NOTE = 'Not steered: the running reply didn’t start from you, so it can’t take your message. It runs as its own turn.'
+
+/** What the item says about its Steer while the server reads it as steered into the running reply. */
+export function steerNote(item: QueuedMessageView): QueueItemNote | null {
+  if (item.steer === 'missed') return { tone: 'info', text: STEER_MISSED_NOTE, verb: 'steer' }
+  if (item.steer === 'redirect' || item.steer === 'ask') {
+    const form = item.steer === 'ask' ? 'an Ask' : 'a Redirect'
+    return { tone: 'info', text: `Steered as ${form}: it joins before the reply’s next model call.`, verb: 'steer' }
+  }
+  return null
+}
+
+/** Why Steer is unavailable on it (D16, F20, F21, F24); undefined when it is offered. */
+export function steerDisabledReason(item: QueuedMessageView, sending: boolean): string | undefined {
+  if (item.steerRefusal === 'attachments') return 'a message with attachments can’t join a running reply'
+  if (item.steerRefusal === 'not_yours') return 'the running reply didn’t start from you'
+  if (item.steer === 'missed') return 'its Steer missed the last reply, so it runs as its own turn'
+  return sending ? 'it’s being sent now' : undefined
+}
+
 /** What a waiting request's bubble says under it (M1-59): its place among those that will run, from `runPlaces`. */
 export function queuedStatus(place: number): string {
   if (place === 1) return 'Queued · next'
@@ -181,6 +207,8 @@ export function queueWriteFailure(details: ApiErrorDetails | null, verb: QueueVe
   if (status >= 500) return { reason: `JClaw couldn’t save ${them ? 'them' : 'it'}`, retry: true, gone: false }
   // Only a resend's refusal reaches here: the first one is sent again against the line read back.
   if (verb === 'move' && details?.code === 'queue_line_changed') return { reason: 'the line kept changing', retry: false, gone: false }
+  // It still waits: the reply the page showed running ended before the Steer reached it.
+  if (verb === 'steer' && details?.code === 'steer_no_turn') return { reason: 'the reply it was for has ended', retry: false, gone: false }
   if (status === 404 || status === 409) return { reason: GONE, retry: false, gone: true }
   const message = (details?.message ?? '').replace(/\.$/, '')
   return { reason: message ? message.charAt(0).toLowerCase() + message.slice(1) : 'JClaw refused it', retry: false, gone: false }
@@ -235,8 +263,15 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return [...kept, ...arrived]
   })
 
+  /** Requests whose missed Steer this tab has said, so a reread that still shows it says nothing more (D17). */
+  let missedSaid = new Set<number>()
   watch(line, () => {
     if (movesInFlight === 0) order.value = null
+    const missed = new Set(listed.value.filter(q => q.steer === 'missed').map(q => q.id))
+    for (const q of listed.value) {
+      if (q.steer === 'missed' && !missedSaid.has(q.id)) announce(`“${subjectOf(q)}”: ${STEER_MISSED_NOTE}`)
+    }
+    missedSaid = missed
     // A note on a request that left the line has nothing left to sit under.
     const ids = new Set(listed.value.map(q => q.id))
     const gone = Object.entries(notes.value).filter(([id]) => !ids.has(Number(id))).map(([, note]) => note)
@@ -334,6 +369,29 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
       next.delete(item.id)
       sending.value = next
     }
+  }
+
+  async function steer(item: QueueLineItem, form: SteerForm) {
+    if (sending.value.has(item.id)) return
+    // The turn the page shows running: one that ended meanwhile never takes it.
+    const turn = deps.running.value?.turn
+    const result = await itemSend(item, '/steer', 'POST', { form, ...(turn != null ? { turn } : {}) })
+    if (result.stale) return
+    void reread()
+    if (result.ok) {
+      // A missed Steer is said by the read that shows it, in every tab alike.
+      if (result.answer.result !== 'missed') {
+        announce(form === 'ask' ? `Asked “${subjectOf(item)}” during the reply` : `Redirected the reply with “${subjectOf(item)}”`)
+      }
+      return
+    }
+    if (result.details?.code === 'steer_not_yours') {
+      // Nothing is lost: it runs as its own turn, so this is information, not an error (F20).
+      notes.value = { ...notes.value, [item.id]: { tone: 'info', text: STEER_NOT_YOURS_NOTE, verb: 'steer' } }
+      announce(`“${subjectOf(item)}”: ${STEER_NOT_YOURS_NOTE}`)
+      return
+    }
+    fail(item, 'steer', result.details, () => void steer(item, form))
   }
 
   async function setPaused(item: QueueLineItem, paused: boolean) {
@@ -615,6 +673,7 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     bulkNote,
     sending,
     runNow,
+    steer,
     setPaused,
     setAllPaused,
     cancel,

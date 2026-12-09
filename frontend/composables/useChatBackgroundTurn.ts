@@ -21,7 +21,17 @@ export interface QueuedMessageView {
   batch?: number | null
   /** The operator sent it from Chat; on a channel conversation the rest are its senders'. */
   fromChat?: boolean
+  /**
+   * Its Steer into the running reply (JF-205): the form while it waits for that reply's next model call, `missed` once
+   * the reply made its last one, so it runs as its own turn. Null when not steered into the reply running now.
+   */
+  steer?: SteerForm | 'missed' | null
+  /** Why a Steer into the running reply would be refused; null when it would be taken, or nothing runs. */
+  steerRefusal?: 'attachments' | 'not_yours' | null
 }
+
+/** The two ways a waiting request joins the running reply (JF-205 D16). */
+export type SteerForm = 'redirect' | 'ask'
 
 /** The request the running turn answers; `text` is null for a turn a subagent result started. */
 export interface RunningRequestView {

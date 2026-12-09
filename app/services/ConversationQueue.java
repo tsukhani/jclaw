@@ -244,6 +244,10 @@ public class ConversationQueue {
         final Instant queuedAt;
         /** Skipped by every hand-over until resumed; it keeps its place in line meanwhile. Guarded by the state's lock. */
         boolean paused;
+        /** How the operator steered it into the turn {@link #steerTurn} names (JF-205); null when not. Guarded likewise. */
+        @Nullable SteerForm steer;
+        /** The {@link QueueState#ownerTurn} it was steered into: once another turn runs, the steer no longer applies. */
+        long steerTurn;
 
         Waiting(QueuedMessage message, Instant queuedAt, boolean paused) {
             this.message = message;
@@ -369,6 +373,25 @@ public class ConversationQueue {
 
         @Nullable Waiting find(long id) {
             for (var waiting : pending) if (waiting.id == id) return waiting;
+            return null;
+        }
+
+        /** The form {@code waiting} is steered into the running turn with; null when it is not, or into an earlier one. */
+        @Nullable SteerForm steerOf(Waiting waiting) {
+            return ownerTurn != 0 && waiting.steerTurn == ownerTurn ? waiting.steer : null;
+        }
+
+        /**
+         * Why {@code waiting} cannot be steered into the running turn: it carries files, or the turn answers no request
+         * of the operator's (a subagent's result) or one trusted otherwise (JF-205); null when it can, or nothing runs.
+         */
+        @Nullable SteerRefusal steerRefusal(Waiting waiting) {
+            var owner = ownerMessage;
+            if (!processing || ownerCancel == null || owner == null) return null;
+            if (!waiting.message.attachments().isEmpty()) return SteerRefusal.ATTACHMENTS;
+            if (owner.skipUserAppend() || owner.ownerInitiated() != waiting.message.ownerInitiated()) {
+                return SteerRefusal.NOT_YOURS;
+            }
             return null;
         }
 
@@ -1637,9 +1660,15 @@ public class ConversationQueue {
      *                        run: the messages that share one are answered together, as one reply (JF-690); null on any
      *                        other conversation, where each runs as its own
      * @param fromChat        the operator sent it from Chat ({@link QueuedMessage#fromChat})
+     * @param steer           {@code redirect} or {@code ask} while it waits to join the running turn at that turn's
+     *                        next model call, {@code missed} once the turn has saved its reply and makes no further
+     *                        call, so it runs as its own turn (JF-205 D17); null when not steered into the running turn
+     * @param steerRefusal    {@code attachments} or {@code not_yours} when a Steer into the running turn would be
+     *                        refused (D16, F20); null when it would be taken, or nothing runs
      */
     public record PendingView(long id, String text, List<String> attachmentNames, int position, boolean paused,
-                              String queuedAt, @Nullable Integer batch, boolean fromChat) {}
+                              String queuedAt, @Nullable Integer batch, boolean fromChat, @Nullable String steer,
+                              @Nullable String steerRefusal) {}
 
     /**
      * The request the running turn answers, as the Queue panel marks it (JF-228).
@@ -1684,6 +1713,8 @@ public class ConversationQueue {
         }
         var views = new ArrayList<PendingView>();
         boolean batches = channelType != null && EXTERNAL_CHANNELS.contains(channelType);
+        // Only Chat's own conversations offer Steer (JF-205): elsewhere the waiting messages are their senders'.
+        boolean web = ChannelType.WEB.value.equals(channelType);
         synchronized (state) {
             int turn = 0;
             int end = 0;
@@ -1695,8 +1726,12 @@ public class ConversationQueue {
                 var waiting = state.pending.get(at);
                 if (!waiting.listed()) continue;
                 var message = waiting.message;
+                var form = state.steerOf(waiting);
+                var refusal = web ? state.steerRefusal(waiting) : null;
                 views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
-                        waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat()));
+                        waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
+                        form == null ? null : state.ownerReplySaved ? STEER_MISSED : form.wire,
+                        refusal == null ? null : refusal.wire));
             }
             @Nullable RunningView running = null;
             var owner = state.ownerMessage;
@@ -1925,6 +1960,149 @@ public class ConversationQueue {
             if (removed) noteIfEmpty(state);
         }
         if (removed) announceBusy(conversationId, busy);
+    }
+
+    /** {@link PendingView#steer} of a request whose turn saved its reply before taking it. */
+    static final String STEER_MISSED = "missed";
+
+    /**
+     * The two ways the operator steers a waiting request into the running turn (JF-205 D16): a Redirect joins as written,
+     * an Ask inside {@link #ASK_FRAMING} (D14). Its USER row carries {@link #messageKind}, so the transcript shows the
+     * form and the operator's own words while the model reads what it was sent (D15).
+     */
+    public enum SteerForm {
+        REDIRECT("redirect", "steer_redirect"),
+        ASK("ask", "steer_ask");
+
+        public final String wire;
+        public final String messageKind;
+
+        SteerForm(String wire, String messageKind) {
+            this.wire = wire;
+            this.messageKind = messageKind;
+        }
+
+        public static @Nullable SteerForm of(@Nullable String wire) {
+            for (var form : values()) if (form.wire.equals(wire)) return form;
+            return null;
+        }
+
+        /** What the model is sent, and the row saves. */
+        public String content(String text) {
+            return this == ASK ? ASK_FRAMING.formatted(text) : text;
+        }
+    }
+
+    /** JF-205 D14. */
+    static final String ASK_FRAMING = "The operator asked this while you were working. Answer it, then carry on with the "
+            + "task you were doing from where you left off, without restarting, changing or dropping it.\n\nQuestion: %s";
+
+    /** Why a waiting request cannot join the running turn (JF-205). */
+    public enum SteerRefusal {
+        /** Files cannot join a turn whose request is already built (D16). */
+        ATTACHMENTS("attachments"),
+        /** The turn answers no request of the operator's, or one whose trust differs from this one's (F20). */
+        NOT_YOURS("not_yours");
+
+        public final String wire;
+
+        SteerRefusal(String wire) {
+            this.wire = wire;
+        }
+    }
+
+    /** What a Steer found (JF-205). */
+    public enum SteerResult {
+        /** It joins the turn at that turn's next model call. */
+        MARKED,
+        /** The turn has saved its reply and makes no further model call, so it runs as its own turn (D17). */
+        MISSED,
+        /** It no longer waits. Nothing changed. */
+        GONE,
+        /** No turn runs, or not the one named. Nothing changed. */
+        NO_TURN,
+        ATTACHMENTS,
+        NOT_YOURS
+    }
+
+    /** A request a turn took at a model boundary, with what its USER row needs (JF-205). */
+    public record Steered(String text, SteerForm form, Instant queuedAt, @Nullable Long pendingId) {}
+
+    /**
+     * Steer one waiting request into the running turn (JF-205): it joins that turn as a user message after the turn's
+     * current tool round, before its next model call ({@link #takeSteered}), and never enters a call or a reply under
+     * way. Its pause is cleared, since a steer that misses runs it as its own turn. Steering again changes the form.
+     *
+     * @param turn the {@link #ownerTurn id} of the turn the page showed running; null steers into whatever runs
+     */
+    public static SteerResult steer(Long conversationId, long itemId, SteerForm form, @Nullable Long turn) {
+        var state = queues.get(conversationId);
+        if (state == null) return SteerResult.GONE;
+        SteerResult result;
+        @Nullable LineStore line = null;
+        synchronized (state) {
+            var waiting = state.find(itemId);
+            if (waiting == null || !waiting.listed()) return SteerResult.GONE;
+            if (!state.processing || state.ownerCancel == null || state.ownerMessage == null
+                    || (turn != null && turn != state.ownerTurn)) {
+                return SteerResult.NO_TURN;
+            }
+            var refusal = state.steerRefusal(waiting);
+            if (refusal == SteerRefusal.ATTACHMENTS) return SteerResult.ATTACHMENTS;
+            if (refusal == SteerRefusal.NOT_YOURS) return SteerResult.NOT_YOURS;
+            waiting.steer = form;
+            waiting.steerTurn = state.ownerTurn;
+            if (waiting.paused) {
+                waiting.paused = false;
+                line = takeLine(state);
+            }
+            result = state.ownerReplySaved ? SteerResult.MISSED : SteerResult.MARKED;
+        }
+        announceBusy(conversationId, true);
+        storeLine(conversationId, state, line);
+        return result;
+    }
+
+    /**
+     * At a model boundary of the turn whose cancel flag is {@code turnFlag}, once a tool round's results are in: take
+     * the requests steered into it, which {@code write} saves as USER rows, and return them in line order for the
+     * turn's next call. Under the lock a {@link #stop} takes, so a stop lands either before the take, and they stay
+     * in line, or after the rows are saved. Reads nothing from the database when none is steered.
+     *
+     * @param write saves the rows; false, or a throw, leaves every request waiting as it was
+     */
+    public static List<Steered> takeSteered(Long conversationId, AtomicBoolean turnFlag,
+                                            Predicate<List<Steered>> write) {
+        var state = queues.get(conversationId);
+        if (state == null) return List.of();
+        List<Steered> taken;
+        @Nullable LineStore line;
+        synchronized (state) {
+            if (!state.processing || state.ownerCancel != turnFlag || turnFlag.get() || state.ownerReplySaved) {
+                return List.of();
+            }
+            var joining = state.pending.stream().filter(w -> w.listed() && state.steerOf(w) != null).toList();
+            if (joining.isEmpty()) return List.of();
+            taken = joining.stream().map(w -> new Steered(w.message.text(), Objects.requireNonNull(w.steer),
+                    w.queuedAt, w.message.pendingId())).toList();
+            boolean written;
+            try {
+                written = write.test(taken);
+            } catch (RuntimeException e) {
+                EventLogger.warn(QUEUE, "Steered request(s) of conversation %d not saved; they wait in line: %s"
+                        .formatted(conversationId, e.getMessage()));
+                written = false;
+            }
+            if (!written) return List.of();
+            state.pending.removeAll(joining);
+            // Gone for good, as a clear's are: the reader must not hold its list for a turn that will never start.
+            state.clears++;
+            noteIfEmpty(state);
+            line = takeLine(state);
+        }
+        announceBusy(conversationId, true);
+        storeLine(conversationId, state, line);
+        return taken;
     }
 
     /** What a Queue panel action on one waiting request found (JF-228). */

@@ -233,6 +233,18 @@ public class ConversationSink implements AgentExecutionSink {
     }
 
     @Override
+    public void appendSteeredMessage(ConversationQueue.Steered steered) {
+        if (dropping()) return;
+        var managed = ConversationService.findById(conversation.id);
+        if (managed == null) {
+            warnSkipped("user");
+            return;
+        }
+        ConversationService.appendSteeredMessage(managed, steered);
+        if (steered.pendingId() != null) PendingInbound.deleteByIds(List.of(steered.pendingId()));
+    }
+
+    @Override
     public void appendAssistantMessage(@Nullable String content, @Nullable String toolCalls,
                                        @Nullable String usageJson, @Nullable String reasoning,
                                        boolean truncated) {

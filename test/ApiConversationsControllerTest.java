@@ -694,8 +694,9 @@ class ApiConversationsControllerTest extends FunctionalTest {
     /**
      * The queue read, less what these tests leave to ApiConversationQueueControllerTest (JF-228, JF-690): each
      * request's id, queued time, batch and whether it came from Chat, an unpaused request's pause, the running request,
-     * the zone, the limit and the channel, the last two checked here; and less what they leave to
-     * ApiConversationQueueInterruptTest (JF-689): Always interrupt and the answered and interrupted requests.
+     * the zone, the limit and the channel, the last two checked here; less what they leave to
+     * ApiConversationQueueInterruptTest (JF-689): Always interrupt and the answered and interrupted requests; and less
+     * what they leave to ApiConversationQueueSteerTest (JF-205): each request's steer and its refusal.
      */
     private static void assertQueue(String expected, Long convId) {
         var response = GET("/api/conversations/" + convId + "/queue");
@@ -712,6 +713,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
             request.remove("id");
             request.remove("batch");
             request.remove("fromChat");
+            request.remove("steer");
+            request.remove("steerRefusal");
             Instant.parse(request.remove("queuedAt").getAsString());
             if (!request.get("paused").getAsBoolean()) request.remove("paused");
         }

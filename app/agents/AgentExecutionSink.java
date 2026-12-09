@@ -3,6 +3,7 @@ package agents;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
+import services.ConversationQueue;
 import services.Tx;
 
 import java.util.List;
@@ -81,6 +82,14 @@ public interface AgentExecutionSink {
      *                    {@code null} or empty for a text-only message
      */
     void appendUserMessage(String content, @Nullable List<AttachmentService.Input> attachments);
+
+    /**
+     * Persist a request the operator steered into this turn (JF-205). The default saves what the model is sent as a
+     * plain user message; {@link ConversationSink} also records its form and the operator's own words.
+     */
+    default void appendSteeredMessage(ConversationQueue.Steered steered) {
+        appendUserMessage(steered.form().content(steered.text()), null);
+    }
 
     /**
      * Persist an assistant turn with all optional metadata. Other

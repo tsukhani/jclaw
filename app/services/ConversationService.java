@@ -14,10 +14,12 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.transcription.PendingTranscripts;
 import services.transcription.TranscriptionRouter;
+import utils.GsonHolder;
 import utils.JpqlFilter;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -402,6 +404,20 @@ public class ConversationService {
 
     public static Message appendUserMessage(Conversation conversation, String content) {
         return appendMessage(conversation, MessageRole.USER, content, null, null, null);
+    }
+
+    /**
+     * A request the operator steered into a running turn (JF-205 D15): what the model is sent, the Ask's framing
+     * included, so the next turn's prompt begins as this turn's did, with its form as the kind and the operator's own
+     * words under {@code text} in its metadata, which the transcript shows.
+     */
+    public static Message appendSteeredMessage(Conversation conversation, ConversationQueue.Steered steered) {
+        var msg = appendMessage(conversation, MessageRole.USER, steered.form().content(steered.text()), null, null, null,
+                null, steered.queuedAt());
+        msg.messageKind = steered.form().messageKind;
+        msg.metadata = GsonHolder.GSON.toJson(Map.of("text", steered.text()));
+        msg.save();
+        return msg;
     }
 
     /**
