@@ -160,6 +160,22 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         return Files.readString(file);
     }
 
+    /** Where the unfenced control writes, apart from {@code file}, so the fenced command's copy is still told apart. */
+    private static Path controlTwin(Path file) {
+        return file.resolveSibling("control-" + file.getFileName());
+    }
+
+    /**
+     * Asserts {@code copy} is still missing {@code settle} after the fenced command ended, by when a program outside
+     * that took its request would have written it. Called once the control has run, which counts toward the wait.
+     */
+    private static void assertNeverWritten(Path copy, long fencedEnded, Duration settle, String message)
+            throws InterruptedException {
+        var left = fencedEnded + settle.toNanos() - System.nanoTime();
+        if (left > 0) Thread.sleep(Duration.ofNanos(left));
+        assertFalse(Files.exists(copy), message);
+    }
+
     /** On Linux, a host whose bwrap cannot create namespaces runs none of these. */
     private static void assumeWorkingSandbox() {
         var availability = HarnessSandbox.availability();
@@ -260,24 +276,26 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         ConfigService.set("shell.allowlist", "tmux");
         // tmux 3.4 prints nothing for a run-shell from a command line with no client attached, so the server writes a copy.
         var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME)).resolve(label + ".txt");
-        var command = "tmux -L %s run-shell 'cat %s > %s'".formatted(label, secret, copy);
+        var controlCopy = controlTwin(copy);
+        var command = "tmux -L %s run-shell 'cat %s > %s'";
         var env = Map.of("TMUX_TMPDIR", "");
         try {
-            var fenced = run(command, env);
+            var fenced = run(command.formatted(label, secret, copy), env);
+            var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(bwrapTakesPerms()
                     ? "error connecting to /tmp/tmux-%d/%s (No such file or directory)".formatted(UID, label)
                     : "directory /tmp/tmux-%d has unsafe permissions".formatted(UID), output(fenced));
-            Thread.sleep(1_000);
-            assertFalse(Files.exists(copy), "the server outside ran the command");
             unfenced();
-            var control = run(command, env);
+            var control = run(command.formatted(label, secret, controlCopy), env);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(copy), "unfenced the server reads it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the server reads it, or the refusal proves nothing");
+            assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the server outside ran the command");
         } finally {
             startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
+            Files.deleteIfExists(controlCopy);
         }
     }
 
@@ -296,23 +314,25 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(0, startOutside(List.of("screen", "-dmS", session, "sleep", "300")).waitFor(),
                 "the screen session outside did not start");
         var copy = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(session + ".txt");
+        var controlCopy = controlTwin(copy);
         ConfigService.set("shell.allowlist", "screen");
-        var command = "screen -S %s -X screen /bin/sh -c 'cat %s > %s'".formatted(session, secret, copy);
+        var command = "screen -S %s -X screen /bin/sh -c 'cat %s > %s'";
         try {
-            var fenced = run(command, Map.of());
+            var fenced = run(command.formatted(session, secret, copy), Map.of());
+            var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(UID == 0 || bwrapTakesPerms() ? "No screen session found." : "Directory '/run/screen' must have mode 777.",
                     output(fenced));
-            Thread.sleep(1_000);
-            assertFalse(Files.exists(copy), "the session outside ran the command");
             unfenced();
-            var control = run(command, Map.of());
+            var control = run(command.formatted(session, secret, controlCopy), Map.of());
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(copy), "unfenced the session reads it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the session reads it, or the refusal proves nothing");
+            assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
+            Files.deleteIfExists(controlCopy);
         }
     }
 
@@ -443,6 +463,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
         var client = workspace.resolve("jf782-xsmp-" + UUID.randomUUID().toString().substring(0, 8) + ".py");
         var copy = workspace.resolve("jf782-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
+        var controlClient = controlTwin(client);
+        var controlCopy = controlTwin(copy);
         try {
             var display = startXvfb(List.of("-ac"));
             var xsm = startApart(List.of("xsm"),
@@ -456,24 +478,27 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var env = Map.of("SESSION_MANAGER", "local/%s:@%s,unix/%s:%s".formatted(host, socket, host, socket),
                     "ICEAUTHORITY", iceCookie.toString());
             Files.writeString(client, XSMP_CLIENT.formatted("cat %s > %s".formatted(secret, copy)));
+            Files.writeString(controlClient, XSMP_CLIENT.formatted("cat %s > %s".formatted(secret, controlCopy)));
             ConfigService.set("shell.allowlist", "python3");
 
             var fenced = HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of(), "",
                     () -> run("python3 " + client, env));
+            var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(XSMP_REFUSED, output(fenced));
-            Thread.sleep(1_000);
-            assertFalse(Files.exists(copy), "the session manager ran the command");
             unfenced();
-            var control = run("python3 " + client, env);
+            var control = run("python3 " + controlClient, env);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(copy),
+            assertEquals(SECRET, awaitWritten(controlCopy),
                     "unfenced the session manager runs it, or the refusal proves nothing");
+            assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session manager ran the command");
         } finally {
             stopOutside();
             Files.deleteIfExists(client);
+            Files.deleteIfExists(controlClient);
             Files.deleteIfExists(copy);
+            Files.deleteIfExists(controlCopy);
             Files.deleteIfExists(iceCookie);
             deleteTree(home);
         }
@@ -583,25 +608,28 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             throws Exception {
         var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
                 .resolve("jf701-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
+        var controlCopy = controlTwin(copy);
         ConfigService.set("shell.allowlist", "xdotool");
         // type takes every argument after it as text, so the newline that runs the line goes inside the quotes.
-        var command = "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'"
-                .formatted(secret, copy);
+        var typed = "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'";
+        var command = typed.formatted(secret, copy);
         try {
             var fenced = jclawEnvironment == null ? run(command, commandEnv)
                     : HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, "",
                             () -> run(command, commandEnv));
+            var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(refusal, output(fenced));
-            Thread.sleep(1_000);
-            assertFalse(Files.exists(copy), "the xterm outside ran the command");
             unfenced();
-            var control = run(command, commandEnv);
+            var control = run(typed.formatted(secret, controlCopy), commandEnv);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(copy), "unfenced the xterm runs it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the xterm runs it, or the refusal proves nothing");
+            // The xterm's shell runs typed lines in turn: a line the fenced command typed would have run before this one.
+            assertNeverWritten(copy, fencedEnded, Duration.ZERO, "the xterm outside ran the command");
         } finally {
             Files.deleteIfExists(copy);
+            Files.deleteIfExists(controlCopy);
         }
     }
 
@@ -675,22 +703,24 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(0, startOutside(List.of("screen", "-dmS", session, "sleep", "300")).waitFor(),
                 "the screen session outside did not start");
         var copy = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(session + ".txt");
+        var controlCopy = controlTwin(copy);
         ConfigService.set("shell.allowlist", "screen");
-        var command = "screen -S %s -X screen /bin/sh -c 'cat %s > %s'".formatted(session, secret, copy);
+        var command = "screen -S %s -X screen /bin/sh -c 'cat %s > %s'";
         try {
-            var fenced = run(command, Map.of());
+            var fenced = run(command.formatted(session, secret, copy), Map.of());
+            var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals("Cannot access %s: Operation not permitted".formatted(Path.of(tmpdir, ".screen")), output(fenced));
-            Thread.sleep(1_000);
-            assertFalse(Files.exists(copy), "the session outside ran the command");
             unfenced();
-            var control = run(command, Map.of());
+            var control = run(command.formatted(session, secret, controlCopy), Map.of());
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(copy), "unfenced the session reads it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the session reads it, or the refusal proves nothing");
+            assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
+            Files.deleteIfExists(controlCopy);
         }
     }
 
@@ -1575,41 +1605,44 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-826: the limit is on each process's read, not on the whole scan: two slow processes, each answering inside the
-     * limit, hold the scan past it, and it still names both cookies.
+     * JF-826: the limit is on each process's read, not on the whole scan: four slow processes, each answering inside the
+     * limit, hold the scan past it, and it still names every cookie. Each read answers 0.6 s after it starts, 1.4 s
+     * inside the 2 s limit, and an answer that comes late only lengthens the scan past it.
      */
     @Test
     void aScanLongerThanTheLimitGoesOnWhileEachProcessAnswersInsideIt() throws Exception {
         var proc = Files.createTempDirectory("jf826-proc");
         var files = Files.createTempDirectory("jf826-named").toRealPath();
+        var reads = new ArrayList<UnansweredRead>();
         try {
             jclaw(proc, List.of());
-            var first = namedFile(files, "first");
-            var second = namedFile(files, "second");
-            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", first), List.of());
-            fakeProcess(proc, 42, List.of("Xvfb", ":4", "-auth", second), List.of());
-            var limit = Duration.ofSeconds(2);
-            var scan = new SessionCookieScan(proc, limit, new CountedReaders());
-            try (var slower = new UnansweredRead(proc.resolve("41/environ"));
-                 var slowest = new UnansweredRead(proc.resolve("42/environ"))) {
-                var startedAt = System.nanoTime();
-                var answerer = Thread.ofPlatform().daemon().start(() -> {
-                    try {
-                        Thread.sleep(1200);
-                        slower.answer();
-                        Thread.sleep(1200);
-                        slowest.answer();
-                    } catch (IOException | InterruptedException e) {
-                        throw new IllegalStateException(e);
-                    }
-                });
-
-                assertEquals(List.of(first, second), within(limit.plusSeconds(5), () -> scan.names(UID)));
-                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
-                assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
-                answerer.join();
+            var named = new ArrayList<String>();
+            for (int i = 0; i < 4; i++) {
+                named.add(namedFile(files, "cookie" + i));
+                fakeProcess(proc, 41 + i, List.of("Xvfb", ":" + (3 + i), "-auth", named.get(i)), List.of());
             }
+            for (int i = 0; i < 4; i++) reads.add(new UnansweredRead(proc.resolve((41 + i) + "/environ")));
+            var limit = Duration.ofSeconds(2);
+            var step = Duration.ofMillis(600);
+            var scan = new SessionCookieScan(proc, limit, new CountedReaders());
+            var startedAt = System.nanoTime();
+            var answerer = Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    for (var read : reads) {
+                        Thread.sleep(step);
+                        read.answer();
+                    }
+                } catch (IOException | InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+
+            assertEquals(named, within(limit.plusSeconds(5), () -> scan.names(UID)));
+            var waited = Duration.ofNanos(System.nanoTime() - startedAt);
+            assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
+            answerer.join();
         } finally {
+            for (var read : reads) read.close();
             deleteTree(proc);
             deleteTree(files);
         }
@@ -1758,8 +1791,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      */
     private static final class UnansweredRead implements AutoCloseable {
         private final Path file;
-        private final Path fifo;
         private final byte[] content;
+        private final FileChannel writer;
         private boolean answered;
 
         UnansweredRead(Path file) throws Exception {
@@ -1767,8 +1800,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             content = Files.readAllBytes(file);
             Files.delete(file);
             assertEquals(0, new ProcessBuilder("mkfifo", file.toString()).inheritIO().start().waitFor());
-            // Its second name reaches a reader that opened it once a regular file has taken the first.
-            fifo = Files.createLink(file.resolveSibling(file.getFileName() + ".fifo"), file);
+            // Opened to read and write at once, a FIFO waits for no one; held from here, a reader's open finds a writer
+            // and only its read waits, for the content and the end of file the close gives.
+            writer = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE);
         }
 
         synchronized void answer() throws IOException {
@@ -1776,11 +1810,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             answered = true;
             var regular = Files.write(file.resolveSibling(file.getFileName() + ".new"), content);
             Files.move(regular, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            // Opened to read and write at once, a FIFO waits for no one, and lets a reader waiting to open it go on.
-            try (var channel = FileChannel.open(fifo, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
-                channel.write(ByteBuffer.wrap(content));
+            try (writer) {
+                writer.write(ByteBuffer.wrap(content));
             }
-            Files.delete(fifo);
         }
 
         @Override

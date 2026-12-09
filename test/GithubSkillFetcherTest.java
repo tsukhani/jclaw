@@ -7,7 +7,13 @@ import play.Play;
 import play.test.UnitTest;
 import services.GithubSkillFetcher;
 
+import javax.net.ServerSocketFactory;
+
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -37,6 +43,7 @@ class GithubSkillFetcherTest extends UnitTest {
     @BeforeEach
     void setUp() throws Exception {
         server = new MockWebServer();
+        server.setServerSocketFactory(new NoDelayServerSockets());
         server.start();
         var base = baseUrlOf(server);
         Play.configuration.setProperty(API_URL_PROPERTY, base);
@@ -491,6 +498,42 @@ class GithubSkillFetcherTest extends UnitTest {
         if (root == null || !Files.exists(root)) return;
         try (var walk = Files.walk(root)) {
             walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        }
+    }
+
+    /**
+     * Server sockets whose connections send each write at once. MockWebServer flushes a response's headers before its
+     * body, and under Nagle's algorithm the body then waits for the client to acknowledge the headers, which Linux
+     * delays by up to 40 ms: on Jenkins the 500 files of {@link #aSkillOfFiveHundredFilesIsFetched} took 20.7 s.
+     */
+    private static final class NoDelayServerSockets extends ServerSocketFactory {
+        @Override
+        public ServerSocket createServerSocket() throws IOException {
+            return new ServerSocket() {
+                @Override
+                public Socket accept() throws IOException {
+                    var socket = super.accept();
+                    socket.setTcpNoDelay(true);
+                    return socket;
+                }
+            };
+        }
+
+        @Override
+        public ServerSocket createServerSocket(int port) throws IOException {
+            return createServerSocket(port, 50, null);
+        }
+
+        @Override
+        public ServerSocket createServerSocket(int port, int backlog) throws IOException {
+            return createServerSocket(port, backlog, null);
+        }
+
+        @Override
+        public ServerSocket createServerSocket(int port, int backlog, InetAddress address) throws IOException {
+            var socket = createServerSocket();
+            socket.bind(new InetSocketAddress(address, port), backlog);
+            return socket;
         }
     }
 }
