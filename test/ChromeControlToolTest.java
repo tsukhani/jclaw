@@ -359,17 +359,19 @@ class ChromeControlToolTest extends TransactionalUnitTest {
             var png = png(40, 30);
             var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
                     + java.util.Base64.getEncoder().encodeToString(png) + "\"}");
+            var conversation = services.ConversationService.create(agent, "web", "peer").id;
+            var file = "tool-images/screenshot-1700000000000-c" + conversation + ".png";
             ChromeBridgeFixture.with(fake, () -> {
                 var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
-                var result = utils.AppClock.callWith(clock, () -> agents.ToolContext.withConversation(42L,
+                var result = utils.AppClock.callWith(clock, () -> agents.ToolContext.withConversation(conversation,
                         () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}")));
 
                 assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
-                        "/api/agents/" + agent.id + "/files/tool-images/screenshot-1700000000000-c42.png")
-                        + "\n[Tool image saved in your workspace: tool-images/screenshot-1700000000000-c42.png]",
+                        "/api/agents/" + agent.id + "/files/" + file)
+                        + "\n[Tool image saved in your workspace: " + file + "]",
                         result.text());
                 assertArrayEquals(png, java.nio.file.Files.readAllBytes(
-                        AgentService.workspacePath(agent.name).resolve("tool-images/screenshot-1700000000000-c42.png")));
+                        AgentService.workspacePath(agent.name).resolve(file)));
             });
         } finally {
             AgentService.delete(agent);
@@ -464,6 +466,29 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                     + java.util.Base64.getEncoder().encodeToString(png(4, 3)) + "\"}");
             ChromeBridgeFixture.with(fake, () -> {
                 var result = agents.ToolContext.withScope(null, Long.MAX_VALUE,
+                        () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
+
+                assertEquals("Error: the screenshot could not be saved.", result.text());
+                assertEquals(List.of(), result.modelImages());
+                try (var left = java.nio.file.Files.list(
+                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER))) {
+                    assertEquals(List.of(), left.toList());
+                }
+            });
+        } finally {
+            AgentService.delete(agent);
+        }
+    }
+
+    @Test
+    void aScreenshotTakenForAConversationThatIsGoneIsNotKeptAndTheModelIsToldItWasNotSaved() throws Exception {
+        var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
+        try {
+            allow(agent, "example.com");
+            var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
+                    + java.util.Base64.getEncoder().encodeToString(png(4, 3)) + "\"}");
+            ChromeBridgeFixture.with(fake, () -> {
+                var result = agents.ToolContext.withConversation(Long.MAX_VALUE,
                         () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
 
                 assertEquals("Error: the screenshot could not be saved.", result.text());

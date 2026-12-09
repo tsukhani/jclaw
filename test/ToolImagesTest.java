@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.CredentialMask;
 import services.EventLogger;
 import services.Tx;
@@ -347,13 +348,14 @@ class ToolImagesTest extends UnitTest {
     @Test
     void anImageSavedInAConversationsTurnIsNamedForThatConversation() throws IOException {
         var agent = agent();
+        var conversation = conversation();
 
-        var received = AppClock.callWith(CLOCK, () -> ToolContext.withConversation(42L,
+        var received = AppClock.callWith(CLOCK, () -> ToolContext.withConversation(conversation,
                 () -> ToolImages.save(agent, "shots-snap", pngUnchecked(2, 2), "image/png")));
 
         var file = onlySavedFile(agent);
-        assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/shots-snap-" + NOW + "-") + "\\d+-c42\\.png",
-                file), file);
+        assertTrue(Pattern.matches(Pattern.quote(ToolImages.FOLDER + "/shots-snap-" + NOW + "-") + "\\d+"
+                + Pattern.quote("-c" + conversation + ".png"), file), file);
         assertEquals(List.of("[Tool image saved in your workspace: " + file + "]"), received.lines());
     }
 
@@ -381,8 +383,9 @@ class ToolImagesTest extends UnitTest {
     void everyNameAToolSavesUnderNamesItsTurnsConversationOrTaskRunAndNoNameSavedOutsideBothDoes() throws IOException {
         record Turn(@Nullable Long conversationId, @Nullable Long taskRunId) {}
         var read = new LinkedHashMap<Turn, List<List<@Nullable Long>>>();
+        var conversation = conversation();
         var run = taskRun();
-        for (var turn : List.of(new Turn(7L, null), new Turn(null, run), new Turn(null, null))) {
+        for (var turn : List.of(new Turn(conversation, null), new Turn(null, run), new Turn(null, null))) {
             var names = new ArrayList<String>();
             names.add(AppClock.callWith(CLOCK, () -> ToolContext.withScope(turn.conversationId(), turn.taskRunId(),
                     ToolImages::screenshotFile)));
@@ -401,7 +404,7 @@ class ToolImagesTest extends UnitTest {
                     .toList());
         }
 
-        assertEquals(Collections.nCopies(8, Arrays.asList(7L, null)), read.get(new Turn(7L, null)));
+        assertEquals(Collections.nCopies(8, Arrays.asList(conversation, null)), read.get(new Turn(conversation, null)));
         assertEquals(Collections.nCopies(8, Arrays.asList(null, run)), read.get(new Turn(null, run)));
         assertEquals(Collections.nCopies(8, Arrays.asList(null, null)), read.get(new Turn(null, null)));
     }
@@ -1137,6 +1140,17 @@ class ToolImagesTest extends UnitTest {
         agent.name = "jf828-" + UUID.randomUUID().toString().substring(0, 8);
         agentNames.add(agent.name);
         return agent;
+    }
+
+    /** A conversation in the database, as a turn's is: an image named for one that is gone goes. */
+    private Long conversation() {
+        return Tx.run(() -> {
+            var owner = AgentService.create("jf865-" + UUID.randomUUID().toString().substring(0, 8), "openrouter",
+                    "gpt-4.1");
+            agentNames.add(owner.name);
+            savedAgentIds.add(owner.id);
+            return ConversationService.create(owner, "web", "peer").id;
+        });
     }
 
     /** A task run in the database, as the run of a turn that saves an image is: one named for a run that is gone goes. */

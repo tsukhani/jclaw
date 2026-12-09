@@ -6,6 +6,7 @@ import com.google.errorprone.annotations.MustBeClosed;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
+import models.Conversation;
 import models.MessageRole;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
@@ -119,12 +120,14 @@ public final class ToolImages {
 
     /** What a saved image was taken in: its name ends with this letter and that one's id, and it goes when that does. */
     public enum TakenIn {
-        CONVERSATION("c"), TASK_RUN("t");
+        CONVERSATION("c", "conversation"), TASK_RUN("t", "task run");
 
         private final String letter;
+        private final String noun;
 
-        TakenIn(String letter) {
+        TakenIn(String letter, String noun) {
             this.letter = letter;
+            this.noun = noun;
         }
 
         /** The conversation or task run, of this kind, whose turn saved the image named {@code name}, else null. */
@@ -275,14 +278,15 @@ public final class ToolImages {
      * making the folder first. The workspace and the folder are each opened relative to the one above and never through
      * a link, and the file is made through the folder's handle: a command in the workspace that swaps a link in at the
      * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced. A file
-     * named for a task run that is gone by the time it is written is deleted again: a fire keeps running until its next
-     * check after its task is deleted, and the deletion's sweep has already passed. Call it with no transaction open:
-     * that check's read joins an open one, and a read failing there would mark the caller's transaction rollback-only.
+     * named for a conversation or a task run that is gone by the time it is written is deleted again: a turn runs on
+     * past its conversation's delete, and a fire until its next check after its task's, while the deletion's sweep has
+     * already passed. Call it with no transaction open: that check's read joins an open one, and a read failing there
+     * would mark the caller's transaction rollback-only.
      *
      * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
      *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; when the
      *                     file system cannot open a folder relative to another; or when {@code file} is named for a
-     *                     task run that no longer exists
+     *                     conversation or a task run that no longer exists
      */
     public static void write(String agentName, String file, byte[] bytes) throws IOException {
         var name = file.startsWith(FOLDER + "/") ? file.substring(FOLDER.length() + 1) : "";
@@ -304,23 +308,31 @@ public final class ToolImages {
                 var buffer = ByteBuffer.wrap(bytes);
                 while (buffer.hasRemaining()) channel.write(buffer);
             }
-            // Read after the write: a deletion that commits before the read leaves no run to find, and one that
+            // Read after the write: a deletion that commits before the read leaves nothing to find, and one that
             // commits after it sweeps the folder once committed, finding the file.
-            var taskRunId = TakenIn.TASK_RUN.idOf(name);
-            if (taskRunId != null && taskRunGone(agentName, file, taskRunId)) {
-                deleteRegularFile(folder, path);
-                throw new IOException("its task run was deleted");
+            for (var takenIn : TakenIn.values()) {
+                var id = takenIn.idOf(name);
+                if (id != null && gone(agentName, file, takenIn, id)) {
+                    deleteRegularFile(folder, path);
+                    throw new IOException("its " + takenIn.noun + " was deleted");
+                }
             }
         }
     }
 
-    /** Whether task run {@code id} no longer exists; a read that fails keeps {@code file}, whose run most likely does. */
-    private static boolean taskRunGone(String agentName, String file, long id) {
+    /**
+     * Whether the conversation or task run {@code id} no longer exists; a read that fails keeps {@code file}, whose
+     * conversation or run most likely does.
+     */
+    private static boolean gone(String agentName, String file, TakenIn takenIn, long id) {
         try {
-            return Tx.run(() -> TaskRun.count("id = ?1", id)) == 0;
+            return Tx.run(() -> switch (takenIn) {
+                case CONVERSATION -> Conversation.count("id = ?1", id);
+                case TASK_RUN -> TaskRun.count("id = ?1", id);
+            }) == 0;
         } catch (RuntimeException e) {
-            EventLogger.warn("tool", agentName, null, "Could not read whether task run %d still exists, so %s is kept: %s"
-                    .formatted(id, file, e.getMessage()));
+            EventLogger.warn("tool", agentName, null, "Could not read whether %s %d still exists, so %s is kept: %s"
+                    .formatted(takenIn.noun, id, file, e.getMessage()));
             return false;
         }
     }

@@ -29,10 +29,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * JF-848: an image a tool saved goes when the conversation whose turn saved it is deleted, by every route that deletes
- * one, and at no other time.
+ * one, and at no other time. JF-865: one saved after its conversation was deleted is not kept.
  */
 class ToolImageConversationDeletionTest extends FunctionalTest {
 
@@ -221,6 +223,46 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
                 .filter(e -> "WARN".equals(e.level()) && e.message().startsWith("The images of the deleted"))
                 .map(EventLogger.Captured::message).toList());
         assertTrue(ToolImagesTest.isFifo(fifo));
+    }
+
+    @Test
+    void anImageSavedForAConversationAlreadyDeletedIsNotKeptWhileOneForAConversationStillThereIs()
+            throws IOException {
+        var agent = agent();
+        var gone = conversation(agent, "web");
+        var live = conversation(agent, "web");
+        assertIsOk(DELETE("/api/conversations/" + gone));
+        var png = ToolImagesTest.png(4, 3);
+
+        var received = new AtomicReference<ToolImages.Received>();
+        var events = EventLogger.captureForTest(() -> received.set(ToolContext.withConversation(gone,
+                () -> ToolImages.save(agent, "shots-snap", png, "image/png"))));
+        var kept = savedImage(agent, live);
+
+        assertEquals(new ToolImages.Received(
+                List.of("[Tool image could not be read: it could not be saved in your workspace]"), List.of()),
+                received.get());
+        assertEquals(List.of(kept), filesIn(agent));
+        var warnings = events.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message)
+                .toList();
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(Pattern.matches(Pattern.quote("A tool image could not be saved as " + ToolImages.FOLDER
+                + "/shots-snap-") + "\\d{13}-\\d+" + Pattern.quote("-c" + gone + ".png: its conversation was deleted"),
+                warnings.getFirst()), warnings.getFirst());
+    }
+
+    @Test
+    void aScreenshotWrittenForAConversationAlreadyDeletedIsRefusedAndNotKept() throws IOException {
+        var agent = agent();
+        var gone = conversation(agent, "web");
+        var file = ToolContext.withConversation(gone, ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/conversations/" + gone));
+        var png = ToolImagesTest.png(4, 3);
+
+        var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, png));
+
+        assertEquals("its conversation was deleted", refused.getMessage());
+        assertEquals(List.of(), filesIn(agent));
     }
 
     // --- helpers ---
