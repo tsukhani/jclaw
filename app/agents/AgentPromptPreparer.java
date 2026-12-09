@@ -37,7 +37,7 @@ import java.util.Set;
  * the two paths pass different argument values (the sync path assembles with
  * {@link #turnDisabled}'s set, null unless a fence or a guest applies, and
  * threads a once-resolved {@code modelInfo}; the streaming path loads
- * {@code disabledTools} and recomputes capability flags). Preserving each
+ * {@code disabledTools} and takes the model its caller resolved). Preserving each
  * path's exact arguments is the responsibility-preserving contract — see the
  * JCLAW-678 blueprint risk note.
  *
@@ -168,9 +168,8 @@ final class AgentPromptPreparer {
                 prepared.tools(), trailingTokens);
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 prepared.primary(), prepared.tools(), trailingTokens);
-        var modelInfo = ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null);
-        var finalMessages = withUploadsFor(hydration, agent, modelInfo != null && modelInfo.supportsAudio(),
-                modelInfo != null && modelInfo.supportsVision());
+        var finalMessages = withUploadsFor(hydration, agent,
+                ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null));
         // Clock and recall ride a trailing message rather than the system prompt (see
         // CurrentTimeInjector). Must mirror applyMediaRewrite's placement: last,
         // after compaction/trim/media, since each of those rebuilds the list.
@@ -219,18 +218,15 @@ final class AgentPromptPreparer {
     }
 
     /**
-     * Streaming capability rewrite. Compaction + context-window trim + audio-capability rewrite.
-     * JCLAW-165: when the active model lacks {@code supportsAudio}, rewrite audio messages to
-     * text-with-transcript before the LLM call (no-op on audio-capable models).
+     * Streaming capability rewrite. Compaction + context-window trim + the uploads fitted to {@code model}, the turn's
+     * model as its provider lists it ({@link #withUploadsFor}).
      *
      * <p>Returns the prologue carrying the rewritten list and the bearers re-based onto it, so the
      * round-1 audio-format retry downstream addresses the list it is actually re-sending
      * (JCLAW-1232). Every other field is threaded through unchanged.
      */
     static PreparedPrologue applyMediaRewrite(Agent agent, Conversation conversation, LlmProvider primary,
-                                              PreparedPrologue prepared,
-                                              boolean supportsAudioForStream,
-                                              boolean supportsVisionForStream) {
+                                              PreparedPrologue prepared, @Nullable ModelInfo model) {
         // JCLAW-38: if the just-built context exceeds the compaction budget,
         // summarize older turns (LLM call, outside Tx) and rebuild.
         // trimToContextWindow below stays as a drop-oldest fallback for
@@ -250,7 +246,7 @@ final class AgentPromptPreparer {
                 prepared.tools(), trailingTokens);
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 primary, prepared.tools(), trailingTokens);
-        var finalMessages = withUploadsFor(hydration, agent, supportsAudioForStream, supportsVisionForStream);
+        var finalMessages = withUploadsFor(hydration, agent, model);
         // The clock and recall ride a trailing message instead of the system prompt so
         // the cacheable prefix — and the whole history sitting behind it — stays
         // byte-stable across turns. Injected last, after compaction/trim/media
@@ -263,22 +259,26 @@ final class AgentPromptPreparer {
     }
 
     /**
-     * {@code hydration}'s messages with their uploads as a model that does or does not take audio and vision is sent
-     * them: audio as its transcript without audio (JCLAW-165), images as their captions without vision (JCLAW-215), a
+     * {@code hydration}'s messages with their uploads as {@code model}, the model the request goes to, is sent them:
+     * audio as its transcript without audio (JCLAW-165), images as their captions without vision (JCLAW-215), a
      * transcript still being written awaited and a missing caption made outside any Tx, and each video spliced in as
-     * {@link services.video.VideoUnderstandingDispatcher} gives it for the agent's own model (JCLAW-224). Runs after
-     * compaction and the trim, whose bearers {@code hydration} carries; a model that takes audio and vision waits on no
-     * transcript or caption.
+     * {@link services.video.VideoUnderstandingDispatcher} gives it for {@code model} (JCLAW-224), not for the agent's
+     * own model, which a conversation's {@code /model} pick or a routed turn replaces (JF-866). Runs after compaction
+     * and the trim, whose bearers {@code hydration} carries; a model that takes audio and vision waits on no transcript
+     * or caption.
+     *
+     * @param model as its provider lists it; null for one it does not list, which is sent every upload as text
      */
-    static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, Agent agent, boolean supportsAudio,
-                                            boolean supportsVision) {
+    static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, Agent agent,
+                                            @Nullable ModelInfo model) {
+        var supportsAudio = model != null && model.supportsAudio();
+        var supportsVision = model != null && model.supportsVision();
         var transcribed = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
                 hydration.audioBearers(), supportsAudio);
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
                 supportsVision, supportsAudio);
-        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, supportsAudio,
-                supportsVision);
+        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model);
     }
 
     /** The withheld skills name the operator's secrets, so only a turn the owner reads alone is told them (JF-327). */

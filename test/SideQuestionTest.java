@@ -974,6 +974,28 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
+    void aModelPickedWithVideoWatchesAClipTheAgentsOwnModelWouldGetAsItsSummary() {
+        model.listing(HeldModel.Capability.VIDEO);
+        var convo = seedAgentOn(model.provider, HeldModel.OTHER_MODEL, "web");
+        seedClip(convo);
+        Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            conversation.modelProviderOverride = model.provider;
+            conversation.modelIdOverride = HeldModel.MODEL;
+            conversation.save();
+        });
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        assertEquals(HeldModel.MODEL, requests.getFirst().get("model").getAsString());
+        assertEquals(List.of(userParts(CLIP_QUESTION, videoPart(CLIP)), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    @Test
     void aPictureAModelWithVisionRefusesIsSentAgainAsItsDescription() {
         model.listing(HeldModel.Capability.VISION);
         var convo = seed("web");

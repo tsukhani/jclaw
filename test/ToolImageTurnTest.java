@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.CurrentTimeInjector;
 import agents.ToolImages;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
@@ -80,7 +81,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * JF-828: an image an MCP tool returns reaches the model in the turn that took it, after that round's tool message, as
  * pixels for a model with vision and as its caption otherwise, in the streamed and the sync loop alike; and the next
  * turn asks the router for vision. JF-836: an audio part reaches the model, the tool row and the log as one line.
- * JF-838, JF-852: a fallback gets the turn's images, audio and whole clips only as its model takes them.
+ * JF-838, JF-852: a fallback gets the turn's images, audio and whole clips only as its model takes them. JF-866: a
+ * conversation picked to another model gets its clips as that model takes them, not as the agent's own model would.
  */
 class ToolImageTurnTest extends UnitTest {
 
@@ -112,6 +114,7 @@ class ToolImageTurnTest extends UnitTest {
     private static final String VIDEO = ",\"supportsVideo\":true";
     private static final String RECORDING_QUESTION = "What is said in this recording?";
     private static final byte[] RECORDING = {1, 2, 3, 4, 5};
+    private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
     private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
 
     private interface Responder {
@@ -1068,6 +1071,144 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(primary, messages(bodies.get(1)));
     }
 
+    // --- a conversation picked to another model (JF-866) ---
+
+    @Test
+    void aStreamedTurnPickedToAModelWithoutVideoOrVisionGetsTheClipTheAgentsModelWouldWatchAsItsSummary()
+            throws Exception {
+        var convo = pickedFrom(registered("-watching", VISION + VIDEO), blindProvider);
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertSentAsItsSummary(picture);
+    }
+
+    @Test
+    void aSyncTurnPickedToAModelWithoutVideoOrVisionGetsTheClipTheAgentsModelWouldWatchAsItsSummary()
+            throws Exception {
+        var convo = pickedFrom(registered("-watching", VISION + VIDEO), blindProvider);
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("A bicycle, then a test pattern.", result.response());
+        assertSentAsItsSummary(picture);
+    }
+
+    @Test
+    void aStreamedTurnPickedToAModelWithVideoWatchesTheClipTheAgentsModelWouldGetAsItsSummary() throws Exception {
+        var convo = pickedFrom(blindProvider, registered("-watching", VISION + VIDEO));
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertSentWhole(picture);
+    }
+
+    @Test
+    void aSyncTurnPickedToAModelWithVideoWatchesTheClipTheAgentsModelWouldGetAsItsSummary() throws Exception {
+        var convo = pickedFrom(blindProvider, registered("-watching", VISION + VIDEO));
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("A bicycle, then a test pattern.", result.response());
+        assertSentWhole(picture);
+    }
+
+    @Test
+    void aStreamedTurnPickedToAModelWithVisionButNoVideoGetsTheClipTheAgentsModelWouldWatchAsFrames()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var convo = pickedFrom(registered("-watching", VISION + VIDEO), provider);
+        var picture = seedPicture(convo);
+        var clip = addClip(convo, CLIP_SUMMARY);
+
+        var outcome = streamed(convo);
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertEquals(1, bodies.size());
+        var frames = pictureAsPixels(picture).getAsJsonArray("content").deepCopy();
+        framesOf(clip).forEach(frames::add);
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.add("content", frames);
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
+    }
+
+    /**
+     * A conversation of an agent on {@code agentProvider} picked with {@code /model} to {@code pickedProvider}'s model,
+     * saved and as the test holds it; its one call is answered with a reply.
+     */
+    private Conversation pickedFrom(String agentProvider, String pickedProvider) {
+        script.add(json(reply("A bicycle, then a test pattern.")));
+        var convo = seedConversation(agentProvider);
+        convo.modelProviderOverride = pickedProvider;
+        convo.modelIdOverride = MODEL;
+        Tx.run(() -> {
+            Conversation conversation = Conversation.findById(convo.id);
+            conversation.modelProviderOverride = pickedProvider;
+            conversation.modelIdOverride = MODEL;
+            conversation.save();
+        });
+        return convo;
+    }
+
+    /** The one call carried the picture's caption and the clip's stored summary as one text, as text models take it. */
+    private void assertSentAsItsSummary(String picture) {
+        assertEquals(1, bodies.size());
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
+                .get("text").getAsString() + "\n\n" + CLIP_SUMMARY);
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
+    }
+
+    /** The one call carried the picture's pixels and the whole clip, as a model with vision and video takes them. */
+    private void assertSentWhole(String picture) {
+        assertEquals(1, bodies.size());
+        var question = pictureAsPixels(picture);
+        var url = new JsonObject();
+        url.addProperty("url", "data:video/mp4;base64," + Base64.getEncoder().encodeToString(CLIP));
+        var video = new JsonObject();
+        video.addProperty("type", "video_url");
+        video.add("video_url", url);
+        question.getAsJsonArray("content").add(video);
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
+    }
+
+    /** {@code question}, its answer and the turn's own message, as a turn on the picture's conversation sends them. */
+    private static JsonArray turnAfter(JsonObject question) {
+        var expected = new JsonArray();
+        expected.add(question);
+        for (var row : List.of(new String[] {"assistant", "Noted."}, new String[] {"user", ASK})) {
+            var message = new JsonObject();
+            message.addProperty("role", row[0]);
+            message.addProperty("content", row[1]);
+            expected.add(message);
+        }
+        return expected;
+    }
+
+    /** {@code body}'s messages after its system prompt and before the clock the turn appends to them. */
+    private static JsonArray betweenPromptAndClock(String body) {
+        var messages = messages(body);
+        assertEquals("system", messages.get(0).getAsJsonObject().get("role").getAsString(), body);
+        var clock = messages.get(messages.size() - 1).getAsJsonObject();
+        assertEquals("user", clock.get("role").getAsString(), body);
+        assertTrue(CurrentTimeInjector.isClockBlock(clock.get("content").getAsString()), body);
+        var between = new JsonArray();
+        for (var i = 1; i < messages.size() - 1; i++) between.add(messages.get(i));
+        return between;
+    }
+
     /**
      * The primary, which takes audio, got the recording as audio, and the fallback, which does not, got the same
      * messages with the recording's transcript in its place.
@@ -1494,18 +1635,36 @@ class ToolImageTurnTest extends UnitTest {
 
     /** A 4 s clip with this stored summary or none, attached to the picture's question beside the picture; its id. */
     private static Long addClip(Conversation convo, @Nullable String summary) throws Exception {
+        return addClip(convo, summary, file -> {
+            var ffmpeg = new ProcessBuilder("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=duration=4:size=128x128:rate=5", "-pix_fmt", "yuv420p", file.toString())
+                    .redirectErrorStream(true).start();
+            try (var out = ffmpeg.getInputStream()) {
+                out.readAllBytes();
+            }
+            assertTrue(ffmpeg.waitFor(60, TimeUnit.SECONDS) && ffmpeg.exitValue() == 0, "test precondition: the clip");
+        });
+    }
+
+    /**
+     * {@link #addClip(Conversation, String)} with {@code bytes} for the clip, which no frame can be sampled from: for a
+     * model sent the whole clip or a summary already stored.
+     */
+    private static Long addClip(Conversation convo, byte[] bytes, @Nullable String summary) throws Exception {
+        return addClip(convo, summary, file -> Files.write(file, bytes));
+    }
+
+    private interface ClipWriter {
+        void write(Path file) throws Exception;
+    }
+
+    private static Long addClip(Conversation convo, @Nullable String summary, ClipWriter writer) throws Exception {
         var agentName = Tx.run(() -> ((Conversation) Conversation.findById(convo.id)).agent.name);
         var uuid = UUID.randomUUID().toString();
         var relative = "attachments/" + convo.id + "/" + uuid + ".mp4";
         var file = AgentService.acquireWorkspacePath(agentName, relative);
         Files.createDirectories(file.getParent());
-        var ffmpeg = new ProcessBuilder("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-                "-i", "testsrc=duration=4:size=128x128:rate=5", "-pix_fmt", "yuv420p", file.toString())
-                .redirectErrorStream(true).start();
-        try (var out = ffmpeg.getInputStream()) {
-            out.readAllBytes();
-        }
-        assertTrue(ffmpeg.waitFor(60, TimeUnit.SECONDS) && ffmpeg.exitValue() == 0, "test precondition: the clip");
+        writer.write(file);
         var size = Files.size(file);
         return Tx.run(() -> {
             Message question = Message.find("conversation.id = ?1 and content = ?2", convo.id, PICTURE_QUESTION).first();

@@ -127,7 +127,7 @@ public final class SideQuestion {
         var model = modelInfo(target.provider(), target.modelId());
         boolean audio = model != null && model.supportsAudio();
         boolean vision = model != null && model.supportsVision();
-        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, audio, vision);
+        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model);
         var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision);
 
         var usage = new LlmProvider.TurnUsage();
@@ -170,7 +170,7 @@ public final class SideQuestion {
         var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
         var request = fitted;
         while (true) {
-            // The dispatcher gave each video for the agent's own model, which the model answering can differ from.
+            // A clip too large to send whole goes as frames, which a model listed with video but no vision cannot take.
             var refitted = VisionAudioAssembler.forModel(request, model);
             // Trimmed again: captions, transcripts and video can outgrow what the first trim measured.
             var sent = target.sized(conversation, () -> SessionCompactor.withToolRoundsAsText(

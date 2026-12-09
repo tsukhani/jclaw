@@ -747,7 +747,9 @@ public final class VisionAudioAssembler {
     /**
      * JCLAW-224 outside-Tx orchestrator: for every user turn carrying a video attachment, route it
      * through {@link VideoUnderstandingDispatcher} (native-video / multi-image / text-summary,
-     * chosen from the agent's capabilities) and splice the resulting content parts into that turn.
+     * chosen from {@code model}'s capabilities) and splice the resulting content parts into that turn.
+     * {@code model} is the one the request goes to, as its provider lists it, null for one it does not
+     * list; its audio and vision decide the rest of each rebuilt message too.
      *
      * <p>Every strategy samples frames (ffmpeg) and text-summary additionally captions + summarizes, so the
      * dispatch runs in Phase 1 with NO JPA transaction held — matching the codebase rule that slow
@@ -764,11 +766,14 @@ public final class VisionAudioAssembler {
      */
     public static List<ChatMessage> applyVideoForCapability(List<ChatMessage> messages,
                                                             List<VideoBearer> videoBearers, Agent agent,
-                                                            boolean supportsAudio, boolean supportsVision) {
+                                                            @Nullable ModelInfo model) {
         if (videoBearers == null || videoBearers.isEmpty()) return messages;
+        var supportsAudio = model != null && model.supportsAudio();
+        var supportsVision = model != null && model.supportsVision();
 
         // Phase 1 (no Tx during sampling/captioning): dispatch each video attachment to its strategy.
-        var partsByMessage = dispatchVideoParts(videoBearers, att -> VideoUnderstandingDispatcher.dispatch(att, agent));
+        var partsByMessage = dispatchVideoParts(videoBearers,
+                att -> VideoUnderstandingDispatcher.dispatch(att, model, agent));
 
         // Phase 2 (fresh Tx): rebuild each affected user message and append the video parts.
         return Tx.run(() -> {

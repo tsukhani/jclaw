@@ -1,5 +1,6 @@
 package services.video;
 
+import llm.LlmTypes.ModelInfo;
 import models.Agent;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
@@ -61,13 +62,19 @@ public final class VideoUnderstandingDispatcher {
             + "own observation of the video and answer the user from it — do not tell the user you cannot "
             + "see or process videos.]\n\n";
 
-    /** Pick the strategy and produce the content parts for the given video attachment + agent. */
-    public static List<Map<String, Object>> dispatch(MessageAttachment video, Agent agent) {
+    /**
+     * The content parts for {@code video} as {@code model}, the model the request goes to, is sent them: on a
+     * conversation picked to another model, or in a routed turn, not {@code agent}'s own model, which is still the one
+     * asked for a text summary's overview line.
+     *
+     * @param model as its provider lists it; null for one it does not list, which is sent the video as text
+     */
+    public static List<Map<String, Object>> dispatch(MessageAttachment video, @Nullable ModelInfo model, Agent agent) {
         if (video == null || !video.isVideo()) {
             throw new VideoAdapterException("not a video attachment");
         }
-        var supportsVideo = AgentService.supportsVideo(agent);
-        var supportsVision = AgentService.supportsVision(agent);
+        var supportsVideo = model != null && model.supportsVideo();
+        var supportsVision = model != null && model.supportsVision();
 
         // Rule 1 — the chat model the user picked is video-capable, so IT interprets the video. Send
         // the whole clip as a video_url part (the format video-capable models accept; validated live),

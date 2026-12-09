@@ -1005,9 +1005,7 @@ final class StreamingAgentRunner {
 
         var modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
         var supportsAudioForStream = modelInfo != null && modelInfo.supportsAudio();
-        var supportsVisionForStream = modelInfo != null && modelInfo.supportsVision();
-        prepared = rewriteReportingCompaction(agent, conversation, primary, prepared,
-                supportsAudioForStream, supportsVisionForStream, cb.onStatus());
+        prepared = rewriteReportingCompaction(agent, conversation, primary, prepared, modelInfo, cb.onStatus());
         var messages = prepared.messages();
 
         if (CancellationManager.checkCancelled(isCancelled, agent, channelType, cb)) return null;
@@ -1435,8 +1433,8 @@ final class StreamingAgentRunner {
      */
     private static AgentPromptPreparer.PreparedPrologue rewriteReportingCompaction(
             Agent agent, Conversation conversation, LlmProvider primary, AgentPromptPreparer.PreparedPrologue prepared,
-            boolean supportsAudio, boolean supportsVision, Consumer<String> onStatus) {
+            @Nullable ModelInfo model, Consumer<String> onStatus) {
         return ScopedValue.where(CompactionProgress.SINK, onStatus).call(() ->
-                AgentPromptPreparer.applyMediaRewrite(agent, conversation, primary, prepared, supportsAudio, supportsVision));
+                AgentPromptPreparer.applyMediaRewrite(agent, conversation, primary, prepared, model));
     }
 }
