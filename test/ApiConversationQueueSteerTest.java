@@ -19,6 +19,7 @@ import tools.SubagentSpawnTool;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -281,6 +282,34 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     }
 
     @Test
+    void aSubagentResultWaitingToWakeTheAgentIsNeverSteeredAndKeepsItsPlace() throws Exception {
+        var convo = seed("web");
+        Long notice = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(convo.id),
+                "Subagent completed (report)", SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,
+                "{\"label\":\"Draft the report\",\"status\":\"COMPLETED\"}").id);
+        try {
+            var flag = new AtomicBoolean(false);
+            assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
+            assertFalse(ConversationQueue.tryAcquire(convo.id,
+                    QueuedMessage.wake(convo.channelType, convo.peerId, convo.agent, notice)));
+            assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
+            var line = lineIds(convo);
+            assertEquals(2, line.size(), "test precondition: the wake waits ahead of the request");
+
+            assertError(409, "queue_item_gone", GONE, POST("/api/conversations/" + convo.id + "/queue/"
+                    + line.getFirst() + "/steer", "application/json", "{\"form\":\"redirect\"}"));
+
+            assertEquals(List.of(), ConversationQueue.takeSteered(convo.id, flag, _ -> {
+                throw new AssertionError("the boundary wrote with nothing steered");
+            }));
+            assertEquals(line, lineIds(convo), "the wake keeps its place, ahead of the request");
+            assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+        } finally {
+            BackgroundCompletion.release(convo.id, notice);
+        }
+    }
+
+    @Test
     void aRequestNoLongerWaitingIsGone() {
         var convo = seed("web");
         busyWith(convo, guestsRequest(convo, RUNNING), guestsRequest(convo, WAITING));
@@ -437,6 +466,24 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         } finally {
             notices.forEach(id -> BackgroundCompletion.release(convo.id, id));
         }
+    }
+
+    /** Every waiting message's id in run order, a wake's among them, which the Queue panel's read leaves out. */
+    private static List<Long> lineIds(Conversation convo) throws ReflectiveOperationException {
+        var queues = ConversationQueue.class.getDeclaredField("queues");
+        queues.setAccessible(true);
+        var state = ((Map<?, ?>) queues.get(null)).get(convo.id);
+        var pending = state.getClass().getDeclaredField("pending");
+        pending.setAccessible(true);
+        var ids = new ArrayList<Long>();
+        synchronized (state) {
+            for (var waiting : (List<?>) pending.get(state)) {
+                var id = waiting.getClass().getDeclaredField("id");
+                id.setAccessible(true);
+                ids.add(id.getLong(waiting));
+            }
+        }
+        return ids;
     }
 
     private static JsonObject running(Conversation convo) {

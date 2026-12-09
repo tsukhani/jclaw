@@ -2037,7 +2037,7 @@ public class ConversationQueue {
         }
     }
 
-    /** JF-205 D14. */
+    /** Saved in each Ask's USER row, which later turns replay, so a new wording reaches only the Asks steered after it. */
     static final String ASK_FRAMING = "The operator asked this while you were working. Answer it, then carry on with the "
             + "task you were doing from where you left off, without restarting, changing or dropping it.\n\nQuestion: %s";
 

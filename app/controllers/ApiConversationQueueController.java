@@ -94,8 +94,9 @@ public class ApiConversationQueueController extends Controller {
      * POST /api/conversations/{id}/queue/{itemId}/steer — Steer (JF-205): the request joins the reply the body's
      * {@code turn} names after that reply's current tool round, before its next model call, as a Redirect, written as
      * sent, or an Ask, framed to be answered before the reply carries on. {@code missed} when the reply has already made
-     * its last model call: the request stays in line and runs as its own turn (D17). A request with attachments, or a
-     * reply that did not start from the operator, is refused, and the request runs as its own turn.
+     * its last model call: the request keeps its place in line and runs as its own turn when its turn comes, and Steer
+     * is offered again while any reply ahead of it runs (D17). A request with attachments, or a reply that did not start
+     * from the operator, is refused, and the request runs as its own turn.
      */
     @RequestBody(content = @Content(schema = @Schema(implementation = SteerRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))

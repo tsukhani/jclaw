@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -168,6 +169,33 @@ class QueueSteerTurnTest extends UnitTest {
             release.countDown();
             unsubscribe.run();
         }
+    }
+
+    @Test
+    void aRedirectSteeredIntoATurnADirectSendStartedJoinsItsSecondCall() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("Staging only, then."))));
+        // A Chat send to a free conversation: the turn takes the queue on its own flag rather than a drain's.
+        AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, TASK, new AtomicBoolean(false),
+                noCallbacks(), null);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            queue(convo, STEERED);
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(convo, 5);
+
+        assertEquals(2, bodies.size(), "the steer made no model call of its own");
+        assertEquals(userMessage(STEERED), lastMessage(bodies.get(1)));
+        assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "user: " + STEERED,
+                "assistant: Staging only, then."), rows(convo.id));
+        assertEquals(List.of("null", "null", "null", "steer_redirect {\"text\":\"" + STEERED + "\"}", "null"),
+                kinds(convo.id));
+        assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").pending());
     }
 
     @Test
@@ -469,6 +497,11 @@ class QueueSteerTurnTest extends UnitTest {
             if (prior == null) ConfigService.delete(ROUND_CAP_KEY);
             else ConfigService.set(ROUND_CAP_KEY, prior);
         }
+    }
+
+    private static AgentRunner.StreamingCallbacks noCallbacks() {
+        return new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                _ -> { }, () -> { });
     }
 
     private static String userMessage(String content) {
