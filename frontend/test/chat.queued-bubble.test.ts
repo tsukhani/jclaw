@@ -600,6 +600,98 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
       { timeout: 3000 })
   })
 
+  it('numbers each bubble by its own request in a line reordered while the one its turn took is held', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2),
+      waiting(53, 'And the timeline', 3)] }
+    serveLine(line)
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd', 'Queued · 3rd']), { timeout: 3000 })
+
+    // The turn hands the conversation to the first request, and another tab moves the last ahead of the one before it.
+    takeFirst(line)
+    line.pending = [{ ...line.pending[1]!, position: 1 }, { ...line.pending[0]!, position: 2 }]
+    stream.send({ type: 'complete', content: 'Done.' })
+
+    await vi.waitFor(() => expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['53', '52']),
+      { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'And the timeline'])
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · 2nd', 'Queued · next'])
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbleText(page)).toEqual(['And the timeline', 'Then open a ticket']), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd'])
+  })
+
+  it('shows a send answered before the next read behind every request that read still lists, though its answer names a place one of them holds', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+    serveLine(line)
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => {
+        // The turn handed the conversation to the first request just before the send came in.
+        takeFirst(line)
+        line.pending = [...line.pending, waiting(53, 'Also check the Slack binding', 2)]
+        return { status: 'queued', conversationId: 5, position: 2 }
+      },
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+    for (let i = 0; i < 5; i++) await flushPromises()
+    const release = holdReads(line)
+
+    await page.find<HTMLTextAreaElement>('textarea').setValue('Also check the Slack binding')
+    await page.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(3), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd', 'Queued · 3rd'])
+
+    release()
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…', 'Queued · next', 'Queued · 2nd']), { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'])
+  })
+
+  it('takes a guest\'s waiting message with the same words for none of the operator\'s on a channel conversation', async () => {
+    const line: Line = { pending: [
+      waiting(71, 'Hi, is the pool open on Sunday?', 1, { batch: 1, fromChat: false }),
+      waiting(72, 'And can I bring a guest?', 2, { batch: 1, fromChat: false }),
+    ], channel: 'telegram' }
+    serveLine(line)
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => {
+        line.pending = [...line.pending, waiting(75, 'Yes', 4, { batch: 3, fromChat: true })]
+        return { status: 'queued', conversationId: 5, position: 4 }
+      },
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['71', '72']),
+      { timeout: 3000 })
+    for (let i = 0; i < 5; i++) await flushPromises()
+    const release = holdReads(line)
+    // A guest says "Yes" before the operator does, so it waits ahead of the operator's.
+    line.pending = [...line.pending, waiting(74, 'Yes', 3, { batch: 2, fromChat: false })]
+
+    await page.find<HTMLTextAreaElement>('textarea').setValue('Yes')
+    await page.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(bubbleText(page)).toEqual(['Yes']), { timeout: 3000 })
+
+    // The running turn answers the first two guests' batch as one reply.
+    line.pending = line.pending.slice(2).map((q, k) => ({ ...q, position: k + 1, batch: k + 1 }))
+    line.running = { turn: 10, text: 'Hi, is the pool open on Sunday?', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' }
+    release()
+
+    await vi.waitFor(() => expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['74', '75']),
+      { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['Yes'])
+    expect(statuses(page)).toEqual(['Queued · runs as its own turn, after the guests’ replies'])
+  })
+
   it('shows a Reply\'s quote above its words, and the files sent with it one chip each', async () => {
     const folded = '[Replying to an earlier reply from you]\n> Three guests waited over six hours.\n\nSend each of them the apology'
     serveLine({ pending: [waiting(51, folded, 1, { attachmentNames: ['guests.csv', 'apology.md'] })] })

@@ -450,11 +450,15 @@ const queuedRows = computed(() => {
       return { ...q, taken: false, label, status: label }
     })
   }
-  const places = runPlaces(rows.flatMap(r => (r.now ? [r.now] : [])))
-  let k = 0
+  // Placed by each request's own entry, never by its row's index: a held list keeps its old order while the line read
+  // since may have reordered.
+  const ordered = [...line, ...rows.flatMap(r => (r.now && r.now.id == null ? [r.now] : []))]
+    .sort((a, b) => a.position - b.position)
+  const runPlace = runPlaces(ordered)
+  const placeOf = new Map(ordered.map((q, k) => [q, runPlace[k]!]))
   return rows.map(({ q, now }) => {
     if (!now) return { ...q, taken: true, label: '', status: '' }
-    const place = places[k++]!
+    const place = placeOf.get(now)!
     return {
       ...q,
       paused: now.paused,
