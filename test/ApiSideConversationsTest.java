@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -770,6 +771,12 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     private record SeededSide(long id, String lastAt) {}
 
+    /**
+     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds, so
+     * seeding under it shows on any OS whether a test expects the time the API reads back.
+     */
+    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(284));
+
     /** An agent on {@code model} and its web conversation holding one exchange. */
     private Seeded seed(HeldModel model) {
         return Tx.run(() -> {
@@ -860,13 +867,13 @@ class ApiSideConversationsTest extends FunctionalTest {
      * called a tool, {@code stop} a stop marker.
      */
     private SeededSide seedSide(Conversation parent, String title, String... rows) {
-        var side = Tx.run(() -> {
+        var seeded = AppClock.callWith(SUB_MICROSECOND, () -> Tx.run(() -> {
             Conversation owner = Conversation.findById(parent.id);
             var conversation = ConversationService.create(owner.agent, "web", "admin");
             conversation.sideOfId = parent.id;
             conversation.preview = title;
             conversation.save();
-            var lastAt = conversation.createdAt;
+            Long lastMessageId = null;
             for (var row : rows) {
                 var cut = row.indexOf(' ');
                 var role = row.substring(0, cut);
@@ -884,13 +891,24 @@ class ApiSideConversationsTest extends FunctionalTest {
                     }
                     default -> throw new IllegalArgumentException(role);
                 };
-                lastAt = message.createdAt;
+                lastMessageId = message.id;
             }
-            return new SeededSide(conversation.id, lastAt.toString());
+            return new SeededRows(conversation.id, lastMessageId);
+        }));
+        sides.add(seeded.conversationId());
+        // The saved time, read in a transaction of its own: the entity's own field keeps the clock's nanoseconds.
+        var lastAt = Tx.run(() -> {
+            if (seeded.lastMessageId() == null) {
+                Conversation conversation = Conversation.findById(seeded.conversationId());
+                return conversation.createdAt;
+            }
+            Message message = Message.findById(seeded.lastMessageId());
+            return message.createdAt;
         });
-        sides.add(side.id());
-        return side;
+        return new SeededSide(seeded.conversationId(), lastAt.toString());
     }
+
+    private record SeededRows(long conversationId, Long lastMessageId) {}
 
     private Conversation seedParent(String prefix) {
         return Tx.run(() -> {
