@@ -169,6 +169,14 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
       known.add(x.id)
     }
     if (foreign) arrivals.value++
+    // A Continue's failure outlives neither its exchange nor a side started elsewhere: deleting that side unmarks the
+    // exchange, and the line would come back about an attempt that has since succeeded.
+    const kept: Record<number, ContinueFailure> = {}
+    for (const x of exchanges) {
+      const failure = continueFailures.value[x.id]
+      if (x.sideId == null && failure) kept[x.id] = failure
+    }
+    continueFailures.value = kept
     thread.value = exchanges
     limit.value = read.limit
     loadedFor.value = id

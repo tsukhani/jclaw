@@ -15,8 +15,10 @@ const emit = defineEmits<{ press: [] }>()
 const tipRef = ref<InstanceType<typeof ChatShellTip> | null>(null)
 
 // min-h, not h: under WCAG 1.4.12's text spacing the label wraps in the 288 px rail and the box must grow with it.
-const BASE = `inline-flex items-center gap-1 min-h-6 px-1.5 rounded-md text-xs font-medium border border-border
+const BASE = `inline-flex items-center gap-1 min-h-6 px-1.5 rounded-md text-xs font-medium border
   focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong`
+// Unavailable, it is drawn as M1-29's Include waiting for its answer, the mockup's one bordered text button disabled.
+const UNAVAILABLE = 'border-dashed border-neutral-300 dark:border-neutral-700 text-fg-muted cursor-not-allowed'
 
 function press() {
   if (!props.continuing) emit('press')
@@ -34,7 +36,7 @@ function press() {
       data-testid="chat-btw-continue"
       aria-disabled="true"
       :aria-description="`Unavailable: ${disabledReason}`"
-      :class="[BASE, 'text-neutral-400 dark:text-neutral-500 cursor-not-allowed']"
+      :class="[BASE, UNAVAILABLE]"
       @click="tipRef?.reveal()"
     >
       <ChatBubbleLeftRightIcon
@@ -50,7 +52,7 @@ function press() {
     data-testid="chat-btw-continue"
     :aria-disabled="continuing ? 'true' : undefined"
     :aria-description="continuing ? 'Unavailable: it’s being started now' : undefined"
-    :class="[BASE, continuing ? 'text-fg-primary cursor-progress' : 'text-fg-primary hover:bg-muted hover:text-fg-strong']"
+    :class="[BASE, 'border-border text-fg-primary', continuing ? 'cursor-progress' : 'hover:bg-muted hover:text-fg-strong']"
     @click="press"
   >
     <span

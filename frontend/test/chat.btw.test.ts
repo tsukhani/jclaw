@@ -924,6 +924,8 @@ describe('Continue as a side conversation (JF-693)', () => {
   let continueHold: Promise<void> | null
   /** What the next continuation answers instead of the side, when set: the API's envelope, or `page`'s HTML as is. */
   let refusal: { status: number, code?: string, message?: string, page?: string } | null
+  /** Another tab dismissed the thread while the next continuation forked, so its mark finds nothing to mark. */
+  let dismissedMeanwhile: boolean
   let sideList: Array<{ id: number, title: string, state: string, at: string, reason: string | null }>
   let sideReads: number
 
@@ -931,6 +933,7 @@ describe('Continue as a side conversation (JF-693)', () => {
     continues = 0
     continueHold = null
     refusal = null
+    dismissedMeanwhile = false
     sideList = []
     sideReads = 0
     queue = { ...queue, channel: 'web' }
@@ -952,8 +955,11 @@ describe('Continue as a side conversation (JF-693)', () => {
           }
           return { type: 'error', code: refusal.code, message: refusal.message, template: null }
         }
-        thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
-        sideList = [{ id: SIDE, title: ASKED, state: 'answered', at: '2026-12-05T07:35:20Z', reason: null }]
+        // ApiConversationsController answers Continued with the thread as SideThreads.of reads it after the mark.
+        thread = dismissedMeanwhile
+          ? { limit: 20, exchanges: [] }
+          : { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }
+        sideList = [...sideList, { id: SIDE, title: ASKED, state: 'answered', at: '2026-12-05T07:35:20Z', reason: null }]
         return { sideId: SIDE, thread: structuredClone(thread) }
       },
     })
@@ -1179,6 +1185,33 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(document.activeElement).toBe(sideLink(component, 41).element)
   })
 
+  it.each([
+    ['went unanswered', UNANSWERED, () => unreachable.add(CONTINUE)],
+    ['failed on the server', NOT_SAVED, () => {
+      refusal = { status: 500, page: PLAY_500 }
+    }],
+  ])('offers Continue again with no reason once the side a Continue that %s left started elsewhere is deleted', async (_, reason, fail) => {
+    fail()
+    const component = await openChat()
+    await continueButton(component, 41).trigger('click')
+    await flushPromises()
+    expect(words(failureLine(component, 41))).toBe(`${reason} Retry`)
+    unreachable.clear()
+    refusal = null
+
+    await rereadThread(component, [exchange(40, OTHER, 'Fourteen.'), exchange(41, ASKED, ANSWER), LATER])
+    expect(words(failureLine(component, 41))).toBe(`${reason} Retry`)
+    await rereadThread(component, [{ ...exchange(41, ASKED, ANSWER), sideId: SIDE }, LATER])
+    expect(failureLine(component, 41).exists()).toBe(false)
+    // SideThreads.sidesDeleted unmarks it, so it can be continued again.
+    await rereadThread(component, [exchange(41, ASKED, ANSWER), LATER, exchange(44, 'and the certs?', 'Renewed.', '2026-12-05T07:45:00Z')])
+
+    expect(failureLine(component, 41).exists()).toBe(false)
+    expect(retryButton(component, 41).exists()).toBe(false)
+    expect(words(continueButton(component, 41))).toBe('Continue as a side conversation')
+    expect(continueButton(component, 41).attributes('aria-disabled')).toBeUndefined()
+  })
+
   it('leaves focus where the operator moved it from a refused Continue when a later read drops its exchange', async () => {
     const component = await openChat()
     await refuseContinue(component)
@@ -1202,11 +1235,14 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(document.activeElement).toBe(entry(component, 43).element)
   })
 
-  it.each([
+  const RAILS = [
     ['docked', 1200, false, '#chat-rail-title'],
     ['an overlay', 390, true, '#chat-rail-title-overlay'],
-  ])('hands focus from a refused Continue to the rail\'s title when a later read finds the whole thread gone and the rail, %s, stays for a listed side', async (_, width, opens, title) => {
-    sideList = [{ id: SIDE, title: 'what changed in nginx overnight?', state: 'answered', at: '2026-12-05T07:30:00Z', reason: null }]
+  ] as const
+
+  /** The chat page at `width` with its rail in view, which stays for a side the Queue lists from an earlier /btw. */
+  async function openChatWithListedSide(width: number, opens: boolean): Promise<VueWrapper> {
+    sideList = [{ id: SIDE - 1, title: 'what changed in nginx overnight?', state: 'answered', at: '2026-12-05T07:30:00Z', reason: null }]
     const component = await openChat(width)
     if (opens) {
       await component.find('#chat-rail-toggle').trigger('click')
@@ -1214,14 +1250,47 @@ describe('Continue as a side conversation (JF-693)', () => {
     }
     await vi.waitFor(() => expect(component.find('[data-testid="queue-side-link"]').exists()).toBe(true))
     expect(section(component).exists()).toBe(true)
-    await refuseContinue(component)
+    return component
+  }
 
+  /** Answers the next read of the thread with none, as after a Dismiss in another tab, and waits for the section to go. */
+  async function rereadThreadGone(component: VueWrapper) {
     thread = { limit: 20, exchanges: [] }
     emitBus('conversation.btw', { conversationId: CONVO })
     await vi.waitFor(() => expect(section(component).exists()).toBe(false))
     await flushPromises()
+  }
+
+  it.each(RAILS)('hands focus from a refused Continue to the rail\'s title when a later read finds the whole thread gone and the rail, %s, stays for a listed side', async (_, width, opens, title) => {
+    const component = await openChatWithListedSide(width, opens)
+    await refuseContinue(component)
+
+    await rereadThreadGone(component)
 
     expect(component.find('[data-testid="queue-side-link"]').exists()).toBe(true)
+    expect(document.activeElement).toBe(component.find(title).element)
+  })
+
+  it.each(RAILS)('hands focus from a Continue still starting to the rail\'s title when a read finds the whole thread gone and the rail, %s, stays for a listed side', async (_, width, opens, title) => {
+    let release!: () => void
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+    dismissedMeanwhile = true
+    const component = await openChatWithListedSide(width, opens)
+    continueButton(component, 41).element.focus()
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(1))
+    await flushPromises()
+    expect(document.activeElement).toBe(continueButton(component, 41).element)
+
+    await rereadThreadGone(component)
+
+    expect(document.activeElement).toBe(component.find(title).element)
+    release()
+    await vi.waitFor(() => expect(component.findAll('[data-testid="queue-side-link"]')).toHaveLength(2))
+    await flushPromises()
+    expect(section(component).exists()).toBe(false)
     expect(document.activeElement).toBe(component.find(title).element)
   })
 

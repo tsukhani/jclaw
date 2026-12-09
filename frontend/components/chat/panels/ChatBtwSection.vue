@@ -3,7 +3,7 @@
 // answer never runs in the line and the thread exists while nothing is queued. Dismiss clears it on the server, so
 // every tab loses it too.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowTopRightOnSquareIcon, ChatBubbleLeftEllipsisIcon, CheckIcon, ClipboardIcon, ExclamationCircleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { ArrowTopRightOnSquareIcon, ChatBubbleLeftEllipsisIcon, CheckIcon, ClipboardIcon, ExclamationCircleIcon, ExclamationTriangleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import ChatBtwAnswer from '~/components/chat/panels/ChatBtwAnswer.vue'
 import ChatBtwContinueButton from '~/components/chat/panels/ChatBtwContinueButton.vue'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
@@ -140,10 +140,12 @@ watch(() => props.entries, (entries, previous) => {
     else focusNeighbor(entries, index)
   })
 }, { flush: 'pre' })
-// A read that finds the whole thread gone takes this section away with the exchange, so the focus goes to the rail's
-// title, as the shell sends it from a slot whose content went; a rail that goes too leaves it to the shell.
+// A read that finds the whole thread gone, while an exchange is being continued or after it was refused, takes this
+// section away with the exchange, so the focus goes to the rail's title, as the shell sends it from a slot whose
+// content went; a rail that goes too leaves it to the shell.
 onBeforeUnmount(() => {
-  if (refused == null || !entryEl(refused)?.contains(document.activeElement)) return
+  const key = refused ?? continued?.key
+  if (key == null || !entryEl(key)?.contains(document.activeElement)) return
   const title = list.value?.closest('aside[aria-labelledby]')?.getAttribute('aria-labelledby')
   if (!title) return
   void nextTick(() => {
@@ -180,10 +182,11 @@ const now = () => Date.now()
         </button>
       </ChatShellTip>
     </template>
+    <!-- pt-1 holds the first exchange's focus ring, which starts 4 px above it, clear of the sticky header (M1-07). -->
     <ul
       ref="list"
       aria-label="Side answers"
-      class="px-3 space-y-3"
+      class="px-3 pt-1 space-y-3"
     >
       <li
         v-for="entry in entries"
@@ -301,18 +304,19 @@ const now = () => Date.now()
               />
             </span>
           </div>
-          <!-- M1-27's line: icon, the reason, then Retry where a retry can succeed (F23). Retry keeps M1-39's box, not
-               M1-27's -my-1: the line is what scrolls into view, and an overhang would leave Retry's edge past it. -->
+          <!-- M1-27's line, as ChatQueueNote draws it: icon, the reason, then Retry where a retry can succeed (F23).
+               Retry keeps M1-39's box, not M1-27's -my-1: the line is what scrolls into view, and an overhang would leave
+               Retry's edge past it. -->
           <div
             v-if="entry.continueFailure && entry.sideId == null"
             data-testid="chat-btw-continue-failure"
             class="flex items-start gap-1.5 text-xs"
           >
-            <ExclamationCircleIcon
+            <ExclamationTriangleIcon
               class="mt-px w-3.5 h-3.5 shrink-0 text-danger"
               aria-hidden="true"
             />
-            <span class="flex-1 min-w-0 font-medium text-danger">{{ entry.continueFailure.reason }}</span>
+            <span class="flex-1 min-w-0 text-danger">{{ entry.continueFailure.reason }}</span>
             <button
               v-if="entry.continueFailure.retry"
               type="button"
