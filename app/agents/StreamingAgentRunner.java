@@ -675,17 +675,25 @@ final class StreamingAgentRunner {
             generationRef[0] = owned.generation();
         }
 
-        Conversation conversation = Tx.run(() -> {
-            if (conversationId != null) {
-                return ConversationService.findById(conversationId);
-            } else if (ChannelType.WEB.value.equals(channelType)) {
-                return ConversationService.create(agent, channelType, turn.peerId());
-            } else {
-                return ConversationService.findOrCreate(agent, channelType, turn.peerId());
-            }
-        });
+        Conversation conversation;
+        try {
+            conversation = Tx.run(() -> {
+                if (conversationId != null) {
+                    return ConversationService.findById(conversationId);
+                } else if (ChannelType.WEB.value.equals(channelType)) {
+                    return ConversationService.create(agent, channelType, turn.peerId());
+                } else {
+                    return ConversationService.findOrCreate(agent, channelType, turn.peerId());
+                }
+            });
+        } catch (RuntimeException e) {
+            discardUnsaved(turn, conversationIdRef[0], generationRef[0]);
+            throw e;
+        }
 
         if (conversation == null) {
+            // Before the caller hears: it may answer at once, and a request that names a gone conversation never runs.
+            discardStaged(turn);
             if (admission != null) admission.complete(AgentRunner.TurnStart.NOT_FOUND);
             cb.onError().accept(new RuntimeException("Conversation not found"));
             return Optional.empty();
@@ -736,13 +744,42 @@ final class StreamingAgentRunner {
 
         var sink = sinkFor(turn, conversation, generation, isCancelled);
         sinkRef[0] = sink;
-        if (!skipsUserAppend(turn.ownership())) {
-            sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
-        }
+        if (!skipsUserAppend(turn.ownership())) saveRequest(turn, conversation.id, generation, sink);
 
         cb.onInit().accept(conversation);
         if (admission != null) admission.complete(AgentRunner.TurnStart.started(conversation.id));
         return Optional.of(conversation);
+    }
+
+    /**
+     * Saves the turn's request as its USER row, which moves the files staged for it into the conversation's folder.
+     * A request whose row is not saved, because the save threw or the turn was canceled first, never runs, so its files
+     * are deleted (JF-891); not once a stop has moved the conversation past {@code generation}, since that stop listed
+     * the request as interrupted and Queue again sends it with those files (JF-689).
+     */
+    private static void saveRequest(TurnRequest turn, Long conversationId, long generation, ConversationSink sink) {
+        boolean saved = false;
+        try {
+            saved = sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
+        } finally {
+            if (!saved) discardUnsaved(turn, conversationId, generation);
+        }
+    }
+
+    /**
+     * Deletes the files of a request whose turn ends before saving it, as {@link #saveRequest} does.
+     *
+     * @param held the conversation the turn holds at {@code generation}; null while it holds none
+     */
+    private static void discardUnsaved(TurnRequest turn, @Nullable Long held, long generation) {
+        if (held == null || ConversationQueue.currentGeneration(held) == generation) discardStaged(turn);
+    }
+
+    /** An inline child's turn carries no request of its own. */
+    private static void discardStaged(TurnRequest turn) {
+        var attachments = turn.attachments();
+        if (attachments == null || turn.ownership() instanceof TurnOwnership.Inline) return;
+        ConversationQueue.discardStaged(turn.agent().name, turn.channelType(), attachments);
     }
 
     private static ConversationQueue.QueuedMessage queuedMessage(TurnRequest turn, TurnOwnership.Acquire acquire) {

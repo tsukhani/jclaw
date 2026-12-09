@@ -1,0 +1,518 @@
+import agents.AgentRunner;
+import agents.QueueDrainOrchestrator;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import models.MessageAttachment;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
+import play.mvc.Http;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.AgentService;
+import services.AttachmentService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
+import services.EventLogger;
+import services.InterruptedRequests;
+import services.Tx;
+import slash.Commands;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * JF-891: a Chat message that never reaches the queue, because it is a slash command, its conversation is gone, its
+ * picks are refused or its request could not be saved, takes the files the page staged for it out of the agent's
+ * {@code attachments/staging} folder; the files of the requests still waiting or running stay where their turn finds
+ * them, and a message that runs moves its files as before.
+ */
+class UnqueuedChatUploadsTest extends FunctionalTest {
+
+    private final List<Long> conversations = new ArrayList<>();
+    private final List<String> agents = new ArrayList<>();
+    private final List<Path> uploads = new ArrayList<>();
+
+    /** A file staged for a request, under the name the folder holds it by. */
+    private record Staged(AttachmentService.Input input, JsonObject sent) {
+        String leaf() {
+            return input.attachmentId() + ".txt";
+        }
+    }
+
+    /** A conversation busy with a running request and one waiting behind it, each holding a staged file. */
+    private record Busy(Conversation convo, Staged running, Staged waiting) {
+        List<String> leaves() {
+            return UnqueuedChatUploadsTest.leaves(running, waiting);
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        conversations.forEach(ConversationQueue::forgetForTest);
+        agents.forEach(name -> deleteTree(AgentService.workspacePath(name)));
+        uploads.forEach(UnqueuedChatUploadsTest::deleteTree);
+    }
+
+    // ── A slash command ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aSlashCommandDeletesTheUploadsSentWithItAndKeepsTheRunningAndWaitingRequestsFiles(String route) {
+        var busy = busy(agent());
+        var first = upload(busy.convo(), "first.txt");
+        var second = upload(busy.convo(), "second.txt");
+
+        var response = POST(route, "application/json", send(busy.convo(), "/help", first, second));
+
+        assertIsOk(response);
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(List.of("waiting"), waitingTexts(busy.convo()));
+    }
+
+    @Test
+    void aCommandTypedInAnEmptyNewConversationDeletesItsUploads() {
+        var agent = agent();
+        var busy = busy(agent);
+        var sent = upload(busy.convo(), "sent.txt");
+        var body = newChat(agent, "/help", sent);
+
+        var response = POST("/api/chat/turn", "application/json", body);
+
+        var expected = new JsonObject();
+        expected.addProperty("status", "command");
+        expected.add("conversationId", JsonNull.INSTANCE);
+        expected.addProperty("content", Commands.HELP_TEXT);
+        expected.addProperty("saved", false);
+        assertBody(expected, response);
+        assertEquals(busy.leaves(), staged(busy.convo()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aSlashCommandNamingAGoneConversationAnswers404AndDeletesItsUploads(String route) {
+        var agent = agent();
+        var busy = busy(agent);
+        var gone = gone(agent);
+        var sent = upload(busy.convo(), "sent.txt");
+
+        var response = POST(route, "application/json", send(gone, "/reset", sent));
+
+        assertStatus(404, response);
+        assertEquals(busy.leaves(), staged(busy.convo()));
+    }
+
+    @Test
+    void aSlashCommandWhoseUploadCannotBeDeletedStillAnswersAndDeletesTheOthers() {
+        var busy = busy(agent());
+        var stuck = stuck(busy.convo());
+        var loose = upload(busy.convo(), "loose.txt");
+        var response = new AtomicReference<Http.Response>();
+
+        var warnings = warningsFor(busy.convo(), () -> response.set(POST("/api/chat/send", "application/json",
+                send(busy.convo(), "/help", stuck, loose))));
+
+        assertIsOk(response.get());
+        assertEquals(Commands.HELP_TEXT, JsonParser.parseString(getContent(response.get())).getAsJsonObject()
+                .get("response").getAsString());
+        var expectedLeaves = new ArrayList<>(busy.leaves());
+        expectedLeaves.add(stuck.leaf());
+        assertEquals(expectedLeaves.stream().sorted().toList(), staged(busy.convo()));
+        assertEquals(List.of(new EventLogger.Captured("WARN", "queue", busy.convo().agent.name, "web",
+                "Could not delete the staged files of a message that will not run: " + stuck.leaf()
+                        + " (DirectoryNotEmptyException)", null)), warnings);
+    }
+
+    // ── A conversation that is gone ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aMessageNamingAGoneConversationDeletesItsUploads(String route) {
+        var agent = agent();
+        var busy = busy(agent);
+        var gone = gone(agent);
+        var first = upload(busy.convo(), "first.txt");
+        var second = upload(busy.convo(), "second.txt");
+
+        var response = POST(route, "application/json", send(gone, "hello", first, second));
+
+        // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on an error.
+        assertStatus("/api/chat/stream".equals(route) ? 200 : 404, response);
+        assertEquals(busy.leaves(), staged(busy.convo()));
+    }
+
+    // ── Picks refused before the message is sent on ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aNewChatWhosePicksAreRefusedAnswers400AndDeletesItsUploads(String route) {
+        var agent = agent();
+        var busy = busy(agent);
+        var sent = upload(busy.convo(), "sent.txt");
+        var body = JsonParser.parseString(newChat(agent, "hello", sent)).getAsJsonObject();
+        body.addProperty("modelProvider", "jf891-unconfigured");
+        body.addProperty("modelId", "any");
+
+        var response = POST(route, "application/json", body.toString());
+
+        assertStatus(400, response);
+        assertEquals("Provider 'jf891-unconfigured' is not configured.",
+                JsonParser.parseString(getContent(response)).getAsJsonObject().get("message").getAsString());
+        assertEquals(busy.leaves(), staged(busy.convo()));
+    }
+
+    // ── A request its turn could not save ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aRequestWhoseSaveFailsDeletesItsOtherUploads(String route) {
+        var agent = agent();
+        var busy = busy(agent);
+        var free = conversation(agent);
+        // Ahead of the file after it, which the failed save leaves staged.
+        var missing = UUID.randomUUID().toString();
+        var present = upload(free, "present.txt");
+
+        var body = send(free, "hello", unstaged(missing), present);
+
+        switch (route) {
+            case "/api/chat/turn" -> assertStatus(500, POST(route, "application/json", body));
+            // The chat stream has already answered 200 when its turn fails, and ends on an error.
+            case "/api/chat/stream" -> assertIsOk(POST(route, "application/json", body));
+            // The sync send lets the save's failure propagate, which a test request receives rather than a 500.
+            default -> assertEquals("No staged attachment found for id " + missing + " under "
+                            + AgentService.acquireWorkspacePath(agent.name, "attachments/staging"),
+                    assertThrows(IllegalStateException.class, () -> POST(route, "application/json", body))
+                            .getMessage());
+        }
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        awaitIdle(free);
+    }
+
+    @Test
+    void aNewChatWhoseConversationCannotBeCreatedFailsToStartAndDeletesItsUploads() throws Exception {
+        var agent = agent();
+        var sent = upload(agent, "sent.txt");
+        var unsent = upload(agent, "unsent.txt");
+        // Its agent deleted while the message was on its way: the new conversation's row cannot reference it.
+        Tx.run(() -> JPA.em().createQuery("DELETE FROM Agent a WHERE a.id = :id").setParameter("id", agent.id)
+                .executeUpdate());
+        var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                _ -> { }, () -> { });
+
+        var start = AgentRunner.startStreaming(agent, null, "admin", "hello", callbacks, null, List.of(sent.input()));
+
+        assertEquals(AgentRunner.TurnStart.Outcome.FAILED, start.get(10, TimeUnit.SECONDS).outcome());
+        assertEquals(leaves(unsent), staged(agent));
+    }
+
+    @Test
+    void aTurnCanceledBeforeItsRequestIsSavedDeletesItsUploads() throws InterruptedException {
+        var agent = agent();
+        var busy = busy(agent);
+        var free = conversation(agent);
+        var sent = upload(free, "sent.txt");
+        var ended = new CountDownLatch(1);
+        var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                _ -> ended.countDown(), _ -> ended.countDown(), ended::countDown);
+
+        AgentRunner.runStreaming(agent, free.id, "web", "admin", "hello", new AtomicBoolean(true), callbacks, null,
+                List.of(sent.input()));
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "the canceled turn ends");
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(0L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
+        awaitIdle(free);
+    }
+
+    @Test
+    void aDrainedRequestWhoseSaveFailsDeletesItsUploads() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var present = upload(convo, "present.txt");
+        var missing = unstaged(UUID.randomUUID().toString());
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running.input()),
+                new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", agent, false,
+                List.of(missing.input(), present.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { },
+                ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        assertEquals(leaves(running), staged(convo));
+        awaitIdle(convo);
+    }
+
+    @Test
+    void aRequestAStopListedAsInterruptedKeepsItsUploadsThoughItsTurnNeverSavedIt() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running.input()),
+                new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", agent, false,
+                List.of(b.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { }, ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        var handedGeneration = ConversationQueue.currentGeneration(convo.id);
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
+
+        QueueDrainOrchestrator.runOwned(convo.id, handedGeneration, handed);
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        assertEquals(leaves(running, b), staged(convo));
+        assertEquals(List.of("B"), Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
+                .map(InterruptedRequests.View::text).toList());
+        awaitIdle(convo);
+    }
+
+    // ── A message that runs ──
+
+    @Test
+    void aMessageThatRunsMovesItsUploadsIntoItsConversationsFolder() {
+        var agent = agent();
+        var busy = busy(agent);
+        var free = conversation(agent);
+        var sent = upload(free, "sent.txt");
+
+        var response = POST("/api/chat/turn", "application/json", send(free, "hello", sent));
+
+        var expected = new JsonObject();
+        expected.addProperty("conversationId", free.id);
+        expected.addProperty("status", "started");
+        assertBody(expected, response);
+        awaitIdle(free);
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(List.of(sent.leaf()), files(AgentService.acquireWorkspacePath(agent.name,
+                "attachments/" + free.id)));
+        assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
+    }
+
+    // ── helpers ──
+
+    /** {@code modelProvider} names no configured provider: a turn that runs fails before reaching any model. */
+    private Agent agent() {
+        var name = "jf891-" + UUID.randomUUID().toString().substring(0, 8);
+        agents.add(name);
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = name;
+            agent.modelProvider = "jf891-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            return agent;
+        });
+    }
+
+    private Conversation conversation(Agent agent) {
+        var convo = Tx.run(() -> {
+            var c = new Conversation();
+            c.agent = Agent.findById(agent.id);
+            c.channelType = "web";
+            c.peerId = "admin";
+            c.save();
+            return c;
+        });
+        conversations.add(convo.id);
+        return convo;
+    }
+
+    /** A conversation of {@code agent}'s that was deleted. */
+    private Conversation gone(Agent agent) {
+        var convo = conversation(agent);
+        assertIsOk(DELETE("/api/conversations/" + convo.id));
+        return convo;
+    }
+
+    /** One of {@code agent}'s conversations, running a request and holding one waiting, each with a staged file. */
+    private Busy busy(Agent agent) {
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var waiting = upload(convo, "waiting.txt");
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running", running.input()),
+                new AtomicBoolean()) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, "waiting", waiting.input())));
+        return new Busy(convo, running, waiting);
+    }
+
+    private Staged upload(Conversation convo, String filename) {
+        return upload(convo.agent, filename);
+    }
+
+    /** A file staged through Chat's upload route, as the page stages one ahead of its send. */
+    private Staged upload(Agent agent, String filename) {
+        try {
+            var dir = Files.createTempDirectory("jf891-upload");
+            uploads.add(dir);
+            var file = dir.resolve(filename);
+            Files.writeString(file, "contents of " + filename);
+            var params = new HashMap<String, String>();
+            params.put("agentId", String.valueOf(agent.id));
+            var files = new HashMap<String, File>();
+            files.put("files", file.toFile());
+            var response = POST("/api/chat/upload", params, files);
+            assertIsOk(response);
+            var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files")
+                    .get(0).getAsJsonObject();
+            return new Staged(new AttachmentService.Input(sent.get("attachmentId").getAsString(),
+                    sent.get("originalFilename").getAsString(), sent.get("mimeType").getAsString(),
+                    sent.get("sizeBytes").getAsLong(), sent.get("kind").getAsString()), sent);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** A staged entry no delete can take: a directory holding a file, under the name a staged file would have. */
+    private static Staged stuck(Conversation convo) {
+        var id = UUID.randomUUID().toString();
+        try {
+            var dir = AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging").resolve(id + ".txt");
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("inside.txt"), "keeps the directory from being deleted");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new Staged(new AttachmentService.Input(id, "stuck.txt", "text/plain", 1, MessageAttachment.KIND_FILE),
+                sentOf(id));
+    }
+
+    /** An upload the request names that is not in the folder: the save of the request's row throws on it. */
+    private static Staged unstaged(String id) {
+        return new Staged(new AttachmentService.Input(id, "file.txt", "text/plain", 3, MessageAttachment.KIND_FILE),
+                sentOf(id));
+    }
+
+    private static JsonObject sentOf(String attachmentId) {
+        var sent = new JsonObject();
+        sent.addProperty("attachmentId", attachmentId);
+        sent.addProperty("originalFilename", "file.txt");
+        sent.addProperty("mimeType", "text/plain");
+        sent.addProperty("sizeBytes", 3);
+        sent.addProperty("kind", MessageAttachment.KIND_FILE);
+        return sent;
+    }
+
+    private static List<EventLogger.Captured> warningsFor(Conversation convo, Runnable body) {
+        return EventLogger.captureMatchingForTest(
+                e -> "WARN".equals(e.level()) && convo.agent.name.equals(e.agentId()), _ -> body.run());
+    }
+
+    private static QueuedMessage message(Conversation convo, String text, AttachmentService.Input... files) {
+        return new QueuedMessage(text, "web", "admin", convo.agent, false, List.of(files));
+    }
+
+    private static String send(Conversation convo, String text, Staged... files) {
+        var body = new JsonObject();
+        body.addProperty("agentId", convo.agent.id);
+        body.addProperty("conversationId", convo.id);
+        body.addProperty("message", text);
+        body.add("attachments", attachments(files));
+        return body.toString();
+    }
+
+    /** A message sent from the chat page's empty New conversation, which names none. */
+    private static String newChat(Agent agent, String text, Staged... files) {
+        var body = new JsonObject();
+        body.addProperty("agentId", agent.id);
+        body.addProperty("message", text);
+        body.add("attachments", attachments(files));
+        return body.toString();
+    }
+
+    private static JsonArray attachments(Staged... files) {
+        var attachments = new JsonArray();
+        for (var file : files) attachments.add(file.sent());
+        return attachments;
+    }
+
+    private static List<String> staged(Conversation convo) {
+        return staged(convo.agent);
+    }
+
+    /** What the agent's staging folder holds, by name. */
+    private static List<String> staged(Agent agent) {
+        return files(AgentService.acquireWorkspacePath(agent.name, "attachments/staging"));
+    }
+
+    private static List<String> files(Path dir) {
+        if (!Files.isDirectory(dir)) return List.of();
+        try (var files = Files.list(dir)) {
+            return files.map(p -> p.getFileName().toString()).sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static List<String> leaves(Staged... files) {
+        return leaves(List.of(files));
+    }
+
+    private static List<String> leaves(Collection<Staged> files) {
+        return files.stream().map(Staged::leaf).sorted().toList();
+    }
+
+    private static List<String> waitingTexts(Conversation convo) {
+        return QueueSnapshots.waiting(convo.id).stream().map(QueuedMessage::text).toList();
+    }
+
+    /** Until the turn on {@code convo} has released it, so its thread writes nothing once the test has ended. */
+    private static void awaitIdle(Conversation convo) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn released its conversation");
+    }
+
+    private static void assertBody(JsonObject expected, Http.Response response) {
+        assertIsOk(response);
+        assertEquals(expected, JsonParser.parseString(getContent(response)));
+    }
+
+    private static void deleteTree(Path root) {
+        if (!Files.exists(root)) return;
+        try (var paths = Files.walk(root)) {
+            for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

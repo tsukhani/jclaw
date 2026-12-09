@@ -1977,11 +1977,19 @@ public class ConversationQueue {
 
     /** Outside the state lock: only a message's own turn moves its staged files, so one that never runs deletes them. */
     public static void discardStaged(QueuedMessage message) {
-        if (message.attachments().isEmpty()) return;
+        discardStaged(message.agent().name, message.channelType(), message.attachments());
+    }
+
+    /**
+     * Outside the state lock: {@code attachments}, staged for a message that will never run, whether or not it reached
+     * the queue (JF-891). What cannot be deleted is logged, since the message ends either way.
+     */
+    public static void discardStaged(String agentName, String channelType, List<AttachmentService.Input> attachments) {
+        if (attachments.isEmpty()) return;
         try {
-            AttachmentService.discardStaged(message.agent().name, message.attachments());
+            AttachmentService.discardStaged(agentName, attachments);
         } catch (IOException | RuntimeException e) {
-            EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
+            EventLogger.warn(QUEUE, agentName, channelType,
                     "Could not delete the staged files of a message that will not run: " + e.getMessage());
         }
     }

@@ -11,6 +11,7 @@ import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import models.Agent;
+import models.ChannelType;
 import models.Conversation;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
@@ -22,6 +23,7 @@ import play.mvc.With;
 import services.AgentService;
 import services.AttachmentService;
 import services.CompactionProgress;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
@@ -292,33 +294,38 @@ public class ApiChatController extends Controller {
             reason = "an agent calling chat drives another turn -- unbounded recursion")
     public static void send() {
         var ctx = resolveChatContext(JsonBodyReader.readJsonBody());
-
-        var slashResult = runSlashCommand(ctx.agent(), ctx.message(), ctx.conversationId(), ctx.username(),
-                ctx.stopTurn());
-        if (slashResult != null) {
-            var slashResp = new HashMap<String, Object>();
-            slashResp.put(KEY_CONVERSATION_ID,
-                    slashResult.conversation() != null ? slashResult.conversation().id : null);
-            slashResp.put("response", slashResult.responseText());
-            slashResp.put(KEY_AGENT_ID, ctx.agent().id);
-            slashResp.put("agentName", ctx.agent().name);
-            renderJSON(gson.toJson(slashResp));
-        }
-
+        boolean handedOn = false;
         Conversation conversation;
-        final Long requestedConversationId = ctx.conversationId();
-        if (requestedConversationId != null) {
-            conversation = Tx.run(() -> ConversationService.findById(requestedConversationId));
-            if (conversation == null) {
-                notFound();
-                throw ApiResponses.unreachable();
+        try {
+            var slashResult = runSlashCommand(ctx.agent(), ctx.message(), ctx.conversationId(), ctx.username(),
+                    ctx.stopTurn());
+            if (slashResult != null) {
+                var slashResp = new HashMap<String, Object>();
+                slashResp.put(KEY_CONVERSATION_ID,
+                        slashResult.conversation() != null ? slashResult.conversation().id : null);
+                slashResp.put("response", slashResult.responseText());
+                slashResp.put(KEY_AGENT_ID, ctx.agent().id);
+                slashResp.put("agentName", ctx.agent().name);
+                renderJSON(gson.toJson(slashResp));
             }
-        } else if (ctx.overrides() != null) {
-            conversation = createWithOverrides(ctx.agent(), ctx.username(), ctx.overrides());
-        } else {
-            conversation = Tx.run(() -> ConversationService.findOrCreate(ctx.agent(), "web", ctx.username()));
+
+            final Long requestedConversationId = ctx.conversationId();
+            if (requestedConversationId != null) {
+                conversation = Tx.run(() -> ConversationService.findById(requestedConversationId));
+                if (conversation == null) {
+                    notFound();
+                    throw ApiResponses.unreachable();
+                }
+            } else if (ctx.overrides() != null) {
+                conversation = createWithOverrides(ctx.agent(), ctx.username(), ctx.overrides());
+            } else {
+                conversation = Tx.run(() -> ConversationService.findOrCreate(ctx.agent(), "web", ctx.username()));
+            }
+            if (ctx.carriesOutsideText()) ConversationService.markReadOutsideContent(conversation.id);
+            handedOn = true;
+        } finally {
+            if (!handedOn) discardUploads(ctx);
         }
-        if (ctx.carriesOutsideText()) ConversationService.markReadOutsideContent(conversation.id);
 
         var result = AgentRunner.runForReply(ctx.agent(), conversation, ctx.message(), ctx.attachments());
         if (result.queueFull()) {
@@ -411,6 +418,26 @@ public class ApiChatController extends Controller {
         // channel (not just web) populate the performance histograms.
         var acceptedAtNs = LatencyTrace.acceptedAtNsFromCurrentRequest();
         var ctx = resolveChatContext(JsonBodyReader.readJsonBody());
+        SseStream sse = null;
+        try {
+            sse = startStream(ctx, acceptedAtNs);
+        } finally {
+            if (sse == null) discardUploads(ctx);
+        }
+        if (sse == null) return;
+
+        // Suspend this invocation until the SSE stream closes (terminal frame,
+        // disconnect, or the inactivity timeout). The Play worker thread returns to
+        // the pool immediately; all real work happens on the agent's virtual
+        // thread via sse.send() / sse.close() calls.
+        await(sse.completion());
+    }
+
+    /**
+     * {@link #streamChat}'s stream, once the runner has its message; null when a slash command answered the message on
+     * a stream of its own, already closed.
+     */
+    private static @Nullable SseStream startStream(ChatContext ctx, @Nullable Long acceptedAtNs) {
         var agent = ctx.agent();
         var messageText = ctx.message();
         var username = ctx.username();
@@ -443,7 +470,7 @@ public class ApiChatController extends Controller {
 
         close.finished().set(true); // a slash command answers and closes inside the call below
         if (handleStreamingSlashCommand(sse, agent, messageText, conversationId, username, ctx.stopTurn())) {
-            return;
+            return null;
         }
         close.finished().set(false);
 
@@ -451,12 +478,7 @@ public class ApiChatController extends Controller {
         var callbacks = buildStreamingCallbacks(sse, agent, idle, close, tab);
         AgentRunner.runStreamingToTab(agent, conversationId, username, messageText, cancelled, callbacks, tab,
                 acceptedAtNs, ctx.attachments());
-
-        // Suspend this invocation until the SSE stream closes (terminal frame,
-        // disconnect, or the inactivity timeout). The Play worker thread returns to
-        // the pool immediately; all real work happens on the agent's virtual
-        // thread via sse.send() / sse.close() calls.
-        await(sse.completion());
+        return sse;
     }
 
     /**
@@ -482,24 +504,33 @@ public class ApiChatController extends Controller {
     public static void startTurn() {
         var acceptedAtNs = LatencyTrace.acceptedAtNsFromCurrentRequest();
         var ctx = resolveChatContext(JsonBodyReader.readJsonBody());
-        var slashResult = commandInNewChat(ctx);
-        var conversationId = slashResult != null ? null : conversationFor(ctx);
+        boolean handedOn = false;
+        @Nullable Long conversationId;
+        try {
+            var slashResult = commandInNewChat(ctx);
+            conversationId = slashResult != null ? null : conversationFor(ctx);
 
-        if (slashResult == null) {
-            slashResult = runSlashCommand(ctx.agent(), ctx.message(), conversationId, ctx.username(), ctx.stopTurn());
-        }
-        if (slashResult != null) {
-            var answer = new HashMap<String, Object>();
-            answer.put(KEY_STATUS, "command");
-            answer.put(KEY_CONVERSATION_ID, slashResult.conversation() != null ? slashResult.conversation().id : null);
-            answer.put("content", slashResult.responseText());
-            // Whether the reply is a saved row the page may pair its copy with (JF-202).
-            answer.put("saved", slashResult.saved());
-            if (slashResult.pick() != null) answer.put("pick", slashResult.pick());
-            if (slashResult.compaction() != null) answer.put("compaction", slashResult.compaction());
-            if (slashResult.sideAnswer() != null) answer.put("btw", slashResult.sideAnswer());
-            if (slashResult.sideFailure() != null) answer.put("btwFailure", slashResult.sideFailure());
-            renderJSON(gson.toJson(answer));
+            if (slashResult == null) {
+                slashResult = runSlashCommand(ctx.agent(), ctx.message(), conversationId, ctx.username(),
+                        ctx.stopTurn());
+            }
+            if (slashResult != null) {
+                var answer = new HashMap<String, Object>();
+                answer.put(KEY_STATUS, "command");
+                answer.put(KEY_CONVERSATION_ID,
+                        slashResult.conversation() != null ? slashResult.conversation().id : null);
+                answer.put("content", slashResult.responseText());
+                // Whether the reply is a saved row the page may pair its copy with (JF-202).
+                answer.put("saved", slashResult.saved());
+                if (slashResult.pick() != null) answer.put("pick", slashResult.pick());
+                if (slashResult.compaction() != null) answer.put("compaction", slashResult.compaction());
+                if (slashResult.sideAnswer() != null) answer.put("btw", slashResult.sideAnswer());
+                if (slashResult.sideFailure() != null) answer.put("btwFailure", slashResult.sideFailure());
+                renderJSON(gson.toJson(answer));
+            }
+            handedOn = true;
+        } finally {
+            if (!handedOn) discardUploads(ctx);
         }
 
         var start = await(AgentRunner.startStreaming(ctx.agent(), conversationId, ctx.username(), ctx.message(),
@@ -527,6 +558,15 @@ public class ApiChatController extends Controller {
             }
         }
         renderJSON(gson.toJson(answer));
+    }
+
+    /**
+     * Deletes the files the page staged for a message this request answered or refused itself: only the turn that runs
+     * a message moves them, and the page uploads afresh for each send (JF-891). From the hand-on to the runner, the turn
+     * moves or deletes them.
+     */
+    private static void discardUploads(ChatContext ctx) {
+        ConversationQueue.discardStaged(ctx.agent().name, ChannelType.WEB.value, ctx.attachments());
     }
 
     /**
