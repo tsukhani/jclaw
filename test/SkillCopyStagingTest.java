@@ -233,28 +233,116 @@ class SkillCopyStagingTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCopyWhoseSkillMdWasDeletedIsUpdatedAsAnyOtherCopyIs() throws Exception {
+    void aCopyWhoseSkillMdWasDeletedKeepsEveryFileTheRegistryDoesNotShip() throws Exception {
         var agent = createAgent("jf917-no-skill-md");
         publish("gamma", "1.0.0");
         write(globalSkillsDir.resolve("gamma/references/guide.md"), "the registry's guide\n");
+        write(globalSkillsDir.resolve("gamma/credentials/key.txt"), "");
         SkillPromotionService.copyToAgentWorkspace(agent, "gamma");
         var copy = skillsOf(agent).resolve("gamma");
         Files.delete(copy.resolve("SKILL.md"));
         write(copy.resolve("credentials/key.txt"), "fake-jf917-key\n");
         write(copy.resolve("references/guide.md"), "an edited guide\n");
         write(copy.resolve("notes.md"), "the agent's notes\n");
+        write(copy.resolve("drafts/plan.md"), "a draft\n");
 
         SkillPromotionService.copyToAgentWorkspace(agent, "gamma");
 
-        assertEquals(List.of("SKILL.md", "credentials/key.txt", "references/guide.md"), filesIn(copy));
+        assertEquals(List.of("SKILL.md", "credentials/key.txt", "drafts/plan.md", "notes.md", "references/guide.md"),
+                filesIn(copy));
         assertEquals(Files.readString(globalSkillsDir.resolve("gamma/SKILL.md")), Files.readString(copy.resolve("SKILL.md")));
-        assertEquals("the registry's guide\n", Files.readString(copy.resolve("references/guide.md")));
+        assertEquals("the registry's guide\n", Files.readString(copy.resolve("references/guide.md")),
+                "a file the registry ships comes from the registry");
         assertEquals("fake-jf917-key\n", Files.readString(copy.resolve("credentials/key.txt")),
-                "JF-405's carry-over puts the old copy's credentials file in the new copy");
+                "the operator's credentials file replaces the registry's placeholder (JF-412)");
+        assertEquals("the agent's notes\n", Files.readString(copy.resolve("notes.md")));
+        assertEquals("a draft\n", Files.readString(copy.resolve("drafts/plan.md")));
         assertEquals(List.of("credentials/key.txt"),
                 KeptSkillFiles.list(agent, "gamma").stream().map(KeptSkillFiles.Kept::path).toList());
         assertEquals(List.of("gamma"), entriesOf(skillsOf(agent)));
         assertEquals(List.of(), stagedFor("gamma"));
+    }
+
+    @Test
+    void aLinkInACopyWhoseSkillMdWasDeletedIsNeitherFollowedNorCarried() throws Exception {
+        var agent = createAgent("jf917-links");
+        publish("zeta", "1.0.0");
+        SkillPromotionService.copyToAgentWorkspace(agent, "zeta");
+        var copy = skillsOf(agent).resolve("zeta");
+        Files.delete(copy.resolve("SKILL.md"));
+        write(outside.resolve("secret.txt"), "outside the workspace\n");
+        Files.createSymbolicLink(copy.resolve("leak.txt"), outside.resolve("secret.txt"));
+        Files.createSymbolicLink(copy.resolve("leak-dir"), outside);
+        write(copy.resolve("notes.md"), "the agent's notes\n");
+
+        SkillPromotionService.copyToAgentWorkspace(agent, "zeta");
+
+        assertEquals(List.of("SKILL.md", "notes.md"), treeOf(copy));
+        assertEquals(List.of("secret.txt"), treeOf(outside));
+        assertEquals("outside the workspace\n", Files.readString(outside.resolve("secret.txt")));
+    }
+
+    @Test
+    void aLeftoverFileWhoseFolderTheRegistryShipsAsAFileStaysOutAndIsLogged() throws Exception {
+        var agent = createAgent("jf917-blocked");
+        publish("theta", "1.0.0");
+        SkillPromotionService.copyToAgentWorkspace(agent, "theta");
+        write(globalSkillsDir.resolve("theta/notes"), "the registry's notes\n");
+        var copy = skillsOf(agent).resolve("theta");
+        Files.delete(copy.resolve("SKILL.md"));
+        write(copy.resolve("notes/today.md"), "the agent's notes\n");
+        write(copy.resolve("plan.md"), "a plan\n");
+
+        var events = EventLogger.captureForTest(() -> {
+            try {
+                SkillPromotionService.copyToAgentWorkspace(agent, "theta");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+
+        assertEquals(List.of("SKILL.md", "notes", "plan.md"), treeOf(copy));
+        assertEquals("the registry's notes\n", Files.readString(copy.resolve("notes")));
+        assertEquals(List.of(
+                "WARN skill Did not carry notes/today.md of skill theta's old copy into the new one: the new version ships a file at notes",
+                "INFO skills Carried 1 file(s) of skill theta's old copy into the update: plan.md",
+                "INFO skills Agent 'jf917-blocked' skill 'theta' allowlist: 0 command(s) snapshotted from registry"),
+                events.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+    }
+
+    @Test
+    void aCredentialsFileWhoseFolderTheRegistryShipsAsAFileFailsTheCopyAndLeavesTheFolderAsItWas() throws Exception {
+        var agent = createAgent("jf917-blocked-credentials");
+        publish("iota", "1.0.0");
+        SkillPromotionService.copyToAgentWorkspace(agent, "iota");
+        write(globalSkillsDir.resolve("iota/credentials"), "shipped");
+        var copy = skillsOf(agent).resolve("iota");
+        Files.delete(copy.resolve("SKILL.md"));
+        write(copy.resolve("credentials/iota.env"), "IOTA_KEY=fake-jf917\n");
+        write(copy.resolve("notes.md"), "the agent's notes\n");
+
+        Assertions.assertThrows(FileAlreadyExistsException.class,
+                () -> SkillPromotionService.copyToAgentWorkspace(agent, "iota"));
+
+        assertEquals(List.of("credentials/iota.env", "notes.md"), filesIn(copy));
+        assertEquals(List.of(), KeptSkillFiles.list(agent, "iota"), "what the copy kept goes with it");
+        assertEquals(List.of(), stagedFor("iota"));
+    }
+
+    @Test
+    void anUpdateOfACopyWithItsSkillMdStillDropsTheFilesItDoesNotKeep() throws Exception {
+        var agent = createAgent("jf917-update");
+        publish("eta", "1.0.0");
+        SkillPromotionService.copyToAgentWorkspace(agent, "eta");
+        publish("eta", "2.0.0");
+        var copy = skillsOf(agent).resolve("eta");
+        write(copy.resolve("credentials/key.txt"), "fake-jf917-key\n");
+        write(copy.resolve("notes.md"), "the agent's notes\n");
+
+        SkillPromotionService.copyToAgentWorkspace(agent, "eta");
+
+        assertEquals(List.of("SKILL.md", "credentials/key.txt"), filesIn(copy));
+        assertEquals(Files.readString(globalSkillsDir.resolve("eta/SKILL.md")), Files.readString(copy.resolve("SKILL.md")));
     }
 
     @Test

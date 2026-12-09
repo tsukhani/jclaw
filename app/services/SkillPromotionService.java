@@ -96,9 +96,9 @@ public class SkillPromotionService {
     }
 
     /**
-     * Whether copying a skill to the agent's folder {@code targetDir} replaces what is there, as an update does: any
-     * folder at the skill's place, its {@code SKILL.md} deleted or not. A folder left without one would otherwise block
-     * every later copy, the seed of main's built-in skills at each boot included (JF-917).
+     * Whether copying a skill to the agent's folder {@code targetDir} replaces what is there: any folder at the skill's
+     * place, its {@code SKILL.md} deleted or not. A folder left without one would otherwise block every later copy, the
+     * seed of main's built-in skills at each boot included (JF-917).
      */
     public static boolean replacesOldCopy(Path targetDir) {
         return Files.isDirectory(targetDir);
@@ -110,13 +110,15 @@ public class SkillPromotionService {
      * place (JF-406). Assumes tool validation and malware scanning have already passed. Replacing
      * a copy first copies what {@link KeptSkillFiles#select} picks in it to the
      * kept files, and the new copy holds what the registry ships plus those same
-     * files where it ships nothing or a credentials/ placeholder (JF-405).
+     * files where it ships nothing or a credentials/ placeholder (JF-405). An old copy without its {@code SKILL.md} is
+     * no update of a copy JClaw made, so the new copy holds every file of it the registry does not ship (JF-917).
      */
     public static void copyToAgentWorkspace(Agent agent, String skillName) throws IOException {
         var globalDir = SkillLoader.globalSkillsPath().resolve(skillName);
         var agentSkillsDir = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR);
         var targetDir = agentSkillsDir.resolve(skillName);
         var replacing = replacesOldCopy(targetDir);
+        var carryEveryFile = replacing && !Files.exists(targetDir.resolve(SKILL_FILE_NAME), LinkOption.NOFOLLOW_LINKS);
 
         AtomicDirSwap.StagingPopulator copyRegistry = staging -> {
             try (var walk = Files.walk(globalDir)) {
@@ -143,7 +145,9 @@ public class SkillPromotionService {
         AtomicDirSwap.StagingPopulator populate = staging -> {
             copyRegistry.populate(staging);
             if (!replacing) return;
-            var carried = KeptSkillFiles.carryOver(targetDir, globalDir, staging);
+            var carried = carryEveryFile
+                    ? KeptSkillFiles.carryEveryFile(targetDir, globalDir, staging)
+                    : KeptSkillFiles.carryOver(targetDir, globalDir, staging);
             if (!carried.isEmpty()) {
                 EventLogger.info(EVENT_CATEGORY_SKILLS, agent.name, null, "Carried %d file(s) of skill %s's old copy into the update: %s"
                         .formatted(carried.size(), skillName, String.join(", ", carried)));

@@ -78,6 +78,8 @@ public final class KeptSkillFiles {
     public static final String PATH_CHANGED =
             "Did not keep %s of skill %s's old copy: a folder on its path stopped being a real folder while it was read";
     private static final String FOLDER_CHANGED = "Did not read %s of skill %s's old copy: it stopped being a real folder while it was read";
+    private static final String FOLDER_IS_A_FILE =
+            "Did not carry %s of skill %s's old copy into the new one: the new version ships a file at %s";
 
     /** One kept file as the panel lists it: never its content. {@code id} names it to the routes. */
     public record Kept(String id, String path, long size, Instant keptAt) {}
@@ -105,7 +107,8 @@ public final class KeptSkillFiles {
         return List.copyOf(out);
     }
 
-    private static void collect(SecureDirectoryStream<Path> dir, Path relativeDir, Path newVersion, String skill,
+    /** {@code newVersion} null picks every regular file, as {@link #carryEveryFile} needs. */
+    private static void collect(SecureDirectoryStream<Path> dir, Path relativeDir, @Nullable Path newVersion, String skill,
                                 TreeSet<String> out) throws IOException {
         var names = new ArrayList<Path>();
         for (var entry : dir) names.add(entry.getFileName());
@@ -120,6 +123,10 @@ public final class KeptSkillFiles {
                 continue;
             }
             if (!attributes.isRegularFile()) continue;
+            if (newVersion == null) {
+                out.add(slashed(relative));
+                continue;
+            }
             var shipped = newVersion.resolve(relative.toString());
             if (!underCredentials(relative) && !besideItsExample(dir, name, shipped)) continue;
             if (Files.isRegularFile(shipped, LinkOption.NOFOLLOW_LINKS) && Files.size(shipped) == attributes.size()) {
@@ -240,7 +247,7 @@ public final class KeptSkillFiles {
         var folder = newFolder(skillDir(owner, skill));
         List<String> copied;
         try {
-            copied = copySelected(oldCopy, selected, folder, false);
+            copied = copySelected(oldCopy, selected, folder, false, Set.of());
         } catch (IOException | RuntimeException e) {
             discard(folder);
             throw e;
@@ -262,7 +269,25 @@ public final class KeptSkillFiles {
      */
     public static List<String> carryOver(Path oldCopy, Path newVersion, Path staging) throws IOException {
         var selected = select(oldCopy, newVersion);
-        return selected.isEmpty() ? List.of() : copySelected(oldCopy, selected, staging, true);
+        return selected.isEmpty() ? List.of() : copySelected(oldCopy, selected, staging, true, Set.of());
+    }
+
+    /**
+     * Copy every regular file of {@code oldCopy} into the new copy being staged at {@code staging}, by the rules of
+     * {@link #carryOver}: a path the new version ships keeps the library's file, bar a credentials file, and no link is
+     * followed or kept. For an old copy without its {@code SKILL.md}, whose other files may be anyone's (JF-917). A file
+     * whose folder the new version ships as a file stays out with a warning, unless {@link #select} picks it: that
+     * one fails the copy, as it fails an update.
+     */
+    public static List<String> carryEveryFile(Path oldCopy, Path newVersion, Path staging) throws IOException {
+        var every = new TreeSet<String>();
+        try (var copy = openOldCopy(oldCopy)) {
+            if (copy != null) collect(copy, Path.of(""), null, String.valueOf(oldCopy.getFileName()), every);
+        }
+        if (every.isEmpty()) return List.of();
+        var mayStayOut = new TreeSet<>(every);
+        mayStayOut.removeAll(select(oldCopy, newVersion));
+        return copySelected(oldCopy, List.copyOf(every), staging, true, mayStayOut);
     }
 
     /**
@@ -270,10 +295,11 @@ public final class KeptSkillFiles {
      * return the paths copied. Each file is opened through folder handles from the old copy down, so a folder the agent
      * swaps for a link while this runs redirects nothing; a path that stopped being a file or a folder is skipped and
      * logged. {@code intoNewCopy} skips a path that already exists there, bar a regular file under
-     * {@code credentials/}, and keeps each file's permissions, since the file stays where a skill reads it.
+     * {@code credentials/}, and keeps each file's permissions, since the file stays where a skill reads it. A path in
+     * {@code mayStayOut} with a file where one of its folders goes is skipped and logged, where any other fails the copy.
      */
-    private static List<String> copySelected(Path oldCopy, List<String> paths, Path target, boolean intoNewCopy)
-            throws IOException {
+    private static List<String> copySelected(Path oldCopy, List<String> paths, Path target, boolean intoNewCopy,
+                                             Set<String> mayStayOut) throws IOException {
         var copied = new ArrayList<String>();
         var realTarget = target.toRealPath();
         var skill = String.valueOf(oldCopy.getFileName());
@@ -284,11 +310,26 @@ public final class KeptSkillFiles {
                 // Promotion blanks every value under credentials/, so the library's file there is only a placeholder.
                 boolean replace = intoNewCopy && Files.exists(to, LinkOption.NOFOLLOW_LINKS);
                 if (replace && !(underCredentials(Path.of(path)) && Files.isRegularFile(to, LinkOption.NOFOLLOW_LINKS))) continue;
+                var notAFolder = mayStayOut.contains(path) ? firstNonFolderAbove(to, target) : null;
+                if (notAFolder != null) {
+                    EventLogger.warn(LOG_CATEGORY, FOLDER_IS_A_FILE.formatted(path, skill, slashed(target.relativize(notAFolder))));
+                    continue;
+                }
                 var destination = new Destination(to, realTarget, replace, intoNewCopy);
                 if (copyFile(copy, List.of(path.split("/")), path, skill, destination)) copied.add(path);
             }
         }
         return copied;
+    }
+
+    /** The nearest folder on {@code to}'s path below {@code target} that is there as something else, which would fail its copy. */
+    private static @Nullable Path firstNonFolderAbove(Path to, Path target) {
+        for (var folder = to.getParent(); folder != null && !folder.equals(target); folder = folder.getParent()) {
+            if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                return folder;
+            }
+        }
+        return null;
     }
 
     /** Where {@link #copyFile} writes a kept file, whether it replaces the file there, and whether it keeps the mode bits. */
