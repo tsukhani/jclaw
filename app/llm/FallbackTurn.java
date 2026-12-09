@@ -29,11 +29,11 @@ public final class FallbackTurn {
         private final String provider;
         private final String modelId;
 
-        private Binding(Conversation conversation, LlmProvider.Fallback fallback) {
+        private Binding(Conversation conversation, LlmProvider provider, String modelId) {
             this.conversationId = conversation.id;
             this.conversation = conversation;
-            this.provider = fallback.provider().config().name();
-            this.modelId = fallback.modelId();
+            this.provider = provider.config().name();
+            this.modelId = modelId;
         }
 
         public String provider() {
@@ -63,7 +63,17 @@ public final class FallbackTurn {
         EventLogger.warn("llm", agent.name, conversation.channelType,
                 "Provider '%s' is not configured; the turn runs on the agent's fallback, %s"
                         .formatted(name, fallback.describe()));
-        return ScopedValue.where(BOUND, new Binding(conversation, fallback)).call(body);
+        return ScopedValue.where(BOUND, new Binding(conversation, fallback.provider(), fallback.modelId())).call(body);
+    }
+
+    /**
+     * Run {@code body} with {@code conversation} resolving to {@code modelId} on {@code provider}, for a call outside a
+     * turn that picked its own model, a router's pick or the agent's fallback, as a side question does: the helpers
+     * then size it for that model rather than look the configured one up on {@code provider} and find none (JF-886).
+     */
+    public static <R, X extends Throwable> R callOn(Conversation conversation, LlmProvider provider, String modelId,
+                                                    CallableOp<R, X> body) throws X {
+        return ScopedValue.where(BOUND, new Binding(conversation, provider, modelId)).call(body);
     }
 
     /** The fallback bound for {@code conversation}, or null outside one or inside another conversation's. */

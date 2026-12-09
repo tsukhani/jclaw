@@ -36,7 +36,8 @@ import org.jspecify.annotations.Nullable;
  * helper of the turn sizes, prompts and records for the model actually on the wire.
  *
  * <p><b>Missing provider.</b> Inside a turn whose own provider is not configured, the pair is the
- * agent's fallback, bound by {@link FallbackTurn} for the same reason.
+ * agent's fallback, bound by {@link FallbackTurn} for the same reason; a side question binds the model
+ * it is sent to there too ({@link FallbackTurn#callOn}).
  */
 public final class ModelOverrideResolver {
 

@@ -13,6 +13,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmTypes.ChatMessage;
 import llm.TokenUsageEstimator;
+import llm.routing.ModelRouter;
+import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -28,6 +31,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
+import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
@@ -86,6 +90,11 @@ class SideQuestionTest extends UnitTest {
             + "request to fit the model's context window. They are still stored.]";
     private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
             + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
+    /** The maxTokens HeldModel lists every model with, which a short prompt in its window leaves the reply. */
+    private static final int MODEL_MAX_TOKENS = 4096;
+    /** A row a window of 30,000 tokens cannot take beside the rest of the request. */
+    private static final String TOO_LONG_FOR_30K =
+            "The backup copies every table to the archive before the move starts. ".repeat(3_000);
 
     private final List<JsonObject> requests = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new ArrayList<>();
@@ -129,7 +138,11 @@ class SideQuestionTest extends UnitTest {
             model.close();
             SideThreads.forget(conversations);
         } finally {
-            ToolRegistryFixture.release();
+            try {
+                Tx.run(() -> ConfigService.delete(RouterPolicy.modelsKey(TaskClass.CHAT)));
+            } finally {
+                ToolRegistryFixture.release();
+            }
         }
     }
 
@@ -213,6 +226,62 @@ class SideQuestionTest extends UnitTest {
         var recorded = JsonParser.parseString(usageRows(convo.id).getFirst()).getAsJsonObject();
         assertEquals(model.provider, recorded.get("modelProvider").getAsString());
         assertEquals(HeldModel.OTHER_MODEL, recorded.get("modelId").getAsString());
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionGoesWholeToTheRoutersPickCappedAtThatModelsMaxTokens() {
+        routeChatTo(model.provider, HeldModel.MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.",
+                "Step one backs up the database.");
+        var expected = new ArrayList<>(wire(nextTurnMessages(convo)));
+        expected.add("user " + SideQuestion.QUESTION_PREFIX + ASK);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        var request = requests.getFirst();
+        assertEquals(HeldModel.MODEL, request.get("model").getAsString());
+        assertEquals(expected, wire(request.getAsJsonArray("messages")));
+        assertEquals(MODEL_MAX_TOKENS, request.get("max_tokens").getAsInt());
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionIsTrimmedToTheWindowOfTheRoutersPick() {
+        model.listing(30_000);
+        routeChatTo(model.provider, HeldModel.MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.",
+                TOO_LONG_FOR_30K, "And after the backup?", "The data moves.");
+        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        var request = requests.getFirst();
+        assertEquals(HeldModel.MODEL, request.get("model").getAsString());
+        assertEquals(List.of(nextTurnPrompt + TWO_LEFT_OUT, "user And after the backup?", "assistant The data moves.",
+                "user " + SideQuestion.QUESTION_PREFIX + ASK), wire(request.getAsJsonArray("messages")));
+        assertEquals(MODEL_MAX_TOKENS, request.get("max_tokens").getAsInt());
+    }
+
+    @Test
+    void anAgentWhoseProviderIsGoneHasItsSideQuestionTrimmedToItsFallbacksWindow() {
+        model.listing(30_000);
+        var convo = seedAgentOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "gone-model",
+                "web", "Plan the migration.", TOO_LONG_FOR_30K, "And after the backup?", "The data moves.");
+        withFallback(convo, model.provider, HeldModel.MODEL);
+        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        var request = requests.getFirst();
+        assertEquals(HeldModel.MODEL, request.get("model").getAsString());
+        assertEquals(List.of(nextTurnPrompt + TWO_LEFT_OUT, "user And after the backup?", "assistant The data moves.",
+                "user " + SideQuestion.QUESTION_PREFIX + ASK), wire(request.getAsJsonArray("messages")));
+        assertEquals(MODEL_MAX_TOKENS, request.get("max_tokens").getAsInt());
     }
 
     @Test
@@ -1164,9 +1233,13 @@ class SideQuestionTest extends UnitTest {
     }
 
     private Conversation seedOn(String provider, String channelType, String... rows) {
+        return seedAgentOn(provider, HeldModel.MODEL, channelType, rows);
+    }
+
+    private Conversation seedAgentOn(String provider, String modelId, String channelType, String... rows) {
         var convo = Tx.run(() -> {
             var agent = AgentService.create("btw-agent-" + UUID.randomUUID().toString().substring(0, 8), provider,
-                    HeldModel.MODEL);
+                    modelId);
             agent.enabled = true;
             agent.save();
             var conversation = ConversationService.create(agent, channelType,
@@ -1191,6 +1264,12 @@ class SideQuestionTest extends UnitTest {
             agent.fallbackModelId = modelId;
             agent.save();
         });
+    }
+
+    /** The router sends each chat-class call outside a turn to {@code modelId}; {@link #tearDown} drops the policy. */
+    private static void routeChatTo(String provider, String modelId) {
+        Tx.run(() -> ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT),
+                "[{\"provider\":\"%s\",\"model\":\"%s\"}]".formatted(provider, modelId)));
     }
 
     /** Ask {@link #ASK} into {@code asked}, running {@code meanwhile} while the model holds its answer. */

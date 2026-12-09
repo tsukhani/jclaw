@@ -1,5 +1,6 @@
 package agents;
 
+import llm.FallbackTurn;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
@@ -29,6 +30,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -83,7 +85,13 @@ public final class SideQuestion {
         }
     }
 
-    private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {}
+    private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {
+
+        /** {@code measure} sized for this model, not the configured one, as a router agent or a gone provider needs. */
+        <R> R sized(Conversation conversation, Supplier<R> measure) {
+            return FallbackTurn.callOn(conversation, provider, modelId, measure::get);
+        }
+    }
 
     /** Answer {@code question} about the conversation {@code conversationId}; the caller has checked the sender. */
     public static Outcome ask(Agent agent, Long conversationId, String question, String channelType) {
@@ -113,9 +121,9 @@ public final class SideQuestion {
         }
         messages.add(ChatMessage.user(QUESTION_PREFIX + question));
         // Trimmed while the tool rounds are still rounds, which the trim shortens by their results.
-        var trimmed = ContextWindowManager.trimToContextWindow(new MessageHydrator.Hydration(messages,
-                history.audioBearers(), history.imageBearers(), history.videoBearers()), agent, conversation,
-                target.provider(), null, 0);
+        var trimmed = target.sized(conversation, () -> ContextWindowManager.trimToContextWindow(
+                new MessageHydrator.Hydration(messages, history.audioBearers(), history.imageBearers(),
+                        history.videoBearers()), agent, conversation, target.provider(), null, 0));
         var model = modelInfo(target.provider(), target.modelId());
         boolean audio = model != null && model.supportsAudio();
         boolean vision = model != null && model.supportsVision();
@@ -165,9 +173,10 @@ public final class SideQuestion {
             // The dispatcher gave each video for the agent's own model, which the model answering can differ from.
             var refitted = VisionAudioAssembler.forModel(request, model);
             // Trimmed again: captions, transcripts and video can outgrow what the first trim measured.
-            var sent = SessionCompactor.withToolRoundsAsText(
-                    ContextWindowManager.trimToContextWindow(refitted, agent, conversation, target.provider()));
-            var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
+            var sent = target.sized(conversation, () -> SessionCompactor.withToolRoundsAsText(
+                    ContextWindowManager.trimToContextWindow(refitted, agent, conversation, target.provider())));
+            var maxTokens = target.sized(conversation,
+                    () -> ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null));
             // The refused call's failover sets it too, and says nothing of who answers this one.
             failedOver.set(false);
             try {
