@@ -140,7 +140,7 @@ export interface UseChatStreamDeps {
   attachedFiles: Ref<File[]>
   attachError: Ref<string | null>
   attachmentPreviews: Ref<Map<File, string>>
-  uploadAttachments: (agentId: number) => Promise<UploadedAttachment[]>
+  uploadAttachments: (agentId: number, files: File[]) => Promise<UploadedAttachment[]>
   /** For the operator's own send: scrolls whatever the reader's position. */
   scrollToBottom: () => void
   /** For a turn's frames: scrolls a reader at the bottom only (useChatScroll); defaults to scrollToBottom. */
@@ -335,6 +335,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   const { mutate } = useApiMutation()
   // GH-12: the in-flight stop POST; a send waits for it so the backend has released the turn.
   let pendingStop: Promise<unknown> | null = null
+  // Settles once the last send made is past its upload: one made while an earlier one's files upload goes out after it.
+  let lastUpload: Promise<void> = Promise.resolve()
 
   let turn: OpenTurn | null = null
   // The id of the last turn the page showed, kept past its terminal: a /stop typed before the next init names it, not
@@ -491,10 +493,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
    * Upload any attached files and return the server-side handles. Sets
    * {@code attachError} and returns null on failure so the caller can bail.
    */
-  async function uploadOrReportAttachError(): Promise<UploadedAttachment[] | null> {
-    if (!attachedFiles.value.length || !selectedAgentId.value) return []
+  async function uploadOrReportAttachError(agentId: number, files: File[]): Promise<UploadedAttachment[] | null> {
+    if (!files.length) return []
     try {
-      return await uploadAttachments(selectedAgentId.value)
+      return await uploadAttachments(agentId, files)
     }
     catch (e: unknown) {
       // No fallback text: for a network failure the transport's own message says more than a stock phrase.
@@ -1027,7 +1029,9 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   }
 
   async function sendMessage() {
-    if (!selectedAgentId.value) return
+    // The message goes out as the agent it was typed under.
+    const agentId = selectedAgentId.value
+    if (!agentId) return
     // Subagent transcripts are read-only — the user reached this view via a
     // "View transcript" link, and there's no well-defined target agent to
     // post to (the dropdown shows a top-level agent, not the subagent).
@@ -1046,36 +1050,54 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // The turn shown as the operator typed: the uploads and a stop in flight can outlast it.
     const stopTurn = STOP_COMMAND.test(rawText) ? shownTurnId : null
 
-    attachError.value = null
-    const pending = attachedFiles.value.slice()
-    const uploaded = await uploadOrReportAttachError()
-    if (uploaded === null) return
-    if (pendingStop) await pendingStop
-
     // JCLAW-25: message.content is the user's raw text. Attachment metadata
     // rides in the `attachments` field; the backend persists chat_message_attachment
     // rows and synthesizes the LLM content parts (image_url for images, bracketed
     // file references for non-images) from those rows on every turn.
     const text = rawText
 
-    input.value = ''
+    // The box gives up what it sends before the upload, so an Enter during the upload finds only what was typed since,
+    // and the message shows in the chat at once rather than nowhere while its files upload.
+    attachError.value = null
     queueFull.value = false
+    const pending = attachedFiles.value.slice()
+    input.value = ''
     if (deps.quote) deps.quote.value = null
     attachedFiles.value = []
     if (chatInput.value) chatInput.value.style.height = 'auto'
+    const sent: Message = { _key: crypto.randomUUID(), role: 'user', content: text, createdAt: new Date().toISOString(), ...(quote ? { _quote: quote } : {}), _sending: true }
+    messages.value.push(sent)
+    triggerRef(messages)
+    scrollToBottom()
+    focusInput()
+    const uploadAhead = lastUpload
+    let release!: () => void
+    lastUpload = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let uploaded: UploadedAttachment[]
+    try {
+      const handles = await uploadOrReportAttachError(agentId, pending)
+      if (handles === null) {
+        takeBack(sent, text, quote, pending)
+        return
+      }
+      uploaded = handles
+      await uploadAhead
+    }
+    finally {
+      release()
+    }
     // Map the just-uploaded attachments onto the optimistic user bubble so
     // the file chips render immediately. Without this, the chips stayed
     // hidden until the next /messages refetch surfaced the persisted
     // {@link MessageAttachment} rows — observable as "I uploaded a file
     // but it doesn't show until I leave and come back."
-    const sent: Message = { _key: crypto.randomUUID(), role: 'user', content: text, createdAt: new Date().toISOString(), attachments: buildOptimisticAttachments(uploaded), ...(quote ? { _quote: quote } : {}), _sending: true }
-    messages.value.push(sent)
-    triggerRef(messages)
-    scrollToBottom()
-    focusInput()
+    sent.attachments = buildOptimisticAttachments(uploaded)
+    if (sent.attachments) triggerRef(messages)
+    if (pendingStop) await pendingStop
 
-    // The message goes out as the agent it was typed under, and with the picks held then or made by a command ahead.
-    const agentId = selectedAgentId.value
+    // The message goes with the picks held then or made by a command ahead.
     let overrides = deps.pendingOverrides?.value ?? {}
     // A New Chat creates its conversation with its first message; one sent before that has settled goes there too.
     let sentConversationId = selectedConvoId.value
@@ -1089,15 +1111,13 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       // A command makes no conversation: the send that went out after it may.
       ahead = sentConversationId === null && chat.latest !== ahead ? chat.latest : null
     }
-    if (waited && gen === viewGen) {
-      // No send ahead made a conversation, so this one does, with the picks held now: a /model or /think ahead may
-      // have changed them.
-      if (sentConversationId === null) overrides = deps.pendingOverrides?.value ?? {}
-      // A load that answer started replaced the rows this message showed in.
-      if (selectedConvoId.value === sentConversationId && !messages.value.includes(sent)) {
-        messages.value = [...messages.value, sent]
-        triggerRef(messages)
-      }
+    // No send ahead made a conversation, so this one does, with the picks held now: a /model or /think ahead may have
+    // changed them.
+    if (waited && gen === viewGen && sentConversationId === null) overrides = deps.pendingOverrides?.value ?? {}
+    // A load started while the message waited, by an answer ahead or during its upload, replaced the rows it showed in.
+    if (gen === viewGen && selectedConvoId.value === sentConversationId && !messages.value.includes(sent)) {
+      messages.value = [...messages.value, sent]
+      triggerRef(messages)
     }
     // A /compact answers only when it is done, so its card opens here; the bus or the answer ends it.
     const compacting = COMPACT_COMMAND.test(text)
@@ -1182,12 +1202,17 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
    * chat, and the box gets back what was sent, ahead of anything typed since, to send once there is room (M1-75).
    */
   function giveBack(sent: Message, text: string, quote: ChatQuote | null, files: File[]) {
+    takeBack(sent, text, quote, files)
+    queueFull.value = true
+  }
+
+  /** Takes a message that did not go out off the chat and puts it back in the box, ahead of anything typed since. */
+  function takeBack(sent: Message, text: string, quote: ChatQuote | null, files: File[]) {
     messages.value = messages.value.filter(m => m !== sent)
     triggerRef(messages)
     input.value = [text, input.value].filter(Boolean).join('\n')
     if (deps.quote && quote && !deps.quote.value) deps.quote.value = quote
     attachedFiles.value = [...files, ...attachedFiles.value]
-    queueFull.value = true
   }
 
   onUnmounted(() => {

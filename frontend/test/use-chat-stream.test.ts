@@ -507,6 +507,173 @@ describe('useChatStream', () => {
     })
   })
 
+  describe('a send whose files are still uploading (JF-936)', () => {
+    const note = () => new File(['a note'], 'note.txt', { type: 'text/plain' })
+    const handles = [{ attachmentId: 'a1', originalFilename: 'note.txt', mimeType: 'text/plain', sizeBytes: 6, kind: 'FILE' as const }]
+
+    /** POST /api/chat/upload held open until the test answers or refuses it, as a slow upload is. */
+    function heldUpload() {
+      let answer!: (files: typeof handles) => void
+      let refuse!: (e: Error) => void
+      const answered = new Promise<typeof handles>((resolve, reject) => {
+        answer = resolve
+        refuse = reject
+      })
+      return {
+        upload: vi.fn((_agentId: number, _files: File[]) => answered),
+        answer: () => answer(handles),
+        refuse: (message: string) => refuse(Object.assign(new Error(message), { data: { message } })),
+      }
+    }
+
+    it('sends once when Enter is pressed again during the upload, the file uploaded once', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const file = note()
+      const deps = onConversation(42, { attachedFiles: ref([file]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note in one line.'
+      const first = api.sendMessage()
+      expect(deps.input.value).toBe('')
+      expect(deps.attachedFiles.value).toEqual([])
+      await api.sendMessage()
+      held.answer()
+      await first
+      await flushPromises()
+
+      expect(held.upload.mock.calls).toEqual([[1, [file]]])
+      expect(bodies).toEqual([{ agentId: 1, conversationId: 42, message: 'Summarize the attached note in one line.', attachments: handles }])
+      expect(contents(deps)).toEqual([['user', 'Summarize the attached note in one line.']])
+    })
+
+    it('shows the message in the chat at Enter, its file chips joining it once the upload answers', async () => {
+      serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const sending = api.sendMessage()
+      expect(contents(deps)).toEqual([['user', 'Summarize the attached note.']])
+      expect(deps.messages.value[0]!.attachments).toBeUndefined()
+
+      held.answer()
+      await sending
+      await flushPromises()
+
+      expect(deps.messages.value.map(m => m.attachments)).toEqual([[{ uuid: 'a1', originalFilename: 'note.txt', mimeType: 'text/plain', sizeBytes: 6, kind: 'FILE' }]])
+    })
+
+    it('shows the message again when a load replaces the rows during its upload', async () => {
+      serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const sending = api.sendMessage()
+      deps.messages.value = [{ id: 7, role: 'assistant', content: 'Earlier reply', createdAt: '2026-12-09T09:00:00Z' }]
+      held.answer()
+      await sending
+      await flushPromises()
+
+      expect(contents(deps)).toEqual([['assistant', 'Earlier reply'], ['user', 'Summarize the attached note.']])
+    })
+
+    it('keeps what is typed during the upload in the box once the message goes out', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note in one line.'
+      const sending = api.sendMessage()
+      deps.input.value = 'Change of plan'
+      held.answer()
+      await sending
+      await flushPromises()
+
+      expect(bodies.map(b => b.message)).toEqual(['Summarize the attached note in one line.'])
+      expect(deps.input.value).toBe('Change of plan')
+    })
+
+    it('posts a message sent during an earlier one\'s upload after that one', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const first = api.sendMessage()
+      deps.input.value = 'Then list its dates.'
+      const second = api.sendMessage()
+      await flushPromises()
+      expect(bodies).toEqual([])
+      expect(contents(deps)).toEqual([['user', 'Summarize the attached note.'], ['user', 'Then list its dates.']])
+
+      held.answer()
+      await Promise.all([first, second])
+      await flushPromises()
+
+      expect(held.upload).toHaveBeenCalledTimes(1)
+      expect(bodies.map(b => [b.message, b.attachments])).toEqual([['Summarize the attached note.', handles], ['Then list its dates.', []]])
+      expect(contents(deps)).toEqual([['user', 'Summarize the attached note.'], ['user', 'Then list its dates.']])
+    })
+
+    it('gives the box back its text, quote and files with their previews, ahead of what was typed since, when the upload fails', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const held = heldUpload()
+      const file = note()
+      const quote = { kind: 'assistant' as const, text: 'Three guests waited over six hours.' }
+      const deps = onConversation(42, {
+        attachedFiles: ref([file]),
+        attachmentPreviews: ref(new Map([[file, 'blob:note']])),
+        uploadAttachments: held.upload,
+        quote: ref(quote),
+      })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const sending = api.sendMessage()
+      expect(deps.quote!.value).toBeNull()
+      expect(contents(deps)).toEqual([['user', 'Summarize the attached note.']])
+      deps.input.value = 'and its dates'
+      held.refuse('The file is larger than 25 MB.')
+      await sending
+      await flushPromises()
+
+      expect(bodies).toEqual([])
+      expect(deps.attachError.value).toBe('Upload failed: The file is larger than 25 MB.')
+      expect(deps.input.value).toBe('Summarize the attached note.\nand its dates')
+      expect(deps.quote!.value).toEqual(quote)
+      expect(deps.attachedFiles.value).toEqual([file])
+      expect(deps.attachmentPreviews.value.get(file)).toBe('blob:note')
+      expect(revoke).not.toHaveBeenCalled()
+      expect(contents(deps)).toEqual([])
+    })
+
+    it('lets a message held behind a failed upload go out', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const deps = onConversation(42, { attachedFiles: ref([note()]), uploadAttachments: held.upload })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const first = api.sendMessage()
+      deps.input.value = 'Then list its dates.'
+      const second = api.sendMessage()
+      held.refuse('Upload refused.')
+      await Promise.all([first, second])
+      await flushPromises()
+
+      expect(bodies.map(b => b.message)).toEqual(['Then list its dates.'])
+      expect(deps.input.value).toBe('Summarize the attached note.')
+      expect(contents(deps)).toEqual([['user', 'Then list its dates.']])
+    })
+  })
+
   describe('compaction card', () => {
     const frame = (body: object) => ({ type: 'status', content: JSON.stringify({ compaction: body }) })
 

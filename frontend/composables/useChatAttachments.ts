@@ -34,7 +34,7 @@ export interface UseChatAttachments {
   removeAttachment: (idx: number) => void
   triggerFileUpload: () => void
   toggleRecording: () => void
-  uploadAttachments: (agentId: number) => Promise<UploadedAttachment[]>
+  uploadAttachments: (agentId: number, files: File[]) => Promise<UploadedAttachment[]>
 }
 
 const MAX_ATTACHMENTS = 5
@@ -253,11 +253,11 @@ export function useChatAttachments(configData: Ref<ConfigResponse | null>): UseC
 
   const { mutate, errorDetails: uploadError } = useApiMutation()
 
-  async function uploadAttachments(agentId: number): Promise<UploadedAttachment[]> {
-    if (!attachedFiles.value.length) return []
+  async function uploadAttachments(agentId: number, files: File[]): Promise<UploadedAttachment[]> {
+    if (!files.length) return []
     const form = new FormData()
     form.append('agentId', String(agentId))
-    for (const f of attachedFiles.value) {
+    for (const f of files) {
       form.append('files', f, f.name)
     }
     const res = await mutate<{ files: UploadedAttachment[] }>(
