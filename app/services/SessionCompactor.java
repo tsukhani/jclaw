@@ -618,14 +618,7 @@ public final class SessionCompactor {
     /** {@code plan} summarizing its rows before {@code cut}, which the next summary starts from. */
     private static CompactionPlan shortened(CompactionPlan plan, int cut) {
         var head = plan.toSummarize().subList(0, cut);
-        var userRows = new ArrayList<MessageSnapshot>();
-        int next = 0;
-        for (var row : head) {
-            if (next < plan.userRows().size() && plan.userRows().get(next).equals(row)) {
-                userRows.add(row);
-                next++;
-            }
-        }
+        var userRows = plan.userRows().stream().filter(row -> row.index() < cut).toList();
         return new CompactionPlan(List.copyOf(head), plan.cutRoles().subList(0, cut), plan.toSummarize().get(cut),
                 plan.turnsOwnHistory(), false, plan.skipped(), userRows, plan.held(), plan.floor());
     }
@@ -709,7 +702,7 @@ public final class SessionCompactor {
         try {
             reply = checker.summarize(List.of(ChatMessage.system(CHECK_INSTRUCTIONS),
                     ChatMessage.user(CHECKED_SUMMARY_LABEL + "\n\n" + summary + "\n\n" + CHECKED_MESSAGES_LABEL + "\n\n"
-                            + renderTurns(plan.userRows()).strip())));
+                            + renderTurns(plan.userRows().stream().map(UserRow::asWritten).toList()).strip())));
         } catch (Exception e) {
             EventLogger.warn("compaction", null, null, ("Checking the summary of conversation %d failed (%s); it is "
                     + "stored unchecked").formatted(conversationId, e.getMessage()));
@@ -1736,7 +1729,14 @@ public final class SessionCompactor {
      */
     record CompactionPlan(List<MessageSnapshot> toSummarize, List<@Nullable String> cutRoles,
                           MessageSnapshot firstKept, boolean turnsOwnHistory, boolean last, int skipped,
-                          List<MessageSnapshot> userRows, Set<Long> held, @Nullable Instant floor) {}
+                          List<UserRow> userRows, Set<Long> held, @Nullable Instant floor) {}
+
+    /**
+     * The row at {@code index} of a plan's {@code toSummarize} that the user wrote, {@code asWritten} in their own
+     * words: a request steered into a turn as an Ask is stored inside the framing the model was sent (JF-205), which a
+     * check would take for words of the user's.
+     */
+    record UserRow(int index, MessageSnapshot asWritten) {}
 
     /**
      * The next summary call's rows (JF-159): within the history limit, every row before the kept tail
@@ -1795,13 +1795,14 @@ public final class SessionCompactor {
         var roles = cutRoles(rows, held);
         var snaps = new ArrayList<MessageSnapshot>(boundary);
         var snapRoles = new ArrayList<@Nullable String>(boundary);
-        var userRows = new ArrayList<MessageSnapshot>();
+        var userRows = new ArrayList<UserRow>();
         for (int i = 0; i < boundary; i++) {
-            if (held.contains(rows.get(i).id)) continue;
-            var snap = snapshot(rows.get(i));
+            var row = rows.get(i);
+            if (held.contains(row.id)) continue;
+            var snap = snapshot(row);
+            if (usersOwnWords(row)) userRows.add(new UserRow(snaps.size(), asWritten(row, snap)));
             snaps.add(snap);
             snapRoles.add(roles.get(i));
-            if (usersOwnWords(rows.get(i))) userRows.add(snap);
         }
         if (snaps.isEmpty()) return Optional.empty();
         return Optional.of(new CompactionPlan(snaps, snapRoles, snapshot(rows.get(boundary)), turnsOwnHistory, last,
@@ -1822,6 +1823,13 @@ public final class SessionCompactor {
 
     private static MessageSnapshot snapshot(Message m) {
         return new MessageSnapshot(m.role, m.content, m.toolCalls, m.toolResults, m.createdAt);
+    }
+
+    /** {@code snap}, {@code m}'s snapshot, with the words the operator steered into a turn in place of its content. */
+    private static MessageSnapshot asWritten(Message m, MessageSnapshot snap) {
+        var words = ConversationService.steeredWords(m.messageKind, m.metadata);
+        return words == null ? snap
+                : new MessageSnapshot(snap.role(), words, snap.toolCalls(), snap.toolResults(), snap.createdAt());
     }
 
     /**

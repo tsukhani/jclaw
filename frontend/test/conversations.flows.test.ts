@@ -99,6 +99,10 @@ registerEndpoint('/api/conversations/101/messages', () => [
   { id: 1, role: 'user', content: 'hello from user', createdAt: '2026-06-29T10:00:00Z' },
   { id: 2, role: 'assistant', content: 'assistant says hi', createdAt: '2026-06-29T10:01:00Z' },
   { id: 3, role: 'tool', content: '', createdAt: '2026-06-29T10:02:00Z' },
+  { id: 4, role: 'user', messageKind: 'steer_ask', metadata: { text: 'Which runner does it use?' },
+    content: 'The operator asked this while you were working. Answer it, then carry on with the task you were doing from '
+      + 'where you left off, without restarting, changing or dropping it.\n\nQuestion: Which runner does it use?',
+    createdAt: '2026-06-29T10:03:00Z' },
 ])
 
 beforeEach(() => {
@@ -434,6 +438,24 @@ describe('Conversations — quick preview peek panel', () => {
     await nextTick()
     expect(panel.props('open')).toBe(false)
   })
+})
+
+describe('Conversations — a steered request in the quick preview', () => {
+  it('shows it in the operator\'s words under its form, as the chat does, not inside the framing the model was sent',
+    async () => {
+      const component = await mountSuspended(Conversations)
+      await flushPromises()
+
+      await component.find('button[title="Quick preview"]').trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const panel = document.body.querySelector('[data-slot="sheet-content"]')!
+      expect([...panel.querySelectorAll('[data-testid="message-steered"]')].map(s => s.textContent))
+        .toEqual(['Asked during the reply'])
+      expect([...panel.querySelectorAll('[data-testid="message-body-raw"]')].map(b => b.textContent!.trim()))
+        .toEqual(['hello from user', 'assistant says hi', '(tool call)', 'Which runner does it use?'])
+    })
 })
 
 describe('Conversations — quick preview wrapping', () => {

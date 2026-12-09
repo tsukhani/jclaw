@@ -394,7 +394,7 @@ public class ConversationService {
 
         conversation.messageCount++;
         var role = MessageRole.fromValue(msg.role);
-        var content = msg.content;
+        var content = role == MessageRole.USER ? operatorWords(msg) : msg.content;
         if (role == MessageRole.USER && content != null && conversation.preview == null) {
             // Budget is the @Column(length=100) cap on Conversation.preview, not
             // the input length — so truncate to 97 and reserve 3 chars for the

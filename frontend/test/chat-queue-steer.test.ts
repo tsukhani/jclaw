@@ -144,6 +144,20 @@ describe('Steer: the menu and its two forms', () => {
     expect(requests).toEqual([])
   })
 
+  it('names each form by its word alone and describes it by its meaning, and says the trigger opens a menu', async () => {
+    const w = await mountQueue()
+    expect(steerButton(w, 44).attributes('aria-haspopup')).toBe('menu')
+
+    await steerButton(w, 44).trigger('click')
+    await settle()
+
+    const said = (el: Element, attr: string) => el.getAttribute(attr)!.split(' ')
+      .map(id => document.getElementById(id)!.textContent).join(' ')
+    const items = [...document.querySelectorAll('[data-testid="queue-steer-menu"] [role="menuitem"]')]
+    expect(items.map(i => [said(i, 'aria-labelledby'), said(i, 'aria-describedby')]))
+      .toEqual([['Redirect', 'Change what the reply is doing'], ['Ask', 'Answer this, then carry on with the task']])
+  })
+
   it('a Redirect sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
     const w = await mountQueue()
 
@@ -188,6 +202,7 @@ describe('Steer: unavailable, with its reason', () => {
 
     const button = steerButton(w, 44)
     expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('aria-haspopup')).toBe('menu')
     expect(button.attributes('aria-description')).toBe(`Unavailable: ${reason}`)
     await button.trigger('click')
     await settle()

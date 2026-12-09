@@ -500,6 +500,47 @@ describe('Conversation detail page', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shows a request steered into a reply in the operator\'s words under its form, as the chat does, and exports it so',
+    async () => {
+      setupApi({ messages: [
+        msg({ id: 1, role: 'user', content: 'Check the three configs.' }),
+        msg({ id: 2, role: 'user', messageKind: 'steer_ask', metadata: { text: 'Which runner does it use?' },
+          content: 'The operator asked this while you were working. Answer it, then carry on with the task you were doing '
+            + 'from where you left off, without restarting, changing or dropping it.\n\nQuestion: Which runner does it use?' }),
+        msg({ id: 3, role: 'user', messageKind: 'steer_redirect', metadata: { text: 'Only staging.' },
+          content: 'Only staging.' }),
+        msg({ id: 4, role: 'assistant', content: 'Staging is fine.' }),
+      ] })
+      const c = await mountPage()
+
+      expect(c.findAll('[data-testid="message-steered"]').map(s => s.text()))
+        .toEqual(['Asked during the reply', 'Redirected the reply'])
+      expect(c.findAll('[data-testid="message-body-raw"]').map(b => b.text()))
+        .toEqual(['Check the three configs.', 'Which runner does it use?', 'Only staging.'])
+
+      let captured: Blob | null = null
+      vi.stubGlobal('URL', {
+        ...URL,
+        createObjectURL: vi.fn((b: Blob) => {
+          captured = b
+          return 'blob:mock'
+        }),
+        revokeObjectURL: vi.fn(),
+      })
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
+        .trigger('click')
+      await flushPromises()
+
+      const turns = (await captured!.text()).split('---\n')[1]!.split(/^## /m).slice(1)
+        .map(t => t.replace(/ — .*\n\n/, '|').trim())
+      expect(turns).toEqual(['user|Check the three configs.', 'user (Asked during the reply)|Which runner does it use?',
+        'user (Redirected the reply)|Only staging.', 'assistant|Staging is fine.'])
+
+      clickSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
+
   it('labels a tool call in the export rather than exporting an empty turn', async () => {
     setupApi({ messages: [msg({ id: 1, role: 'assistant', content: '' })] })
     const c = await mountPage()

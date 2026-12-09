@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { setResponseStatus, type H3Event } from 'h3'
 import { defineComponent, h, ref, shallowRef } from 'vue'
-import type { Message } from '~/types/api'
+import type { Message, ToolCall } from '~/types/api'
 import {
   useChatMessageActions,
   type UseChatMessageActions,
@@ -73,6 +73,9 @@ describe('useChatMessageActions', () => {
   const FRAMED_ASK = msg({ id: 9, role: 'user', messageKind: 'steer_ask', metadata: { text: 'Only staging, skip production.' },
     content: 'The operator asked this while you were working. Answer it, then carry on with the task you were doing from '
       + 'where you left off, without restarting, changing or dropping it.\n\nQuestion: Only staging, skip production.' })
+  // A loaded turn's call rows carry no text of their own: hydration hangs the round's calls, and its text, on them.
+  const READ_CALL: ToolCall = { id: 'c1', name: 'filesystem', icon: 'wrench', arguments: '{"path":"staging.conf"}',
+    resultText: 'ok', roundText: 'Reading them.' }
 
   it('copyMessage on a request steered in as an Ask copies the operator\'s words, not the framing', async () => {
     const { api } = await mountActions()
@@ -153,7 +156,7 @@ describe('useChatMessageActions', () => {
       const messages = shallowRef<Message[]>([
         msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
         msg({ id: 8, role: 'user', content: 'Check the three configs, then summarise them.' }),
-        msg({ id: 12, role: 'assistant', content: 'Reading them.' }),
+        msg({ id: 12, role: 'assistant', content: null, toolCalls: [READ_CALL] }),
         steered,
         msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
       ])
@@ -180,7 +183,7 @@ describe('useChatMessageActions', () => {
     }))
     onTestFinished(() => unregister.forEach(off => off()))
     const messages = shallowRef<Message[]>([
-      msg({ id: 7, role: 'assistant', content: 'Reading them.' }),
+      msg({ id: 7, role: 'assistant', content: null, toolCalls: [READ_CALL] }),
       FRAMED_ASK,
       msg({ id: 13, role: 'user', messageKind: 'steer_redirect', metadata: { text: 'Skip production.' },
         content: 'Skip production.' }),
@@ -197,6 +200,37 @@ describe('useChatMessageActions', () => {
     expect(input.value).toBe('Only staging, skip production.')
     expect(sendMessage).toHaveBeenCalledOnce()
   })
+
+  it('regenerateMessage with the turn\'s own request deleted stops at the turn before it, which it leaves whole',
+    async () => {
+      const deleted: number[] = []
+      const unregister = [3, 4, 5, 6, 9, 10].map(id => registerEndpoint(`/api/conversations/5/messages/${id}`, {
+        method: 'DELETE',
+        handler: () => {
+          deleted.push(id)
+          return {}
+        },
+      }))
+      onTestFinished(() => unregister.forEach(off => off()))
+      const messages = shallowRef<Message[]>([
+        msg({ id: 3, role: 'user', content: 'Which configs are there?' }),
+        msg({ id: 4, role: 'assistant', content: 'Three: dev, staging and production.' }),
+        msg({ id: 5, role: 'assistant', content: null, toolCalls: [READ_CALL] }),
+        msg({ id: 6, role: 'tool', content: 'ok' }),
+        FRAMED_ASK,
+        msg({ id: 10, role: 'assistant', content: 'Only staging, then. Staging is fine.' }),
+      ])
+      const input = ref('')
+      const sendMessage = vi.fn()
+      const { api } = await mountActions({ messages, input, sendMessage })
+
+      await api.regenerateMessage(messages.value[5]!)
+
+      expect(deleted).toEqual([10, 9])
+      expect(messages.value.map(m => m.id)).toEqual([3, 4, 5, 6])
+      expect(input.value).toBe('Only staging, skip production.')
+      expect(sendMessage).toHaveBeenCalledOnce()
+    })
 
   it('regenerateMessage is a no-op while streaming', async () => {
     const messages = shallowRef<Message[]>([msg({ id: 10, role: 'user' }), msg({ id: 11 })])

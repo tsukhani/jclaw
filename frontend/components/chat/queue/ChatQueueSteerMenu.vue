@@ -60,6 +60,7 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
       data-testid="queue-item-steer"
       data-action="steer"
       :aria-label="`Steer: ${subject}`"
+      aria-haspopup="menu"
       aria-disabled="true"
       :aria-description="`Unavailable: ${props.disabledReason}`"
       :class="[TRIGGER, 'text-neutral-400 dark:text-neutral-500 cursor-not-allowed']"
@@ -112,6 +113,8 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
       <DropdownMenuItem
         :class="ITEM"
         data-testid="queue-steer-redirect"
+        :aria-labelledby="`${menuId}-redirect`"
+        :aria-describedby="`${menuId}-redirect-line`"
         @select="emit('steer', 'redirect')"
       >
         <ArrowTurnDownRightIcon
@@ -119,13 +122,21 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
           aria-hidden="true"
         />
         <span class="flex flex-col">
-          <span class="font-medium text-fg-strong">Redirect</span>
-          <span class="text-xs text-fg-muted">Change what the reply is doing</span>
+          <span
+            :id="`${menuId}-redirect`"
+            class="font-medium text-fg-strong"
+          >Redirect</span>
+          <span
+            :id="`${menuId}-redirect-line`"
+            class="text-xs text-fg-muted"
+          >Change what the reply is doing</span>
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem
         :class="ITEM"
         data-testid="queue-steer-ask"
+        :aria-labelledby="`${menuId}-ask`"
+        :aria-describedby="`${menuId}-ask-line`"
         @select="emit('steer', 'ask')"
       >
         <QuestionMarkCircleIcon
@@ -133,8 +144,14 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
           aria-hidden="true"
         />
         <span class="flex flex-col">
-          <span class="font-medium text-fg-strong">Ask</span>
-          <span class="text-xs text-fg-muted">Answer this, then carry on with the task</span>
+          <span
+            :id="`${menuId}-ask`"
+            class="font-medium text-fg-strong"
+          >Ask</span>
+          <span
+            :id="`${menuId}-ask-line`"
+            class="text-xs text-fg-muted"
+          >Answer this, then carry on with the task</span>
         </span>
       </DropdownMenuItem>
       <DropdownMenuSeparator />

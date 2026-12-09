@@ -77,14 +77,18 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
     }
 
     /**
-     * A request sent with no owner bound, as this test's thread binds none, so it carries a guest's trust (JF-148). A
-     * turn and a request both made here trust alike; only {@link #ownersRequest} differs from them.
+     * A request with {@code ownerInitiated=false}, a guest's trust (JF-148): this test's thread binds no owner, and nor
+     * does any web path, so a Chat or voice send carries the same. A turn and a request both made here trust alike;
+     * only {@link #ownersRequest} differs from them.
      */
     private static QueuedMessage guestsRequest(Conversation convo, String text) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent);
     }
 
-    /** A request carrying the owner's trust, as the operator's Chat sends do: a guest's request differs from it. */
+    /**
+     * A request with {@code ownerInitiated=true}, the owner's trust, as a Telegram or Slack owner's message the queue's
+     * drain binds carries; it differs from {@link #guestsRequest}'s.
+     */
     private static QueuedMessage ownersRequest(Conversation convo, String text) {
         return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent, false, List.of(), null, true,
                 null);

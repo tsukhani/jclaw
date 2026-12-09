@@ -12,6 +12,7 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import utils.AppClock;
 
@@ -232,6 +233,19 @@ class ConversationServiceTest extends TransactionalUnitTest {
         ConversationService.appendUserMessage(conv, longText);
         assertEquals(100, conv.preview.length(),
                 "preview must be capped at 100 chars");
+    }
+
+    @Test
+    void aRequestSteeredInAsAnAskBeforeAnyPreviewSeedsItWithTheOperatorsWordsNotItsFraming() {
+        var agent = newAgent("conv-append-steered");
+        var conv = ConversationService.create(agent, "web", "u");
+
+        var row = ConversationService.appendSteeredMessage(conv, new ConversationQueue.Steered(
+                "Only the staging config.", ConversationQueue.SteerForm.ASK, Instant.now(), null));
+
+        assertEquals(ConversationQueue.SteerForm.ASK.content("Only the staging config."), row.content,
+                "test precondition: the row holds the Ask's framing");
+        assertEquals("Only the staging config.", conv.preview);
     }
 
     @Test

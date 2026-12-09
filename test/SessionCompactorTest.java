@@ -3339,7 +3339,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theCheckReadsARequestSteeredIntoATurnAmongTheUsersMessages() {
+    void theCheckReadsARequestSteeredIntoATurnAmongTheUsersMessagesInTheirOwnWords() {
         ConfigService.set(SessionCompactor.CHECK_SUMMARY_KEY, "true");
         var conv = ConversationService.create(agent, "web", "user1");
         seedMessages(conv, 3);
@@ -3357,11 +3357,14 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertTrue(result.compacted(), "reason=" + result.skipReason());
         var covered = allRows(conv.id).subList(0, result.turnsCompacted());
         var userRows = covered.stream().filter(r -> MessageRole.USER.value.equals(r.role())).toList();
-        assertEquals(ConversationQueue.SteerForm.ASK.content("Only the staging config."), userRows.get(2).content(),
+        var steered = userRows.get(2);
+        assertEquals(ConversationQueue.SteerForm.ASK.content("Only the staging config."), steered.content(),
                 "test precondition: the steered row is among the rows summarized");
+        var asWritten = new ArrayList<>(userRows);
+        asWritten.set(2, new MessageSnapshot(steered.role(), "Only the staging config.", null, null, steered.createdAt()));
         assertEquals(ChatMessage.user("[Summary]\n\n" + asSummary("UNCHECKED SUMMARY") + "\n\n"
                         + "[The user's messages in the turns it covers]\n\n"
-                        + SessionCompactor.renderTurns(userRows).strip()),
+                        + SessionCompactor.renderTurns(asWritten).strip()),
                 requests.get(1).get(1));
     }
 
