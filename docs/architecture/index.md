@@ -60,7 +60,7 @@ Browser (Nuxt 4 SPA) ── $fetch + EventSource ──► Play :9000/:9443 ─�
 - **Play 1.x:** static-method controllers/services/jobs. No DI container.
 - **Auth:** cookie session; `AuthCheck @Before` (+ Bearer `ApiToken` for the in-process `jclaw_api` tool); webhooks exempt. Unauthenticated = **HTTP 401**; genuine authorization failures = **403**.
 - **Transactions:** `services.Tx.run(...)` wraps `JPA.withTransaction` (and no-ops if already inside one). Re-fetch entities after nested `Tx.run`.
-- **Outbound HTTP:** single **OkHttp 5** stack via `utils.HttpFactories` (`llmStreaming` / `llmSingleShot` / `general`). No `java.net.http.HttpClient` in `app/`.
+- **Outbound HTTP:** single **OkHttp 5** stack via `utils.HttpFactories` (`llmStreamingGuarded` / `llmSingleShot` / `general`). No `java.net.http.HttpClient` in `app/`.
 - **JSON:** single `utils.GsonHolder.GSON`.
 - **Enums in DB:** string-backed (`@Enumerated(STRING)` or manual conversion) for hot-reload safety.
 - **Full-text search:** **Lucene 10** (`LuceneIndexer` + `DirectLuceneMessageSearchRepository`), synced via JPA `@Post*` hooks. Status/type filters still use LIKE.

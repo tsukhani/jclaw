@@ -530,17 +530,6 @@ public final class AttachmentService {
         }
     }
 
-    public static boolean anyImage(List<Input> inputs) {
-        if (inputs == null) return false;
-        return inputs.stream().anyMatch(i -> MessageAttachment.KIND_IMAGE.equalsIgnoreCase(i.kind()));
-    }
-
-    /** Mirror of {@link #anyImage} for the JCLAW-131 audio gate. */
-    public static boolean anyAudio(List<Input> inputs) {
-        if (inputs == null) return false;
-        return inputs.stream().anyMatch(i -> MessageAttachment.KIND_AUDIO.equalsIgnoreCase(i.kind()));
-    }
-
     /**
      * JCLAW-1231: the per-attachment JSON the chat UI reads, shared by the conversation-reload
      * response and the live SSE {@code tool_call} frame so the two cannot drift apart.

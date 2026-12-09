@@ -153,7 +153,6 @@ class SlackWebApiResolveTest extends UnitTest {
         var r = SlackWebApi.probeChannel("xoxb-probe-reach", "#ops");
         assertEquals(SlackReach.REACHABLE, r.status());
         assertNull(r.advisory(), "a reachable channel needs no advisory");
-        assertFalse(r.needsAttention());
     }
 
     @Test
@@ -164,7 +163,6 @@ class SlackWebApiResolveTest extends UnitTest {
         assertEquals(SlackReach.PUBLIC_NOT_MEMBER, r.status());
         assertNotNull(r.advisory());
         assertTrue(r.advisory().contains("chat:write.public"), r.advisory());
-        assertTrue(r.needsAttention());
     }
 
     @Test
@@ -221,7 +219,6 @@ class SlackWebApiResolveTest extends UnitTest {
         assertEquals(SlackReach.MISSING_SCOPE, r.status());
         assertNotNull(r.advisory());
         assertTrue(r.advisory().contains("groups:read"), r.advisory());
-        assertTrue(r.needsAttention());
     }
 
     @Test

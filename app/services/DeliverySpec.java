@@ -74,10 +74,6 @@ public record DeliverySpec(Kind kind, @Nullable String channel, @Nullable String
         return new DeliverySpec(Kind.CHANNEL, channel, target, null, raw);
     }
 
-    public boolean isNone() {
-        return kind == Kind.NONE;
-    }
-
     /** Valid only for {@link Kind#TOOL} — {@link #parse} sets it on exactly that branch. */
     public String resolvedTool() {
         if (tool == null) throw new IllegalStateException("delivery kind is " + kind + ", not TOOL");

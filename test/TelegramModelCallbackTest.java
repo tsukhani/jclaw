@@ -47,12 +47,6 @@ class TelegramModelCallbackTest extends UnitTest {
         assertEquals(Kind.BACK, parsed.kind());
     }
 
-    @Test
-    void detailsRoundTrip() {
-        var parsed = TelegramModelCallback.parse(TelegramModelCallback.encodeDetails(42L)).orElseThrow();
-        assertEquals(Kind.DETAILS, parsed.kind());
-    }
-
     // ── 64-byte budget check ───────────────────────────────────────────
 
     @Test

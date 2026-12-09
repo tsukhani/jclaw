@@ -17,7 +17,6 @@ import utils.LlmErrorTemplates;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,11 +33,7 @@ import java.util.regex.Pattern;
  * {@link #trimToContextWindow}, {@link CompactionGate}, and
  * {@link TruncationDiagnostics}) routes through
  * {@link llm.TokenUsageEstimator} so prompt headroom is measured with
- * the same tokenizer family as the provider request. The legacy
- * {@link #estimateTokens} and {@link #estimateToolTokens} helpers are
- * retained solely as references for {@code AgentRunnerContextWindowTest}'s
- * regression coverage of the chars/4 baseline; no production code path
- * still consumes them.
+ * the same tokenizer family as the provider request.
  *
  * <h2>Reply-budget reservation (JCLAW-291)</h2>
  * {@link #trimToContextWindow} drops oldest non-system history until
@@ -278,25 +273,6 @@ public final class ContextWindowManager {
         @SuppressWarnings("java:S6885")
         var result = Math.max(MIN_OUTPUT_TOKENS, Math.min(configured, headroom));
         return result;
-    }
-
-    /**
-     * Rough token estimate for the tool-schema payload (names,
-     * descriptions, parameter JSON). Mirrors {@link #estimateTokens}'s
-     * {@code chars/4} approximation; {@code Map.toString()} differs from
-     * the JSON wire format but is within that heuristic's margin.
-     */
-    static int estimateToolTokens(List<ToolDef> tools) {
-        if (tools == null || tools.isEmpty()) return 0;
-        int chars = 0;
-        for (var tool : tools) {
-            var fn = tool.function();
-            if (fn == null) continue;
-            if (fn.name() != null) chars += fn.name().length();
-            if (fn.description() != null) chars += fn.description().length();
-            if (fn.parameters() != null) chars += fn.parameters().toString().length();
-        }
-        return chars / 4;
     }
 
     /**
@@ -940,54 +916,5 @@ public final class ContextWindowManager {
 
     private static @Nullable String providerNameFor(@Nullable LlmProvider provider) {
         return provider != null && provider.config() != null ? provider.config().name() : null;
-    }
-
-    /**
-     * Sum chars across string content, vision text-parts, and tool-call
-     * names/arguments, then divide by 4 — the chars/4 heuristic for
-     * English tokenizers. Image data is base64 and doesn't meaningfully
-     * correspond to {@code chars/4} (providers count image tokens
-     * separately), so multi-part content's image segments are skipped.
-     */
-    public static int estimateTokens(List<ChatMessage> messages) {
-        int chars = 0;
-        for (var msg : messages) {
-            chars += contentChars(msg.content());
-            chars += toolCallChars(msg.toolCalls());
-        }
-        return chars / 4;
-    }
-
-    /**
-     * Count chars in a {@link ChatMessage#content()} field. Strings count
-     * directly; multi-part content (vision/image blocks) sums text parts
-     * only — image data is base64 and doesn't meaningfully correspond to
-     * the chars/4 heuristic (providers count image tokens separately).
-     */
-    private static int contentChars(@Nullable Object content) {
-        if (content instanceof String s) return s.length();
-        if (!(content instanceof List<?> parts)) return 0;
-        int chars = 0;
-        for (var part : parts) {
-            if (part instanceof Map<?, ?> m && m.get("text") instanceof String t) {
-                chars += t.length();
-            }
-        }
-        return chars;
-    }
-
-    /**
-     * Tool call names + arguments also consume input tokens.
-     */
-    private static int toolCallChars(@Nullable List<LlmTypes.ToolCall> toolCalls) {
-        if (toolCalls == null) return 0;
-        int chars = 0;
-        for (var tc : toolCalls) {
-            var fn = tc.function();
-            if (fn == null) continue;
-            if (fn.name() != null) chars += fn.name().length();
-            if (fn.arguments() != null) chars += fn.arguments().length();
-        }
-        return chars;
     }
 }

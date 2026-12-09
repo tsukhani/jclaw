@@ -29,9 +29,9 @@ class HttpFactoriesOverrideTest extends UnitTest {
     void unboundAccessorsReturnTheSharedProductionClients() {
         assertSame(HttpFactories.general(), HttpFactories.general(),
                 "unbound, the accessor must keep handing out one shared client");
-        assertSame(HttpFactories.llmStreaming(), HttpFactories.llmStreaming());
+        assertSame(HttpFactories.llmStreamingGuarded(), HttpFactories.llmStreamingGuarded());
         assertSame(HttpFactories.llmSingleShotGuarded(), HttpFactories.llmSingleShotGuarded());
-        assertNotSame(HttpFactories.general(), HttpFactories.llmStreaming(),
+        assertNotSame(HttpFactories.general(), HttpFactories.llmStreamingGuarded(),
                 "the tiers are distinct clients — a same-instance result would make the "
                         + "assertions above pass for the wrong reason");
     }
@@ -41,7 +41,6 @@ class HttpFactoriesOverrideTest extends UnitTest {
         var fake = cannedClient(200, "ok");
         HttpFactories.runWith(fake, () -> {
             assertSame(fake, HttpFactories.general());
-            assertSame(fake, HttpFactories.llmStreaming());
             assertSame(fake, HttpFactories.llmSingleShot());
             assertSame(fake, HttpFactories.generalGuarded());
             assertSame(fake, HttpFactories.llmStreamingGuarded());

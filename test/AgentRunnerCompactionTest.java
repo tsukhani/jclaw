@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Trigger setup: configure a tiny {@code contextWindow=2000} model and a
  * tiny {@code chat.compactionReserveTokens=200} budget, then seed enough
- * pre-existing turns so {@code estimateTokens(messages) > 1800}. The runner
+ * pre-existing turns so the estimated prompt exceeds 1800 tokens. The runner
  * then crosses the {@link services.SessionCompactor#shouldCompact} gate on
  * the first LLM round and the gate fires.
  */
@@ -104,7 +104,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         var convo = ConversationService.create(agent, "web", "u-compact");
 
         // Seed enough pre-existing turns to (a) cross the
-        // estimateTokens > 1800 (window 2000 - reserve 200) threshold and
+        // 1800-token (window 2000 - reserve 200) threshold and
         // (b) pass the 2,000-token minimum a summary needs.
         //
         // Each filler turn is ~2000 chars => ~500 tokens, and we add 8

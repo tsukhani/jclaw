@@ -133,14 +133,6 @@ public final class TaskFireDeadline {
         }
     }
 
-    /**
-     * Whether the watchdog (not an operator) canceled {@code taskRunId}; a peek, so it stays true
-     * until {@link #disarm} clears it in the fire's {@code finally}.
-     */
-    public static boolean wasTimedOut(@Nullable Long taskRunId) {
-        return taskRunId != null && TIMED_OUT.containsKey(taskRunId);
-    }
-
     /** The close-out note of a fire that ran past {@code ceiling}, which a canceled run keeps as its summary. */
     public static String ceilingNote(Duration ceiling) {
         return "Canceled: exceeded max run duration of %d seconds".formatted(ceiling.toSeconds());

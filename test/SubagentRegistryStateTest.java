@@ -252,11 +252,6 @@ class SubagentRegistryStateTest extends UnitTest {
     // ─── DB-free null guards on the scoping helpers ──────────────────────────
 
     @Test
-    void rowExistsNullReturnsFalse() {
-        assertFalse(SubagentRegistry.rowExists(null), "null run id short-circuits before any DB read");
-    }
-
-    @Test
     void isOwnedByNullArgumentsReturnFalse() {
         assertFalse(SubagentRegistry.isOwnedBy(null, null), "null run id → false pre-DB");
         assertFalse(SubagentRegistry.isOwnedBy(707_1012L, null), "null parent → false pre-DB");

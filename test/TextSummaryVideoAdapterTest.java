@@ -14,7 +14,6 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
-import services.video.FrameSampler;
 import services.video.TextSummaryVideoAdapter;
 
 import java.nio.file.Files;
@@ -61,18 +60,6 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         assertEquals(1, parts.size());
         assertEquals("text", parts.get(0).get("type"));
         assertTrue(((String) parts.get(0).get("text")).contains("[00:00:05] a cat"));
-    }
-
-    // --- cap binds: the effective N is capped below the duration-aware count ---
-
-    @Test
-    void capBindsWhenDurationAwareCountExceedsIt() {
-        ConfigService.set("video.sampleFrames", "20"); // raise the frame ceiling above the text-summary cap
-        ConfigService.clearCache();
-        // 300 s at default 10 s/frame → 30, ceilinged to 20 (the raised video.sampleFrames).
-        assertEquals(20, FrameSampler.frameCountFor(300), "duration-aware count");
-        // the text-summary strategy caps it at its limit (default 8).
-        assertEquals(8, TextSummaryVideoAdapter.effectiveFrameCount(300), "text-summary cap binds");
     }
 
     // --- happy path: real frames + mocked caption/overview → persisted [hh:mm:ss] timeline ---

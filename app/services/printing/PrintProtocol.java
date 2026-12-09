@@ -44,16 +44,6 @@ public enum PrintProtocol {
         return defaultPort;
     }
 
-    /** The protocol advertised under {@code serviceType}, or null if it isn't one of ours. */
-    public static @Nullable PrintProtocol fromServiceType(String serviceType) {
-        for (var p : values()) {
-            if (p.serviceType.equals(serviceType)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
     /** Parse a caller-supplied protocol name, case-insensitively. Null when unrecognized. */
     public static @Nullable PrintProtocol parse(@Nullable String name) {
         if (name == null || name.isBlank()) {

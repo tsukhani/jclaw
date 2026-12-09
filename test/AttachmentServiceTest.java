@@ -205,63 +205,6 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(b64));
     }
 
-    // ── anyImage / anyAudio gates ──────────────────────────────────
-
-    @Test
-    void anyImageDetectsImageInput() {
-        var inputs = List.of(
-                new AttachmentService.Input("u1", "a.pdf", "application/pdf", 1L, "FILE"),
-                new AttachmentService.Input("u2", "b.png", "image/png", 1L, "IMAGE"));
-        assertTrue(AttachmentService.anyImage(inputs));
-    }
-
-    @Test
-    void anyImageReturnsFalseWhenAllNonImage() {
-        var inputs = List.of(
-                new AttachmentService.Input("u1", "a.pdf", "application/pdf", 1L, "FILE"),
-                new AttachmentService.Input("u2", "b.mp3", "audio/mpeg", 1L, "AUDIO"));
-        assertFalse(AttachmentService.anyImage(inputs));
-    }
-
-    @Test
-    void anyImageHandlesNullInput() {
-        assertFalse(AttachmentService.anyImage(null),
-                "null list must be treated as no images, not throw");
-    }
-
-    @Test
-    void anyImageHandlesEmptyInput() {
-        assertFalse(AttachmentService.anyImage(List.of()));
-    }
-
-    @Test
-    void anyImageIsCaseInsensitive() {
-        var inputs = List.of(
-                new AttachmentService.Input("u1", "a.png", "image/png", 1L, "image"));
-        assertTrue(AttachmentService.anyImage(inputs),
-                "lowercase 'image' must be detected too");
-    }
-
-    @Test
-    void anyAudioDetectsAudioInput() {
-        var inputs = List.of(
-                new AttachmentService.Input("u1", "a.png", "image/png", 1L, "IMAGE"),
-                new AttachmentService.Input("u2", "b.mp3", "audio/mpeg", 1L, "AUDIO"));
-        assertTrue(AttachmentService.anyAudio(inputs));
-    }
-
-    @Test
-    void anyAudioReturnsFalseWhenAllNonAudio() {
-        var inputs = List.of(
-                new AttachmentService.Input("u1", "a.png", "image/png", 1L, "IMAGE"));
-        assertFalse(AttachmentService.anyAudio(inputs));
-    }
-
-    @Test
-    void anyAudioHandlesNullInput() {
-        assertFalse(AttachmentService.anyAudio(null));
-    }
-
     // ── discarding a dropped request's files (JF-792) ───────────────
 
     @Test

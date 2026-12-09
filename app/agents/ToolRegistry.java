@@ -471,12 +471,6 @@ public class ToolRegistry {
         }
     }
 
-    public static List<ToolDef> getToolDefs() {
-        return tools.values().stream()
-                .map(t -> ToolDef.of(t.name(), t.description(), t.parameters()))
-                .toList();
-    }
-
     /** Resolve a tool's {@link Tool#serializationGroup()} key by name. Returns
      *  {@code null} for unknown names AND for tools whose own
      *  {@code serializationGroup()} is {@code null} (the parallel-safe case);

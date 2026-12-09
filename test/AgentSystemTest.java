@@ -104,20 +104,6 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertNull(content);
     }
 
-    @Test
-    void listEnabledFiltersDisabled() {
-        var agent1 = AgentService.create("enabled-1", "openrouter", "gpt-4.1");
-        agent1.enabled = true;
-        agent1.save();
-        var agent2 = AgentService.create("disabled-1", "openrouter", "gpt-4.1");
-        agent2.enabled = false;
-        agent2.save();
-
-        var enabled = AgentService.listEnabled();
-        assertEquals(1, enabled.size());
-        assertEquals("enabled-1", enabled.getFirst().name);
-    }
-
     // --- Main-agent invariants ---
 
     @Test

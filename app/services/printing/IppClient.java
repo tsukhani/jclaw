@@ -288,11 +288,6 @@ public final class IppClient {
      */
     public record JobOption(String name, String label, List<OptionValue> values,
                             @Nullable Integer min, @Nullable Integer max, @Nullable String defaultValue) {
-
-        /** True when this is a number input rather than a select. */
-        public boolean isRange() {
-            return min != null && max != null;
-        }
     }
 
     /**

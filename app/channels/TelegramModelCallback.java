@@ -19,7 +19,6 @@ import java.util.Optional;
  *   <li>{@code m:c:C} — CANCEL: dismiss the menu, clear the keyboard</li>
  *   <li>{@code m:k:C} — BACK: legacy alias for BROWSE, kept so stale buttons in
  *       chat history still resolve to the new providers-list state</li>
- *   <li>{@code m:d:C} — DETAILS: render full model metadata (JCLAW-107 text)</li>
  * </ul>
  *
  * <p>Indices reference the server-side {@code ProviderRegistry} snapshot at
@@ -33,7 +32,7 @@ public final class TelegramModelCallback {
     private TelegramModelCallback() {}
 
     /** Kind of callback encoded in the payload. */
-    public enum Kind { BROWSE, PROVIDER_PAGE, SELECT, BACK, DETAILS, CANCEL }
+    public enum Kind { BROWSE, PROVIDER_PAGE, SELECT, BACK, CANCEL }
 
     /**
      * Parsed callback payload. Fields not relevant to the kind are -1 / 0.
@@ -68,10 +67,6 @@ public final class TelegramModelCallback {
         return "m:k:" + conversationId;
     }
 
-    public static String encodeDetails(long conversationId) {
-        return "m:d:" + conversationId;
-    }
-
     public static String encodeCancel(long conversationId) {
         return "m:c:" + conversationId;
     }
@@ -96,9 +91,6 @@ public final class TelegramModelCallback {
                         : Optional.empty();
                 case "k" -> parts.length == 3
                         ? Optional.of(new Payload(Kind.BACK, convId, -1, -1, 0))
-                        : Optional.empty();
-                case "d" -> parts.length == 3
-                        ? Optional.of(new Payload(Kind.DETAILS, convId, -1, -1, 0))
                         : Optional.empty();
                 case "c" -> parts.length == 3
                         ? Optional.of(new Payload(Kind.CANCEL, convId, -1, -1, 0))

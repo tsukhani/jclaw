@@ -279,21 +279,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
                 "generic alert for malformed: " + ackBody);
     }
 
-    // ── Details + Back loop ───────────────────────────────────────────
-
-    @Test
-    void detailsCallbackEditsToFullMetadata() {
-        var payload = TelegramModelCallback.encodeDetails(conversation.id);
-        var cb = new InboundCallback("cbid-7", CHAT_ID, "private", "tg-user-1", 106, payload);
-
-        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, cb);
-
-        var body = firstRequestBody("editMessageText");
-        assertTrue(body.contains("Context window"), "full-details text: " + body);
-        assertTrue(body.contains("128K"), "formatted context window present: " + body);
-        // Back button attached.
-        assertTrue(body.contains("Back"), "back button in keyboard: " + body);
-    }
+    // ── Back ──────────────────────────────────────────────────────────
 
     @Test
     void backCallbackReturnsToProvidersList() {

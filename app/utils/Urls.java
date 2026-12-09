@@ -83,11 +83,8 @@ public final class Urls {
      * Where the re-encodable tail begins — the first {@code /}, {@code ?} or {@code #} after the
      * authority, the length when the URL is nothing but an authority, or 0 when there is no
      * authority to protect.
-     *
-     * <p>Package-private for {@code SsrfGuard.pinnedUrl}, which rebuilds a URL around a pinned host
-     * and needs the caller's raw tail rather than {@link #parse}'s re-encoded copy of it.
      */
-    static int tailStart(String url) {
+    private static int tailStart(String url) {
         int authority = authorityStart(url);
         if (authority < 0) return 0;
         for (int i = authority; i < url.length(); i++) {

@@ -71,7 +71,7 @@ jclaw/
 │   │   ├── NotificationBus (SSE fan-out), EventLogger, LatencyMetricRecorder
 │   │   └── LoadTestRunner, LoadTestHarness
 │   ├── utils/                    # Cross-cutting utilities (~62).
-│   │   ├── HttpFactories         # Single OkHttp 5 provisioning (llmStreaming/llmSingleShot/general).
+│   │   ├── HttpFactories         # Single OkHttp 5 provisioning (llmStreamingGuarded/llmSingleShot/general).
 │   │   ├── SsrfGuard, GsonHolder, JpqlFilter, LatencyStats, LatencyTrace
 │   │   └── VirtualThreads, WebhookUtil
 │   ├── com/aspose/words/         # Tiny PDFBox-backed shim satisfying Cobalt's Aspose static link (JCLAW-451).

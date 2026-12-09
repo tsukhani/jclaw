@@ -335,62 +335,6 @@ class WhatsAppChannelTest extends TransactionalUnitTest {
                 "a missing X-Hub-Signature-256 header must never verify");
     }
 
-    // ── parseWebhook guard branches ──
-
-    @Test
-    void parseWebhookReturnsNullWithoutEntry() {
-        assertNull(WhatsAppChannel.parseWebhook(json("{\"object\":\"whatsapp_business_account\"}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullForEmptyEntryArray() {
-        assertNull(WhatsAppChannel.parseWebhook(json("{\"entry\":[]}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullWithoutChanges() {
-        assertNull(WhatsAppChannel.parseWebhook(json("{\"entry\":[{}]}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullForEmptyChangesArray() {
-        assertNull(WhatsAppChannel.parseWebhook(json("{\"entry\":[{\"changes\":[]}]}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullWhenChangeHasNoValue() {
-        assertNull(WhatsAppChannel.parseWebhook(json("{\"entry\":[{\"changes\":[{}]}]}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullWhenValueHasNoMessages() {
-        // A delivery-status callback: value present, messages absent.
-        assertNull(WhatsAppChannel.parseWebhook(json(
-                "{\"entry\":[{\"changes\":[{\"value\":{\"statuses\":[{\"status\":\"delivered\"}]}}]}]}")));
-    }
-
-    @Test
-    void parseWebhookReturnsNullForEmptyMessagesArray() {
-        assertNull(WhatsAppChannel.parseWebhook(json(
-                "{\"entry\":[{\"changes\":[{\"value\":{\"messages\":[]}}]}]}")));
-    }
-
-    @Test
-    void parseWebhookToleratesMissingMetadata() {
-        var msg = WhatsAppChannel.parseWebhook(json("""
-                {"entry":[{"changes":[{"value":{"messages":[
-                  {"type":"text","from":"447911111111","id":"wamid.ABC",
-                   "text":{"body":"hi there"}}
-                ]}}]}]}
-                """));
-        assertNotNull(msg, "a text message without metadata still parses");
-        assertEquals("447911111111", msg.from());
-        assertEquals("hi there", msg.text());
-        assertEquals("wamid.ABC", msg.messageId());
-        assertNull(msg.phoneNumberId(),
-                "missing metadata → null phone_number_id (caller routes on the app-global binding)");
-    }
-
     // ── helpers ──
 
     private static void seedWhatsAppConfig(String configJson, boolean enabled) {

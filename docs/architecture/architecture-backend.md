@@ -149,7 +149,7 @@ Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass cri
 - **Logging** — `log4j2.xml` (dev) / `log4j2-prod.xml` (prod) / `log4j2-test.xml` (test). Structured application events written to the `event_log` table via `EventLogger`.
 - **Metrics** — JVM-local `HdrHistogram` buckets keyed by segment (reset on JVM restart, by design); durable cost aggregated from persisted `Message.usageJson`.
 - **JSON** — single `GsonHolder.GSON` with `serializeNulls` and a custom `Instant` adapter (avoids JDK 25 `setAccessible` refusal).
-- **Outbound HTTP** — single **OkHttp 5** stack via `utils.HttpFactories` (`llmStreaming` / `llmSingleShot` / `general`), sharing two connection pools (LLM 64-slot, general 32-slot). `utils.SsrfGuard` adds a per-request DNS allow-list for tool-fetched URLs.
+- **Outbound HTTP** — single **OkHttp 5** stack via `utils.HttpFactories` (`llmStreamingGuarded` / `llmSingleShot` / `general`), sharing two connection pools (LLM 64-slot, general 32-slot). `utils.SsrfGuard` adds a per-request DNS allow-list for tool-fetched URLs.
 - **MIME types** — `mimetype.*` keys in `application.conf` merge into `play.libs.MimeTypes` at startup.
 
 ## Testing strategy

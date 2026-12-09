@@ -87,7 +87,6 @@ public final class TelegramCallbackDispatcher {
             case PROVIDER_PAGE -> handleProviderPage(botToken, agent, cb, conversation, payload);
             case SELECT -> handleSelect(botToken, agent, cb, conversation, payload);
             case CANCEL -> handleCancel(botToken, cb);
-            case DETAILS -> handleDetails(botToken, agent, cb, conversation);
         }
     }
 
@@ -234,19 +233,6 @@ public final class TelegramCallbackDispatcher {
         TelegramModelSelector.logEvent(agent,
                 "/model selector switched conversation " + conv.id
                         + " to " + target.providerName() + "/" + target.model().id());
-    }
-
-    private static void handleDetails(String botToken, Agent agent, InboundCallback cb,
-                                       Conversation conv) {
-        TelegramChannel.answerCallbackQuery(botToken, cb.callbackId(), null, false);
-        var details = Commands.buildModelResponse(agent, conv);
-        // Offer a Back button so the user can return to the providers grid
-        // — uses encodeBrowse since the providers list IS the new "summary"
-        // state. Old encodeBack callbacks resolve through the same path
-        // thanks to the BROWSE/BACK switch alias above.
-        var keyboard = TelegramModelKeyboard.backButton(conv.id);
-        TelegramChannel.editMessageText(botToken, cb.chatId(), cb.messageId(),
-                toHtmlSafe(details), keyboard);
     }
 
     // ── Formatting helpers ─────────────────────────────────────────────

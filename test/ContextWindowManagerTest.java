@@ -4,7 +4,6 @@ import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
-import llm.LlmTypes.FunctionDef;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.ToolDef;
@@ -56,12 +55,6 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     }
 
     // ─── reflection helpers ──────────────────────────────────────────────────
-
-    private static int estimateToolTokens(List<ToolDef> tools) throws Exception {
-        var m = ContextWindowManager.class.getDeclaredMethod("estimateToolTokens", List.class);
-        m.setAccessible(true);
-        return (int) m.invoke(null, tools);
-    }
 
     private static Integer effectiveMaxTokens(Agent agent, LlmProvider provider,
                                               List<ChatMessage> messages) throws Exception {
@@ -203,31 +196,6 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         // Blank specific value → parseMultiplier returns null → the lookup
         // falls through to the per-provider tier rather than treating "   " as 0.
         assertEquals(1.3, ContextWindowManager.resolveSafetyMultiplier(PROV, MODEL), 1e-9);
-    }
-
-    // ─── estimateToolTokens ──────────────────────────────────────────────────
-
-    @Test
-    void estimateToolTokensNullAndEmptyReturnZero() throws Exception {
-        assertEquals(0, estimateToolTokens(null), "null tools → 0");
-        assertEquals(0, estimateToolTokens(List.of()), "empty tools → 0");
-    }
-
-    @Test
-    void estimateToolTokensSkipsNullFunction() throws Exception {
-        var toolNoFn = new ToolDef("function", null);
-        assertEquals(0, estimateToolTokens(List.of(toolNoFn)),
-                "a ToolDef with no FunctionDef contributes nothing");
-    }
-
-    @Test
-    void estimateToolTokensSumsFieldsAndSkipsNulls() throws Exception {
-        // name(4) + description(4) + params "{k=v}"(5) = 13 chars; 13/4 == 3.
-        var full = ToolDef.of("abcd", "efgh", Map.of("k", "v"));
-        assertEquals(3, estimateToolTokens(List.of(full)));
-        // name(8) only — null description and null parameters are skipped.
-        var nameOnly = new ToolDef("function", new FunctionDef("aaaaaaaa", null, null));
-        assertEquals(2, estimateToolTokens(List.of(nameOnly)));
     }
 
     // ─── effectiveMaxTokens ──────────────────────────────────────────────────

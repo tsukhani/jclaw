@@ -96,7 +96,7 @@ Every code change goes through this order — do not skip steps:
 - **Play 1.x static-method pattern:** controllers, services, and jobs are static methods on classes. No Spring, no DI container.
 - **Frontend state:** `useState` + composables. No Pinia.
 - **Transactions:** `services.Tx.run(...)` wraps `JPA.withTransaction` (no-ops if already inside a tx). After a nested `Tx.run`, re-fetch entities — they may be detached.
-- **Outbound HTTP:** use `utils.HttpFactories` (OkHttp 5: `llmStreaming` / `llmSingleShot` / `general`). No `java.net.http.HttpClient`.
+- **Outbound HTTP:** use `utils.HttpFactories` (OkHttp 5: `llmStreamingGuarded` / `llmSingleShot` / `general`). No `java.net.http.HttpClient`.
 - **JSON:** use `utils.GsonHolder.GSON` — a single project-wide Gson.
 - **Enums in DB:** string-backed (`@Enumerated(STRING)` / manual conversion) — Play 1.x hot-reload clashes with JPA enum classloader identity.
 - **MIME types:** configure via `mimetype.*` in `application.conf` — don't override at the controller level.

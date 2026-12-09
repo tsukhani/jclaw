@@ -231,9 +231,9 @@ class SsrfGuardTest extends UnitTest {
 
     @Test
     void aHostNotAnsweredAsUnknownResolvesAsBefore() {
-        var pinned = SsrfGuard.callWithHostsForTest(EXAMPLE_COM, () -> SsrfGuard.callWithUnknownHostsForTest(
-                Set.of("no-such-host.invalid"), () -> SsrfGuard.pinnedUrl("https://example.com/")));
-        assertEquals("93.184.215.14", URI.create(pinned).getHost());
+        var rule = SsrfGuard.callWithHostsForTest(EXAMPLE_COM, () -> SsrfGuard.callWithUnknownHostsForTest(
+                Set.of("no-such-host.invalid"), () -> SsrfGuard.hostResolverRule("https://example.com/")));
+        assertEquals(Optional.of("MAP example.com 93.184.215.14"), rule);
     }
 
     @Test
@@ -314,20 +314,6 @@ class SsrfGuardTest extends UnitTest {
         assertTrue(ms >= 300, "the unbounded call waited for the resolver: took " + ms + " ms");
     }
 
-    @Test
-    void isUrlSafeNonThrowingReturnsFalseForUnsafe() {
-        // Hot-path variant used by route interceptors — never throws.
-        assertFalse(SsrfGuard.isUrlSafe("http://127.0.0.1/"));
-        assertFalse(SsrfGuard.isUrlSafe("http://169.254.169.254/"));
-        assertFalse(SsrfGuard.isUrlSafe("file:///etc/passwd"));
-        assertFalse(SsrfGuard.isUrlSafe("not-a-valid-url"));
-    }
-
-    @Test
-    void isUrlSafeNonThrowingReturnsTrueForPublic() {
-        assertTrue(SsrfGuard.callWithHostsForTest(EXAMPLE_COM, () -> SsrfGuard.isUrlSafe("https://example.com/")));
-    }
-
     // ── JCLAW-145: IPv6 link-local / ULA, IPv4 decimal integer form ──
 
     @Test
@@ -394,7 +380,6 @@ class SsrfGuardTest extends UnitTest {
                 () -> SsrfGuard.assertUrlSafe("http://user:pass@example.com/"));
         assertThrows(SecurityException.class,
                 () -> SsrfGuard.assertUrlSafe("http://attacker@example.com/"));
-        assertFalse(SsrfGuard.isUrlSafe("http://user:pass@example.com/"));
     }
 
     @Test
@@ -418,49 +403,6 @@ class SsrfGuardTest extends UnitTest {
                 () -> SsrfGuard.assertUrlSafe("http://exa\nmple.com/"));
         assertThrows(SecurityException.class,
                 () -> SsrfGuard.assertUrlSafe("http://exam ple.com/"));
-    }
-
-    @Test
-    void pinnedUrlRewritesHostToValidatedLiteralIp() throws Exception {
-        // The pin resolves the host once, validates the IP, and hands back a
-        // URL whose authority IS that literal IP — so the string validated is
-        // byte-for-byte the string fetched (no hostname left to re-resolve).
-        var pinned = SsrfGuard.callWithHostsForTest(EXAMPLE_COM, () -> SsrfGuard.pinnedUrl("https://example.com/path?q=1#frag"));
-        var pinnedHost = URI.create(pinned).getHost();
-        assertNotNull(pinnedHost, "pinned URL must have a host");
-        assertFalse(pinnedHost.contains("example.com"),
-                "pinned host must be a literal IP, not the hostname: " + pinned);
-        // The literal round-trips through InetAddress and is itself safe.
-        assertFalse(SsrfGuard.isUnsafe(InetAddress.getByName(
-                pinnedHost.replace("[", "").replace("]", ""))));
-        assertTrue(SsrfGuard.isUrlSafe(pinned),
-                "the pinned literal-IP URL must itself pass the guard");
-        // Path, query, and fragment survive the rewrite.
-        assertTrue(pinned.endsWith("/path?q=1#frag"),
-                "pin must preserve path/query/fragment: " + pinned);
-    }
-
-    @Test
-    void pinnedUrlLeavesApprovedLiteralIpUnchanged() {
-        // A public literal IP is already pinned — nothing to resolve, returned
-        // verbatim so port and path are untouched.
-        assertEquals("http://8.8.8.8:8080/x?y=1",
-                SsrfGuard.pinnedUrl("http://8.8.8.8:8080/x?y=1"));
-    }
-
-    @Test
-    void pinnedUrlRejectsUnsafeAndDifferentialUrls() {
-        // Pinning must fail closed on everything assertUrlSafe rejects.
-        assertThrows(SecurityException.class,
-                () -> SsrfGuard.pinnedUrl("http://169.254.169.254/latest/meta-data/"));
-        assertThrows(SecurityException.class,
-                () -> SsrfGuard.pinnedUrl("http://127.0.0.1/"));
-        assertThrows(SecurityException.class,
-                () -> SsrfGuard.pinnedUrl("http://localhost/"));
-        assertThrows(SecurityException.class,
-                () -> SsrfGuard.pinnedUrl("http://user@example.com/"));
-        assertThrows(SecurityException.class,
-                () -> SsrfGuard.pinnedUrl("file:///etc/passwd"));
     }
 
     @Test
@@ -541,7 +483,6 @@ class SsrfGuardTest extends UnitTest {
     void aRawCharacterAfterTheHostIsJudgedOnTheHost(String url) {
         assertDoesNotThrow(() -> SsrfGuard.assertUrlSafe(url), url);
         assertEquals(Optional.empty(), SsrfGuard.hostResolverRule(url), url);
-        assertEquals(url, SsrfGuard.pinnedUrl(url), "a literal IP is returned as given");
     }
 
     @Test
@@ -564,27 +505,6 @@ class SsrfGuardTest extends UnitTest {
     void aPrefixThatIsNotASchemeIsParsedStrictly() {
         var refused = assertThrows(SecurityException.class, () -> SsrfGuard.assertUrlSafe("1http://8.8.8.8/a|b"));
         assertTrue(refused.getMessage().startsWith("SSRF guard: unparseable URL"), refused.getMessage());
-    }
-
-    @Test
-    void aPinnedUrlKeepsTheCallersRawTail() {
-        var pinned = SsrfGuard.callWithHostsForTest(
-                EXAMPLE_COM, () -> SsrfGuard.pinnedUrl("https://example.com/a[0]/p|q?family=Roboto|Open+Sans&off=100%#a^b"));
-        assertTrue(pinned.endsWith("/a[0]/p|q?family=Roboto|Open+Sans&off=100%#a^b"),
-                "the tail is not re-encoded: " + pinned);
-        assertFalse(pinned.contains("example.com"), "the host is pinned to a literal: " + pinned);
-        assertTrue(SsrfGuard.isUrlSafe(pinned), "the pinned URL itself passes the guard: " + pinned);
-    }
-
-    @Test
-    void anAuthorityOnlyUrlPinsToJustTheAddress() {
-        // There is no tail to carry over, and a rebuild that appended one would put the caller's
-        // whole URL — scheme included — after the pinned host.
-        var pinned = SsrfGuard.callWithHostsForTest(EXAMPLE_COM, () -> SsrfGuard.pinnedUrl("https://example.com"));
-        assertFalse(pinned.contains("example.com"), "the host is pinned to a literal: " + pinned);
-        assertEquals(pinned.indexOf("://"), pinned.lastIndexOf("://"),
-                "nothing may be appended after the authority: " + pinned);
-        assertTrue(SsrfGuard.isUrlSafe(pinned), pinned);
     }
 
     @Test
@@ -683,7 +603,6 @@ class SsrfGuardTest extends UnitTest {
     @Test
     void anUnboundGuardRefusesTheFixtureOrigin() {
         assertThrows(SecurityException.class, () -> SsrfGuard.assertUrlSafe(FIXTURE + "/"));
-        assertFalse(SsrfGuard.isUrlSafe(FIXTURE + "/"));
         assertThrows(SecurityException.class, () -> SsrfGuard.hostResolverRule(FIXTURE + "/"));
     }
 
@@ -692,11 +611,16 @@ class SsrfGuardTest extends UnitTest {
         var elsewhere = new AtomicBoolean(true);
         SsrfGuard.permitOriginForTest(FIXTURE, () -> {
             SsrfGuard.assertUrlSafe(FIXTURE + "/form?q=1#top");
-            assertTrue(SsrfGuard.isUrlSafe(FIXTURE + "/"));
-            assertTrue(SsrfGuard.isUrlSafe("HTTP://127.0.0.1:4711/"));
+            SsrfGuard.assertUrlSafe(FIXTURE + "/");
+            SsrfGuard.assertUrlSafe("HTTP://127.0.0.1:4711/");
             assertEquals(Optional.empty(), SsrfGuard.hostResolverRule(FIXTURE + "/order"));
-            assertEquals(FIXTURE + "/order", SsrfGuard.pinnedUrl(FIXTURE + "/order"));
-            var other = Thread.ofVirtual().start(() -> elsewhere.set(SsrfGuard.isUrlSafe(FIXTURE + "/")));
+            var other = Thread.ofVirtual().start(() -> {
+                try {
+                    SsrfGuard.assertUrlSafe(FIXTURE + "/");
+                } catch (SecurityException _) {
+                    elsewhere.set(false);
+                }
+            });
             try {
                 other.join();
             } catch (InterruptedException e) {
@@ -705,7 +629,8 @@ class SsrfGuardTest extends UnitTest {
             return null;
         });
         assertFalse(elsewhere.get(), "another thread does not see the binding");
-        assertFalse(SsrfGuard.isUrlSafe(FIXTURE + "/"), "the binding ends with its body");
+        assertThrows(SecurityException.class, () -> SsrfGuard.assertUrlSafe(FIXTURE + "/"),
+                "the binding ends with its body");
     }
 
     /** A hostname would still hit the DNS pin, and any other scheme would skip the scheme check. */
@@ -729,7 +654,6 @@ class SsrfGuardTest extends UnitTest {
     void aPermittedOriginAdmitsNoOther(String url) {
         SsrfGuard.permitOriginForTest(FIXTURE, () -> {
             assertThrows(SecurityException.class, () -> SsrfGuard.assertUrlSafe(url), url);
-            assertFalse(SsrfGuard.isUrlSafe(url), url);
             return null;
         });
     }
@@ -741,6 +665,5 @@ class SsrfGuardTest extends UnitTest {
         assertSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmSingleShotGuarded().dns());
         assertSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmStreamingGuarded().dns());
         assertNotSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmSingleShot().dns());
-        assertNotSame(SsrfGuard.PROVIDER_SAFE_DNS, HttpFactories.llmStreaming().dns());
     }
 }

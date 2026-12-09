@@ -375,10 +375,6 @@ public class AgentService {
         return Agent.findAll();
     }
 
-    public static List<Agent> listEnabled() {
-        return Agent.findEnabled();
-    }
-
     /** Play's {@code Model.findById} returns null for a missing row, so this can too
      *  (JCLAW-1160). */
     public static @Nullable Agent findById(Long id) {

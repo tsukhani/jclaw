@@ -54,9 +54,7 @@ public class WhatsAppChannel implements Channel {
     /** Graph messages-API envelope key, required on every outbound body. */
     private static final String MESSAGING_PRODUCT = "messaging_product";
 
-    /** Inbound webhook envelope keys: entry[].changes[].value.messages[]. */
-    private static final String KEY_ENTRY = "entry";
-    private static final String KEY_CHANGES = "changes";
+    /** A Graph send response's {@code messages[]} array, which carries the sent message's id. */
     private static final String KEY_MESSAGES = "messages";
 
     public record WhatsAppConfig(String phoneNumberId, String accessToken,
@@ -626,41 +624,5 @@ public class WhatsAppChannel implements Channel {
         } catch (Exception _) {
             return false;
         }
-    }
-
-    // --- Parse inbound webhook ---
-
-    public record InboundMessage(String from, String text, String messageId,
-                                 @Nullable String phoneNumberId) {}
-
-    public static @Nullable InboundMessage parseWebhook(JsonObject payload) {
-        if (!payload.has(KEY_ENTRY)) return null;
-        var entries = payload.getAsJsonArray(KEY_ENTRY);
-        if (entries.isEmpty()) return null;
-
-        var entry = entries.get(0).getAsJsonObject();
-        if (!entry.has(KEY_CHANGES)) return null;
-        var changes = entry.getAsJsonArray(KEY_CHANGES);
-        if (changes.isEmpty()) return null;
-
-        var change = changes.get(0).getAsJsonObject();
-        var value = change.getAsJsonObject("value");
-        if (value == null || !value.has(KEY_MESSAGES)) return null;
-
-        var messages = value.getAsJsonArray(KEY_MESSAGES);
-        if (messages.isEmpty()) return null;
-
-        var msg = messages.get(0).getAsJsonObject();
-        if (!"text".equals(msg.get("type").getAsString())) return null;
-
-        var from = msg.get("from").getAsString();
-        var text = msg.getAsJsonObject("text").get("body").getAsString();
-        var messageId = msg.get("id").getAsString();
-
-        var phoneNumberId = value.has("metadata")
-                ? value.getAsJsonObject("metadata").get("phone_number_id").getAsString()
-                : null;
-
-        return new InboundMessage(from, text, messageId, phoneNumberId);
     }
 }

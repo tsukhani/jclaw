@@ -3,7 +3,7 @@ import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
 import channels.SlackChannel;
 import channels.TelegramChannel;
-import channels.WhatsAppChannel;
+import channels.WhatsAppCloudApiParser;
 import com.google.gson.JsonParser;
 import models.AgentBinding;
 import models.Task;
@@ -166,8 +166,9 @@ class IntegrationTest extends TransactionalUnitTest {
                 }
                 """).getAsJsonObject();
 
-        var msg = WhatsAppChannel.parseWebhook(payload);
-        assertNotNull(msg);
+        var received = WhatsAppCloudApiParser.parse(payload);
+        assertEquals(1, received.size());
+        var msg = received.getFirst().message();
         assertEquals("15551234567", msg.from());
         assertEquals("Hello from WhatsApp", msg.text());
 

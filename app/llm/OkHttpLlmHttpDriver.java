@@ -86,7 +86,7 @@ final class OkHttpLlmHttpDriver {
      * OpenAI wire skips it before parsing.
      *
      * <p>Per-call timeout is intentionally absent: {@code client} is the streaming tier, whose
-     * {@code callTimeout(0)} + 180s {@code readTimeout} (see {@link utils.HttpFactories#llmStreaming()})
+     * {@code callTimeout(0)} + 180s {@code readTimeout} (see {@link utils.HttpFactories#llmStreamingGuarded()})
      * is what every caller wants — bound individual stalls, not the
      * overall stream. The {@link okhttp3.Call#timeout()} per-call override
      * doesn't compose with EventSource the way it does with single-shot

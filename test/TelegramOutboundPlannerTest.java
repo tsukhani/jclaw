@@ -162,14 +162,16 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     @Test
     void webpAndGifAreImagesPdfAndHtmlAreDocuments() {
-        assertTrue(TelegramOutboundPlanner.isImageFilename("foo.webp"));
-        assertTrue(TelegramOutboundPlanner.isImageFilename("foo.gif"));
-        assertTrue(TelegramOutboundPlanner.isImageFilename("foo.jpeg"));
-        assertFalse(TelegramOutboundPlanner.isImageFilename("foo.pdf"));
-        assertFalse(TelegramOutboundPlanner.isImageFilename("foo.html"));
-        assertFalse(TelegramOutboundPlanner.isImageFilename("foo.docx"));
-        assertFalse(TelegramOutboundPlanner.isImageFilename("foo"));
-        assertFalse(TelegramOutboundPlanner.isImageFilename(null));
+        var photo = TelegramOutboundPlanner.MediaKind.PHOTO;
+        var document = TelegramOutboundPlanner.MediaKind.DOCUMENT;
+        assertEquals(photo, TelegramOutboundPlanner.classify("foo.webp"));
+        assertEquals(photo, TelegramOutboundPlanner.classify("foo.gif"));
+        assertEquals(photo, TelegramOutboundPlanner.classify("foo.jpeg"));
+        assertEquals(document, TelegramOutboundPlanner.classify("foo.pdf"));
+        assertEquals(document, TelegramOutboundPlanner.classify("foo.html"));
+        assertEquals(document, TelegramOutboundPlanner.classify("foo.docx"));
+        assertEquals(document, TelegramOutboundPlanner.classify("foo"));
+        assertEquals(document, TelegramOutboundPlanner.classify(null));
     }
 
     // ── JCLAW-364: MIME/extension routing to native media kinds ──

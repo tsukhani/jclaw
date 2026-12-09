@@ -728,15 +728,6 @@ public final class SubagentRegistry {
         return SubagentRun.findById(id);
     }
 
-    /** Did the
-     *  caller's runId match a row at all? Distinct from {@link #isActive}
-     *  because a row may exist in the DB but not in the registry (terminal,
-     *  or post-restart orphan recovery cleaned it up). */
-    public static boolean rowExists(Long runId) {
-        if (runId == null) return false;
-        return Tx.run(() -> SubagentRun.findById(runId) != null);
-    }
-
     // ---- Type-safe helper for callers that want to scope by parent agent ---
 
     /** Whether a row with the given {@code runId} is owned by {@code parent}.

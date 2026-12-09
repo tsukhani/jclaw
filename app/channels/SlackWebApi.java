@@ -276,10 +276,6 @@ public final class SlackWebApi {
 
     /** A reachability verdict plus the human advisory to surface (null when no action is needed). */
     public record SlackReachability(SlackReach status, String channel, @Nullable String advisory) {
-        public boolean needsAttention() {
-            return status == SlackReach.PUBLIC_NOT_MEMBER || status == SlackReach.UNRESOLVED
-                    || status == SlackReach.MISSING_SCOPE;
-        }
     }
 
     /** Short-TTL cache of probe verdicts keyed by (token-hash, name) so expanding tasks on the

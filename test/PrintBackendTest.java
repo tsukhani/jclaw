@@ -238,11 +238,10 @@ class PrintBackendTest extends UnitTest {
 
     @Test
     void protocolsMapToTheirDnsSdServiceTypes() {
-        assertEquals(PrintProtocol.IPP, PrintProtocol.fromServiceType("_ipp._tcp.local."));
-        assertEquals(PrintProtocol.IPPS, PrintProtocol.fromServiceType("_ipps._tcp.local."));
-        assertEquals(PrintProtocol.RAW, PrintProtocol.fromServiceType("_pdl-datastream._tcp.local."));
-        assertEquals(PrintProtocol.LPD, PrintProtocol.fromServiceType("_printer._tcp.local."));
-        assertNull(PrintProtocol.fromServiceType("_http._tcp.local."));
+        assertEquals("_ipp._tcp.local.", PrintProtocol.IPP.serviceType());
+        assertEquals("_ipps._tcp.local.", PrintProtocol.IPPS.serviceType());
+        assertEquals("_pdl-datastream._tcp.local.", PrintProtocol.RAW.serviceType());
+        assertEquals("_printer._tcp.local.", PrintProtocol.LPD.serviceType());
 
         // All four AC-listed service types are covered — that list is the contract.
         assertEquals(4, PrintProtocol.values().length);

@@ -331,10 +331,6 @@ class ChannelTest extends TransactionalUnitTest {
         assertEquals(ChannelTransport.POLLING, ChannelTransport.parse("POLLING", ChannelTransport.WEBHOOK));
         assertEquals(ChannelTransport.POLLING, ChannelTransport.parse("polling", ChannelTransport.WEBHOOK));
         assertEquals(ChannelTransport.WEBHOOK, ChannelTransport.parse(" WEBHOOK ", ChannelTransport.POLLING));
-        assertTrue(ChannelTransport.WEBHOOK.requiresPublicUrl());
-        assertTrue(ChannelTransport.HTTP.requiresPublicUrl());
-        assertFalse(ChannelTransport.POLLING.requiresPublicUrl());
-        assertFalse(ChannelTransport.SOCKET.requiresPublicUrl());
     }
 
     // === Telegram bindings (JCLAW-89) ===
@@ -829,85 +825,6 @@ class ChannelTest extends TransactionalUnitTest {
     @Test
     void whatsappRejectInvalidSignature() {
         assertFalse(WhatsAppChannel.verifySignature("secret", "body", "sha256=invalid"));
-    }
-
-    @Test
-    void whatsappParseTextMessage() {
-        var json = JsonParser.parseString("""
-                {
-                    "object": "whatsapp_business_account",
-                    "entry": [{
-                        "id": "WABA_ID",
-                        "changes": [{
-                            "value": {
-                                "messaging_product": "whatsapp",
-                                "metadata": {"display_phone_number": "15551234567", "phone_number_id": "123456789"},
-                                "contacts": [{"profile": {"name": "John"}, "wa_id": "15559876543"}],
-                                "messages": [{
-                                    "from": "15559876543",
-                                    "id": "wamid.HBgL123",
-                                    "timestamp": "1712345678",
-                                    "type": "text",
-                                    "text": {"body": "Hi there"}
-                                }]
-                            },
-                            "field": "messages"
-                        }]
-                    }]
-                }
-                """).getAsJsonObject();
-
-        var msg = WhatsAppChannel.parseWebhook(json);
-        assertNotNull(msg);
-        assertEquals("15559876543", msg.from());
-        assertEquals("Hi there", msg.text());
-        assertEquals("wamid.HBgL123", msg.messageId());
-        assertEquals("123456789", msg.phoneNumberId());
-    }
-
-    @Test
-    void whatsappParseStatusUpdate() {
-        var json = JsonParser.parseString("""
-                {
-                    "object": "whatsapp_business_account",
-                    "entry": [{
-                        "changes": [{
-                            "value": {
-                                "messaging_product": "whatsapp",
-                                "statuses": [{"id": "wamid.123", "status": "delivered"}]
-                            },
-                            "field": "messages"
-                        }]
-                    }]
-                }
-                """).getAsJsonObject();
-
-        var msg = WhatsAppChannel.parseWebhook(json);
-        assertNull(msg); // Status updates should not be parsed as messages
-    }
-
-    @Test
-    void whatsappParseNonTextMessage() {
-        var json = JsonParser.parseString("""
-                {
-                    "object": "whatsapp_business_account",
-                    "entry": [{
-                        "changes": [{
-                            "value": {
-                                "messages": [{
-                                    "from": "15559876543",
-                                    "id": "wamid.456",
-                                    "type": "image",
-                                    "image": {"id": "img123"}
-                                }]
-                            }
-                        }]
-                    }]
-                }
-                """).getAsJsonObject();
-
-        var msg = WhatsAppChannel.parseWebhook(json);
-        assertNull(msg); // Image messages not supported yet
     }
 
     // === JCLAW-16: platform signature verification edge cases ===

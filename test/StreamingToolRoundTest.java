@@ -1,10 +1,8 @@
 import agents.AgentRunner;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
-import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
-import llm.LlmTypes.ToolCall;
 import llm.OpenAiProvider;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -16,49 +14,6 @@ import java.util.List;
  * Tests that streaming tool call recursion is capped at MAX_TOOL_ROUNDS.
  */
 class StreamingToolRoundTest extends UnitTest {
-
-    @Test
-    void estimateTokensCalculatesApproximately() throws Exception {
-        // Use reflection to test the estimateTokens method
-        var method = agents.ContextWindowManager.class.getDeclaredMethod("estimateTokens", List.class);
-        method.setAccessible(true);
-
-        var messages = List.of(
-                ChatMessage.system("You are helpful"),    // 15 chars
-                ChatMessage.user("Hello world")           // 11 chars
-        );
-        var tokens = (int) method.invoke(null, messages);
-        // 26 chars / 4 = 6 tokens
-        assertEquals(6, tokens);
-    }
-
-    @Test
-    void estimateTokensHandlesEmptyMessages() throws Exception {
-        var method = agents.ContextWindowManager.class.getDeclaredMethod("estimateTokens", List.class);
-        method.setAccessible(true);
-
-        var messages = List.<ChatMessage>of();
-        var tokens = (int) method.invoke(null, messages);
-        assertEquals(0, tokens);
-    }
-
-    @Test
-    void estimateTokensHandlesNullContent() throws Exception {
-        var method = agents.ContextWindowManager.class.getDeclaredMethod("estimateTokens", List.class);
-        method.setAccessible(true);
-
-        // Assistant message with null content (tool call record). The tool call
-        // name ("test" = 4 chars) and arguments ("{}" = 2 chars) still count
-        // toward the estimate because they consume input tokens when replayed.
-        var messages = List.of(
-                ChatMessage.assistant(null, List.of(
-                        new ToolCall("call-1", "function", new FunctionCall("test", "{}"))
-                ))
-        );
-        var tokens = (int) method.invoke(null, messages);
-        // 6 chars / 4 = 1 token
-        assertEquals(1, tokens);
-    }
 
     @Test
     void trimToContextWindowPreservesSystemPrompt() throws Exception {

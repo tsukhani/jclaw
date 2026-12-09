@@ -213,7 +213,7 @@ class AgentServiceTest extends TransactionalUnitTest {
     }
 
     // =====================
-    // findById / findByName / listAll / listEnabled
+    // findById / findByName / listAll
     // =====================
 
     @Test
@@ -236,20 +236,6 @@ class AgentServiceTest extends TransactionalUnitTest {
         AgentService.create("svc-list-2", "openrouter", "gpt-4.1");
         var all = AgentService.listAll();
         assertEquals(2, all.size());
-    }
-
-    @Test
-    void listEnabledFiltersOutDisabledAgents() {
-        var a = AgentService.create("svc-enabled-true", "openrouter", "gpt-4.1");
-        a.enabled = true;
-        a.save();
-        var b = AgentService.create("svc-enabled-false", "openrouter", "gpt-4.1");
-        b.enabled = false;
-        b.save();
-
-        var enabled = AgentService.listEnabled();
-        assertEquals(1, enabled.size());
-        assertEquals("svc-enabled-true", enabled.getFirst().name);
     }
 
     // =====================

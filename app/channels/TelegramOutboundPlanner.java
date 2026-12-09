@@ -434,15 +434,6 @@ public final class TelegramOutboundPlanner {
     }
 
     /**
-     * Case-insensitive image-extension check. Telegram handles photo messages
-     * differently from document messages — the former renders inline with a
-     * preview, the latter shows up as a download attachment.
-     */
-    public static boolean isImageFilename(String filename) {
-        return hasExtensionIn(filename, IMAGE_EXTS);
-    }
-
-    /**
      * JCLAW-364: route {@code filename} to the native Telegram send method best
      * matching its extension. Images → {@link MediaKind#PHOTO}, OGG/Opus →
      * {@link MediaKind#VOICE}, other audio → {@link MediaKind#AUDIO}, video →

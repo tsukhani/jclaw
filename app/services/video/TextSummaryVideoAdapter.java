@@ -77,11 +77,6 @@ public final class TextSummaryVideoAdapter {
         return summary;
     }
 
-    /** The effective frame count: the duration-aware count capped at {@link #maxFrames()}. */
-    public static int effectiveFrameCount(double durationSeconds) {
-        return Math.min(FrameSampler.frameCountFor(durationSeconds), maxFrames());
-    }
-
     static int maxFrames() {
         return Math.max(FrameSampler.MIN_FRAMES,
                 ConfigService.getInt(CFG_MAX_FRAMES, DEFAULT_MAX_FRAMES));

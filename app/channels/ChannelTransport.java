@@ -32,8 +32,4 @@ public enum ChannelTransport {
             return fallback;
         }
     }
-
-    public boolean requiresPublicUrl() {
-        return this == WEBHOOK || this == HTTP;
-    }
 }

@@ -15,7 +15,7 @@ class GuardedTierCallersTest extends UnitTest {
 
     private static final String FACTORIES = "utils.HttpFactories";
     private static final Set<String> GUARDED = Set.of("llmStreamingGuarded", "llmSingleShotGuarded", "generalGuarded");
-    private static final Set<String> PLAIN = Set.of("llmStreaming", "llmSingleShot", "general");
+    private static final Set<String> PLAIN = Set.of("llmSingleShot", "general");
 
     /** Each dials an address an operator or an agent chose: a provider, an MCP server, a decision server. */
     private static final Set<String> GUARDED_CALLERS = Set.of(

@@ -264,10 +264,6 @@ public class Agent extends TimestampedModel {
         return compressionEffective() && (compressionText == null || compressionText);
     }
 
-    public static List<Agent> findEnabled() {
-        return Agent.find("enabled", true).fetch();
-    }
-
     /** JF-239: true when both halves of the compaction-model override are set. */
     public boolean compactionModelOverridden() {
         return compactionProvider != null && !compactionProvider.isBlank()

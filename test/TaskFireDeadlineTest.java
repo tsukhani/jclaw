@@ -44,7 +44,7 @@ class TaskFireDeadlineTest extends UnitTest {
         try {
             // Registered-but-untimed → the loop proceeds.
             assertFalse(TaskRunRegistry.isCancelled(RUN_FIRE));
-            assertFalse(TaskFireDeadline.wasTimedOut(RUN_FIRE));
+            assertNull(TaskFireDeadline.timeoutNote(RUN_FIRE));
             assertDoesNotThrow(() -> AgentRunner.checkTaskRunCancel(RUN_FIRE));
 
             future = arm(RUN_FIRE, Duration.ofMillis(100), Duration.ZERO);
@@ -52,7 +52,7 @@ class TaskFireDeadlineTest extends UnitTest {
 
             assertTrue(awaitCancelled(RUN_FIRE, 2_000),
                     "the watchdog must flip the fire's cancel flag once it has been idle past the limit");
-            assertTrue(TaskFireDeadline.wasTimedOut(RUN_FIRE),
+            assertNotNull(TaskFireDeadline.timeoutNote(RUN_FIRE),
                     "a deadline-driven cancel is tagged as a timeout (vs an operator cancel)");
             assertTrue(TaskFireDeadline.timeoutNote(RUN_FIRE).contains("no activity"),
                     TaskFireDeadline.timeoutNote(RUN_FIRE));
@@ -67,7 +67,7 @@ class TaskFireDeadlineTest extends UnitTest {
             TaskRunRegistry.unregister(RUN_FIRE);
         }
         // disarm cleared the timeout tag.
-        assertFalse(TaskFireDeadline.wasTimedOut(RUN_FIRE), "disarm clears the timeout tag");
+        assertNull(TaskFireDeadline.timeoutNote(RUN_FIRE), "disarm clears the timeout tag");
     }
 
     @Test
@@ -122,7 +122,7 @@ class TaskFireDeadlineTest extends UnitTest {
             Thread.sleep(400);
             assertFalse(TaskRunRegistry.isCancelled(RUN_DISARM),
                     "a disarmed deadline must not cancel the run");
-            assertFalse(TaskFireDeadline.wasTimedOut(RUN_DISARM));
+            assertNull(TaskFireDeadline.timeoutNote(RUN_DISARM));
         } finally {
             TaskRunRegistry.unregister(RUN_DISARM);
         }
@@ -132,7 +132,7 @@ class TaskFireDeadlineTest extends UnitTest {
     void nonPositiveLimitsDisableTheWatchdog() throws Exception {
         assertNull(arm(RUN_DISABLED, Duration.ZERO, Duration.ZERO), "no idle limit and no ceiling: no watchdog");
         assertNull(arm(RUN_DISABLED, Duration.ofSeconds(-5), Duration.ofSeconds(-5)), "negative limits too");
-        assertFalse(TaskFireDeadline.wasTimedOut(RUN_DISABLED));
+        assertNull(TaskFireDeadline.timeoutNote(RUN_DISABLED));
     }
 
     @Test
@@ -154,8 +154,8 @@ class TaskFireDeadlineTest extends UnitTest {
     @Test
     void nullArgsAndUnknownIdsAreNoOps() {
         assertNull(TaskFireDeadline.arm(null), "null run id → no timer");
-        assertFalse(TaskFireDeadline.wasTimedOut(null));
-        assertFalse(TaskFireDeadline.wasTimedOut(770_000_000L), "never-armed id is not timed out");
+        assertNull(TaskFireDeadline.timeoutNote(null));
+        assertNull(TaskFireDeadline.timeoutNote(770_000_000L), "never-armed id is not timed out");
         assertDoesNotThrow(() -> TaskFireDeadline.disarm(null, null));
     }
 

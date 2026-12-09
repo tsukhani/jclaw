@@ -45,13 +45,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       (gpt-4.1, claude-sonnet-4-6, gemini-3-flash-preview style) confirm
  *       the gate uses the resolved model's own window.</li>
  *   <li>Token weighting includes tool-call name / arguments characters
- *       (delegated to {@link agents.ContextWindowManager#estimateTokens}).</li>
+ *       (counted by {@link llm.TokenUsageEstimator}).</li>
  * </ul>
  *
  * <p>Pattern: an embedded HTTP server stands in for the LLM provider — the
  * standard JClaw test pattern (see {@code AgentRunnerCoreTest}). This test
  * calls {@code CompactionGate.maybeCompactAndRebuild} and
- * {@code ContextWindowManager.estimateTokens} directly.
+ * {@code TokenUsageEstimator.estimateChatRequest} directly.
  */
 class CompactionGateTest extends TransactionalUnitTest {
 
@@ -236,29 +236,29 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void toolCallTokensCountTowardBudget() {
-        // The gate delegates token counting to ContextWindowManager.estimateTokens
-        // which sums tool-call function names + arguments alongside content.
-        // We pin this contract here so a regression to "content-only" estimation
-        // would surface as a failing assertion via a behavioral diff.
+        // The gate counts with TokenUsageEstimator, which tokenizes tool-call
+        // function names and arguments alongside content. Pinned here so a
+        // regression to content-only estimation fails the sanity checks.
         ConfigService.set("chat.compactionReserveTokens", "100");
         ConfigService.set("chat.compactionReserveTokensFloor", "100");
         configureProviderWithModel("test-model", 400, 256);
-        // Budget = 400 - 100 = 300 tokens = 1200 chars.
+        // Budget = 400 - 100 = 300 tokens.
         var primary = llm.ProviderRegistry.get("test-provider");
         var conv = ConversationService.create(agent, "web", "user1");
         commitAndReopen();
 
-        // Content alone is ~100 chars — well under 1200. But add a tool call
-        // whose arguments JSON is 2000 chars and we're over.
+        // Content alone is a few tokens; a tool call with about 500 tokens of
+        // arguments puts the list over. Prose, not one repeated character, which
+        // the tokenizer packs several to a token (2000 x's count 291).
         var fatToolCall = new ToolCall("call_1", "function",
-                new FunctionCall("big_tool", "x".repeat(2000)));
+                new FunctionCall("big_tool", "the quick brown fox jumps over the lazy dog ".repeat(50)));
         var asstWithFatTool = ChatMessage.assistant("brief", List.of(fatToolCall));
         var listWithFatTool = List.of(
                 ChatMessage.system("SP"),
                 ChatMessage.user("hi"),
                 asstWithFatTool);
-        // Sanity: estimate via the manager is over budget.
-        int tokens = ContextWindowManager.estimateTokens(listWithFatTool);
+        // Sanity: the gate's estimator counts the arguments, so the list is over budget.
+        int tokens = TokenUsageEstimator.estimateChatRequest("test-model", listWithFatTool, null).promptTokens();
         assertTrue(tokens > 300,
                 "sanity: tool-call args must push estimate above the 300-token budget; got " + tokens);
 
@@ -274,7 +274,7 @@ class CompactionGateTest extends TransactionalUnitTest {
                 ChatMessage.system("SP"),
                 ChatMessage.user("hi"),
                 ChatMessage.assistant("brief"));
-        int tokensNoTool = ContextWindowManager.estimateTokens(listWithoutTool);
+        int tokensNoTool = TokenUsageEstimator.estimateChatRequest("test-model", listWithoutTool, null).promptTokens();
         assertTrue(tokensNoTool < 300,
                 "sanity: without tool-call, estimate must be under budget; got " + tokensNoTool);
         var resultNoTool = CompactionGate.maybeCompactAndRebuild(

@@ -60,7 +60,6 @@ class DeliverySpecTest extends UnitTest {
         assertEquals(DeliverySpec.Kind.NONE, DeliverySpec.parse("   ").kind());
         assertEquals(DeliverySpec.Kind.NONE, DeliverySpec.parse("none").kind());
         assertEquals(DeliverySpec.Kind.NONE, DeliverySpec.parse("NONE").kind());
-        assertTrue(DeliverySpec.parse(null).isNone());
         assertEquals("none", DeliverySpec.parse(null).label());
     }
 

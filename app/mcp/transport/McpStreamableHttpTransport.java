@@ -53,7 +53,7 @@ import java.util.function.Consumer;
  *
  * <p><b>Threading.</b> {@link #send} returns as soon as the POST request is
  * enqueued; the response is read on OkHttp's dispatcher executor (a virtual
- * thread per {@link HttpFactories#llmStreaming}) and delivered via
+ * thread per {@link HttpFactories#llmStreamingGuarded}) and delivered via
  * {@code onMessage}. Concurrent {@code send}s are independent HTTP calls,
  * pooled and dispatched by that executor, so the dispatcher's per-host
  * request caps apply and provide backpressure.
@@ -178,7 +178,7 @@ public final class McpStreamableHttpTransport implements McpTransport {
         if (requestId != null) requestCalls.put(requestId, call);
         // Enqueue through OkHttp's Dispatcher rather than firing a per-send
         // virtual thread + call.execute(): the dispatcher owns the virtual-thread
-        // executor (per HttpFactories#llmStreaming) and enforces the operator's
+        // executor (per HttpFactories#llmStreamingGuarded) and enforces the operator's
         // per-host request caps, giving sends real backpressure instead of an
         // unbounded fan-out of concurrent connections.
         call.enqueue(new Callback() {

@@ -9,7 +9,6 @@ import org.jspecify.annotations.Nullable;
 import javax.net.SocketFactory;
 
 import java.io.IOException;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -112,8 +111,8 @@ public final class SsrfGuard {
     private static final ScopedValue<String> PERMITTED_ORIGIN = ScopedValue.newInstance();
 
     /**
-     * Test seam (JCLAW-1277): run {@code body} with {@link #assertUrlSafe} — and so {@link #isUrlSafe},
-     * {@link #hostResolverRule} and {@link #pinnedUrl} — accepting exactly {@code origin}, the scheme,
+     * Test seam (JCLAW-1277): run {@code body} with {@link #assertUrlSafe} — and so
+     * {@link #hostResolverRule} — accepting exactly {@code origin}, the scheme,
      * host and port of a local fixture, on this thread only. {@code CapabilityRulesTest} fails the
      * build if anything in {@code app/} calls it.
      *
@@ -484,8 +483,9 @@ public final class SsrfGuard {
      * </ul>
      * For the strongest guarantee — that the byte-for-byte string validated is
      * the string fetched, defeating both the residual parser gap and DNS
-     * rebinding between our resolver and Chromium's — callers should connect via
-     * {@link #pinnedUrl(String)} instead of the raw hostname URL.
+     * rebinding between our resolver and Chromium's — callers pin the connection
+     * to the validated address: {@link #hostResolverRule} for a browser they hand
+     * a launch flag, {@link #resolveSafeAddresses} for one that dials itself.
      *
      * @throws SecurityException when the URL carries a parser-differential
      *         character or embedded credentials, or fails scheme, literal-IP, or
@@ -537,61 +537,9 @@ public final class SsrfGuard {
     }
 
     /**
-     * Validate {@code url} and return it with the host swapped for the single
-     * literal IP the guard resolved and approved, for a caller that can only hand
-     * a URL to something which would otherwise re-parse and re-resolve it.
-     *
-     * <p>Why (JCLAW-731): {@link #assertUrlSafe} validates the host that
-     * <em>Java's</em> {@link URI} parser and resolver see, but a browser re-parses
-     * and re-resolves the same URL on its own. A residual parser divergence, or a
-     * DNS-rebinding flip between the two resolutions, could make it
-     * connect to an address the guard never validated. Pinning to the literal IP
-     * removes both gaps at once: there is no hostname left to re-parse or
-     * re-resolve, so the validated string is exactly what is fetched.
-     *
-     * <p><strong>Not the browser tool's path, and reintroducing it there would be a step back.</strong>
-     * Since JCLAW-1283 that Chromium connects through {@code tools.BrowserScreenProxy}, which screens
-     * every connection below the page and dials the address it checked — a URL rewrite reaches only
-     * the requests {@code context.route} can see, which is neither a WebSocket nor a worker's. Kept
-     * with no {@code app/} caller, and covered by {@code SsrfGuardTest}, as the pin form for a future
-     * caller with no connection of its own to place.
-     *
-     * <p>Literal-IP URLs are returned unchanged — {@link #assertUrlSafe} already
-     * validated the IP and there is nothing left to resolve.
-     *
-     * @return the URL with its host replaced by the validated literal IP (IPv6
-     *         bracketed); scheme, port, path, query and fragment preserved.
-     * @throws SecurityException on every condition {@link #assertUrlSafe} rejects.
-     */
-    public static @NonNull String pinnedUrl(@NonNull String url) {
-        assertUrlSafe(url);
-        var uri = parse(url);
-        var host = uri.getHost();
-        if (host == null || isLikelyIpLiteral(host)) {
-            return url; // already an approved literal IP — nothing to pin
-        }
-        var pinned = resolveSafePin(host);
-        var literal = pinned.getHostAddress();
-        var pinnedHost = pinned instanceof Inet6Address ? "[" + literal + "]" : literal;
-        var rebuilt = new StringBuilder()
-                .append(uri.getScheme()).append("://").append(pinnedHost);
-        if (uri.getPort() != -1) {
-            rebuilt.append(':').append(uri.getPort());
-        }
-        // The caller's own path, query and fragment, not parse()'s re-encoded copy of them.
-        int tail = Urls.tailStart(url);
-        // 0 means no authority — which assertUrlSafe already refused, so appending the whole URL
-        // after the pinned host is unreachable rather than impossible.
-        if (tail > 0) {
-            rebuilt.append(url, tail, url.length());
-        }
-        return rebuilt.toString();
-    }
-
-    /**
      * A Chromium {@code --host-resolver-rules} clause (JCLAW-731) —
      * {@code "MAP <host> <ip>"} — forcing the browser to connect only to the
-     * address this guard validated. Unlike {@link #pinnedUrl}, the hostname stays
+     * address this guard validated. The hostname stays
      * in the URL, so the {@code Host} header and TLS SNI are preserved and
      * name-based virtual hosts keep working.
      *
@@ -639,9 +587,9 @@ public final class SsrfGuard {
     }
 
     /**
-     * The first address {@code host} resolves to, re-verified safe — the DNS pin shared by
-     * {@link #pinnedUrl(String)} and {@link #hostResolverRule(String)}, both of which can name only
-     * one. {@link #assertUrlSafe} has already walked every resolved address; this re-checks as
+     * The first address {@code host} resolves to, re-verified safe — the DNS pin
+     * {@link #hostResolverRule(String)} names, which can name only one. {@link #assertUrlSafe}
+     * has already walked every resolved address; this re-checks as
      * defense in depth, so an unsafe pin can never be emitted.
      *
      * @throws SecurityException if the host cannot resolve, or the pinned
@@ -680,20 +628,6 @@ public final class SsrfGuard {
                         "SSRF guard: URL contains a parser-differential character "
                                 + "(control, space, or backslash)");
             }
-        }
-    }
-
-    /**
-     * Non-throwing variant of {@link #assertUrlSafe} — returns {@code false}
-     * when the URL is unsafe or unparseable, for a caller that needs only the
-     * verdict and not the reason.
-     */
-    public static boolean isUrlSafe(@NonNull String url) {
-        try {
-            assertUrlSafe(url);
-            return true;
-        } catch (SecurityException _) {
-            return false;
         }
     }
 

@@ -23,7 +23,7 @@ import java.util.function.Supplier;
 
 /**
  * Single source of truth for outbound HTTP-client provisioning. Callers
- * declare <em>intent</em> ({@link #llmStreaming()}, {@link #llmSingleShot()},
+ * declare <em>intent</em> ({@link #llmStreamingGuarded()}, {@link #llmSingleShot()},
  * {@link #general()}) and receive an appropriately-tuned
  * {@link OkHttpClient}; they never see the underlying connection pools,
  * dispatcher, or timeout policy. That makes this class the GRASP
@@ -32,7 +32,7 @@ import java.util.function.Supplier;
  * <p>Three tiers, two pools, two dispatchers:
  *
  * <ul>
- *   <li>{@link #llmStreaming()} — SSE-friendly: {@code callTimeout(0)} so
+ *   <li>{@link #llmStreamingGuarded()} — SSE-friendly: {@code callTimeout(0)} so
  *       streams can run as long as the server keeps sending data; per-frame
  *       180s {@code readTimeout} bounds individual stalls. Uses
  *       {@link #LLM_DISPATCHER}, which runs on a virtual-thread executor
@@ -61,8 +61,8 @@ import java.util.function.Supplier;
  *       general request volume doesn't justify VT scheduling overhead).</li>
  * </ul>
  *
- * <p>Two guard postures. The plain {@link #llmStreaming()} /
- * {@link #llmSingleShot()} / {@link #general()} clients apply no SSRF
+ * <p>Two guard postures. The plain {@link #llmSingleShot()} /
+ * {@link #general()} clients apply no SSRF
  * screening — channel webhook URLs and other fixed-vendor endpoints are
  * trusted operator config. The {@code *Guarded()} variants (JCLAW-778) wire
  * {@link SsrfGuard#PROVIDER_SAFE_DNS} and {@link SsrfGuard#PROVIDER_SAFE_SOCKETS}
@@ -280,15 +280,6 @@ public final class HttpFactories {
     }
 
     /**
-     * Streaming LLM SSE client. {@code callTimeout(0)} so individual streams
-     * are bounded only by per-frame {@code readTimeout}, not by an overall
-     * call deadline.
-     */
-    public static @NonNull OkHttpClient llmStreaming() {
-        return TRANSPORT.orElse(LLM_STREAMING_CLIENT);
-    }
-
-    /**
      * Single-shot LLM client. 180s default {@code callTimeout}; callers
      * override per-call via {@link okhttp3.Call#timeout() Call.timeout()}.
      * Absent a {@link #runWith} binding, always the same shared instance — no
@@ -309,8 +300,8 @@ public final class HttpFactories {
     }
 
     /**
-     * SSRF-guarded streaming LLM client (JCLAW-778) — same tuning as
-     * {@link #llmStreaming()} plus the provider screens. For provider
+     * SSRF-guarded streaming LLM client (JCLAW-778) — the streaming
+     * tier's tuning plus the provider screens. For provider
      * chat streams and MCP endpoints. Permits loopback/LAN, blocks
      * link-local + cloud metadata at resolve and connect time.
      */

@@ -67,7 +67,6 @@ class ToolSystemTest extends TransactionalUnitTest {
     @Test
     void registryListsAllTools() {
         assertEquals(4, ToolRegistry.listTools().size());
-        assertEquals(4, ToolRegistry.getToolDefs().size());
     }
 
     @Test
