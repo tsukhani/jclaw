@@ -511,14 +511,17 @@ The last line prints each boot's time, with its schema and startup-job shares fr
 The leg needs about 10.4 GB of scratch at its peak (measured): the 3.5 GB database, H2's table copy within it, and
 the upgrade's backup of it.
 
-Measured on this Mac on 2026-12-08, upgrading v1.0.37 to `main` with this leg:
-- **The seed** took 58 s and left 3.5 GB on disk.
-- **The upgrade** took 74 s.
-  - The first boot after it, the AOT training boot, took 47.2 s of the 120 s it is allowed: 30.2 s of schema work and
-    15.6 s of startup jobs. The search rebuild of 433,500 rows took 14.4 s of those jobs, and its heap peaked at
-    952 MB of 2 GB.
-  - The real start then took 2.6 s.
-- **The whole leg** took 132 s.
+Measured on this Mac on 2026-12-09 in two runs, upgrading v1.0.37 to `main`, which opens H2 with a 64 MB page cache:
+- **The seed** took 59 s and 51 s, and left 3.5 GB on disk.
+- **The upgrade** took 65 s and 72 s.
+  - The first boot after it, the AOT training boot, took 38.8 s and 47.7 s of the 120 s it is allowed: 22.9 s and
+    31.6 s of schema work, and 14.6 s of startup jobs each time. The search rebuild of 433,500 rows took 13.4 s and
+    13.5 s of those jobs.
+  - Its heap peaked at 1,582 MB and 940 MB of 2 GB. One minor collection late in the schema work made the first
+    figure, and two runs with a 16 MB cache peaked at 938 MB and 934 MB, so the peak varies between runs more than
+    with the cache.
+  - The real start then took 2.2 s.
+- **The whole leg** took 124 s and 123 s.
 
 v1.1.3 fails the leg at the upgrade step: its start runs JF-892's backfill, which took 17 min 59 s on 400,000 messages,
 so it does not answer within 120 s, and `jclaw.sh` rolls back to 1.0.37.
