@@ -853,8 +853,10 @@ public class ApiConversationsController extends Controller {
             reason = "the operator's /btw panel on the chat page; /btw and /side are the operator's alone")
     public static void continueSideAnswer(Long id, Long exchangeId) {
         // The page shows a refusal's message under the exchange, which Play's own 404 page would not give it.
-        var conversation = id == null ? null
-                : Tx.run(() -> ConversationService.findById(id) != null ? requireConversation(id) : null);
+        Conversation conversation = null;
+        if (id != null) {
+            conversation = Tx.run(() -> ConversationService.findById(id) == null ? null : requireConversation(id));
+        }
         if (conversation == null) {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, SideConversations.GONE);
             throw ApiResponses.unreachable();

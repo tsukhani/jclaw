@@ -1613,7 +1613,6 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     void aScanLongerThanTheLimitGoesOnWhileEachProcessAnswersInsideIt() throws Exception {
         var proc = Files.createTempDirectory("jf826-proc");
         var files = Files.createTempDirectory("jf826-named").toRealPath();
-        var reads = new ArrayList<UnansweredRead>();
         try {
             jclaw(proc, List.of());
             var named = new ArrayList<String>();
@@ -1621,28 +1620,32 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 named.add(namedFile(files, "cookie" + i));
                 fakeProcess(proc, 41 + i, List.of("Xvfb", ":" + (3 + i), "-auth", named.get(i)), List.of());
             }
-            for (int i = 0; i < 4; i++) reads.add(new UnansweredRead(proc.resolve((41 + i) + "/environ")));
-            var limit = Duration.ofSeconds(2);
-            var step = Duration.ofMillis(600);
-            var scan = new SessionCookieScan(proc, limit, new CountedReaders());
-            var startedAt = System.nanoTime();
-            var answerer = Thread.ofPlatform().daemon().start(() -> {
-                try {
-                    for (var read : reads) {
-                        Thread.sleep(step);
-                        read.answer();
+            try (var first = new UnansweredRead(proc.resolve("41/environ"));
+                    var second = new UnansweredRead(proc.resolve("42/environ"));
+                    var third = new UnansweredRead(proc.resolve("43/environ"));
+                    var fourth = new UnansweredRead(proc.resolve("44/environ"))) {
+                var reads = List.of(first, second, third, fourth);
+                var limit = Duration.ofSeconds(2);
+                var step = Duration.ofMillis(600);
+                var scan = new SessionCookieScan(proc, limit, new CountedReaders());
+                var startedAt = System.nanoTime();
+                var answerer = Thread.ofPlatform().daemon().start(() -> {
+                    try {
+                        for (var read : reads) {
+                            Thread.sleep(step);
+                            read.answer();
+                        }
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
                     }
-                } catch (IOException | InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-            });
+                });
 
-            assertEquals(named, within(limit.plusSeconds(5), () -> scan.names(UID)));
-            var waited = Duration.ofNanos(System.nanoTime() - startedAt);
-            assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
-            answerer.join();
+                assertEquals(named, within(limit.plusSeconds(5), () -> scan.names(UID)));
+                var waited = Duration.ofNanos(System.nanoTime() - startedAt);
+                assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
+                answerer.join();
+            }
         } finally {
-            for (var read : reads) read.close();
             deleteTree(proc);
             deleteTree(files);
         }
