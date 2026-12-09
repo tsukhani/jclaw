@@ -844,6 +844,19 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await vi.waitFor(() => expect(carried(bodies)).toEqual([['/think high', null, null, null], ['hello', null, null, 'high']]))
   })
 
+  it('offers in the thinking menu exactly the levels the model lists, in its order', async () => {
+    serveModels('[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":true,"thinkingLevels":["low","high","xhigh"]}]')
+    servePicks({ '/think high': thinkingPick('high') })
+
+    const component = await typeInNewConversation('/think high')
+    const pill = component.find('button[title^="Thinking "]')
+    await vi.waitFor(() => expect(pill.attributes('title')).toBe('Thinking on — click to turn off, or hover to pick a level'))
+    await pill.trigger('mouseenter')
+
+    await vi.waitFor(() => expect([...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(i => i.textContent?.trim()))
+      .toEqual(['Low', 'High', 'Xhigh']))
+  })
+
   it('holds a /think level the server accepted though the page\'s model list says the model does not think', async () => {
     serveModels()
     const bodies = servePicks({ '/think high': thinkingPick('high') })

@@ -251,20 +251,32 @@ function missingPrices(model: ProviderModelDef, discovered: DiscoveredModel): Re
   return out
 }
 
-async function backfillConfiguredModelPrices(providerName: string, discoveredMap: Map<string, DiscoveredModel>) {
-  const offersPrices = [...discoveredMap.values()].some(m => PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0))
-  if (!offersPrices) return
+/** The reasoning-effort levels the provider itself reported for the model (llama-server's /props, JF-746). */
+function reportedLevels(discovered: DiscoveredModel): string[] {
+  return discovered.thinkingDetectedFromProvider && discovered.supportsThinking ? discovered.thinkingLevels ?? [] : []
+}
+
+/** The reported levels of a thinking {@code model} that has none: levels already set, by hand or before, stay. */
+function missingLevels(model: ProviderModelDef, discovered: DiscoveredModel): { thinkingLevels?: string[] } {
+  const levels = reportedLevels(discovered)
+  return model.supportsThinking && !model.thinkingLevels?.length && levels.length ? { thinkingLevels: levels } : {}
+}
+
+async function backfillConfiguredModels(providerName: string, discoveredMap: Map<string, DiscoveredModel>) {
+  const offersFill = [...discoveredMap.values()]
+    .some(m => PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0) || reportedLevels(m).length > 0)
+  if (!offersFill) return
   // Judged against the stored list, not the one this page loaded: a model deleted or priced since stays so.
   await refresh()
   let wrote = false
   let saved = true
   for (const model of getProviderModels(providerName)) {
     const discovered = discoveredMap.get(model.id)
-    const prices = discovered ? missingPrices(model, discovered) : {}
-    if (Object.keys(prices).length === 0) continue
+    const fill = discovered ? { ...missingPrices(model, discovered), ...missingLevels(model, discovered) } : {}
+    if (Object.keys(fill).length === 0) continue
     wrote = true
     saved = await providerSave.attempt(async () => {
-      await $fetch(modelUrl(providerName, model.id), { method: 'PUT', body: prices })
+      await $fetch(modelUrl(providerName, model.id), { method: 'PUT', body: fill })
     })
     if (!saved) break
   }
@@ -279,7 +291,7 @@ async function fetchRanksForProvider(providerName: string) {
   if (res === null) return
   const { rankMap, discoveredMap } = indexDiscoveredModels(res.models || [])
   configuredModelRanks.value = new Map(configuredModelRanks.value).set(providerName, rankMap)
-  await backfillConfiguredModelPrices(providerName, discoveredMap)
+  await backfillConfiguredModels(providerName, discoveredMap)
 }
 
 function getModelRank(providerName: string, modelId: string): number | null {
@@ -627,6 +639,7 @@ async function addDiscoveredModels() {
       // QwQ). Patterns are tight enough that a defensive false-by-default
       // gate isn't warranted; operators can still untick it in the form.
       ...(m.alwaysThinks ? { alwaysThinks: true } : {}),
+      ...(reportedLevels(m).length ? { thinkingLevels: reportedLevels(m) } : {}),
       supportsVision: m.visionDetectedFromProvider ? m.supportsVision : false,
       supportsAudio: m.audioDetectedFromProvider ? m.supportsAudio : false,
       supportsVideo: m.videoDetectedFromProvider ? m.supportsVideo : false,

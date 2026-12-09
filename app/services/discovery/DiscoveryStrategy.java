@@ -10,7 +10,7 @@ import java.util.Map;
  * entry rather than an edit to {@code ModelDiscoveryService.discover}.
  */
 public sealed interface DiscoveryStrategy
-        permits OllamaDiscoveryStrategy, LmStudioDiscoveryStrategy, OpenAiCompatDiscoveryStrategy {
+        permits OllamaDiscoveryStrategy, LmStudioDiscoveryStrategy, LlamaCppDiscoveryStrategy, OpenAiCompatDiscoveryStrategy {
 
     int DISCOVER_TIMEOUT_SECONDS = 15;
 
@@ -32,7 +32,8 @@ public sealed interface DiscoveryStrategy
     final class RegistryHolder {
         static final Map<String, DiscoveryStrategy> BY_NAME_SUBSTRING = Map.of(
                 "ollama", new OllamaDiscoveryStrategy(),
-                "lm-studio", new LmStudioDiscoveryStrategy());
+                "lm-studio", new LmStudioDiscoveryStrategy(),
+                "llama-cpp", new LlamaCppDiscoveryStrategy());
 
         static final DiscoveryStrategy OPENAI_COMPAT = new OpenAiCompatDiscoveryStrategy();
 

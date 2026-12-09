@@ -26,6 +26,7 @@ class GuardedTierCallersTest extends UnitTest {
             "services.BflModelCatalog.<init>",
             "services.ModelDiscoveryService.listAllModelIds",
             "services.imagegen.BflImageGenerationClient.<init>",
+            "services.discovery.LlamaCppDiscoveryStrategy.fetchReasoningLevels",
             "services.discovery.LmStudioDiscoveryStrategy.fetchNative",
             "services.discovery.OllamaDiscoveryStrategy.fetchTags",
             "services.discovery.OllamaDiscoveryStrategy.fetchShow",

@@ -398,6 +398,82 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     expect(server.models.map(m => m.id)).toEqual(['kimi-k2.5', 'glm-5', 'qwen3.5', 'deepseek/r1'])
   })
 
+  it('addingADiscoveredModelSavesTheReasoningLevelsItsServerReports', async () => {
+    // JF-746: llama-server answers a level its chat template lacks with a 400, so the levels it lists are the model's.
+    const server = serve([KIMI], [])
+    server.discovered = [
+      { id: 'qwen4-35b-a3b', name: 'qwen4-35b-a3b', contextWindow: 0, maxTokens: 0,
+        supportsThinking: true, thinkingDetectedFromProvider: true, thinkingLevels: ['low', 'high', 'xhigh'],
+        promptPrice: -1, completionPrice: -1, cachedReadPrice: -1, cacheWritePrice: -1 },
+    ]
+    const component = await mountSuspended(Settings)
+    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
+    await flushPromises()
+    await flushPromises()
+    await click(component, 'button[title="Discover models from provider"]')
+    await component.findAll('button[type="button"]').find(b => b.text().includes('qwen4-35b-a3b'))!.trigger('click')
+    await addSelected(component)
+
+    expect(server.writes).toEqual([
+      { method: 'POST', url: MODELS_URL, body: { id: 'qwen4-35b-a3b', name: 'qwen4-35b-a3b', contextWindow: 0,
+        maxTokens: 0, supportsThinking: true, thinkingLevels: ['low', 'high', 'xhigh'], supportsVision: false,
+        supportsAudio: false, supportsVideo: false } },
+    ])
+  })
+
+  it('discoveringAgainOffersNoListedModelSoTheLevelsSetOnItStay', async () => {
+    const tuned: Model = { ...KIMI, thinkingLevels: ['low', 'medium', 'high'] }
+    const server = serve([tuned], [tuned.id])
+    server.discovered = [{ id: 'kimi-k2.5', name: 'Kimi K2.5', supportsThinking: true, thinkingDetectedFromProvider: true,
+      thinkingLevels: ['low', 'high'] }]
+    const component = await mountSuspended(Settings)
+    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
+    await flushPromises()
+    await flushPromises()
+    await click(component, 'button[title="Discover models from provider"]')
+
+    expect(component.findAll('button[type="button"]').some(b => b.text().includes('kimi-k2.5'))).toBe(false)
+    expect(server.writes).toEqual([])
+    expect(server.models).toEqual([tuned])
+  })
+
+  it('openingTheModelListFillsTheReportedLevelsOnAThinkingModelThatHasNone', async () => {
+    const qwen: Model = { id: 'qwen4-35b-a3b', name: 'qwen4-35b-a3b', supportsThinking: true }
+    const server = serve([qwen], [qwen.id])
+    server.discovered = [{ id: 'qwen4-35b-a3b', supportsThinking: true, thinkingDetectedFromProvider: true,
+      thinkingLevels: ['low', 'high', 'xhigh'], promptPrice: -1, completionPrice: -1 }]
+
+    await openModels()
+
+    expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
+      body: { thinkingLevels: ['low', 'high', 'xhigh'] } }])
+  })
+
+  it('openingTheModelListFillsAMissingPriceAndTheReportedLevelsInOnePut', async () => {
+    const qwen: Model = { id: 'qwen4-35b-a3b', supportsThinking: true }
+    const server = serve([qwen], [qwen.id])
+    server.discovered = [{ id: 'qwen4-35b-a3b', supportsThinking: true, thinkingDetectedFromProvider: true,
+      thinkingLevels: ['low', 'high'], promptPrice: 0, completionPrice: 0 }]
+
+    await openModels()
+
+    expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
+      body: { promptPrice: 0, completionPrice: 0, thinkingLevels: ['low', 'high'] } }])
+  })
+
+  it('openingTheModelListKeepsLevelsAlreadySetAndAddsNoneToAModelThatDoesNotThink', async () => {
+    const tuned: Model = { id: 'qwen4-35b-a3b', supportsThinking: true, thinkingLevels: ['low', 'medium', 'high'] }
+    const plain: Model = { id: 'gemma-4-12b', supportsThinking: false }
+    const server = serve([tuned, plain], [tuned.id, plain.id])
+    const reported = { supportsThinking: true, thinkingDetectedFromProvider: true, thinkingLevels: ['low', 'high', 'xhigh'] }
+    server.discovered = [{ id: tuned.id, ...reported }, { id: plain.id, ...reported }]
+
+    await openModels()
+
+    expect(server.writes).toEqual([])
+    expect(server.models).toEqual([tuned, plain])
+  })
+
   it('aRefusedDiscoveredModelStopsTheRestAndLeavesOnlyTheUnaddedOnesToPick', async () => {
     const server = serve([KIMI], [])
     server.discovered = [
