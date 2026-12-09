@@ -1,5 +1,6 @@
 import { nextTick, ref, triggerRef, type Ref, type ShallowRef } from 'vue'
 import type { Message, MessageAttachment, ToolCall } from '~/types/api'
+import { includedOf } from '~/utils/included-answer'
 import { isSteered, wordsOf } from '~/utils/steered-message'
 
 /**
@@ -160,6 +161,9 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
    * assistant pair (and anything after) both server-side and locally, then
    * calls sendMessage() with the user's original text so the backend runs a
    * fresh turn against the pre-existing conversation history.
+   *
+   * An included side answer is sent again by the server from its own row instead, after the rows below it are deleted,
+   * so the request keeps its kind and the transcript its label (JF-692): Chat's send would save it as the operator's words.
    */
   async function regenerateMessage(msg: Message) {
     if (streaming.value) return
@@ -168,8 +172,19 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     if (idx < 0) return
     const userIdx = findPriorUserMessageIdx(idx)
     if (userIdx < 0) return
-    const userContent = wordsOf(messages.value[userIdx]!)
+    const request = messages.value[userIdx]!
     actionError.value = null
+    if (convoId && request.id && includedOf(request)) {
+      if (!(await deleteServerMessagesFrom(convoId, userIdx + 1))) return
+      const sent = await attempt(() => $fetch(`/api/conversations/${convoId}/messages/${request.id}/requeue`, { method: 'POST' }))
+      if (!sent) {
+        actionError.value = saveError.value!.message
+        return
+      }
+      messages.value = messages.value.slice(0, userIdx)
+      return
+    }
+    const userContent = wordsOf(request)
     if (convoId && !(await deleteServerMessagesFrom(convoId, userIdx))) return
     messages.value = messages.value.slice(0, userIdx)
     input.value = userContent

@@ -348,3 +348,119 @@ describe('useChatMessageActions — regenerate when the server keeps a message (
     expect(api.actionError.value).toBeNull()
   })
 })
+
+// A side conversation's answer the operator included (JF-692, D22): the model read it under a line naming the side, and
+// the transcript shows the answer alone under a link to it.
+describe('useChatMessageActions — an included side answer', () => {
+  const ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+  const TITLE = 'Find which certbot hook reloads nginx'
+  const included = (id = 20) => msg({ id, role: 'user', messageKind: 'side_answer',
+    metadata: { sideId: 9306, title: TITLE, text: ANSWER }, content: `From side conversation “${TITLE}”:\n\n${ANSWER}` })
+  let unregister: Array<() => void> = []
+  let requeues: string[]
+  let deleted: number[]
+
+  beforeEach(() => {
+    requeues = []
+    deleted = []
+    for (const id of [21, 22]) {
+      unregister.push(registerEndpoint(`/api/conversations/5/messages/${id}`, {
+        method: 'DELETE',
+        handler: () => {
+          deleted.push(id)
+          return {}
+        },
+      }))
+    }
+  })
+
+  afterEach(() => {
+    unregister.forEach(off => off())
+    unregister = []
+  })
+
+  function requeue(answer: (event: H3Event) => unknown) {
+    unregister.push(registerEndpoint('/api/conversations/5/messages/20/requeue', {
+      method: 'POST',
+      handler: (event: H3Event) => {
+        requeues.push(event.path.replace(/^\/_/, ''))
+        return answer(event)
+      },
+    }))
+  }
+
+  function turn() {
+    return shallowRef<Message[]>([
+      msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
+      included(),
+      msg({ id: 21, role: 'assistant', content: null, toolCalls: [{ id: 'c1', name: 'filesystem', icon: 'wrench',
+        arguments: '{"path":"deploy"}', resultText: 'ok', roundText: 'Checking the hook.' }] }),
+      msg({ id: 22, role: 'assistant', content: 'So the deploy hook reloads it.' }),
+    ])
+  }
+
+  it('copyMessage copies the answer the bubble shows, not the line the model read above it', async () => {
+    const { api } = await mountActions()
+    await api.copyMessage(included())
+    expect(writeText).toHaveBeenCalledWith(ANSWER)
+  })
+
+  it('editUserMessage puts the answer the bubble shows in the composer', async () => {
+    const input = ref('')
+    const el = { focus: vi.fn(), setSelectionRange: vi.fn(), scrollIntoView: vi.fn(), value: '' } as unknown as HTMLTextAreaElement
+    const { api } = await mountActions({ input, chatInput: ref(el) })
+    await api.editUserMessage(included())
+    expect(input.value).toBe(ANSWER)
+  })
+
+  it('regenerateMessage deletes the reply and has the server send the answer again from its row, so it keeps its kind', async () => {
+    requeue(() => ({ result: 'started' }))
+    const messages = turn()
+    const input = ref('')
+    const sendMessage = vi.fn()
+    const { api } = await mountActions({ messages, input, sendMessage })
+
+    await api.regenerateMessage(messages.value[3]!)
+
+    expect([deleted, requeues]).toEqual([[22, 21], ['/api/conversations/5/messages/20/requeue']])
+    expect(messages.value.map(m => m.id)).toEqual([7])
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(input.value).toBe('')
+    expect(api.actionError.value).toBeNull()
+  })
+
+  it('regenerateMessage the server refuses keeps the answer in the transcript and says why', async () => {
+    requeue((event) => {
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'queue_full', message: '20 messages are waiting.' }
+    })
+    const messages = turn()
+    const sendMessage = vi.fn()
+    const { api } = await mountActions({ messages, sendMessage })
+
+    await api.regenerateMessage(messages.value[3]!)
+
+    expect(messages.value.map(m => m.id)).toEqual([7, 20])
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(api.actionError.value).toBe('20 messages are waiting.')
+  })
+
+  it('regenerateMessage sends nothing again when the reply cannot be deleted', async () => {
+    requeue(() => ({ result: 'started' }))
+    unregister.push(registerEndpoint('/api/conversations/5/messages/22', {
+      method: 'DELETE',
+      handler: (event: H3Event) => {
+        setResponseStatus(event, 502)
+        return '<html><body>Bad Gateway</body></html>'
+      },
+    }))
+    const messages = turn()
+    const { api } = await mountActions({ messages })
+
+    await api.regenerateMessage(messages.value[3]!)
+
+    expect(requeues).toEqual([])
+    expect(messages.value.map(m => m.id)).toEqual([7, 20, 21, 22])
+    expect(api.actionError.value).toContain('/api/conversations/5/messages/22')
+  })
+})

@@ -1,3 +1,5 @@
+import { includedOf } from '~/utils/included-answer'
+
 /**
  * A request the operator steered into a running reply (JF-205): a USER row whose kind names its form. Its content is what
  * the model was sent, an Ask inside its framing, and `metadata.text` the operator's own words, which the transcript shows
@@ -25,9 +27,12 @@ function formOf(kind: string | null | undefined): SteeredMessage['form'] | null 
   return null
 }
 
-/** The words a message's Copy, Reply and Edit & resubmit act on: for a steered row the operator's, never the framing. */
+/**
+ * The words a message's Copy, Reply and Edit & resubmit act on, the ones its bubble shows: for a steered row the
+ * operator's, for an included side answer the answer (JF-692), never the framing the model read.
+ */
 export function wordsOf(msg: { messageKind?: string | null, metadata?: unknown, content?: string | null }): string {
-  return steeredOf(msg)?.text ?? msg.content ?? ''
+  return steeredOf(msg)?.text ?? includedOf(msg)?.text ?? msg.content ?? ''
 }
 
 export function isSteered(msg: object): boolean {

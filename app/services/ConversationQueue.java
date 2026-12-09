@@ -5,6 +5,8 @@ import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.TurnCancellation;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import io.opentelemetry.context.Context;
 import models.Agent;
@@ -1717,10 +1719,14 @@ public class ConversationQueue {
      *                        call, so it runs as its own turn (JF-205 D17); null when not steered into the running turn
      * @param steerRefusal    {@code attachments} or {@code not_yours} when a Steer into the running turn would be
      *                        refused (D16, F20); null when it would be taken, or nothing runs
+     * @param messageKind     the kind its row is saved with, as a side conversation's included answer's is, so the
+     *                        transcript draws it waiting as it draws the row (JF-692 M1-64); null for a plain request
+     * @param metadata        the metadata object its row is saved with beside {@code messageKind}
      */
     public record PendingView(long id, String text, List<String> attachmentNames, int position, boolean paused,
                               String queuedAt, @Nullable Integer batch, boolean fromChat, @Nullable String steer,
-                              @Nullable String steerRefusal) {}
+                              @Nullable String steerRefusal, @Nullable String messageKind,
+                              @Nullable JsonElement metadata) {}
 
     /**
      * The request the running turn answers, as the Queue panel marks it (JF-228).
@@ -1783,9 +1789,12 @@ public class ConversationQueue {
                 if (!waiting.listed()) continue;
                 var message = waiting.message;
                 var refusal = web ? state.steerRefusal(waiting) : null;
+                var kind = message.kind();
                 views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
                         waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
-                        state.steerWire(waiting), refusal == null ? null : refusal.wire));
+                        state.steerWire(waiting), refusal == null ? null : refusal.wire,
+                        kind == null ? null : kind.messageKind(),
+                        kind == null || kind.metadata() == null ? null : JsonParser.parseString(kind.metadata())));
             }
             @Nullable RunningView running = null;
             var owner = state.ownerMessage;

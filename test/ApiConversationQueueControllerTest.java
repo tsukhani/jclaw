@@ -130,9 +130,9 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 {"busy":true,"queueSize":2,"stoppable":true,"stopDropsQueue":false,"pending":[
                   {"id":%d,"text":"Compare these two configs","attachmentNames":[],"position":1,"paused":false,
-                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null},
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Then open a ticket","attachmentNames":[],"position":2,"paused":true,
-                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null}],
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Add the timeline as a table","attachmentNames":[],
                    "startedAt":"2026-12-05T07:38:48Z","startedBy":null},
@@ -353,13 +353,13 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 {"busy":true,"queueSize":4,"stoppable":true,"stopDropsQueue":false,"pending":[
                   {"id":%d,"text":"Hi, is the pool open on Sunday?","attachmentNames":[],"position":1,"paused":false,
-                   "queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null},
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Also can we get a baby cot in the room","attachmentNames":[],"position":2,
-                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null},
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Can I move my booking to the 14th?","attachmentNames":[],"position":3,"paused":false,
-                   "queuedAt":"2026-12-05T07:36:10Z","batch":2,"fromChat":false,"steer":null,"steerRefusal":null},
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":2,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Tell Mei Lin the pool closes at 9 pm on Sundays","attachmentNames":[],"position":4,
-                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true,"steer":null,"steerRefusal":null}],
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
                    "startedAt":"2026-12-05T07:36:10Z","startedBy":null},

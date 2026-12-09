@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // M1-26's drop line: 2 px emerald (3:1 on both rail backgrounds), a node at its start, and the lifted copy of the
-// dragged request with the place it would run in (VA11), or of the dragged side with its place in the list.
+// dragged request with the place it would run in (VA11), or, through the `mark` slot, of the dragged side with the mark
+// its row shows.
 import { displayWords } from '~/composables/useChatQueueActions'
 
 defineProps<{
   item: { text: string | null, attachmentNames: string[] } | null
-  rank: number
+  /** Its place in the new order; unused where the `mark` slot draws the copy's mark. */
+  rank?: number
   /** Past the last request the copy rises above the line, staying inside the list rather than below its end. */
   atEnd?: boolean
 }>()
@@ -24,7 +26,9 @@ defineProps<{
       class="absolute z-[2] left-5 -right-1 flex gap-2 rounded-md bg-surface-elevated px-2 py-1.5 shadow-lg ring-1 ring-border rotate-[-1.5deg] pointer-events-none"
       :class="atEnd ? 'bottom-1.5' : 'top-1.5'"
     >
-      <span class="mt-0.5 w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-full border border-border text-xs tabular-nums text-fg-muted">{{ rank || '' }}</span>
+      <slot name="mark">
+        <span class="mt-0.5 w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-full border border-border text-xs tabular-nums text-fg-muted">{{ rank || '' }}</span>
+      </slot>
       <p class="min-w-0 text-sm leading-5 text-fg-primary line-clamp-2">
         {{ displayWords(item) }}
       </p>

@@ -27,6 +27,10 @@ export interface QueuedMessageView {
   steer?: SteerForm | 'missed' | null
   /** Why a Steer into the running reply would be refused; null when it would be taken, or nothing runs. */
   steerRefusal?: 'attachments' | 'not_yours' | null
+  /** The kind its row is saved with, as a side conversation's included answer's is (JF-692); null for a plain request. */
+  messageKind?: string | null
+  /** The metadata its row is saved with beside `messageKind`. */
+  metadata?: unknown
 }
 
 /** The two ways a waiting request joins the running reply (JF-205 D16). */

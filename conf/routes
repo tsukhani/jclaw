@@ -312,6 +312,7 @@ GET     /api/conversations/{id}/sides           ApiConversationsController.getSi
 POST    /api/conversations/{id}/sides/{sideId}/include  ApiConversationQueueController.includeSide
 POST    /api/conversations/{id}/sides/{sideId}/move     ApiConversationQueueController.moveSide
 DELETE  /api/conversations/{id}/messages/{mid}  ApiConversationsController.deleteMessage
+POST    /api/conversations/{id}/messages/{mid}/requeue  ApiConversationQueueController.requeueMessage
 GET     /api/conversations/{id}/queue           ApiConversationsController.getQueueStatus
 GET     /api/conversations/{id}/background-work ApiConversationsController.getBackgroundWork
 # Chat's Queue panel (JF-228)

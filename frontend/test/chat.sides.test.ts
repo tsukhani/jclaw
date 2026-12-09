@@ -7,7 +7,7 @@ import type { ChatShellFrame } from '~/composables/useChatShell'
 import type { SideConversation } from '~/composables/useChatSides'
 import type { Conversation } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
-import { fakeConversationStreams, serveTurnStart } from './conversation-stream'
+import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
 
 /**
  * JF-233: `/side` in Chat starts a side conversation the Queue's Side subpanel lists, apart from the transcript; a side
@@ -312,6 +312,69 @@ describe('Side conversations in Chat (JF-233)', () => {
     expect(component.find('[data-testid="included-link"]').attributes('href')).toBe('/chat?conversation=9306')
     expect([words(component, '[data-testid="included-link"]'), words(component, '[data-message-id="3"] [data-testid="included-text"]')])
       .toEqual(['Included from side conversation “Find which certbot hook reloads nginx” (opens in a new tab)', answer])
+    expect(transcript(component)).not.toContain('From side conversation')
+  })
+})
+
+describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
+  const TITLE = 'Find which certbot hook reloads nginx'
+  const ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+  const FRAMED = `From side conversation “${TITLE}”:\n\n${ANSWER}`
+  const META = { sideId: 9306, title: TITLE, text: ANSWER }
+  const waiting = (id: number) => ({ id, text: FRAMED, attachmentNames: [], position: 1, paused: false,
+    queuedAt: '2026-12-05T07:41:00Z', batch: null, fromChat: true, steer: null, steerRefusal: null,
+    messageKind: 'side_answer', metadata: META })
+  const busyWith = (pending: object[]) => ({ busy: true, queueSize: pending.length, stoppable: true, stopDropsQueue: false,
+    pending, clears: 0, limit: 20, channel: 'web',
+    running: { turn: 50, text: 'Summarize the incident.', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' } })
+
+  it('draws it as its saved row is drawn, the answer alone under a link to its side', async () => {
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith([waiting(61)]))
+    const component = await openChat(PARENT)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="queued-message"]').exists()).toBe(true), { timeout: 3000 })
+    const bubble = component.find('[data-testid="queued-message"]')
+    expect(bubble.find('[data-testid="included-link"]').attributes('href')).toBe('/chat?conversation=9306')
+    expect([words(component, '[data-testid="queued-message"] [data-testid="included-link"]'),
+      words(component, '[data-testid="queued-message"] [data-testid="queued-bubble"]')])
+      .toEqual([`Included from side conversation “${TITLE}” (opens in a new tab)`, ANSWER])
+    expect(transcript(component)).not.toContain('From side conversation')
+  })
+
+  it('Regenerate on its reply sends it again from the server, and it waits there under its label', async () => {
+    serveConversation(PARENT, [
+      { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+      { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+      { id: 3, role: 'user', content: FRAMED, messageKind: 'side_answer', metadata: META, createdAt: '2026-12-05T07:41:00Z' },
+      { id: 4, role: 'assistant', content: 'So the deploy hook reloads it.', createdAt: '2026-12-05T07:41:05Z' },
+    ] as never)
+    let queue: object = { busy: false, queueSize: 0, stoppable: false, stopDropsQueue: false, pending: [], clears: 0,
+      running: null, limit: 20, channel: 'web' }
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => queue)
+    const writes: string[] = []
+    registerEndpoint(`/api/conversations/${PARENT}/messages/4`, { method: 'DELETE', handler: () => {
+      writes.push('DELETE 4')
+      return { status: 'deleted' }
+    } })
+    registerEndpoint(`/api/conversations/${PARENT}/messages/3/requeue`, { method: 'POST', handler: () => {
+      writes.push('requeue 3')
+      queue = busyWith([waiting(62)])
+      return { result: 'queued' }
+    } })
+    const bodies = serveTurnStart(() => ({ status: 'started' }))
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(component.find('[data-message-id="4"]').exists()).toBe(true), { timeout: 3000 })
+
+    await component.find('[data-message-id="4"] button[title="Regenerate response"]').trigger('click')
+    await vi.waitFor(() => expect(writes).toEqual(['DELETE 4', 'requeue 3']))
+    streamOn(PARENT).cue('queue')
+
+    await vi.waitFor(() => expect(component.find('[data-testid="queued-message"] [data-testid="included-link"]').exists())
+      .toBe(true), { timeout: 3000 })
+    expect(words(component, '[data-testid="queued-message"] [data-testid="queued-bubble"]')).toBe(ANSWER)
+    expect(component.find('[data-message-id="3"]').exists()).toBe(false)
+    expect(component.find('[data-message-id="4"]').exists()).toBe(false)
+    expect(bodies).toEqual([])
     expect(transcript(component)).not.toContain('From side conversation')
   })
 })

@@ -287,8 +287,9 @@ describe('ChatQueueSideList', () => {
     expect(w.findAll('ol > li').map(li => li.attributes('data-testid'))).toEqual(['queue-drop-line', 'queue-side-9311',
       'queue-side-9306', 'queue-side-9299'])
     const copy = w.find('[data-testid="queue-drop-line"]')
-    expect([copy.find('span.rounded-full.border').text(), copy.find('p').text()])
-      .toEqual(['1', 'Price the Agoda rooms for 12–14 Dec without the proxy pool'])
+    // A side has no place in a run order: its copy carries the mark its row shows, not the Queue's number.
+    expect([copy.find('span.rounded-full.border').exists(), copy.find('svg.text-danger').exists(), copy.find('p').text()])
+      .toEqual([false, true, 'Price the Agoda rooms for 12–14 Dec without the proxy pool'])
     expect(item(w, 9299).classes()).toEqual(expect.arrayContaining(['border-dashed']))
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 110 }))
     await flushPromises()
@@ -304,6 +305,62 @@ describe('ChatQueueSideList', () => {
 
     expect(w.emitted('move')).toEqual([[FAILED, 0]])
     expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
+  })
+
+  it('opens no tooltip while a side is dragged over the others\' controls, and opens them again once it is let go', async () => {
+    const w = await mountList({ sides: [ANSWERED, FAILED] })
+    const hoverInclude = async () => {
+      include(w, 9306).element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await new Promise(resolve => setTimeout(resolve, 150))
+      for (let i = 0; i < 20; i++) await flushPromises()
+      return [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+    }
+
+    await item(w, 9299).find('[data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 200 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 150 }))
+    await flushPromises()
+    expect(await hoverInclude()).toEqual([])
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 150 }))
+    await flushPromises()
+    expect(await hoverInclude()).toEqual(['Queue its latest answer in this conversation'])
+  })
+
+  it('keeps focus off the other sides while a list read lands mid-drag, and gives it back to the handle on Escape', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    const handleOf = (id: number) => item(w, id).find('[data-testid="queue-item-handle"]').element as HTMLElement
+    handleOf(9299).focus()
+
+    await item(w, 9299).find('[data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 110 }))
+    await flushPromises()
+    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }, { ...FAILED }] })
+    await flushPromises()
+    expect(document.activeElement).toBe(document.body)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(document.activeElement).toBe(handleOf(9299))
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 110 }))
+    await flushPromises()
+
+    expect([w.emitted('move'), document.activeElement]).toEqual([undefined, handleOf(9299)])
+  })
+
+  it('gives focus back to the handle of a side dropped where it was', async () => {
+    const w = await mountList({ sides: [RUNNING, FAILED] })
+    const handleOf = (id: number) => item(w, id).find('[data-testid="queue-item-handle"]').element as HTMLElement
+    handleOf(9299).focus()
+
+    await item(w, 9299).find('[data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 170 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
+    await flushPromises()
+    expect(document.activeElement).toBe(document.body)
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
+    await flushPromises()
+
+    expect([w.emitted('move'), document.activeElement]).toEqual([undefined, handleOf(9299)])
   })
 
   it('says under a side why its Include or move was not taken, with Retry where a second try can work', async () => {

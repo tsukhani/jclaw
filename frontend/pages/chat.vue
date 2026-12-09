@@ -52,6 +52,7 @@ import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, type SummaryMarker } from '~
 import { useChatReplyHandoff } from '~/composables/useChatReplyHandoff'
 import { QUOTE_KIND_LABELS, quoteFor, splitQuotedReply } from '~/utils/quoted-reply'
 import { steeredOf } from '~/utils/steered-message'
+import { includedOf } from '~/utils/included-answer'
 import { useStreamProgress } from '~/composables/useStreamProgress'
 import { findProviderModel, isLocalProvider, modelSupportsTools } from '~/composables/useProviders'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
@@ -1802,6 +1803,7 @@ function exportConversation() {
               :status="queued.status"
               :paused="queued.paused"
               :sending="queued.sending"
+              :included="includedOf(queued)"
             />
           </div>
           <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below.

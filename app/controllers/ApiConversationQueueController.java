@@ -335,6 +335,41 @@ public class ApiConversationQueueController extends Controller {
                     "It has no answer to include: it is still running, it failed, or it has not answered yet.");
             case ALREADY_INCLUDED -> ApiResponses.error(409, ApiResponses.SIDE_ALREADY_INCLUDED,
                     "Its latest answer is already included.");
+            case NOT_MARKED -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
+                    "Its answer could not be marked included, so it was not queued.");
+        }
+    }
+
+    /**
+     * POST /api/conversations/{id}/messages/{mid}/requeue — Regenerate on the reply to an included side answer (JF-692,
+     * D22): the answer's row, the conversation's newest once the page has deleted the rows after it, leaves the
+     * transcript, and the same request, framed and of the same kind, goes to the end of the line, so the transcript
+     * shows it under its label again. 404 when no message of this conversation has that id, 400 when it is no included
+     * answer or rows follow it, 409 {@code queue_full} at the limit, 500 when its row could not be deleted.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Send an included side conversation answer again, as Regenerate on its reply does")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Regenerate on the chat page; Include itself is the operator's alone")
+    @NoTransaction
+    public static void requeueMessage(Long id, @Nullable Long mid) {
+        conversationChannel(id);
+        if (mid == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The message id is not a number.");
+            throw ApiResponses.unreachable();
+        }
+        switch (SideConversations.includeAgain(id, mid)) {
+            case QUEUED -> renderJSON(GSON.toJson(new ResultResponse("queued")));
+            case STARTED -> renderJSON(GSON.toJson(new ResultResponse("started")));
+            case FULL -> ApiResponses.error(409, ApiResponses.QUEUE_FULL,
+                    "%d messages are waiting.".formatted(ConversationQueue.MAX_QUEUE_SIZE));
+            case NOT_FOUND -> ApiResponses.error(404, ApiResponses.NOT_FOUND,
+                    "No message of this conversation has that id: it was sent again or deleted.");
+            case NOT_INCLUDED -> ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "It is no side conversation's included answer.");
+            case NOT_NEWEST -> ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "Messages follow it: delete them first, then send it again.");
+            case NOT_TAKEN -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
+                    "It could not be taken out of the transcript, so it was not queued again.");
         }
     }
 

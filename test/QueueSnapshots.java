@@ -26,7 +26,7 @@ public final class QueueSnapshots {
     }
 
     public static PendingView view(String text, List<String> attachmentNames, int position) {
-        return new PendingView(0, text, attachmentNames, position, false, "", null, false, null, null);
+        return new PendingView(0, text, attachmentNames, position, false, "", null, false, null, null, null, null);
     }
 
     /** Every sender's waiting messages, in the order they run, as Chat's {@code /queue} lists them. */
@@ -53,7 +53,7 @@ public final class QueueSnapshots {
         return new Snapshot(s.busy(), s.queueSize(), s.stoppable(), s.stopDropsQueue(),
                 s.pending().stream()
                         .map(p -> new PendingView(0, p.text(), p.attachmentNames(), p.position(), p.paused(), "",
-                                null, false, null, null))
+                                null, false, null, null, null, null))
                         .toList(),
                 s.clears(), null, s.limit(), List.of(), null);
     }

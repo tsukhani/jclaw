@@ -1,3 +1,4 @@
+import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
@@ -715,6 +716,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
             request.remove("fromChat");
             request.remove("steer");
             request.remove("steerRefusal");
+            assertEquals(List.of(JsonNull.INSTANCE, JsonNull.INSTANCE),
+                    List.of(request.remove("messageKind"), request.remove("metadata")), "a plain request has no kind");
             Instant.parse(request.remove("queuedAt").getAsString());
             if (!request.get("paused").getAsBoolean()) request.remove("paused");
         }

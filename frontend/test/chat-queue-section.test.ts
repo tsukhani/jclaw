@@ -5,6 +5,8 @@ import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
+import type { SideConversation } from '~/composables/useChatSides'
 import { useConfirm } from '~/composables/useConfirm'
 import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
@@ -139,9 +141,10 @@ function serveLine() {
   }
 }
 
-/** Holds the section's actions as the chat page does, over the line its reread brings back. */
+/** Holds the section's actions as the chat page does, over the line its reread brings back, and its sides when given. */
 const Host = defineComponent({
-  setup() {
+  props: { sides: { type: Array as () => SideConversation[] | null, default: null } },
+  setup(props) {
     const shown = ref<ConversationQueueStatus>(status())
     // As the page's readQueue: the server's answer, or null when the read failed.
     async function reread() {
@@ -171,7 +174,7 @@ const Host = defineComponent({
       running: shown.value.running ?? null,
       limit: shown.value.limit ?? 20,
       timezone: shown.value.timezone ?? null,
-    }))
+    }, props.sides ? { side: () => h(ChatQueueSideList, { sides: props.sides!, timezone: 'Asia/Singapore' }) } : undefined))
   },
 })
 
@@ -181,9 +184,9 @@ async function settle() {
 }
 
 /** Attached to the document where a test follows focus, which jsdom tracks only for attached nodes. */
-async function mountQueue({ attach = false } = {}) {
+async function mountQueue({ attach = false, sides = null as SideConversation[] | null } = {}) {
   serveLine()
-  const wrapper = await mountSuspended(Host, attach ? { attachTo: document.body } : {})
+  const wrapper = await mountSuspended(Host, { props: { sides }, ...(attach ? { attachTo: document.body } : {}) })
   await settle()
   return wrapper
 }
@@ -1059,6 +1062,30 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     await pressFocused(w, 'Resume: Then open a JF ticket for…')
     expect(document.activeElement).toBe(pressed)
     expect(pressed.getAttribute('aria-label')).toBe('Pause: Then open a JF ticket for…')
+  })
+
+  it('a side dragged from its focused handle leaves focus off the Queued handles while the line is read, and gets it back on Escape', async () => {
+    const sides: SideConversation[] = [
+      { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+      { id: 9299, title: 'Price the Agoda rooms for 12–14 Dec', state: 'failed', at: '2026-12-05T07:26:40Z', reason: 'It stopped.' },
+    ]
+    const w = await mountQueue({ attach: true, sides })
+    const sideHandle = () => w.find('[data-side-id="9306"] [data-testid="queue-item-handle"]')
+    ;(sideHandle().element as HTMLElement).focus()
+
+    await sideHandle().trigger('pointerdown', { button: 0, clientY: 100 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
+    await flushPromises()
+    await rereadNow()
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await settle()
+    expect(document.activeElement).toBe(sideHandle().element)
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
+    await settle()
+    expect(document.activeElement).toBe(sideHandle().element)
   })
 
   it('Pause all turns into Resume all on the button pressed, which keeps focus', async () => {

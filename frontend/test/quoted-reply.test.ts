@@ -53,6 +53,13 @@ describe('quoteFor (JCLAW-1299)', () => {
     expect(quoteFor(ask)).toEqual({ kind: 'user', text: 'Only staging.' })
   })
 
+  it('quotes an included side answer by the answer its bubble shows, not the line the model read above it (JF-692)', () => {
+    const included = msg({ role: 'user', messageKind: 'side_answer',
+      metadata: { sideId: 9306, title: 'Find the hook', text: 'The deploy hook reloads nginx.' },
+      content: 'From side conversation “Find the hook”:\n\nThe deploy hook reloads nginx.' })
+    expect(quoteFor(included)).toEqual({ kind: 'user', text: 'The deploy hook reloads nginx.' })
+  })
+
   it('quotes a reply by its own words, never nesting the block it carried', () => {
     expect(quoteFor(msg({ content: '[Replying to x]\n> earlier\n\nmy words' })).text).toBe('my words')
   })

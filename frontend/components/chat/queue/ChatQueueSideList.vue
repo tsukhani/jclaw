@@ -5,11 +5,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { ArrowTopRightOnSquareIcon, ChevronDownIcon, ExclamationTriangleIcon } from '@heroicons/vue/24/outline'
-import { CheckCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
 import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
 import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
 import ChatQueueSideInclude from '~/components/chat/queue/ChatQueueSideInclude.vue'
+import ChatQueueSideMark from '~/components/chat/queue/ChatQueueSideMark.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
 import { firstWords, type MoveWhere } from '~/composables/useChatQueueActions'
@@ -104,8 +104,11 @@ watch(items, (el, was) => {
   el?.addEventListener('keydown', onItemKey, true)
 })
 
-/** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
-interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean }
+/**
+ * `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. `hadFocus`: focus was in its
+ * row when the drag began, which takes the row's controls away, so a drag that moves nothing gives it back to the handle.
+ */
+interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean, hadFocus?: boolean }
 const drag = ref<Drag | null>(null)
 const DRAG_START_PX = 4
 function onDragStart(e: PointerEvent, side: SideConversation) {
@@ -131,8 +134,19 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
+  if (!d.active) d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
   d.active = true
   d.before = dropBefore(e.clientY, d.id)
+}
+function rowOf(id: number) {
+  return items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"]`) ?? null
+}
+function handleBack(d: Drag) {
+  if (!d.hadFocus) return
+  void nextTick(() => {
+    if (document.activeElement && document.activeElement !== document.body) return
+    rowOf(d.id)?.querySelector<HTMLElement>('[data-testid="queue-item-handle"]')?.focus()
+  })
 }
 function stopListening() {
   window.removeEventListener('pointermove', onDragMove, true)
@@ -149,17 +163,17 @@ function onDragEnd() {
   const el = items.value
   el?.addEventListener('click', swallowClick, true)
   setTimeout(() => el?.removeEventListener('click', swallowClick, true), 0)
-  if (!d.active) return
-  const side = props.sides.find(s => s.id === d.id)
-  if (!side) return
+  const side = d.active ? props.sides.find(s => s.id === d.id) : undefined
   const rest = props.sides.filter(s => s.id !== d.id)
   const at = d.before == null ? rest.length : rest.findIndex(s => s.id === d.before)
-  const handle = items.value?.querySelector<HTMLElement>(`[data-side-id="${d.id}"] [data-testid="queue-item-handle"]`) ?? null
-  if (at >= 0 && at !== props.sides.indexOf(side)) moveSide(side, at, handle)
+  if (side && at >= 0 && at !== props.sides.indexOf(side)) moveSide(side, at, null)
+  else handleBack(d)
 }
 function onDragCancel() {
   stopListening()
+  const d = drag.value
   drag.value = null
+  if (d?.active) handleBack(d)
 }
 // Escape puts the side back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
 function onDragKey(e: KeyboardEvent) {
@@ -168,6 +182,7 @@ function onDragKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   drag.value = { ...d, active: false, before: null, escaped: true }
+  handleBack(d)
 }
 function swallowClick(e: MouseEvent) {
   e.preventDefault()
@@ -180,15 +195,7 @@ onBeforeUnmount(() => {
 const dragging = computed(() => (drag.value?.active ? drag.value : null))
 const draggedSide = computed(() => {
   const side = dragging.value ? props.sides.find(s => s.id === dragging.value?.id) : null
-  return side ? { text: side.title, attachmentNames: [] } : null
-})
-// Its place in the list if dropped here.
-const draggedRank = computed(() => {
-  const d = dragging.value
-  if (!d) return 0
-  const rest = props.sides.filter(s => s.id !== d.id)
-  const at = d.before == null ? rest.length : rest.findIndex(s => s.id === d.before)
-  return at + 1
+  return side ? { text: side.title, attachmentNames: [], state: side.state } : null
 })
 /** M1-14 highlighted: the Move menu covers part of its item, so the ring says which one it acts on. */
 const menuFor = ref<number | null>(null)
@@ -207,7 +214,8 @@ watch([() => props.sides, () => props.notes], () => {
   const was = focusedIn
   const before = shownIds
   shownIds = props.sides.map(s => s.id)
-  if (!was || was.el.isConnected) return
+  // A drag took the row's controls away, and its end gives focus back: a list read meanwhile would send it to another side.
+  if (!was || was.el.isConnected || drag.value?.active) return
   if (document.activeElement && document.activeElement !== document.body) return
   const control = (id: number | undefined, action: string) =>
     id == null ? null : items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"] [data-action="${action}"]`) ?? null
@@ -269,9 +277,11 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
       id="chat-rail-side-list"
       ref="list"
     >
+      <!-- A drag passes over other handles and buttons, whose tooltips would cover the drop line. -->
       <TooltipProvider
         v-if="sides.length"
         :delay-duration="100"
+        :disabled="dragging != null"
       >
         <ol
           ref="items"
@@ -286,8 +296,15 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
             <ChatQueueDropLine
               v-if="dragging && dragging.before === side.id"
               :item="draggedSide"
-              :rank="draggedRank"
-            />
+            >
+              <template #mark>
+                <ChatQueueSideMark
+                  v-if="draggedSide"
+                  class="h-5 mt-0.5"
+                  :state="draggedSide.state"
+                />
+              </template>
+            </ChatQueueDropLine>
             <!-- M1-22; while dragged, the gap it left. -->
             <li
               :data-side-id="side.id"
@@ -308,24 +325,10 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                   @dragstart="onDragStart($event, side)"
                   @update:open="menuFor = $event ? side.id : menuFor === side.id ? null : menuFor"
                 />
-                <span class="w-5 h-6 shrink-0 inline-flex items-center justify-center">
-                  <!-- border-current, as the Queue's spinner: a dark: border color would also paint the gap's side. -->
-                  <span
-                    v-if="side.state === 'running'"
-                    aria-hidden="true"
-                    class="w-3 h-3 rounded-full border-2 border-current border-t-transparent text-blue-700 dark:text-blue-300 animate-spin motion-reduce:animate-none"
-                  />
-                  <CheckCircleIcon
-                    v-else-if="side.state === 'answered' || side.state === 'included'"
-                    class="w-4 h-4 text-ok"
-                    aria-hidden="true"
-                  />
-                  <XCircleIcon
-                    v-else
-                    class="w-4 h-4 text-danger"
-                    aria-hidden="true"
-                  />
-                </span>
+                <ChatQueueSideMark
+                  class="h-6"
+                  :state="side.state"
+                />
                 <div class="ml-1 min-w-0 flex-1">
                   <!-- M1-23. A flex box, not inline: an inline link around the block clamp has empty boxes of its own, and
                        its focus ring painted around nothing. The new-tab icon follows the clamp rather than sitting in it,
@@ -398,9 +401,16 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
           <ChatQueueDropLine
             v-if="dragging && dragging.before === null"
             :item="draggedSide"
-            :rank="draggedRank"
             at-end
-          />
+          >
+            <template #mark>
+              <ChatQueueSideMark
+                v-if="draggedSide"
+                class="h-5 mt-0.5"
+                :state="draggedSide.state"
+              />
+            </template>
+          </ChatQueueDropLine>
         </ol>
       </TooltipProvider>
       <!-- M1-72: the command is the only way in, so the subpanel names it. -->

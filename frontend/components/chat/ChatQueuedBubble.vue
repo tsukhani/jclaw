@@ -4,6 +4,8 @@
 import { computed } from 'vue'
 import { PaperClipIcon } from '@heroicons/vue/24/outline'
 import { PauseCircleIcon } from '@heroicons/vue/16/solid'
+import ChatIncludedLink from '~/components/chat/ChatIncludedLink.vue'
+import type { IncludedAnswer } from '~/utils/included-answer'
 import { splitQuotedReply } from '~/utils/quoted-reply'
 
 const props = withDefaults(defineProps<{
@@ -19,9 +21,11 @@ const props = withDefaults(defineProps<{
   paused?: boolean
   /** The Queue's Run now was pressed and the server has not answered, or its turn took the request (M1-61, F24). */
   sending?: boolean
-}>(), { paused: false, sending: false })
+  /** A side conversation's answer the operator included: drawn as its saved row is, the answer under its link (M1-64). */
+  included?: IncludedAnswer | null
+}>(), { paused: false, sending: false, included: null })
 
-const quoted = computed(() => splitQuotedReply(props.text))
+const quoted = computed(() => (props.included ? null : splitQuotedReply(props.text)))
 </script>
 
 <template>
@@ -49,6 +53,16 @@ const quoted = computed(() => splitQuotedReply(props.text))
           >{{ name }}</span>
         </span>
       </div>
+      <p
+        v-if="included"
+        data-testid="included-label"
+        class="flex justify-end"
+      >
+        <ChatIncludedLink
+          :side-id="included.sideId"
+          :title="included.title"
+        />
+      </p>
       <div
         v-if="quoted"
         data-testid="queued-bubble"
@@ -68,7 +82,7 @@ const quoted = computed(() => splitQuotedReply(props.text))
         data-testid="queued-bubble"
         class="inline-block rounded-2xl px-4 py-2 text-base whitespace-pre-wrap break-words"
         :class="paused ? 'border border-dashed border-input text-fg-primary' : 'bg-muted text-fg-strong'"
-        v-text="text"
+        v-text="included ? included.text : text"
       />
       <span
         data-testid="queued-label"

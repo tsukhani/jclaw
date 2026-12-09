@@ -1,3 +1,4 @@
+import agents.SideConversations;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -8,6 +9,7 @@ import models.PendingInbound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -19,6 +21,7 @@ import services.Tx;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -102,7 +105,11 @@ class ApiSideIncludeTest extends FunctionalTest {
 
             var pending = queue(parent).getAsJsonArray("pending");
             assertEquals(1, pending.size());
-            assertEquals(FRAMED, pending.get(0).getAsJsonObject().get("text").getAsString());
+            var waiting = pending.get(0).getAsJsonObject();
+            assertEquals(List.of(FRAMED, "side_answer", metadata(side, ANSWER).toString()),
+                    List.of(waiting.get("text").getAsString(), waiting.get("messageKind").getAsString(),
+                            waiting.get("metadata").toString()),
+                    "the page draws it waiting under its label, as its saved row");
             var stored = storedRow(parent.id);
             assertEquals("side_answer", stored.messageKind);
             assertEquals(metadata(side, ANSWER), JsonParser.parseString(stored.metadata));
@@ -219,6 +226,160 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void anIncludeWhoseParentsOutsideTextMarkCannotBeWrittenStillQueuesItAndTheParentCountsAsHavingReadIt() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Read the page.", "assistant " + ANSWER);
+        ConversationService.markReadOutsideContent(side.id());
+        busyWith(parent, 0);
+
+        // A check the parent's mark breaks fails its write, as a row its own turn holds past the lock timeout would.
+        refusing("jf692_parent_mark", "id <> " + parent.id + " OR read_outside_content = FALSE",
+                () -> assertBody("{\"result\":\"queued\"}", include(parent, side)));
+
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(List.of("included"), states(parent));
+        assertTrue(ConversationService.hasReadOutsideContent(parent.id), "the parent's turn finds the mark in memory");
+    }
+
+    @Test
+    void anIncludeWhoseMarkCannotBeWrittenIs500AndLeavesTheSideAnsweredToIncludeAgain() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+
+        refusing("jf692_side_mark", "id <> " + side.id() + " OR side_included_through IS NULL", () -> {
+            assertError(500, "internal_error", "Its answer could not be marked included, so it was not queued.",
+                    include(parent, side));
+            assertEquals(List.of(), pendingTexts(parent));
+            assertEquals(List.of("answered"), states(parent));
+        });
+
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(List.of("included"), states(parent));
+    }
+
+    @Test
+    void twoIncludesOfOneAnswerAtOnceQueueItOnceAndRefuseTheOther() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        var outcomes = new CopyOnWriteArrayList<SideConversations.Include>();
+        var threads = new ArrayList<Thread>();
+        // Both have read the side answered before either takes the parent's line.
+        synchronized (queueState(parent)) {
+            for (int i = 0; i < 2; i++) {
+                threads.add(Thread.ofPlatform().start(() -> outcomes.add(SideConversations.include(parent.id,
+                        side.id()))));
+            }
+            for (var thread : threads) awaitAtTheLine(thread);
+        }
+        for (var thread : threads) thread.join(TimeUnit.SECONDS.toMillis(30));
+
+        assertEquals(List.of(SideConversations.Include.QUEUED, SideConversations.Include.ALREADY_INCLUDED),
+                outcomes.stream().sorted().toList());
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(List.of("included"), states(parent));
+    }
+
+    @Test
+    void sendingAnIncludedAnswerAgainRunsTheSameRequestOfTheSameKindInPlaceOfItsRow() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
+            var reply = savedRow(parent.id, HeldModel.REPLY).get("id").getAsLong();
+            // Regenerate deletes the reply first, as it deletes every row after the request it sends again.
+            assertIsOk(DELETE("/api/conversations/" + parent.id + "/messages/" + reply));
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            var again = savedRow(parent.id, FRAMED);
+            assertEquals(List.of("side_answer", metadata(side, ANSWER).toString()),
+                    List.of(again.get("messageKind").getAsString(), again.get("metadata").toString()));
+            assertTrue(again.get("id").getAsLong() > included, "the request was saved again, as its turn saves one");
+            assertEquals(List.of("included"), states(parent), "the side still shows its answer included");
+        }
+    }
+
+    @Test
+    void anIncludedAnswerSentAgainWhileTheParentIsBusyWaitsInItsLineUnderItsLabel() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var included = seedIncluded(parent, side);
+        busyWith(parent, 0);
+
+        assertBody("{\"result\":\"queued\"}", requeue(parent, included));
+
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+        var waiting = queue(parent).getAsJsonArray("pending").get(0).getAsJsonObject();
+        assertEquals(List.of(FRAMED, "side_answer", metadata(side, ANSWER).toString()),
+                List.of(waiting.get("text").getAsString(), waiting.get("messageKind").getAsString(),
+                        waiting.get("metadata").toString()));
+        assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
+                requeue(parent, included));
+    }
+
+    @Test
+    void anIncludedAnswerThatCannotBeSentAgainIsRefusedAndStaysWhereItIs() {
+        var parent = seedParent("no-such-provider");
+        var other = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var included = seedIncluded(parent, side);
+        var plain = Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(other.id), "Plain words.")
+                .id);
+
+        assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
+                requeue(parent, plain));
+        assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
+                requeue(parent, 999_999_999L));
+        assertError(400, "invalid_request", "It is no side conversation's included answer.", requeue(other, plain));
+        var after = Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id),
+                HeldModel.REPLY, null).id);
+        assertError(400, "invalid_request", "Messages follow it: delete them first, then send it again.",
+                requeue(parent, included));
+        ConversationService.deleteMessage(after);
+        busyWith(parent, 20);
+        assertError(409, "queue_full", "20 messages are waiting.", requeue(parent, included));
+
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
+                transcript(parent.id));
+        assertEquals(20, queue(parent).getAsJsonArray("pending").size());
+    }
+
+    @Test
+    void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndIsNeitherQueuedNorMoved() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var included = seedIncluded(parent, side);
+        busyWith(parent, 0);
+        // A row that references it makes its delete fail, as a database refusing the write would.
+        Tx.run(() -> {
+            JPA.em().createNativeQuery("CREATE TABLE jf692_hold (message_id BIGINT NOT NULL REFERENCES message(id))")
+                    .executeUpdate();
+            JPA.em().createNativeQuery("INSERT INTO jf692_hold VALUES (?1)").setParameter(1, included).executeUpdate();
+        });
+        try {
+            assertError(500, "internal_error",
+                    "It could not be taken out of the transcript, so it was not queued again.",
+                    requeue(parent, included));
+        } finally {
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf692_hold").executeUpdate());
+        }
+
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED),
+                transcript(parent.id));
+        assertEquals(List.of(), pendingTexts(parent));
+        assertBody("{\"result\":\"queued\"}", requeue(parent, included));
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+    }
+
+    @Test
     void reorderingTheSideListChangesOnlyItsOrderAndTellsEveryPage() {
         var parent = seedParent("no-such-provider");
         var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
@@ -246,6 +407,21 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertBody("{\"result\":\"done\"}", move(parent, b, 0, c, b, a));
         assertEquals(List.of("d", "b", "c", "a"), titles(parent),
                 "a move from a page that had not read it yet leaves it ahead of the ones placed");
+    }
+
+    @Test
+    void aMoveFromAPageThatHadNotReadASidePlacedSinceKeepsThatSideAheadOfTheOnesItPlaces() {
+        var parent = seedParent("no-such-provider");
+        var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
+        var b = seedSide(parent, "b", "user Is it down?", "assistant It is not.");
+        var c = seedSide(parent, "c", "user Is it slow?", "assistant It is fast.");
+        var d = seedSide(parent, "d", "user Is it new?", "assistant It is.");
+        assertBody("{\"result\":\"done\"}", move(parent, d, 1, d, c, b, a));
+        assertEquals(List.of("c", "d", "b", "a"), titles(parent));
+
+        assertBody("{\"result\":\"done\"}", move(parent, a, 0, c, b, a));
+
+        assertEquals(List.of("d", "a", "c", "b"), titles(parent));
     }
 
     @Test
@@ -355,6 +531,57 @@ class ApiSideIncludeTest extends FunctionalTest {
         body.add("order", ids);
         return POST("/api/conversations/" + parent.id + "/sides/" + side.id() + "/move", "application/json",
                 body.toString());
+    }
+
+    private static Http.Response requeue(Conversation parent, long messageId) {
+        return POST("/api/conversations/" + parent.id + "/messages/" + messageId + "/requeue", "application/json", "{}");
+    }
+
+    /** The parent's row an Include of {@code side}'s {@link #ANSWER} saves, as its turn saves it; returns its id. */
+    private static long seedIncluded(Conversation parent, Side side) {
+        return Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(parent.id), FRAMED, null, null,
+                new Message.Kind("side_answer", metadata(side, ANSWER).toString())).id);
+    }
+
+    private static List<String> pendingTexts(Conversation parent) {
+        var out = new ArrayList<String>();
+        queue(parent).getAsJsonArray("pending").forEach(p -> out.add(p.getAsJsonObject().get("text").getAsString()));
+        return out;
+    }
+
+    /** Runs {@code body} while the conversation table refuses a row that breaks {@code check}. */
+    private static void refusing(String name, String check, Runnable body) {
+        Tx.run(() -> JPA.em().createNativeQuery("ALTER TABLE conversation ADD CONSTRAINT " + name + " CHECK (" + check
+                + ")").executeUpdate());
+        try {
+            body.run();
+        } finally {
+            Tx.run(() -> JPA.em().createNativeQuery("ALTER TABLE conversation DROP CONSTRAINT IF EXISTS " + name)
+                    .executeUpdate());
+        }
+    }
+
+    /** The lock the parent's line is changed under. */
+    private static Object queueState(Conversation parent) throws ReflectiveOperationException {
+        var queues = ConversationQueue.class.getDeclaredField("queues");
+        queues.setAccessible(true);
+        return ((Map<?, ?>) queues.get(null)).get(parent.id);
+    }
+
+    /** Waits until {@code thread} waits for the parent's line, or has ended without reaching it. */
+    private static void awaitAtTheLine(Thread thread) throws InterruptedException {
+        for (int i = 0; i < 600 && thread.isAlive() && !atTheLine(thread); i++) Thread.sleep(50);
+        assertTrue(atTheLine(thread), "test precondition: the Include reached the parent's line");
+    }
+
+    private static boolean atTheLine(Thread thread) {
+        if (thread.getState() != Thread.State.BLOCKED) return false;
+        for (var frame : thread.getStackTrace()) {
+            if (frame.getClassName().equals(ConversationQueue.class.getName()) && frame.getMethodName().equals("queueAgain")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static JsonArray sides(Conversation parent) {

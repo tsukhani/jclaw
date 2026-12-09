@@ -247,6 +247,12 @@ let shownEntries = props.interrupted.map(e => e.id)
 function onFocusIn(e: FocusEvent) {
   const el = e.target as HTMLElement
   sectionEl = e.currentTarget as HTMLElement
+  // A side's controls are the Side list's to keep: named by no item here, a handle among them that a drag took away
+  // would send focus to the first Queued request's handle, and the rail would scroll there under the pointer.
+  if (el.closest('[data-side-id]')) {
+    focused = null
+    return
+  }
   const row = el.closest<HTMLElement>('[data-item-id]')
   const entry = el.closest<HTMLElement>('[data-entry-id]')
   focused = {
