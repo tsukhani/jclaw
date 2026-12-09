@@ -44,7 +44,8 @@ public final class SteerJoin {
      * Save the requests steered into the turn whose cancel flag is {@code turnFlag} and add them to {@code messages},
      * the next call's request, as user messages in line order.
      *
-     * @param onStatus the turn's status frames; null for a turn no page streams, whose sink announces its rows
+     * @param onStatus the frames the turn's watchers get, the streaming tab's and a sync turn's alike; null for a turn
+     *                 no one watches, such as a task's
      */
     static void join(@Nullable Long conversationId, @Nullable AtomicBoolean turnFlag, AgentExecutionSink sink,
                      List<ChatMessage> messages, @Nullable Consumer<String> onStatus) {

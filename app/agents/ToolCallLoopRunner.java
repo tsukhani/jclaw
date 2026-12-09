@@ -258,7 +258,7 @@ public final class ToolCallLoopRunner {
                     fallback, currentMessages, tools, sink, round, taskRunId, overflow, frames, turnCancel,
                     toolImages, weave);
             if (roundOutcome != null) return roundOutcome;
-            SteerJoin.join(conversationId, turnCancel, sink, currentMessages, null);
+            SteerJoin.join(conversationId, turnCancel, sink, currentMessages, frames == null ? null : frames.onStatus());
         }
 
         return closeAtRoundCap(agent, conversation, primary, fallback, currentMessages, overflow, maxRounds, weave);
@@ -1239,13 +1239,16 @@ public final class ToolCallLoopRunner {
     /**
      * The reply of a streamed turn that used every tool round: the model's closing answer from one
      * more call offered no tools, else {@link #ROUND_CAP_REPLY}. {@code messages} ends with the last
-     * results; the tool calls that reached the cap are neither run nor sent.
+     * results; the tool calls that reached the cap are neither run nor sent. A request steered during
+     * the call that reached the cap joins the closing call, as the sync loop's does.
      */
     private static LoopOutcome closeStreamAtRoundCap(StreamingTurnContext ctx, List<ChatMessage> messages,
                                                      String priorContent, int round) {
         logRoundCap(ctx.agent(), ctx.channelType(), round);
+        var closing = new ArrayList<>(messages);
+        SteerJoin.join(ctx.conversationId(), ctx.isCancelled(), ctx.sink(), closing, ctx.cb().onStatus());
         var images = images(ctx);
-        var view = images.apply(sendView(messages, ctx.agent(), ctx.conversation(), ctx.provider(), null, ctx.overflow(),
+        var view = images.apply(sendView(closing, ctx.agent(), ctx.conversation(), ctx.provider(), null, ctx.overflow(),
                 images));
         var recovery = retrySynthesis(ctx, view, null, CLOSING_NUDGE,
                 "Writing a closing answer (tool-round limit reached)...", priorContent, round);

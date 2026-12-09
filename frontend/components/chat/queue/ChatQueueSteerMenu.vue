@@ -110,11 +110,10 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
       <DropdownMenuLabel class="px-2 pt-1 pb-1.5 text-xs font-normal text-fg-muted">
         Steer into the running reply
       </DropdownMenuLabel>
+      <!-- Each item is named from its content: a name of its word alone, beside its visible line, fails WCAG 2.5.3. -->
       <DropdownMenuItem
         :class="ITEM"
         data-testid="queue-steer-redirect"
-        :aria-labelledby="`${menuId}-redirect`"
-        :aria-describedby="`${menuId}-redirect-line`"
         @select="emit('steer', 'redirect')"
       >
         <ArrowTurnDownRightIcon
@@ -122,21 +121,13 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
           aria-hidden="true"
         />
         <span class="flex flex-col">
-          <span
-            :id="`${menuId}-redirect`"
-            class="font-medium text-fg-strong"
-          >Redirect</span>
-          <span
-            :id="`${menuId}-redirect-line`"
-            class="text-xs text-fg-muted"
-          >Change what the reply is doing</span>
+          <span class="font-medium text-fg-strong">Redirect</span>
+          <span class="text-xs text-fg-muted">Change what the reply is doing</span>
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem
         :class="ITEM"
         data-testid="queue-steer-ask"
-        :aria-labelledby="`${menuId}-ask`"
-        :aria-describedby="`${menuId}-ask-line`"
         @select="emit('steer', 'ask')"
       >
         <QuestionMarkCircleIcon
@@ -144,14 +135,8 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
           aria-hidden="true"
         />
         <span class="flex flex-col">
-          <span
-            :id="`${menuId}-ask`"
-            class="font-medium text-fg-strong"
-          >Ask</span>
-          <span
-            :id="`${menuId}-ask-line`"
-            class="text-xs text-fg-muted"
-          >Answer this, then carry on with the task</span>
+          <span class="font-medium text-fg-strong">Ask</span>
+          <span class="text-xs text-fg-muted">Answer this, then carry on with the task</span>
         </span>
       </DropdownMenuItem>
       <DropdownMenuSeparator />

@@ -106,12 +106,15 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
   /**
    * The index of the request whose turn holds the row at {@code fromIdx}, or -1. A request steered into a reply
    * joined the turn of the one before it, so it is passed over, unless no request of the turn's own is left: then the
-   * first steered one, found before the scan reaches the turn before, whose rows are not this turn's to delete.
+   * first steered one, found before the scan reaches the turn before, whose rows are not this turn's to delete. An
+   * inline subagent's rows sit inside the turn that spawned it: its request is not the operator's, and its reply does
+   * not end the turn before.
    */
   function findPriorUserMessageIdx(fromIdx: number): number {
     let steered = -1
     for (let i = fromIdx - 1; i >= 0; i--) {
       const m = messages.value[i]!
+      if (m.subagentRunId != null) continue
       // A loaded turn's call rows carry no text, so a reply with some is the end of the turn before.
       if (steered >= 0 && m.role === 'assistant' && m.content) return steered
       if (m.role !== 'user') continue

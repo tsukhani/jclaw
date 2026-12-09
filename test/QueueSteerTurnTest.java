@@ -60,6 +60,15 @@ class QueueSteerTurnTest extends UnitTest {
             + "the task you were doing from where you left off, without restarting, changing or dropping it.\n\n"
             + "Question: " + STEERED;
 
+    private static final String SECOND = "Which test runner does it use?";
+    private static final String SECOND_FRAMED = "The operator asked this while you were working. Answer it, then carry "
+            + "on with the task you were doing from where you left off, without restarting, changing or dropping it."
+            + "\n\nQuestion: " + SECOND;
+    private static final String ROUND_CAP_KEY = "chat.maxToolRounds";
+    private static final String CLOSING_NUDGE = "You have used every tool round this turn allows, so no more tools can "
+            + "run. Tell me what you did, what is left to do, and anything I need to decide. Write it as markdown.";
+    private static final String ROUND_CAP_NOTE = "\n\n*[This turn stopped at the tool-round limit.]*";
+
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
     }
@@ -182,6 +191,61 @@ class QueueSteerTurnTest extends UnitTest {
         assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "user: " + FRAMED,
                 "assistant: Staging is fine. Carrying on."), rows(convo.id));
         assertEquals("steer_ask {\"text\":\"" + STEERED + "\"}", kinds(convo.id).get(3));
+    }
+
+    @Test
+    void twoRequestsSteeredBeforeOneBoundaryJoinTheNextCallInLineOrderAndAreAnsweredTogether() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("Staging only; bats."))));
+        startDrained(convo, TASK, STEERED, SECOND);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, 0, SteerForm.REDIRECT));
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, 1, SteerForm.ASK));
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(convo, 6);
+
+        assertEquals(2, bodies.size(), "the steers made no model call of their own");
+        var sent = messagesOf(bodies.get(1));
+        assertEquals(List.of(userMessage(STEERED), userMessage(SECOND_FRAMED)),
+                List.of(sent.get(sent.size() - 2).toString(), sent.get(sent.size() - 1).toString()));
+        assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "user: " + STEERED,
+                "user: " + SECOND_FRAMED, "assistant: Staging only; bats."), rows(convo.id));
+        assertEquals(List.of("null", "null", "null", "steer_redirect {\"text\":\"" + STEERED + "\"}",
+                "steer_ask {\"text\":\"" + SECOND + "\"}", "null"), kinds(convo.id));
+        assertEquals(List.of(SECOND, STEERED, TASK), ConversationQueue.snapshot(convo.id, "web").answered().stream()
+                .map(ConversationQueue.AnsweredView::text).toList(), "all three are answered by the turn's reply");
+        assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").pending());
+    }
+
+    @Test
+    void aRequestSteeredDuringTheCallThatReachedTheRoundCapJoinsTheClosingCall() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(json(toolCall()), heldThen(reached, release, toolCall()), json(reply("Staging only."))));
+        withRoundCap(1, () -> {
+            startDrained(convo, TASK, STEERED);
+            try {
+                assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached its capped call");
+                assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+            } finally {
+                release.countDown();
+            }
+            awaitIdle(convo, 5);
+        });
+
+        assertEquals(3, bodies.size(), "the closing call took it; no turn of its own ran");
+        var sent = messagesOf(bodies.get(2));
+        assertEquals(List.of(userMessage(STEERED), userMessage(CLOSING_NUDGE)),
+                List.of(sent.get(sent.size() - 2).toString(), sent.get(sent.size() - 1).toString()));
+        assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "user: " + STEERED,
+                "assistant: Staging only." + ROUND_CAP_NOTE), rows(convo.id));
+        assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").pending());
     }
 
     @Test
@@ -329,15 +393,46 @@ class QueueSteerTurnTest extends UnitTest {
         assertEquals("steer_redirect {\"text\":\"" + STEERED + "\"}", kinds(convo.id).get(3));
     }
 
+    @Test
+    void aSyncTurnTellsTheTabsWatchingItToReadTheSteeredRow() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("Staging only, then."))));
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        try {
+            var turn = Thread.ofVirtual().start(() -> AgentRunner.run(convo.agent, convo, TASK));
+            try {
+                assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+                assertFalse(ConversationQueue.tryAcquire(convo.id, new ConversationQueue.QueuedMessage(STEERED, "web",
+                        convo.peerId, convo.agent)), "test precondition: the request queued behind the turn");
+                assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+            } finally {
+                release.countDown();
+            }
+            turn.join(TimeUnit.SECONDS.toMillis(30));
+            awaitIdle(convo, 5);
+
+            var frames = sink.awaitUntil(all -> all.stream().anyMatch(e -> e.data().contains("\"complete\"")),
+                    "heard the turn end");
+            assertEquals(1, frames.stream().filter(e -> e.data().contains("{\\\"steered\\\":1}")).count(),
+                    "every tab watching the turn is told to read the steered row");
+        } finally {
+            release.countDown();
+            unsubscribe.run();
+        }
+    }
+
     // --- helpers ---
 
-    /** Runs {@code first} as the turn a queue drain hands on, with {@code waiting} queued behind it. */
-    private static void startDrained(Conversation convo, String first, String waiting) {
+    /** Runs {@code first} as the turn a queue drain hands on, with {@code waiting} queued behind it in order. */
+    private static void startDrained(Conversation convo, String first, String... waiting) {
         long held = ConversationQueue.tryAcquireOwnership(convo.id, new ConversationQueue.QueuedMessage("held",
                 convo.channelType, convo.peerId, convo.agent), null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "test precondition: the conversation was free");
         queue(convo, first);
-        queue(convo, waiting);
+        for (var text : waiting) queue(convo, text);
         var handed = ConversationQueue.drain(convo.id, held);
         assertEquals(List.of(first), handed.stream().map(ConversationQueue.QueuedMessage::text).toList());
         QueueDrainOrchestrator.runOwned(convo.id, held, handed);
@@ -348,11 +443,32 @@ class QueueSteerTurnTest extends UnitTest {
                 convo.channelType, convo.peerId, convo.agent)), "test precondition: the message queued");
     }
 
-    /** Steers the one request waiting into the turn the Queue panel shows running. */
+    /** Steers the first request waiting into the turn the Queue panel shows running. */
     private static ConversationQueue.SteerResult steer(Conversation convo, SteerForm form) {
+        return steer(convo, 0, form);
+    }
+
+    /** Steers the request at {@code index} in the line into the turn the Queue panel shows running. */
+    private static ConversationQueue.SteerResult steer(Conversation convo, int index, SteerForm form) {
         var snapshot = ConversationQueue.snapshot(convo.id, "web");
         assertNotNull(snapshot.running(), "test precondition: a turn runs");
-        return ConversationQueue.steer(convo.id, snapshot.pending().getFirst().id(), form, snapshot.running().turn());
+        return ConversationQueue.steer(convo.id, snapshot.pending().get(index).id(), form, snapshot.running().turn());
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    /** Runs {@code body} with {@code chat.maxToolRounds} at {@code rounds}, then puts the key back as it was. */
+    private static void withRoundCap(int rounds, Body body) throws Exception {
+        var prior = ConfigService.get(ROUND_CAP_KEY);
+        ConfigService.set(ROUND_CAP_KEY, String.valueOf(rounds));
+        try {
+            body.run();
+        } finally {
+            if (prior == null) ConfigService.delete(ROUND_CAP_KEY);
+            else ConfigService.set(ROUND_CAP_KEY, prior);
+        }
     }
 
     private static String userMessage(String content) {

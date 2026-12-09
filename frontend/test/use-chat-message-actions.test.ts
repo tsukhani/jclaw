@@ -232,6 +232,46 @@ describe('useChatMessageActions', () => {
       expect(sendMessage).toHaveBeenCalledOnce()
     })
 
+  // A synchronous inline spawn saves the child's rows into the parent's turn, stamped with its run: the child's request
+  // is not the operator's, and its reply does not end the turn before.
+  const CHILD_ROWS = [
+    msg({ id: 21, role: 'user', content: 'Read staging.conf and report the TLS paths.', subagentRunId: 4 }),
+    msg({ id: 22, role: 'assistant', content: 'Paths: /etc/ssl/staging.pem.', subagentRunId: 4 }),
+  ]
+  it.each([
+    ['with a steered request after it', [FRAMED_ASK], [10, 9, 23, 22, 21, 12, 8]],
+    ['with nothing steered', [], [10, 23, 22, 21, 12, 8]],
+  ])('regenerateMessage past an inline subagent\'s rows %s re-sends the turn\'s own request', async (_case, steered, expected) => {
+    const deleted: number[] = []
+    const unregister = [8, 9, 10, 12, 21, 22, 23].map(id => registerEndpoint(`/api/conversations/5/messages/${id}`, {
+      method: 'DELETE',
+      handler: () => {
+        deleted.push(id)
+        return {}
+      },
+    }))
+    onTestFinished(() => unregister.forEach(off => off()))
+    const messages = shallowRef<Message[]>([
+      msg({ id: 7, role: 'assistant', content: 'An earlier reply.' }),
+      msg({ id: 8, role: 'user', content: 'Check the three configs, then summarise them.' }),
+      msg({ id: 12, role: 'assistant', content: null, toolCalls: [READ_CALL] }),
+      ...CHILD_ROWS,
+      msg({ id: 23, role: 'tool', content: 'Paths: /etc/ssl/staging.pem.' }),
+      ...steered,
+      msg({ id: 10, role: 'assistant', content: 'Staging uses /etc/ssl/staging.pem.' }),
+    ])
+    const input = ref('')
+    const sendMessage = vi.fn()
+    const { api } = await mountActions({ messages, input, sendMessage })
+
+    await api.regenerateMessage(messages.value.at(-1)!)
+
+    expect(deleted).toEqual(expected)
+    expect(messages.value.map(m => m.id)).toEqual([7])
+    expect(input.value).toBe('Check the three configs, then summarise them.')
+    expect(sendMessage).toHaveBeenCalledOnce()
+  })
+
   it('regenerateMessage is a no-op while streaming', async () => {
     const messages = shallowRef<Message[]>([msg({ id: 10, role: 'user' }), msg({ id: 11 })])
     const sendMessage = vi.fn()

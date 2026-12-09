@@ -144,18 +144,20 @@ describe('Steer: the menu and its two forms', () => {
     expect(requests).toEqual([])
   })
 
-  it('names each form by its word alone and describes it by its meaning, and says the trigger opens a menu', async () => {
+  // WCAG 2.5.3: an item's name holds every word it shows, so it comes from its content, word first. Named by its word
+  // alone beside its visible line, it is axe's label-content-name-mismatch, which the review driver runs in a browser.
+  it('names each form from all it shows, its word first, and says the trigger opens a menu', async () => {
     const w = await mountQueue()
     expect(steerButton(w, 44).attributes('aria-haspopup')).toBe('menu')
 
     await steerButton(w, 44).trigger('click')
     await settle()
 
-    const said = (el: Element, attr: string) => el.getAttribute(attr)!.split(' ')
-      .map(id => document.getElementById(id)!.textContent).join(' ')
     const items = [...document.querySelectorAll('[data-testid="queue-steer-menu"] [role="menuitem"]')]
-    expect(items.map(i => [said(i, 'aria-labelledby'), said(i, 'aria-describedby')]))
-      .toEqual([['Redirect', 'Change what the reply is doing'], ['Ask', 'Answer this, then carry on with the task']])
+    expect(items.map(i => ['aria-label', 'aria-labelledby', 'aria-describedby'].map(a => i.getAttribute(a))))
+      .toEqual([[null, null, null], [null, null, null]])
+    expect(items.map(i => i.textContent)).toEqual(['RedirectChange what the reply is doing',
+      'AskAnswer this, then carry on with the task'])
   })
 
   it('a Redirect sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
