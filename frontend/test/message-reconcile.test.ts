@@ -193,6 +193,78 @@ describe('backfillServerIds', () => {
     expect(backfillServerIds(local, [m({ id: 3, role: 'user', content: 'ask' })])).toBe(false)
     expect(local[0]).toEqual({ role: 'assistant', content: 'Half\n\n_(stopped)_', _stopped: true })
   })
+
+  it('pairs a reply bubble with its own turn\'s reply, not that of a message queued behind it and answered first (JF-940)', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'One.' })]
+    const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }), m({ id: 4, role: 'user', content: 'TWO' }),
+      m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local[1]!.id).toBe(3)
+  })
+
+  it('pairs a reply bubble with the reply after a request steered into its turn, which starts no turn of its own', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'Done.' })]
+    const fresh = [m({ id: 3, role: 'assistant', content: '' }), m({ id: 4, role: 'tool', content: 'result' }),
+      m({ id: 5, role: 'user', content: 'Also check the logs.', messageKind: 'steer_redirect' }),
+      m({ id: 6, role: 'assistant', content: 'Done.' }), m({ id: 7, role: 'user', content: 'TWO' }),
+      m({ id: 8, role: 'assistant', content: 'Two.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local[1]!.id).toBe(6)
+  })
+
+  it('pairs a reply bubble whose turn\'s reply is not saved yet with nothing, not with an earlier turn\'s reply', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'One.' })]
+    const fresh = [m({ id: 1, role: 'assistant', content: 'Earlier.' }), m({ id: 2, role: 'user', content: 'ONE' })]
+
+    expect(backfillServerIds(local, fresh)).toBe(false)
+    expect(local[1]!.id).toBeUndefined()
+  })
+
+  it('pairs the bubble of a turn another tab started, its message not shown yet, with that turn\'s reply', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
+      m({ role: 'assistant', content: 'Two.' })]
+    const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local[2]!.id).toBe(5)
+  })
+
+  it('pairs two reply bubbles a slow link left unpaired, the second turn\'s message not shown, each with its turn\'s reply', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'One.' }),
+      m({ role: 'assistant', content: 'Two.' })]
+    const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }), m({ id: 4, role: 'user', content: 'TWO' }),
+      m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local.map(r => r.id)).toEqual([2, 3, 5])
+  })
+
+  it('pairs a sent message and its reply bubble, neither saved before, each with its own turn\'s row', () => {
+    const local = [m({ role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'One.' })]
+    const fresh = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
+      m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local.map(r => r.id)).toEqual([2, 3])
+  })
+
+  it('pairs the bubble of a turn a notice started, the notice not shown yet, with that turn\'s reply', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
+      m({ role: 'assistant', content: 'The run finished.' })]
+    const fresh = [m({ id: 4, role: 'user', content: '[subagent result]', messageKind: 'subagent_announce' }),
+      m({ id: 5, role: 'assistant', content: 'The run finished.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local[2]!.id).toBe(5)
+  })
 })
 
 describe('reconcileWindow', () => {
@@ -565,6 +637,47 @@ describe('mergeNewRows', () => {
     expect(merged.rows[1]).toBe(one)
     expect(merged.rows[2]).toBe(bubble)
     expect(merged.additions.map(r => r.id)).toEqual([4])
+  })
+
+  it('shows each reply with its own text when the reply to a message queued behind a turn is saved before that turn\'s reply pairs (JF-940)', () => {
+    const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.' })
+    const shown = [m({ id: 1, role: 'assistant', content: 'Earlier.' }), m({ id: 2, role: 'user', content: 'ONE' }), bubble]
+    const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }), m({ id: 4, role: 'user', content: 'TWO' }),
+      m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    const merged = mergeNewRows(shown, fresh)
+
+    expect(merged.rows.map(r => [r.id, r.content])).toEqual([[1, 'Earlier.'], [2, 'ONE'], [3, 'One.'], [4, 'TWO'],
+      [5, 'Two.']])
+    expect(merged.rows[2]).toBe(bubble)
+    expect(merged.additions.map(r => r.id)).toEqual([4, 5])
+  })
+
+  it('pairs the bubble of a turn queued behind one that failed, saving no reply, with its own turn\'s reply', () => {
+    const failed = m({ _key: 'failed', role: 'assistant', content: 'The provider is down.', _local: true })
+    const bubble = m({ _key: 'bubble', role: 'assistant', content: 'Two.' })
+    const shown = [m({ id: 2, role: 'user', content: 'ONE' }), failed, bubble]
+    const fresh = [m({ id: 4, role: 'user', content: 'TWO' }), m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    const merged = mergeNewRows(shown, fresh)
+
+    expect(merged.rows.map(r => [r.id, r.content])).toEqual([[2, 'ONE'], [undefined, 'The provider is down.'], [4, 'TWO'],
+      [5, 'Two.']])
+    expect(merged.rows[3]).toBe(bubble)
+  })
+
+  it('bounds a reply bubble\'s turn by the next message\'s saved copy though a send waiting on its answer holds it back', () => {
+    const bubble = m({ _key: 'bubble', role: 'assistant', content: 'One.' })
+    const two = m({ _key: 'two', role: 'user', content: 'TWO', _sending: true })
+    const shown = [m({ id: 2, role: 'user', content: 'ONE' }), bubble, two]
+    const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }), m({ id: 4, role: 'user', content: 'TWO' }),
+      m({ id: 5, role: 'assistant', content: 'Two.' })]
+
+    const merged = mergeNewRows(shown, fresh)
+
+    expect(bubble.id).toBe(3)
+    expect(merged.held).toBe(true)
+    expect(merged.rows.map(r => [r.id, r.content])).toEqual([[2, 'ONE'], [3, 'One.'], [5, 'Two.'], [undefined, 'TWO']])
   })
 
   it('changes nothing, and keeps every shown row, when the window holds what is shown', () => {

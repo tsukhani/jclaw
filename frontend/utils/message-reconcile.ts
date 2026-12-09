@@ -15,13 +15,17 @@ import type { Message, MessageAttachment, ToolCall } from '~/types/api'
  * mutating local rows to carry the server id, so subsequent id-membership
  * checks dedupe correctly. A sent message pairs only with a saved row holding
  * its words: by role alone it took the row of a message queued behind it and
- * saved before it paired, and showed its own words there (JF-939).
+ * saved before it paired, and showed its own words there (JF-939). A reply
+ * bubble pairs only within its own turn, after its message's saved row and
+ * before the next message's: by role alone it took the reply of a message
+ * queued behind it and answered before it paired (JF-940).
  *
- * Algorithm: build a per-role LIFO stack of unpaired server ids, then walk
- * local rows back to front and pop the latest matching-role server id off
- * the stack, for a sent message the latest holding its words. Server rows
- * whose ids are already present locally are excluded from the stacks up
- * front so they can't be re-stolen.
+ * Algorithm: build a per-role LIFO stack of unpaired server ids. Sent messages
+ * pair first, back to front, each with the latest saved row holding its words.
+ * Reply bubbles below a saved message then pair front to back, each with its
+ * turn's reply ({@link replyIndex}); any other row pops the latest server id
+ * of its role. Server rows whose ids are already present locally are excluded
+ * from the stacks up front so they can't be re-stolen.
  *
  * Earlier versions walked both lists backwards in lockstep and broke on the
  * first role mismatch — that fell over when the server list contained
@@ -70,22 +74,17 @@ export function indexFreshById(fresh: readonly Message[]): Map<number, Message> 
   return freshById
 }
 
-export function backfillServerIds(local: Message[], fresh: Message[]): boolean {
+/** `held`: saved copies kept for sends not yet answered, which pair with nothing here but still start their turns. */
+export function backfillServerIds(local: Message[], fresh: Message[], held: ReadonlySet<number> = new Set()): boolean {
   const localTakenIds = collectLocalTakenIds(local)
-  const idsByRole = groupUnpairedServerIdsByRole(fresh, localTakenIds)
+  const idsByRole = groupUnpairedServerIdsByRole(fresh.filter(r => !held.has(r.id!)), localTakenIds)
   // Index server rows by id so the post-pairing pass below can also copy
   // server-side flags (currently just JCLAW-291 truncated) onto the local
   // optimistic rows. Without this the in-flight assistant bubble would
   // never gain its truncation marker until a hard reload.
   const freshById = indexFreshById(fresh)
   let mutated = false
-  for (let li = local.length - 1; li >= 0; li--) {
-    const L = local[li]
-    if (!L || L.id || !L.role) continue
-    const list = idsByRole.get(L.role)
-    if (!list?.length) continue
-    const at = L.role === 'user' ? list.findLastIndex(id => holdsWordsOf(freshById.get(id)!, L)) : list.length - 1
-    if (at < 0) continue
+  const pair = (L: Message, list: number[], at: number) => {
     L.id = list.splice(at, 1)[0]!
     const R = freshById.get(L.id)
     if (R?.truncated) L.truncated = true
@@ -97,7 +96,63 @@ export function backfillServerIds(local: Message[], fresh: Message[]): boolean {
     if (L._stopped && R) takeSavedRow(L, R)
     mutated = true
   }
+  const users = idsByRole.get('user') ?? []
+  for (const L of local.toReversed()) {
+    if (L.id || L.role !== 'user') continue
+    const at = users.findLastIndex(id => holdsWordsOf(freshById.get(id)!, L))
+    if (at >= 0) pair(L, users, at)
+  }
+  // Oldest first, after the messages pair: a bubble below a saved message takes the first turn from it on whose reply
+  // no shown row holds, so a later turn's bubble passes the earlier turns' replies by, and none takes a later reply.
+  const turns = turnsOf([...local, ...fresh])
+  const replies = idsByRole.get('assistant') ?? []
+  const unanchored: Message[] = []
+  let start: number | undefined
+  for (const L of local) {
+    if (L.role === 'user') start = L.id
+    if (L.id || !L.role || L.role === 'user') continue
+    if (L.role !== 'assistant' || typeof start !== 'number') unanchored.push(L)
+    else {
+      const at = replyIndex(replies, start, turns)
+      if (at >= 0) pair(L, replies, at)
+    }
+  }
+  for (const L of unanchored.toReversed()) {
+    const list = idsByRole.get(L.role!)
+    if (list?.length) pair(L, list, list.length - 1)
+  }
   return mutated
+}
+
+interface Turns {
+  /** Ids of the saved messages that start a turn, ascending. */
+  starts: number[]
+  /** Ids of the saved assistant rows, ascending; a turn's latest is its reply. */
+  replies: number[]
+}
+
+/**
+ * Only a message with no kind starts a turn where it is saved: a steered request is saved inside the turn it joined
+ * (JF-205), and a notice can be saved while another turn runs.
+ */
+function turnsOf(rows: Message[]): Turns {
+  const ids = (keep: (r: Message) => boolean) => [...new Set(rows.filter(r => typeof r.id === 'number' && keep(r))
+    .map(r => r.id!))].sort((a, b) => a - b)
+  return { starts: ids(r => r.role === 'user' && !r.messageKind), replies: ids(r => r.role === 'assistant') }
+}
+
+/**
+ * The index in `free` of the reply of the first turn from saved row `start` on whose reply is in `free`. A turn whose
+ * reply a shown row holds, or that failed and saved none, belongs to another bubble; the last turn ends the search.
+ */
+function replyIndex(free: number[], start: number, { starts, replies }: Turns): number {
+  for (let from = start; ;) {
+    const next = starts.find(s => s > from) ?? Infinity
+    const reply = replies.findLast(id => id > from && id < next)
+    const at = reply === undefined ? -1 : free.indexOf(reply)
+    if (at >= 0 || next === Infinity) return at
+    from = next
+  }
 }
 
 /** Whether `saved` holds the words `sent` was typed with; a reply's stored text carries its quoted block first (JCLAW-1299). */
@@ -291,7 +346,7 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
   }
   // A held copy is no other row's to pair with.
   const kept = held.size ? fresh.filter(r => !held.has(r.id!)) : fresh
-  backfillServerIds(shown.filter(m => typeof m.id === 'number' || (!m._local && !m._sending && pairable(m))), kept)
+  backfillServerIds(shown.filter(m => typeof m.id === 'number' || (!m._local && !m._sending && pairable(m))), fresh, held)
   const backfilled = unpaired.some(m => typeof m.id === 'number')
   const window = reconcileWindow(shown, kept)
   const byId = new Map<number, Message>()
