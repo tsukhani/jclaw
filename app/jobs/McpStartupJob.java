@@ -2,7 +2,6 @@ package jobs;
 
 import mcp.McpConnectionManager;
 import play.db.jpa.NoTransaction;
-import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import services.EventLogger;
 
@@ -17,10 +16,10 @@ import services.EventLogger;
  */
 @OnApplicationStart
 @NoTransaction
-public class McpStartupJob extends Job<Void> {
+public class McpStartupJob extends ServingStartJob {
 
     @Override
-    public void doJob() {
+    protected void start() {
         try {
             McpConnectionManager.startAll();
             EventLogger.info("system",

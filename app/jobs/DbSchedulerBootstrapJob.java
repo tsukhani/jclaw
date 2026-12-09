@@ -7,7 +7,6 @@ import mcp.McpConnectionManager;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import play.db.DB;
-import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import services.EventLogger;
 import services.TaskExecutionHandler;
@@ -60,7 +59,7 @@ import java.util.concurrent.Executors;
  * <h2>Migration of pre-cutover PENDING Tasks</h2>
  * Pre-cutover Tasks (created before this scheduler was wired in)
  * exist as PENDING rows with no corresponding {@code scheduled_tasks}
- * row. {@link BootConsistencyCheck}, driven from {@link #doJob} once the
+ * row. {@link BootConsistencyCheck}, driven from {@link #start} once the
  * scheduler is up, registers them with
  * {@link services.TaskSchedulingService} so they don't sit stranded.
  * The crash-recovery case (Task persisted but register() never
@@ -72,7 +71,7 @@ import java.util.concurrent.Executors;
  * {@code SchedulerClient.schedule}-style operations.
  */
 @OnApplicationStart(priority = 100)
-public class DbSchedulerBootstrapJob extends Job<Void> {
+public class DbSchedulerBootstrapJob extends ServingStartJob {
 
     private static final Lifecycle LIFECYCLE = new Lifecycle();
 
@@ -126,7 +125,7 @@ public class DbSchedulerBootstrapJob extends Job<Void> {
 
     @Override
     @SuppressWarnings("java:S2696") // Static scheduler handoff is intentional: shutdown hook needs the same instance
-    public void doJob() throws Exception {
+    protected void start() throws Exception {
         // Skip in test mode. Fixtures.deleteDatabase wipes the task table
         // between tests but cannot touch db-scheduler's scheduled_tasks
         // table (non-JPA, created by DbSchedulerSchemaInitJob). A live
@@ -320,7 +319,7 @@ public class DbSchedulerBootstrapJob extends Job<Void> {
      *
      * <p>{@link Scheduler#stop} blocks until in-flight fires finish or
      * the executor times out (bounded at 5 s by the {@code shutdownMaxWait}
-     * {@link #doJob} sets, inside ShutdownJob's 15 s cap).
+     * {@link #start} sets, inside ShutdownJob's 15 s cap).
      */
     public static void shutdownGracefully() {
         try {

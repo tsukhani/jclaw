@@ -114,7 +114,7 @@ public class BootConsistencyCheck extends Job<Void> {
     /**
      * Sweep variant taking an explicit {@code bootCutoff} for orphaned-run
      * reconciliation. The production bootstrap captures this instant BEFORE
-     * starting the scheduler (see {@link DbSchedulerBootstrapJob#doJob}) so a
+     * starting the scheduler (see {@link DbSchedulerBootstrapJob#start}) so a
      * re-fire opened by this generation's first poll — whose {@code startedAt}
      * is necessarily after the cutoff — is never mistaken for an orphan, while
      * every run left RUNNING by a PRIOR scheduler generation (started before

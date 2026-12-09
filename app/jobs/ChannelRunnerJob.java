@@ -4,7 +4,6 @@ import channels.SlackSocketModeRunner;
 import channels.TelegramPollingRunner;
 import channels.WhatsAppCobaltRunner;
 import play.db.jpa.NoTransaction;
-import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import utils.VirtualThreads;
 
@@ -30,10 +29,10 @@ import java.util.List;
  */
 @OnApplicationStart(async = true)
 @NoTransaction
-public class ChannelRunnerJob extends Job<Void> {
+public class ChannelRunnerJob extends ServingStartJob {
 
     @Override
-    public void doJob() {
+    protected void start() {
         VirtualThreads.runAll("channel-start", List.of(TelegramPollingRunner::reconcile,
                 SlackSocketModeRunner::reconcile, WhatsAppCobaltRunner::reconcile));
     }
