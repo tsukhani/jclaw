@@ -464,7 +464,7 @@ describe('Chat page — a send the server queues', () => {
     await component.find<HTMLTextAreaElement>('textarea').setValue(typed)
     await component.find('form').trigger('submit.prevent')
 
-    status = { ...status, queueSize: 1, pending: [{ text: listed, attachmentNames: [], position: 1 }] }
+    status = { ...status, queueSize: 1, pending: [{ id: 61, text: listed, attachmentNames: [], position: 1 }] }
     emitBus('conversation.busy', { conversationId: 5, busy: true })
     const rows = () => component.findAll('[data-testid="queued-message"]').map(r => r.find('.rounded-2xl').text())
     await vi.waitFor(() => expect(rows()).toHaveLength(1))

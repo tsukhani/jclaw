@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // M1-59..M1-61: a request waiting in line, drawn as the operator's bubble at the end of the chat with where it stands
-// under it. It offers no action: Run now, Steer, Cancel, Pause and reordering are the Queue's (D12, revised 2026-12-09).
+// under it. It offers no action: Run now, Steer, Cancel, Pause and reordering are the Queue's (D12).
 import { computed } from 'vue'
 import { PaperClipIcon } from '@heroicons/vue/24/outline'
 import { PauseCircleIcon } from '@heroicons/vue/16/solid'
@@ -10,7 +10,11 @@ const props = withDefaults(defineProps<{
   /** As the server stores it: a Reply's quote folded in ahead of the operator's words. */
   text: string
   attachmentNames: string[]
-  /** "Queued · next", "Queued · 2nd", or "Paused". */
+  /**
+   * "Queued · next", "Queued · 2nd" or "Paused"; on a Telegram, Slack or WhatsApp conversation, "Queued · runs as its
+   * own turn", with ", after the guests’ replies" while a guest's message waits ahead of it. Not shown while `sending`,
+   * and empty for a request its turn took.
+   */
   status: string
   paused?: boolean
   /** The Queue's Run now was pressed and the server has not answered, or its turn took the request (M1-61, F24). */

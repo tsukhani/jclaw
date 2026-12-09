@@ -275,8 +275,8 @@ test.describe('UAT-15 chat', () => {
     await page.getByRole('button', { name: 'Send' }).click()
     await turns.opened()
     await turns.setQueue({ busy: true, queueSize: 2, stoppable: true, stopDropsQueue: false, pending: [
-      { text: 'e2e-uat second', attachmentNames: [], position: 1 },
-      { text: 'e2e-uat third', attachmentNames: [], position: 2 },
+      { id: 61, text: 'e2e-uat second', attachmentNames: [], position: 1 },
+      { id: 62, text: 'e2e-uat third', attachmentNames: [], position: 2 },
     ] })
     await turns.push({ type: 'init', conversationId: 990005 }, { type: 'token', content: 'Working on it' })
 

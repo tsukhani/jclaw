@@ -581,6 +581,142 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
     expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'])
   })
 
+  it('says the request its turn took is being sent, and shows a send queued as it was taken once, when the line read back lands before the send\'s answer', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+    serveLine(line)
+    let answer: (() => void) | null = null
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => new Promise((resolve) => {
+        line.pending = [...line.pending, waiting(53, 'Also check the Slack binding', 3)]
+        answer = () => resolve({ status: 'queued', conversationId: 5, position: 3 })
+      }),
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd']), { timeout: 3000 })
+
+    await page.find<HTMLTextAreaElement>('textarea').setValue('Also check the Slack binding')
+    await page.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(answer).not.toBeNull(), { timeout: 3000 })
+    // The running turn hands the conversation to the first request, and the read its end makes lands first.
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+
+    await vi.waitFor(() => expect(queueItems(page)).toEqual(['52', '53']), { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket'])
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+
+    answer!()
+    await vi.waitFor(() => expect(announcer(page).text()).toBe('Queued, position 2'), { timeout: 3000 })
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'])
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next', 'Queued · 2nd'])
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbleText(page)).toEqual(['Then open a ticket', 'Also check the Slack binding']), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd'])
+  })
+
+  it('shows a send with the words of the request its turn just took as a bubble of its own, and says where it went', async () => {
+    const line: Line = { pending: [waiting(51, 'continue', 1)] }
+    serveLine(line)
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => {
+        line.pending = [waiting(52, 'continue', 1)]
+        return { status: 'queued', conversationId: 5, position: 1 }
+      },
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next']), { timeout: 3000 })
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…']), { timeout: 3000 })
+    const release = holdReads(line)
+
+    await page.find<HTMLTextAreaElement>('textarea').setValue('continue')
+    await page.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(2), { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['continue', 'continue'])
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+    expect(announcer(page).text()).toBe('Queued, position 1')
+
+    release()
+    await vi.waitFor(() => expect(queueItems(page)).toEqual(['52']), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next']), { timeout: 3000 })
+    expect(bubbleText(page)).toEqual(['continue'])
+  })
+
+  it('places a quoted Reply sent as the turn handed over by its listed request, which carries the quote', async () => {
+    const folded = '[Replying to your message]\n> hello\n\nabout that'
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1)] }
+    serveLine(line)
+    let answer: (() => void) | null = null
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: () => new Promise((resolve) => {
+        line.pending = [...line.pending, waiting(52, folded, 2)]
+        answer = () => resolve({ status: 'queued', conversationId: 5, position: 2 })
+      }),
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next']), { timeout: 3000 })
+
+    await page.find('[data-testid="reply-message"]').trigger('click')
+    await page.find<HTMLTextAreaElement>('textarea').setValue('about that')
+    await page.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(answer).not.toBeNull(), { timeout: 3000 })
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+    await vi.waitFor(() => expect(queueItems(page)).toEqual(['52']), { timeout: 3000 })
+    answer!()
+
+    await vi.waitFor(() => expect(announcer(page).text()).toBe('Queued, position 1'), { timeout: 3000 })
+    expect(bubbles(page)).toHaveLength(2)
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(bubbles(page)).toHaveLength(1), { timeout: 3000 })
+    expect(page.find('[data-testid="queued-message"] [data-testid="message-quote"]').text()).toBe('Replying to your messagehello')
+    expect(statuses(page)).toEqual(['Queued · next'])
+  })
+
+  it('outlines the bubble of a request the Queue paused while the one its turn took is held', async () => {
+    const line: Line = { pending: [waiting(51, 'Compare these two configs', 1), waiting(52, 'Then open a ticket', 2)] }
+    serveLine(line)
+    const pauses = serveWrite('/52/pause', 'POST', () => {
+      line.pending = line.pending.map(q => (q.id === 52 ? { ...q, paused: true } : q))
+      return { result: 'done' }
+    })
+    const page = await openConversation()
+    const stream = openStream()
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Queued · next', 'Queued · 2nd']), { timeout: 3000 })
+    takeFirst(line)
+    stream.send({ type: 'complete', content: 'Done.' })
+    await vi.waitFor(() => expect(queueItems(page)).toEqual(['52']), { timeout: 3000 })
+    expect(statuses(page)).toEqual(['Sending…', 'Queued · next'])
+
+    await queueAction(page, 52, 'pause').trigger('click')
+
+    await vi.waitFor(() => expect(statuses(page)).toEqual(['Sending…', 'Paused']), { timeout: 3000 })
+    expect(pauses).toHaveLength(1)
+    const held = bubbleFor(page, 'Then open a ticket')
+    expect(held.find('[data-testid="queued-bubble"]').classes()).toEqual(['inline-block', 'rounded-2xl', 'px-4', 'py-2', 'text-base',
+      'whitespace-pre-wrap', 'break-words', 'border', 'border-dashed', 'border-input', 'text-fg-primary'])
+    expect(held.find('[data-testid="queued-label"] svg').classes()).toEqual(['w-3.5', 'h-3.5', 'shrink-0', 'text-warning'])
+  })
+
   it('takes a guest\'s waiting message with the same words for none of the operator\'s on a channel conversation', async () => {
     const line: Line = { pending: [
       waiting(71, 'Hi, is the pool open on Sunday?', 1, { batch: 1, fromChat: false }),
@@ -720,6 +856,8 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
 
       await vi.waitFor(() => expect(page.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(true), { timeout: 3000 })
       expect(sends).toHaveLength(1)
+      expect(page.find('[data-testid="chat-queue-full-notice"]').element.nextElementSibling)
+        .toBe(page.find('form[data-tour="chat-composer"]').element)
       expect(page.find('[data-testid="queue-full-title"]').text()).toBe('Not queued: 20 messages are waiting')
       expect(page.find<HTMLTextAreaElement>('textarea').element.value).toBe('Also check the Slack binding')
       expect(bubbles(page)).toHaveLength(20)
@@ -730,6 +868,39 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
 
       await vi.waitFor(() => expect(bubbles(page)).toHaveLength(19), { timeout: 3000 })
       expect(page.find('[data-testid="chat-queue-full-notice"]').exists()).toBe(false)
+      expect(page.find<HTMLTextAreaElement>('textarea').element.value).toBe('Also check the Slack binding')
+    })
+
+    it('stays while the line read back holds the limit, more than the page had read, and goes once a request leaves it', async () => {
+      const line: Line = { pending: Array.from({ length: 19 }, (_, k) => waiting(100 + k, `Waiting ${k + 1}`, k + 1)) }
+      serveLine(line)
+      registerEndpoint('/api/chat/turn', { method: 'POST', handler: (event: H3Event) => queueFull(event) })
+      serveWrite('/100/pause', 'POST', () => {
+        line.pending = line.pending.map(q => (q.id === 100 ? { ...q, paused: true } : q))
+        return { result: 'done' }
+      })
+      serveWrite('/101', 'DELETE', () => {
+        cancelIn(line, 101)
+        return { result: 'done' }
+      })
+      const page = await openConversation()
+      const notice = () => page.find('[data-testid="chat-queue-full-notice"]')
+      await vi.waitFor(() => expect(queueItems(page)).toHaveLength(19), { timeout: 3000 })
+      // Another tab queues the twentieth before this one's send arrives.
+      line.pending = [...line.pending, waiting(119, 'Waiting 20', 20)]
+
+      await page.find<HTMLTextAreaElement>('textarea').setValue('Also check the Slack binding')
+      await page.find('form').trigger('submit.prevent')
+      await vi.waitFor(() => expect(notice().exists()).toBe(true), { timeout: 3000 })
+
+      await queueAction(page, 100, 'pause').trigger('click')
+      await vi.waitFor(() => expect(queueItems(page)).toHaveLength(20), { timeout: 3000 })
+      expect(statuses(page)[0]).toBe('Paused')
+      expect(notice().exists()).toBe(true)
+
+      await queueAction(page, 101, 'cancel').trigger('click')
+      await vi.waitFor(() => expect(queueItems(page)).toHaveLength(19), { timeout: 3000 })
+      expect(notice().exists()).toBe(false)
       expect(page.find<HTMLTextAreaElement>('textarea').element.value).toBe('Also check the Slack binding')
     })
   })

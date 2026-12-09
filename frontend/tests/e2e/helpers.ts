@@ -154,7 +154,7 @@ export type FakeQueue = {
   queueSize: number
   stoppable: boolean
   stopDropsQueue?: boolean
-  pending: Array<{ text: string, attachmentNames: string[], position: number }>
+  pending: Array<{ id: number, text: string, attachmentNames: string[], position: number }>
 }
 
 type FakeTurns = {

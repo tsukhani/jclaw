@@ -478,7 +478,7 @@ function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
   showQueued(message)
   checklistAnnouncement.value = null
   // Said by the place its bubble shows: the server's place counts the paused requests ahead of it.
-  const row = queuedRows.value.findLast(r => r.position === message.position && sameWords(r.text, message.text))
+  const row = queuedRows.value.findLast(r => !r.taken && r.position === message.position && sameWords(r.text, message.text))
   queuedAnnouncement.value = row?.label ?? `Queued, position ${message.position}`
 }
 // The checklist's start and finish (M1C's C8). Each holds the region until the progress label moves during the turn,
@@ -592,8 +592,6 @@ const queueActions = useChatQueueActions({
   announce: announceQueueOutcome,
 })
 const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
-// A bubble says "Sending…" while the Queue's Run now on its request waits for the server (M1-61, F24), as it does once
-// its turn has taken the request.
 const queuedBubbles = computed(() => queuedRows.value.map((q) => {
   const sending = q.taken || (q.id != null && queueActions.sending.value.has(q.id))
   return {

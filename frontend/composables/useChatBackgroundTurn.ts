@@ -209,9 +209,11 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       const next = status.pending ?? []
       const clears = status.clears ?? 0
       // A message leaves the list when its turn takes it, before that turn's init brings its saved row: kept until then.
-      // A clear shortens it too, but for good, so a read whose `clears` moved is never held.
-      const held = busy && !init && deps.streamUp?.value !== false && next.length < pending.value.length
-        && clears === appliedClears
+      // A send can join the line as one leaves it, so the list need not be shorter. A clear removes one too, but for
+      // good, so a read whose `clears` moved is never held.
+      const listed = new Set(next.map(q => q.id))
+      const taken = next.length < pending.value.length || pending.value.some(p => p.id != null && !listed.has(p.id))
+      const held = busy && !init && deps.streamUp?.value !== false && taken && clears === appliedClears
       if (!held) pending.value = next
       appliedClears = clears
       line.value = next
@@ -267,10 +269,12 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   // The bus replays nothing, so a change published while it was down is read here.
   onOpen(() => void refresh(true))
 
-  // A read can list the message before the send's answer arrives; it carries the quote the server folded in.
+  // A read can list the message before the send's answer arrives; it carries the quote the server folded in. A request
+  // held for its turn's init has left the line, so a send with its words and place is another.
   function showQueued(message: QueuedMessageView) {
-    const listed = pending.value.some(p => p.position === message.position
-      && (splitQuotedReply(p.text)?.reply ?? p.text) === message.text)
+    const shown = new Set(pending.value.flatMap(p => (p.id == null ? [] : [p.id])))
+    const listed = line.value.some(l => l.id != null && shown.has(l.id) && l.position === message.position
+      && (splitQuotedReply(l.text)?.reply ?? l.text) === message.text)
     if (listed) return
     pending.value = [...pending.value, message]
     queueSize.value++

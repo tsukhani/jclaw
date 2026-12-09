@@ -490,6 +490,21 @@ describe('useChatStream', () => {
       api.leaveView()
       expect(api.queueFull.value).toBe(false)
     })
+
+    it('is cleared when the operator opens another conversation', async () => {
+      serveTurnRefused(409, QUEUE_FULL)
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, { type: 'token', content: 'working' })
+      await send(api, deps, 'one too many')
+      expect(api.queueFull.value).toBe(true)
+
+      deps.selectedConvoId.value = 43
+      deps.followedConvoId.value = 43
+      await flushPromises()
+
+      expect(api.queueFull.value).toBe(false)
+    })
   })
 
   describe('compaction card', () => {

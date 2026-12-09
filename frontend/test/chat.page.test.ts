@@ -852,7 +852,7 @@ describe('Chat page — the Background section (JF-207)', () => {
     } })
     // Busy with a turn this page has not seen open, so no turn's start or end takes the queued line back.
     registerEndpoint('/api/conversations/601/queue', () => ({ busy: true, queueSize: 1, stoppable: true,
-      pending: [{ text: 'and the hotels next', attachmentNames: [], position: 1 }] }))
+      pending: [{ id: 61, text: 'and the hotels next', attachmentNames: [], position: 1 }] }))
     serveTurnStart(() => ({ status: 'queued', conversationId: 601, position: 1 }))
     const { component } = await openAt(1200)
     await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })

@@ -338,7 +338,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     serveQueue(5, { busy: true, stoppable: true })
     serveStop(5)
     const bodies = serveTurnStart(() => {
-      setQueue(5, { pending: [{ text: 'and one more thing', attachmentNames: [], position: 1 }], queueSize: 1 })
+      setQueue(5, { pending: [{ id: 61, text: 'and one more thing', attachmentNames: [], position: 1 }], queueSize: 1 })
       return { status: 'queued', conversationId: 5, position: 1 }
     })
     const { component, stream } = await openConversation(5)
@@ -521,8 +521,8 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     serveConversation(5, [row(1, 'user', 'long job')])
     serveConversation(6, [row(1, 'user', 'the other one')])
     serveQueue(5, { busy: true, stoppable: true, queueSize: 2, pending: [
-      { text: 'second', attachmentNames: [], position: 1 },
-      { text: 'third', attachmentNames: [], position: 2 },
+      { id: 61, text: 'second', attachmentNames: [], position: 1 },
+      { id: 62, text: 'third', attachmentNames: [], position: 2 },
     ] })
     // 6's queue reads land once its stream is up, where a shorter list is otherwise held for an init.
     let answerReads!: () => void
@@ -961,7 +961,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     })
     serveTurnStart(async () => {
       await answered
-      setQueue(5, { queueSize: 1, pending: [{ text: 'mine', attachmentNames: [], position: 1 }] })
+      setQueue(5, { queueSize: 1, pending: [{ id: 61, text: 'mine', attachmentNames: [], position: 1 }] })
       return { status: 'queued', conversationId: 5, position: 1 }
     })
     const { component } = await openConversation(5)
@@ -987,7 +987,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     })
     serveTurnStart(async () => {
       await answered
-      setQueue(5, { queueSize: 1, pending: [{ text: 'again', attachmentNames: [], position: 1 }] })
+      setQueue(5, { queueSize: 1, pending: [{ id: 61, text: 'again', attachmentNames: [], position: 1 }] })
       return { status: 'queued', conversationId: 5, position: 1 }
     })
     const { component } = await openConversation(5)
@@ -1159,7 +1159,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   it('shows a queued quoted reply\'s quote as a quote, not the raw block the server folded into it', async () => {
     serveConversation(5, [row(1, 'user', 'first message')])
     serveQueue(5, { busy: true, stoppable: true, queueSize: 1, pending: [
-      { text: '[Replying to your message]\n> first message\n\nabout that', attachmentNames: [], position: 1 },
+      { id: 61, text: '[Replying to your message]\n> first message\n\nabout that', attachmentNames: [], position: 1 },
     ] })
     const { component } = await openConversation(5)
 
@@ -1344,7 +1344,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   it('drops a Queued row the queue no longer lists once the stream gives up, when no init will come', async () => {
     serveConversation(5, [row(1, 'user', 'long job')])
     serveQueue(5, { busy: true, stoppable: true, queueSize: 1,
-      pending: [{ text: 'and then this', attachmentNames: [], position: 1 }] })
+      pending: [{ id: 61, text: 'and then this', attachmentNames: [], position: 1 }] })
     const { component, stream } = await openConversation(5)
     await vi.waitFor(() => expect(queuedRows(component)).toEqual(['and then this | Queued · next']))
 
@@ -1369,8 +1369,8 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   it('queued, reloaded: a page opened while messages wait shows them as Queued rows, with their places', async () => {
     serveConversation(5, [row(1, 'user', 'long job')])
     const pending: QueuedMessageView[] = [
-      { text: 'second', attachmentNames: [], position: 1 },
-      { text: 'third', attachmentNames: ['notes.pdf'], position: 2 },
+      { id: 61, text: 'second', attachmentNames: [], position: 1 },
+      { id: 62, text: 'third', attachmentNames: ['notes.pdf'], position: 2 },
     ]
     serveQueue(5, { busy: true, stoppable: true, pending, queueSize: 2 })
     const { component } = await openConversation(5)
@@ -1632,8 +1632,8 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   it('stop, voice conversation, messages queued: Stop says it drops them, and after it no Queued row remains', async () => {
     serveConversation(5, [row(1, 'user', 'long job')])
     serveQueue(5, { busy: true, stoppable: true, stopDropsQueue: true, queueSize: 2, pending: [
-      { text: 'second', attachmentNames: [], position: 1 },
-      { text: 'third', attachmentNames: [], position: 2 },
+      { id: 61, text: 'second', attachmentNames: [], position: 1 },
+      { id: 62, text: 'third', attachmentNames: [], position: 2 },
     ] })
     serveStop(5)
     const { component, stream } = await openConversation(5)
@@ -1652,15 +1652,15 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   it('stop, web or channel conversation: Stop keeps the queue, says only Stop generating, and the next message runs', async () => {
     serveConversation(5, [row(1, 'user', 'long job')])
     serveQueue(5, { busy: true, stoppable: true, stopDropsQueue: false, queueSize: 2, pending: [
-      { text: 'second', attachmentNames: [], position: 1 },
-      { text: 'third', attachmentNames: [], position: 2 },
+      { id: 61, text: 'second', attachmentNames: [], position: 1 },
+      { id: 62, text: 'third', attachmentNames: [], position: 2 },
     ] })
     // As the server stops any turn but a voice one: the next message takes the conversation.
     registerEndpoint('/api/conversations/5/stop', {
       method: 'POST',
       handler: () => {
         stops.push(5)
-        setQueue(5, { pending: [{ text: 'third', attachmentNames: [], position: 1 }], queueSize: 1 })
+        setQueue(5, { pending: [{ id: 62, text: 'third', attachmentNames: [], position: 1 }], queueSize: 1 })
         for (const stream of openStreamsOn(5)) stream.send({ type: 'stopped' })
         return { stopped: true }
       },
