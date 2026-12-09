@@ -4,7 +4,6 @@ import memory.MemoryReembedService;
 import memory.MemoryVectorSettings;
 import play.Play;
 import play.db.jpa.NoTransaction;
-import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import services.EventLogger;
 
@@ -27,10 +26,10 @@ import services.EventLogger;
  */
 @OnApplicationStart(async = true)
 @NoTransaction
-public class MemoryEmbeddingBackfillJob extends Job<Void> {
+public class MemoryEmbeddingBackfillJob extends ServingStartJob {
 
     @Override
-    public void doJob() {
+    protected void start() {
         if (Play.runningInTestMode()) return;
         if (!MemoryVectorSettings.enabled()) return;
         if (MemoryReembedService.upToDate()) return;

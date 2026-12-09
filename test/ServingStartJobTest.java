@@ -1,6 +1,7 @@
 import jobs.ChannelRunnerJob;
 import jobs.DbSchedulerBootstrapJob;
 import jobs.McpStartupJob;
+import jobs.MemoryEmbeddingBackfillJob;
 import jobs.ServingStartJob;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -132,9 +133,16 @@ class ServingStartJobTest extends UnitTest {
     }
 
     @Test
+    void aTrainingRunStartsNoEmbeddingBackfill() {
+        assertEquals(List.of(leftToTheRealStart("MemoryEmbeddingBackfillJob")),
+                startIn(new MemoryEmbeddingBackfillJob(), RECORDING_THE_CACHE));
+    }
+
+    @Test
     void theJobsThatTakeOutsideWorkAreServingStartJobs() {
-        assertEquals(List.of(ServingStartJob.class, ServingStartJob.class, ServingStartJob.class),
-                Stream.of(ChannelRunnerJob.class, McpStartupJob.class, DbSchedulerBootstrapJob.class)
+        assertEquals(List.of(ServingStartJob.class, ServingStartJob.class, ServingStartJob.class, ServingStartJob.class),
+                Stream.of(ChannelRunnerJob.class, McpStartupJob.class, DbSchedulerBootstrapJob.class,
+                                MemoryEmbeddingBackfillJob.class)
                         .map(Class::getSuperclass).toList());
     }
 }
