@@ -18,9 +18,20 @@ test.describe('UAT-11 channels', () => {
     await expect(page.locator('a[href="/channels/whatsapp"]')).toBeVisible()
   })
 
-  test('tailscale funnel control is present and not toggled', async ({ page }) => {
+  test('the Funnel card offers its switch, or says Tailscale is not installed', async ({ page, request }) => {
+    const res = await request.get('/api/tailscale')
+    expect(res.status()).toBe(200)
+    const tailscale = await res.json() as { installed: boolean, enabled: boolean }
     await gotoPage(page, '/channels')
-    await expect(page.getByRole('button', { name: /Funnel/ })).toBeVisible()
+    const toggle = page.getByRole('button', { name: /Funnel/ })
+    // The page hides the switch only when Tailscale is missing and Funnel is off, so a missing Tailscale can't trap Funnel on.
+    if (tailscale.installed === false && !tailscale.enabled) {
+      await expect(page.getByTestId('tailscale-not-installed')).toBeVisible()
+      await expect(toggle).toHaveCount(0)
+    }
+    else {
+      await expect(toggle).toBeVisible()
+    }
   })
 
   test('per-channel binding pages render', async ({ page }) => {
