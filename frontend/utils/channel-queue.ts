@@ -19,12 +19,17 @@ export type ChannelQueueGroup<T extends QueuedMessageView>
   = | { kind: 'senders', label: 'Next reply' | 'Then', items: T[] }
     | { kind: 'chat', items: T[] }
 
+function groupKey(item: QueuedMessageView): string {
+  if (item.fromChat) return 'chat'
+  // A batch the server did not number runs alone.
+  return item.batch == null ? `item-${item.id ?? item.position}` : `batch-${item.batch}`
+}
+
 export function channelQueueGroups<T extends QueuedMessageView>(line: readonly T[]): ChannelQueueGroup<T>[] {
   const groups: ChannelQueueGroup<T>[] = []
   let key: string | null = null
   for (const item of line) {
-    // A batch the server did not number runs alone.
-    const next = item.fromChat ? 'chat' : item.batch != null ? `batch-${item.batch}` : `item-${item.id ?? item.position}`
+    const next = groupKey(item)
     const last = groups.at(-1)
     if (last && next === key) {
       last.items.push(item)

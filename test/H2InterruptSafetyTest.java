@@ -19,7 +19,7 @@ class H2InterruptSafetyTest extends UnitTest {
     @TempDir Path tmp;
 
     @Test
-    void theShippedUrlOpensTheFileThroughRetry() throws Exception {
+    void theShippedUrlOpensTheFileThroughRetry() {
         assertTrue(shippedUrl().startsWith("jdbc:h2:retry:./data/jclaw;"), shippedUrl());
     }
 

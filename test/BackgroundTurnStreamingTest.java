@@ -222,7 +222,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aWakesTraceTimesWhatASyncTurnTimedPlusItsFirstTokenAndToolRound() throws Exception {
+    void aWakesTraceTimesWhatASyncTurnTimedPlusItsFirstTokenAndToolRound() {
         script.addAll(List.of(json(toolCall()), json(reply("Done.")), json(toolCall()), json(reply("Done."))));
         var suffix = Long.toString(System.nanoTime() % 10_000_000_000L);
         var syncChannel = "jf678-sync-" + suffix;

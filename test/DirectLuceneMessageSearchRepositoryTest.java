@@ -732,7 +732,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     @Test
-    void rebuildingAnEmptyTableIndexesNothingAndLogsNothing() throws Exception {
+    void rebuildingAnEmptyTableIndexesNothingAndLogsNothing() {
         // A doc no row owns is the one trigger an empty table can pull (the JCLAW-1064 surplus).
         LuceneIndexer.upsert(LuceneIndexer.Scope.CONVERSATION_MESSAGE, 999_000_002L, "pagedorphantoken");
         LuceneIndexer.commit(LuceneIndexer.Scope.CONVERSATION_MESSAGE);

@@ -28,6 +28,7 @@ const { items, notes, bulkNote } = props.actions
 const groups = computed(() => channelQueueGroups(items.value))
 const lastSendersGroup = computed(() => groups.value.findLastIndex(g => g.kind === 'senders'))
 const plural = (n: number) => `${n} ${n === 1 ? 'message' : 'messages'}`
+const attachmentCount = (n: number) => `${n} ${n === 1 ? 'attachment' : 'attachments'}`
 
 /** A message's words, a quote it replies to on one line, and its files named once for a screen reader. */
 const rows = computed(() => new Map(items.value.map((item) => {
@@ -36,7 +37,7 @@ const rows = computed(() => new Map(items.value.map((item) => {
     words: words || item.attachmentNames[0] || '',
     quote: quote ? `${quote.label}: ${quote.quoted.replace(/\s+/g, ' ').trim()}` : null,
     files: item.attachmentNames.length
-      ? `${item.attachmentNames.length} ${item.attachmentNames.length === 1 ? 'attachment' : 'attachments'}: ${item.attachmentNames.join(', ')}`
+      ? `${attachmentCount(item.attachmentNames.length)}: ${item.attachmentNames.join(', ')}`
       : null,
     subject: subjectOf(item),
   }]

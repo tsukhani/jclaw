@@ -539,19 +539,7 @@ public class ConversationQueue {
                 refused = true;
             } else {
                 markQueued(message);
-                // A web conversation never drops a waiting request (D6): a Chat send is refused above, and anything else
-                // runs its line over the limit, as a restore does. Any other conversation keeps JF-245's oldest-first
-                // drop, a Chat send into it included: a Telegram, Slack or WhatsApp Queue only lists the senders'
-                // messages and a voice or app conversation has none, so a refusal would leave only /queue clear to make
-                // room.
-                if (!ChannelType.WEB.value.equals(conversationChannel) && state.pending.size() >= MAX_QUEUE_SIZE) {
-                    var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
-                    if (oldest.isPresent()) {
-                        state.pending.remove(oldest.get());
-                        dropped.add(oldest.get());
-                        droppedOverflow = true;
-                    }
-                }
+                droppedOverflow = dropOldestWhenFull(state, conversationChannel, dropped);
                 // Written under the lock, so no drain can take the message before its row commits.
                 discardPending(waitingPendingIds(dropped));
                 storeFailure = addWaiting(state, conversationId, message);
@@ -595,6 +583,24 @@ public class ConversationQueue {
                         .formatted(conversationId, getQueueSize(conversationId)));
 
         return interrupts ? INTERRUPTING : NOT_ACQUIRED;
+    }
+
+    /**
+     * Under the state lock, as a message joins the line. A web conversation never drops a waiting request (D6): a Chat
+     * send is refused before this, and anything else runs its line over the limit, as a restore does. Any other
+     * conversation keeps JF-245's oldest-first drop, a Chat send into it included: a Telegram, Slack or WhatsApp Queue
+     * only lists the senders' messages and a voice or app conversation has none, so a refusal would leave only
+     * {@code /queue clear} to make room.
+     *
+     * @return whether the oldest droppable message left the line, added to {@code dropped}
+     */
+    private static boolean dropOldestWhenFull(QueueState state, String conversationChannel, List<Waiting> dropped) {
+        if (ChannelType.WEB.value.equals(conversationChannel) || state.pending.size() < MAX_QUEUE_SIZE) return false;
+        var oldest = state.pending.stream().filter(Waiting::droppable).findFirst().orElse(null);
+        if (oldest == null) return false;
+        state.pending.remove(oldest);
+        dropped.add(oldest);
+        return true;
     }
 
     /**
@@ -911,26 +917,10 @@ public class ConversationQueue {
             // The marker above may have closed an older request, or none: the row being written gets its own once it
             // commits, before the next message runs, so it lands under the request and ahead of that message (JF-225).
             markerOwed = state.ownerRequestWriting;
-            var owner = state.ownerMessage;
-            if (ChannelType.WEB.value.equals(channelType) && owner != null && followed(owner)) {
-                // A request row already committed with no marker written had its reply saved before the stop landed.
-                boolean answered = !state.ownerRequestPending && marker == null && markerFailure == null;
-                if (answered) {
-                    recordAnswered(state);
-                } else {
-                    // Under the lock, as the marker is, so a reread the hand-over cues finds it listed.
-                    try {
-                        var entry = InterruptedRequests.record(conversationId, owner, interrupter,
-                                state.ownerRequestPending ? null : marker);
-                        if (entry != null) {
-                            if (markerOwed) state.markerOwedEntry = entry;
-                            listed = true;
-                        }
-                    } catch (RuntimeException e) {
-                        listFailure = e;
-                    }
-                }
-            }
+            var listing = listStoppedRequest(conversationId, state, channelType, interrupter, marker,
+                    markerFailure != null, markerOwed);
+            listed = listing.listed();
+            listFailure = listing.failure();
             release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
@@ -963,6 +953,37 @@ public class ConversationQueue {
     }
 
     private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
+
+    private record StopListing(boolean listed, @Nullable RuntimeException failure) {
+        static final StopListing NONE = new StopListing(false, null);
+    }
+
+    /**
+     * Under the state lock, once a stop has written its marker: on a web conversation the stopped request is listed as
+     * interrupted for {@code interrupter}, or as stopped (JF-689 D1, D2), unless its reply was saved before the stop
+     * landed, when it joins the answered ones instead.
+     */
+    private static StopListing listStoppedRequest(Long conversationId, QueueState state, @Nullable String channelType,
+                                                  @Nullable QueuedMessage interrupter, @Nullable Long marker,
+                                                  boolean markerFailed, boolean markerOwed) {
+        var owner = state.ownerMessage;
+        if (!ChannelType.WEB.value.equals(channelType) || owner == null || !followed(owner)) return StopListing.NONE;
+        // A request row already committed with no marker written had its reply saved before the stop landed.
+        if (!state.ownerRequestPending && marker == null && !markerFailed) {
+            recordAnswered(state);
+            return StopListing.NONE;
+        }
+        // Under the lock, as the marker is, so a reread the hand-over cues finds it listed.
+        try {
+            var entry = InterruptedRequests.record(conversationId, owner, interrupter,
+                    state.ownerRequestPending ? null : marker);
+            if (entry == null) return StopListing.NONE;
+            if (markerOwed) state.markerOwedEntry = entry;
+            return new StopListing(true, null);
+        } catch (RuntimeException e) {
+            return new StopListing(false, e);
+        }
+    }
 
     /**
      * Under the state lock, once a stop has set its turn's flag: hold the conversation for the stop's notice and owed
@@ -1665,7 +1686,8 @@ public class ConversationQueue {
         boolean batches = channelType != null && EXTERNAL_CHANNELS.contains(channelType);
         synchronized (state) {
             int turn = 0;
-            for (int at = 0, end = 0; at < state.pending.size(); at++) {
+            int end = 0;
+            for (int at = 0; at < state.pending.size(); at++) {
                 if (at == end) {
                     turn++;
                     end = turnEnd(state.pending, at);

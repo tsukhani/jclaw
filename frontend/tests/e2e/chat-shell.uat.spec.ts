@@ -45,6 +45,7 @@ type Row = { id: number, role: 'user' | 'assistant', content: string, createdAt:
 
 const ANSWER = 'the webhook answered 200 again once the token was rotated, and the guests who waited overnight got '
   + 'their replies within a minute of the fix.'
+const ANSWER_THRICE = `${ANSWER} `.repeat(3)
 
 /** `prompts` questions, each with its answer, the first row's id 1: a longer run starts with the same rows. */
 const exchanges = (prompts: number): Row[] => Array.from({ length: prompts * 2 }, (_, i) => ({
@@ -59,7 +60,7 @@ const longMessages: Row[] = Array.from({ length: 30 }, (_, i) => ({
   ...exchanges(1)[i % 2]!,
   id: 101 + i,
   content: i % 2
-    ? `Answer ${i}: ${`${ANSWER} `.repeat(3)}`
+    ? `Answer ${i}: ${ANSWER_THRICE}`
     : `Question ${i + 1}: what happened to the webhook between two and four in the morning, and who noticed it first?`,
 }))
 const TRANSCRIPTS: Record<number, Row[]> = {
@@ -410,7 +411,10 @@ const midSession: MidSession[] = [
     // has settled.
     setup: { running: 3, held: ['outline'] },
     already: 'rail',
-    arrive: async server => server.answer('outline'),
+    arrive: (server) => {
+      server.answer('outline')
+      return Promise.resolve()
+    },
   },
 ]
 

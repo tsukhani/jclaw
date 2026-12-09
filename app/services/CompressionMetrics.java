@@ -303,7 +303,7 @@ public final class CompressionMetrics {
                 long hour = asLong(r[1]);
                 var day = days.computeIfAbsent(Math.floorDiv(hour, 24),
                         _ -> new Day(new EnumMap<>(Kind.class), new BitSet(24)));
-                day.hours().set((int) Math.floorMod(hour, 24));
+                day.hours().set(Math.floorMod(hour, 24));
                 day.spans().merge(kind, new long[]{hour, hour},
                         (a, b) -> new long[]{Math.min(a[0], b[0]), Math.max(a[1], b[1])});
             });
@@ -386,7 +386,7 @@ public final class CompressionMetrics {
 
     @SuppressWarnings("unchecked")
     private static Stream<Object[]> rows(Query query) {
-        return (Stream<Object[]>) query.unwrap(NativeQuery.class).setFetchSize(FETCH_SIZE).getResultStream();
+        return query.unwrap(NativeQuery.class).setFetchSize(FETCH_SIZE).getResultStream();
     }
 
     private static Query write(String sql) {

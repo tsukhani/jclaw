@@ -253,28 +253,32 @@ function onFocusOut(e: FocusEvent) {
 function control(scope: ParentNode | null | undefined, action: string) {
   return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
 }
-function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
-  const row = (id: number) => listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"]`)
+/** The first of `order`'s ids after `id` still in `left`, else the nearest before it. */
+function nearestLeft(order: number[], id: number, left: Set<number>) {
+  const at = order.indexOf(id)
+  return order.slice(at + 1).find(n => left.has(n)) ?? order.slice(0, Math.max(at, 0)).reverse().find(n => left.has(n))
+}
+function entryTarget(entry: number, action: string | null, entriesBefore: number[]) {
   const entryRow = (id: number) => sectionEl?.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)
+  const own = action ? control(entryRow(entry), action) : null
+  if (own) return own
+  const near = nearestLeft(entriesBefore, entry, new Set(shownEntries))
+  return near != null ? control(entryRow(near), 'requeue') : control(sectionEl, 'interrupted')
+}
+function rowTarget(id: number, action: string | null, before: number[]) {
+  const row = (rowId: number) => listEl.value?.querySelector<HTMLElement>(`[data-item-id="${rowId}"]`)
+  const own = (action ? control(row(id), action) : null) ?? control(row(id), 'handle')
+  if (own) return own
+  const near = nearestLeft(before, id, new Set(shownIds))
+  return near != null ? control(row(near), 'handle') : null
+}
+function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
   let target: HTMLElement | null = null
   if (was.entry != null) {
-    target = was.action ? control(entryRow(was.entry), was.action) : null
-    if (!target) {
-      const at = entriesBefore.indexOf(was.entry)
-      const left = new Set(shownEntries)
-      const near = entriesBefore.slice(at + 1).find(id => left.has(id))
-        ?? entriesBefore.slice(0, Math.max(at, 0)).reverse().find(id => left.has(id))
-      target = near != null ? control(entryRow(near), 'requeue') : control(sectionEl, 'interrupted')
-    }
+    target = entryTarget(was.entry, was.action, entriesBefore)
   }
   else if (was.id != null) {
-    target = (was.action ? control(row(was.id), was.action) : null) ?? control(row(was.id), 'handle')
-    if (!target) {
-      const at = before.indexOf(was.id)
-      const left = new Set(shownIds)
-      const near = before.slice(at + 1).find(id => left.has(id)) ?? before.slice(0, Math.max(at, 0)).reverse().find(id => left.has(id))
-      if (near != null) target = control(row(near), 'handle')
-    }
+    target = rowTarget(was.id, was.action, before)
   }
   else if (was.action) {
     target = control(sectionEl, was.action)

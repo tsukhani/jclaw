@@ -384,7 +384,7 @@ class McpAllowlistTest extends UnitTest {
     }
 
     @Test
-    void aSettledCopyHoldsNoMcpToolRows() throws Exception {
+    void aSettledCopyHoldsNoMcpToolRows() {
         var tools = mcpTools(SERVER, "", "search");
         var handle = McpServer.toolName(SERVER, "");
         ToolRegistry.publishExternal(SERVER, tools);
