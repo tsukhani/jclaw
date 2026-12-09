@@ -232,23 +232,13 @@ public final class SideConversations {
                 var firstLoaded = loaded.first();
                 var lastLoaded = loaded.last();
                 var last = lastLoaded != null ? lastLoaded : quoted;
-                // Rows sort by date, so the exchange follows the newest inherited row when a parent row saved after its
-                // question would otherwise sort behind it. Strictly after: a floor loads createdAt >= it and the quote
-                // reads createdAt < it, so a floor on the exchange that tied an inherited row would load that row past
-                // the floor and drop it from the quote.
-                var exchangeAt = continued == null ? null
-                        : last != null && !continued.askedAt().isAfter(last.createdAt) ? last.createdAt.plusMillis(1)
-                        : continued.askedAt();
+                side.sideInheritedThrough = last != null ? last.id : null;
+                var exchangeAt = continued == null ? null : appendExchange(side, continued, last);
                 // A floor, as the parent has one: a history that opens past it on a tool call then leads with the note a
                 // provider needs before an assistant row (JF-236), and the quote reads the rows behind it.
                 if (parent.compactionSince != null) {
                     side.compactionSince = firstLoaded != null ? firstLoaded.createdAt
-                            : exchangeAt != null ? exchangeAt : AppClock.now();
-                }
-                side.sideInheritedThrough = last != null ? last.id : null;
-                if (continued != null && exchangeAt != null) {
-                    datedAt(ConversationService.appendUserMessage(side, continued.question()), exchangeAt);
-                    datedAt(ConversationService.appendAssistantMessage(side, continued.answer(), null), exchangeAt);
+                            : Objects.requireNonNullElseGet(exchangeAt, AppClock::now);
                 }
                 side.save();
                 return new Started(side.id, side.preview, false);
@@ -304,6 +294,21 @@ public final class SideConversations {
                     "The image copies of side conversation %d, which did not start, were not deleted: %s"
                             .formatted(sideId, e.getMessage()));
         }
+    }
+
+    /**
+     * Appends {@code exchange}'s question and answer to {@code side}, and returns the time both are dated at: the
+     * question's own, or just after {@code last}, the newest row the side inherits, when a parent row saved after the
+     * question would otherwise sort behind it. Strictly after: a floor loads createdAt >= it and the quote reads
+     * createdAt < it, so a floor on the exchange that tied an inherited row would load that row past the floor and drop
+     * it from the quote.
+     */
+    private static Instant appendExchange(Conversation side, SideThreads.Exchange exchange, @Nullable Message last) {
+        var at = last == null || exchange.askedAt().isAfter(last.createdAt) ? exchange.askedAt()
+                : last.createdAt.plusMillis(1);
+        datedAt(ConversationService.appendUserMessage(side, exchange.question()), at);
+        datedAt(ConversationService.appendAssistantMessage(side, exchange.answer(), null), at);
+        return at;
     }
 
     private static void datedAt(Message row, Instant at) {
