@@ -8,11 +8,15 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.Tx;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Functional HTTP tests for {@code ApiAttachmentsController.download}
@@ -26,6 +30,8 @@ import java.time.Instant;
  */
 class ApiAttachmentsControllerTest extends FunctionalTest {
 
+    private final List<String> planted = new ArrayList<>();
+
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
@@ -33,19 +39,9 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void teardown() {
-        // Clean up any agent workspace planted by the tests.
-        try {
-            var root = AgentService.workspaceRoot();
-            if (Files.exists(root)) {
-                try (var stream = Files.walk(root)) {
-                    stream.sorted(java.util.Comparator.reverseOrder())
-                            .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) {} });
-                }
-            }
-        } catch (Exception _) {
-            // Best-effort cleanup — leftover dirs only affect noise, not correctness.
-        }
+    void teardown() throws IOException {
+        // Never the whole root: main's workspace, which boot writes, serves the JVM's later classes (JF-918).
+        for (var name : planted) AtomicDirSwap.deleteRecursive(AgentService.workspacePath(name));
     }
 
     private void login() {
@@ -63,6 +59,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     private String seedAttachment(String agentName, String uuid, String originalFilename,
                                    String mimeType, String kind, byte[] bytes,
                                    boolean writeFile) throws Exception {
+        planted.add(agentName);
         var convId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;

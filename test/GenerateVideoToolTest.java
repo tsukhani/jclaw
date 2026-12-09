@@ -14,12 +14,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.ConfigService;
 import services.Tx;
 import tools.GenerateVideoTool;
 
-import java.nio.file.Files;
-import java.util.Comparator;
+import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 class GenerateVideoToolTest extends TransactionalUnitTest {
 
+    private static final String AGENT = "videogen-tool-test";
     private MockWebServer server;
 
     @BeforeEach
@@ -45,25 +46,18 @@ class GenerateVideoToolTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws IOException {
         try {
             server.close();
         } catch (Exception _) { /* ignore */ }
         ConfigService.delete("videogen.provider");
-        try {
-            var root = AgentService.workspaceRoot();
-            if (Files.exists(root)) {
-                try (var stream = Files.walk(root)) {
-                    stream.sorted(Comparator.reverseOrder())
-                            .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) { /* noise only */ } });
-                }
-            }
-        } catch (Exception _) { /* best-effort */ }
+        // Never the whole root: main's workspace, which boot writes, serves the JVM's later classes (JF-918).
+        AtomicDirSwap.deleteRecursive(AgentService.workspacePath(AGENT));
     }
 
     private Agent savedAgent() {
         var agent = new Agent();
-        agent.name = "videogen-tool-test";
+        agent.name = AGENT;
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;

@@ -7,10 +7,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.AttachmentService;
 
-import java.nio.file.Files;
+import java.io.IOException;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * JCLAW-227 coverage for the generated-image storage path. {@link AttachmentService#persistGeneratedImage}
@@ -21,31 +23,27 @@ import java.time.Instant;
  */
 class GeneratedImageStorageTest extends TransactionalUnitTest {
 
+    private static final String STORE_AGENT = "imagegen-store-test";
+    private static final String DELETE_AGENT = "imagegen-delete-test";
+    private static final String EMPTY_AGENT = "imagegen-empty-test";
+
     @BeforeEach
     void setUp() {
         Fixtures.deleteDatabase();
     }
 
     @AfterEach
-    void tearDown() {
-        // Remove any agent workspace the test planted.
-        try {
-            var root = AgentService.workspaceRoot();
-            if (Files.exists(root)) {
-                try (var stream = Files.walk(root)) {
-                    stream.sorted(java.util.Comparator.reverseOrder())
-                            .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) {} });
-                }
-            }
-        } catch (Exception _) {
-            // Best-effort — leftover dirs only add noise, not failures.
+    void tearDown() throws IOException {
+        // Never the whole root: main's workspace, which boot writes, serves the JVM's later classes (JF-918).
+        for (var name : List.of(STORE_AGENT, DELETE_AGENT, EMPTY_AGENT)) {
+            AtomicDirSwap.deleteRecursive(AgentService.workspacePath(name));
         }
     }
 
     @Test
     void persistGeneratedImageFlagsRowAndWritesBytes() {
         var agent = new Agent();
-        agent.name = "imagegen-store-test";
+        agent.name = STORE_AGENT;
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;
@@ -90,7 +88,7 @@ class GeneratedImageStorageTest extends TransactionalUnitTest {
     @Test
     void deleteImageFileRemovesBytesButLeavesTheRow() {
         var agent = new Agent();
-        agent.name = "imagegen-delete-test";
+        agent.name = DELETE_AGENT;
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;
@@ -128,7 +126,7 @@ class GeneratedImageStorageTest extends TransactionalUnitTest {
     @Test
     void persistGeneratedImageRejectsEmptyBytes() {
         var agent = new Agent();
-        agent.name = "imagegen-empty-test";
+        agent.name = EMPTY_AGENT;
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;

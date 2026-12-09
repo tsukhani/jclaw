@@ -13,10 +13,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.ConfigService;
 import tools.GenerateImageTool;
 
-import java.nio.file.Files;
+import java.io.IOException;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,6 +36,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 class GenerateImageToolTest extends TransactionalUnitTest {
 
+    private static final String AGENT = "imagegen-tool-test";
     private MockWebServer server;
 
     @BeforeEach
@@ -47,19 +49,12 @@ class GenerateImageToolTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws IOException {
         try {
             server.close();
         } catch (Exception _) { /* ignore */ }
-        try {
-            var root = AgentService.workspaceRoot();
-            if (Files.exists(root)) {
-                try (var stream = Files.walk(root)) {
-                    stream.sorted(java.util.Comparator.reverseOrder())
-                            .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) {} });
-                }
-            }
-        } catch (Exception _) { /* best-effort */ }
+        // Never the whole root: main's workspace, which boot writes, serves the JVM's later classes (JF-918).
+        AtomicDirSwap.deleteRecursive(AgentService.workspacePath(AGENT));
     }
 
     @Test
@@ -141,7 +136,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
     @Test
     void sinkInlinesGeneratedImageOntoAssistantTurn() {
         var agent = new Agent();
-        agent.name = "imagegen-tool-test";
+        agent.name = AGENT;
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;

@@ -12,14 +12,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.AttachmentService;
 import services.ConfigService;
 import services.videogen.VideoGenerationJobService;
 import services.videogen.VideoGenerationService.VideoGenRequest;
 
-import java.nio.file.Files;
+import java.io.IOException;
 import java.time.Instant;
-import java.util.Comparator;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * JCLAW-234 coverage for generated-video storage and the runner's fill-on-success path. A placeholder is
@@ -29,6 +31,7 @@ import java.util.Comparator;
  */
 class GeneratedVideoStorageTest extends TransactionalUnitTest {
 
+    private final List<String> planted = new ArrayList<>();
     private MockWebServer server;
 
     @BeforeEach
@@ -44,24 +47,15 @@ class GeneratedVideoStorageTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws IOException {
         server.close();
         ConfigService.delete("videogen.provider");
-        // Remove any agent workspace the test planted (mirrors GeneratedImageStorageTest).
-        try {
-            var root = AgentService.workspaceRoot();
-            if (Files.exists(root)) {
-                try (var stream = Files.walk(root)) {
-                    stream.sorted(Comparator.reverseOrder())
-                            .forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception _) { /* noise only */ } });
-                }
-            }
-        } catch (Exception _) {
-            // Best-effort — leftover dirs only add noise, not failures.
-        }
+        // Never the whole root: main's workspace, which boot writes, serves the JVM's later classes (JF-918).
+        for (var name : planted) AtomicDirSwap.deleteRecursive(AgentService.workspacePath(name));
     }
 
     private Message seedMessage(String agentName) {
+        planted.add(agentName);
         var agent = new Agent();
         agent.name = agentName;
         agent.modelProvider = "openrouter";
