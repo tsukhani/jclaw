@@ -268,6 +268,17 @@ public final class ApiErrorTemplates {
                     "It would run without that file, so it stays under Interrupted.",
                     "Dismiss it, then send it again with the file attached."),
 
+            // --- Steer (JF-205) ---
+            e(ApiResponses.STEER_NO_TURN, "Nothing was steered: no reply is running, or another one runs now.",
+                    "A Steer joins only the reply it was sent for. The message keeps its place in line.",
+                    null),
+            e(ApiResponses.STEER_NOT_YOURS, "The running reply didn't start from you, so it can't take your message.",
+                    "A message joins only a reply started with the same trust as its sender. It runs as its own turn.",
+                    null),
+            e(ApiResponses.STEER_ATTACHMENTS, "A message with attachments can't join a running reply.",
+                    "It keeps its place in line and runs as its own turn.",
+                    null),
+
             // --- upstream and capacity ---
             e(ApiResponses.RATE_LIMITED, "An upstream service is rate-limiting these requests.",
                     "This is the provider throttling us, not a fault in the request.",
