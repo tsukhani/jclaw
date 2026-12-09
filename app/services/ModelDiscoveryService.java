@@ -59,9 +59,9 @@ public class ModelDiscoveryService {
      * Fetch the model catalog from a provider, apply leaderboard rankings if
      * configured, and return normalized model info sorted by rank.
      *
-     * <p>The protocol — native Ollama, native LM Studio, or OpenAI-compatible —
-     * is resolved from the provider name by {@link DiscoveryStrategy#forProvider},
-     * and each one applies its own tier of the JCLAW-183 non-chat filter. Adding a
+     * <p>The protocol — native Ollama, native LM Studio, llama.cpp (OpenAI-compatible
+     * plus the reasoning levels of {@code /props}), or OpenAI-compatible — is resolved
+     * from the provider name by {@link DiscoveryStrategy#forProvider}, and each one applies its own tier of the JCLAW-183 non-chat filter. Adding a
      * protocol is a new {@link DiscoveryStrategy} subtype, not an edit here.
      */
     public static DiscoveryResult discover(String providerName, String baseUrl, String apiKey) {

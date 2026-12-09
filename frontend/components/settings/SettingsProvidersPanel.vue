@@ -256,23 +256,19 @@ function reportedLevels(discovered: DiscoveredModel): string[] {
   return discovered.thinkingDetectedFromProvider && discovered.supportsThinking ? discovered.thinkingLevels ?? [] : []
 }
 
-/** The reported levels of a thinking {@code model} that has none: levels already set, by hand or before, stay. */
-function missingLevels(model: ProviderModelDef, discovered: DiscoveredModel): { thinkingLevels?: string[] } {
-  const levels = reportedLevels(discovered)
-  return model.supportsThinking && !model.thinkingLevels?.length && levels.length ? { thinkingLevels: levels } : {}
-}
-
+/**
+ * Fills prices only. A saved model's levels change only when the operator sets them: blank levels offer low, medium
+ * and high, and an agent or chat saved at a level a written list lacks is then sent with no reasoning (JF-941).
+ */
 async function backfillConfiguredModels(providerName: string, discoveredMap: Map<string, DiscoveredModel>) {
-  const offersFill = [...discoveredMap.values()]
-    .some(m => PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0) || reportedLevels(m).length > 0)
-  if (!offersFill) return
+  if (![...discoveredMap.values()].some(m => PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0))) return
   // Judged against the stored list, not the one this page loaded: a model deleted or priced since stays so.
   await refresh()
   let wrote = false
   let saved = true
   for (const model of getProviderModels(providerName)) {
     const discovered = discoveredMap.get(model.id)
-    const fill = discovered ? { ...missingPrices(model, discovered), ...missingLevels(model, discovered) } : {}
+    const fill = discovered ? missingPrices(model, discovered) : {}
     if (Object.keys(fill).length === 0) continue
     wrote = true
     saved = await providerSave.attempt(async () => {
@@ -628,7 +624,8 @@ async function addDiscoveredModels() {
   if (!providerName || discoverySelected.value.size === 0) return
   const toAdd: ProviderModelDef[] = discoveredModels.value
     .filter(m => discoverySelected.value.has(m.id))
-    .map(m => ({
+    .map(m => ({ m, levels: reportedLevels(m) }))
+    .map(({ m, levels }) => ({
       id: m.id,
       name: m.name,
       contextWindow: m.contextWindow,
@@ -639,7 +636,7 @@ async function addDiscoveredModels() {
       // QwQ). Patterns are tight enough that a defensive false-by-default
       // gate isn't warranted; operators can still untick it in the form.
       ...(m.alwaysThinks ? { alwaysThinks: true } : {}),
-      ...(reportedLevels(m).length ? { thinkingLevels: reportedLevels(m) } : {}),
+      ...(levels.length ? { thinkingLevels: levels } : {}),
       supportsVision: m.visionDetectedFromProvider ? m.supportsVision : false,
       supportsAudio: m.audioDetectedFromProvider ? m.supportsAudio : false,
       supportsVideo: m.videoDetectedFromProvider ? m.supportsVideo : false,

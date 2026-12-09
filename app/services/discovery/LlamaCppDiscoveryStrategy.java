@@ -32,7 +32,8 @@ public final class LlamaCppDiscoveryStrategy implements DiscoveryStrategy {
     @Override
     public DiscoveryResult discover(String providerName, String baseUrl, String apiKey) {
         var result = CATALOG.discover(providerName, baseUrl, apiKey);
-        // /props describes the one model the server has loaded; a router serving several answers for none in particular.
+        // /props describes the one model the server has loaded. The count is taken after the non-chat filter, so a
+        // router serving one chat model beside an embedding model is still asked; what it answers is JF-931's to find.
         if (!(result instanceof DiscoveryResult.Ok(var models)) || models.size() != 1) return result;
         var levels = fetchReasoningLevels(providerName, baseUrl, apiKey);
         if (levels != null) {

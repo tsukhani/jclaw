@@ -437,19 +437,20 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     expect(server.models).toEqual([tuned])
   })
 
-  it('openingTheModelListFillsTheReportedLevelsOnAThinkingModelThatHasNone', async () => {
+  it('openingTheModelListLeavesTheLevelsOfASavedThinkingModelBlank', async () => {
+    // JF-941: blank levels offer low, medium and high; writing the server's list would turn an agent's "medium" off.
     const qwen: Model = { id: 'qwen4-35b-a3b', name: 'qwen4-35b-a3b', supportsThinking: true }
     const server = serve([qwen], [qwen.id])
     server.discovered = [{ id: 'qwen4-35b-a3b', supportsThinking: true, thinkingDetectedFromProvider: true,
-      thinkingLevels: ['low', 'high', 'xhigh'], promptPrice: -1, completionPrice: -1 }]
+      thinkingLevels: ['low', 'high', 'max'], promptPrice: -1, completionPrice: -1 }]
 
     await openModels()
 
-    expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
-      body: { thinkingLevels: ['low', 'high', 'xhigh'] } }])
+    expect(server.writes).toEqual([])
+    expect(server.models).toEqual([qwen])
   })
 
-  it('openingTheModelListFillsAMissingPriceAndTheReportedLevelsInOnePut', async () => {
+  it('openingTheModelListFillsAMissingPriceAndLeavesTheLevelsBlank', async () => {
     const qwen: Model = { id: 'qwen4-35b-a3b', supportsThinking: true }
     const server = serve([qwen], [qwen.id])
     server.discovered = [{ id: 'qwen4-35b-a3b', supportsThinking: true, thinkingDetectedFromProvider: true,
@@ -458,7 +459,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await openModels()
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
-      body: { promptPrice: 0, completionPrice: 0, thinkingLevels: ['low', 'high'] } }])
+      body: { promptPrice: 0, completionPrice: 0 } }])
   })
 
   it('openingTheModelListKeepsLevelsAlreadySetAndAddsNoneToAModelThatDoesNotThink', async () => {
