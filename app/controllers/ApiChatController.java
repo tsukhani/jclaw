@@ -10,7 +10,6 @@ import com.google.gson.JsonObject;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
-import mcp.McpElicitations;
 import models.Agent;
 import models.Conversation;
 import models.MessageAttachment;
@@ -317,10 +316,7 @@ public class ApiChatController extends Controller {
         }
         if (ctx.carriesOutsideText()) ConversationService.markReadOutsideContent(conversation.id);
 
-        // An API caller waits on the reply, never on a person answering an MCP server's form (JF-197).
-        var turnCancel = new AtomicBoolean(false);
-        var result = McpElicitations.unwatched(turnCancel,
-                () -> AgentRunner.run(ctx.agent(), conversation, ctx.message(), ctx.attachments(), turnCancel));
+        var result = AgentRunner.runForReply(ctx.agent(), conversation, ctx.message(), ctx.attachments());
         if (result.queueFull()) {
             ApiResponses.error(409, ApiResponses.QUEUE_FULL, AgentRunner.QUEUE_FULL_RESPONSE);
             throw ApiResponses.unreachable();

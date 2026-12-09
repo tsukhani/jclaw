@@ -9,6 +9,7 @@ import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import llm.routing.RoutedTurn;
 import mcp.McpConnectionManager;
+import mcp.McpElicitations;
 import memory.MemoryAutoCapture;
 import models.Agent;
 import models.ChannelType;
@@ -447,19 +448,13 @@ public class AgentRunner {
      */
     public static RunResult run(Agent agent, Conversation conversation, String userMessage,
                                 @Nullable List<AttachmentService.Input> attachments) {
-        return run(agent, conversation, userMessage, attachments, new AtomicBoolean(false));
-    }
-
-    /** {@link #run(Agent, Conversation, String, List)} on {@code turnCancel}, a fresh flag its caller keeps (JF-197). */
-    public static RunResult run(Agent agent, Conversation conversation, String userMessage,
-                                @Nullable List<AttachmentService.Input> attachments, AtomicBoolean turnCancel) {
-        return run(agent, conversation, userMessage, attachments, turnCancel, null);
+        return run(agent, conversation, userMessage, attachments, new AtomicBoolean(false), null);
     }
 
     /**
-     * {@link #run(Agent, Conversation, String, List, AtomicBoolean)} whose {@link RunResult#channelText}, or the queued
-     * notice when the conversation is busy, goes to {@code reply}; a stop of the turn sends its notice there itself
-     * (JF-197b).
+     * {@link #run(Agent, Conversation, String, List)} on {@code turnCancel}, a fresh flag its caller keeps (JF-197),
+     * whose {@link RunResult#channelText}, or the queued notice when the conversation is busy, goes to {@code reply}; a
+     * stop of the turn sends its notice there itself (JF-197b).
      */
     static RunResult run(Agent agent, Conversation conversation, String userMessage,
                          @Nullable List<AttachmentService.Input> attachments, AtomicBoolean turnCancel,
@@ -475,6 +470,21 @@ public class AgentRunner {
         }
         return runAfterAcquire(agent, conversation, userMessage, attachments, generation, true, true, turnCancel,
                 reply);
+    }
+
+    /**
+     * The turn of a request that waits on its reply, {@code POST /api/chat/send}'s or an app's invoke (JF-680): the
+     * streaming engine's, on the caller's thread with no reader attached, its end as the sync engine's result
+     * ({@link RunResult#of}). The conversation's views get its tokens as the model sends them, the operator's Stop ends
+     * it unless it is an app's (JF-197), and a conversation busy with another turn queues the message, or refuses it at
+     * the line's limit ({@link RunResult#queueFull}).
+     */
+    public static RunResult runForReply(Agent agent, Conversation conversation, String userMessage,
+                                        @Nullable List<AttachmentService.Input> attachments) {
+        var turnCancel = new AtomicBoolean(false);
+        // The caller waits on the reply, never on a person answering an MCP server's form: the agent gets its questions.
+        return McpElicitations.unwatched(turnCancel, () -> runUnread(agent, conversation, userMessage, attachments,
+                new TurnOwnership.Acquire(turnCancel, false), null, null));
     }
 
     /**

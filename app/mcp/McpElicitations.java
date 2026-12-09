@@ -183,9 +183,9 @@ public final class McpElicitations {
     }
 
     /**
-     * {@code body}, a turn no person watches, an {@code /api/chat/send} call's, whose own cancel flag is
-     * {@code turnFlag}: no form is put to the operator from its tools, whatever thread they run on, so the call never
-     * waits on a person, and the agent gets the questions instead (JF-197).
+     * {@code body}, a turn no person watches, one an API request waits on ({@link agents.AgentRunner#runForReply}),
+     * whose own cancel flag is {@code turnFlag}: no form is put to the operator from its tools, whatever thread they run
+     * on, so the call never waits on a person, and the agent gets the questions instead (JF-197).
      */
     public static <T> T unwatched(AtomicBoolean turnFlag, Supplier<T> body) {
         UNWATCHED.add(turnFlag);

@@ -69,7 +69,7 @@ public class ApiAppInvokeController extends Controller {
     /**
      * JCLAW-199 pattern (mirrors {@code ApiChatController.streamChat}): {@code @NoTransaction}
      * opts this endpoint out of Play 1.x's per-request JPA transaction. Without it the
-     * multi-second {@link AgentRunner#run} runs inside the request tx, so its internal
+     * multi-second {@link AgentRunner#runForReply} runs inside the request tx, so its internal
      * {@link Tx#run} blocks short-circuit — {@code JPA.isInsideTransaction()} is true, they
      * join the open request tx — and the pooled HikariCP connection is pinned for the whole
      * agent run, the same connection-starvation the streaming chat endpoint fixed. Every DB
@@ -105,7 +105,7 @@ public class ApiAppInvokeController extends Controller {
         // Short Tx.run so the insert commits and releases the connection before the agent run.
         var conversation = Tx.run(() -> ConversationService.create(agent, APP_CHANNEL, slug));
         // AD-6: reuse the existing agent-run pipeline — no parallel execution stack.
-        var result = AgentRunner.run(agent, conversation, message == null ? "" : message, attachments);
+        var result = AgentRunner.runForReply(agent, conversation, message == null ? "" : message, attachments);
         var resp = new HashMap<String, Object>();
         resp.put("conversationId", conversation.id);
         TurnReply.put(resp, result);
