@@ -63,7 +63,8 @@ watch(marks, (list) => {
 }, { flush: 'post' })
 
 // reka opens a mark's preview on hover and keyboard focus, keeps it while the pointer crosses onto it, and closes it on
-// blur, a press and Escape. One shows at a time.
+// blur, a press and Escape. One shows at a time. Keyboard focus is focus the browser marks :focus-visible: the overlay →
+// opened gives its mark focus back after a pointer close too.
 const tipFor = ref<string | null>(null)
 function onTip(key: string, open: boolean) {
   if (open) tipFor.value = key
@@ -142,6 +143,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
           <TooltipRoot
             :open="tipFor === m.key"
             :delay-duration="100"
+            ignore-non-keyboard-focus
             @update:open="(open: boolean) => onTip(m.key, open)"
           >
             <TooltipTrigger as-child>

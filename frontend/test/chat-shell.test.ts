@@ -6,8 +6,11 @@ import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
 import ChatRail from '~/components/chat/shell/ChatRail.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
+import ChatOutline from '~/components/chat/outline/ChatOutline.vue'
+import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
 import { ARRIVAL_SETTLE_MS, createChatShell, placeSlots, provideChatShell, type ChatShellFrame, type ChatShellSlot } from '~/composables/useChatShell'
 import type { ChecklistProgress } from '~/composables/useChatChecklist'
+import type { ConversationOutline } from '~/types/api'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
 // jsdom lays nothing out, so the frame's ResizeObserver is fed the sizes a browser would measure.
@@ -60,9 +63,10 @@ afterEach(() => {
 
 /**
  * Mounts the frame as chat.vue does: the page provides the shell, the toggles sit in the header. Its load window
- * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it.
+ * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it. Given `outline`, the outline's
+ * slots hold the page's own outline and slim column showing it.
  */
-async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean } = {}) {
+async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean, outline?: ConversationOutline } = {}) {
   let shell!: ChatShellFrame
   const empty = ref(options.empty ?? false)
   const checklist = options.checklist ?? ref(null)
@@ -78,11 +82,15 @@ async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFram
         transcript: () => h('div', { 'data-testid': 'transcript', 'tabindex': -1 }, 'messages'),
         dock: () => h('button', { 'data-testid': 'card', 'type': 'button' }, 'Submit answer'),
         composer: () => h('textarea', { 'data-testid': 'composer', 'aria-label': 'Message input' }),
-        outline: ({ mode }: { mode: string }) => [
-          h('p', { 'data-testid': 'outline-content' }, `outline ${mode}`),
-          h('button', { 'data-testid': 'outline-action', 'type': 'button' }, 'Go to prompt'),
-        ],
-        outlineSlim: () => h('p', { 'data-testid': 'outline-slim-content' }, 'marks'),
+        outline: ({ mode }: { mode: 'docked' | 'overlay' }) => options.outline
+          ? h(ChatOutline, { mode, outline: options.outline })
+          : [
+              h('p', { 'data-testid': 'outline-content' }, `outline ${mode}`),
+              h('button', { 'data-testid': 'outline-action', 'type': 'button' }, 'Go to prompt'),
+            ],
+        outlineSlim: () => options.outline
+          ? h(ChatOutlineSlim, { outline: options.outline })
+          : h('p', { 'data-testid': 'outline-slim-content' }, 'marks'),
         rail: ({ mode }: { mode: 'docked' | 'overlay' }) => h(ChatRail, { mode }, {
           queue: () => [
             h('p', { 'data-testid': 'rail-content' }, `rail ${mode}`),
@@ -1608,5 +1616,87 @@ describe('ChatShell: the toggle\'s tip when a panel closes (JF-823)', () => {
 
     expect(active()).toBe('chat-rail-toggle')
     expect(openTips()).toEqual(['Hide activity'])
+  })
+})
+
+// → on a slim mark opens the full outline as an overlay, whose close hands focus back to that mark (WCAG 2.4.3); the
+// mark's preview opens on that focus only as on a mark reached by keyboard (WCAG 1.4.13), not after a pointer close.
+describe('ChatShell: the slim mark\'s preview when the full outline it opened closes (JF-824)', () => {
+  const OUTLINE: ConversationOutline = {
+    rows: 4,
+    lastId: 4,
+    timezone: 'UTC',
+    prompts: [
+      { id: 1, row: 1, createdAt: '2026-12-05T04:00:00Z', receivedAt: null, line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
+      { id: 3, row: 3, createdAt: '2026-12-05T04:10:00Z', receivedAt: null, line: 'Register the webhook', text: 'Register the webhook', attachments: [] },
+    ],
+    topics: [],
+    summarizing: false,
+    unavailable: null,
+  }
+  const openTips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent)
+  const mark = () => document.getElementById('chat-ol-slim-latest')!
+  const overlayClose = () => document.querySelector<HTMLElement>('#chat-outline-panel-overlay [data-testid="chat-outline-close"]')!
+  let restoreFocusVisible: () => void
+  beforeEach(() => {
+    restoreFocusVisible = stubFocusVisible()
+  })
+  afterEach(() => restoreFocusVisible())
+
+  async function press(key: string) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await flushPromises()
+  }
+  /** Tab to the slim column's mark and press → on it, which opens the full outline as an overlay and focuses its title. */
+  async function expandFromMark() {
+    const { wrapper } = await mountFrame({ size: { width: 968 }, report: reportBoth('rail'), outline: OUTLINE })
+    await press('Tab')
+    mark().focus()
+    await flushPromises()
+    expect(openTips()).toEqual(['Latest (not yet summarized)Rows 1–4 · 2 prompts'])
+    await press('ArrowRight')
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(true)
+    expect(active()).toBe('chat-outline-title-overlay')
+    return wrapper
+  }
+
+  it('closed with the pointer from its close button, hands focus back to the mark with no preview open', async () => {
+    const wrapper = await expandFromMark()
+
+    clickWithPointer(overlayClose())
+    await flushPromises()
+
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-ol-slim-latest')
+    expect(openTips()).toEqual([])
+  })
+
+  it('closed with the pointer after a jump from one of its rows, hands focus back to the mark with no preview open', async () => {
+    const wrapper = await expandFromMark()
+    clickWithPointer(document.getElementById('chat-ol-overlay-p-3')!)
+    await flushPromises()
+    expect(active()).toBe('chat-ol-overlay-p-3')
+
+    clickWithPointer(overlayClose())
+    await flushPromises()
+
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-ol-slim-latest')
+    expect(openTips()).toEqual([])
+  })
+
+  it('closed from the keyboard, hands focus back to the mark with its preview open', async () => {
+    const wrapper = await expandFromMark()
+
+    await press('Tab')
+    overlayClose().focus()
+    await flushPromises()
+    await press('Enter')
+    overlayClose().click()
+    await flushPromises()
+
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-ol-slim-latest')
+    expect(openTips()).toEqual(['Latest (not yet summarized)Rows 1–4 · 2 prompts'])
   })
 })

@@ -124,7 +124,8 @@ const focused = ref<string | null>(null)
 // row's preview comes back once the pointer leaves another row. reka opens one on hover, keeps it while the pointer
 // crosses onto it, and closes it on a press, on Escape and on any scroll around its row. Focus lands on the li, outside
 // reka's trigger, so focus opens one here, and only blur, Escape or a press close it: arrowing down the list scrolls
-// the column.
+// the column. As reka's ignoreNonKeyboardFocus does, only a focus the browser marks :focus-visible opens one: Chromium
+// gives a clicked row its focus back when the window regains focus.
 const hovered = ref<string | null>(null)
 const focusTip = ref<string | null>(null)
 const tipKey = computed(() => hovered.value ?? focusTip.value)
@@ -214,10 +215,10 @@ function focusKey(key: string) {
   active.value = key
   void nextTick(() => document.getElementById(idFor(key))?.focus())
 }
-function onFocus(key: string) {
+function onFocus(key: string, e: FocusEvent) {
   focused.value = key
   active.value = key
-  if (pressing) return
+  if (pressing || !(e.target as HTMLElement).matches(':focus-visible')) return
   const row = rows.value.find(r => r.key === key)
   if (!row || (!row.prompt && !hasTip(row.group))) return
   // Focus moved after a hover, so the reader follows the focus, not the pointer resting elsewhere.
@@ -424,7 +425,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             :aria-describedby="hasTip(r.group) ? whyId : undefined"
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="[itemClass, sticks(r.group) ? 'sticky top-0 z-[1] bg-(--ol-bg) shadow-[0_-4px_0_var(--ol-bg)]' : '']"
-            @focus="onFocus(r.key)"
+            @focus="onFocus(r.key, $event)"
             @blur="onBlur(r.key)"
             @pointerdown="onPress"
             @click="activate(r)"
@@ -556,7 +557,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             :aria-describedby="describedBy(r.prompt)"
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="itemClass"
-            @focus="onFocus(r.key)"
+            @focus="onFocus(r.key, $event)"
             @blur="onBlur(r.key)"
             @pointerdown="onPress"
             @click="activate(r)"

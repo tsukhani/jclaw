@@ -7,6 +7,7 @@ import ChatOutline from '~/components/chat/outline/ChatOutline.vue'
 import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
 import { CHAT_SHELL, createChatShell, type ChatShellFrame } from '~/composables/useChatShell'
 import type { ConversationOutline, OutlinePrompt } from '~/types/api'
+import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
 // The outline's zone is Settings' (AC2). +05:30 is neither UTC nor +08, the zones the suite runs in, so a time read in
 // the browser's zone instead fails. Noon on Sat 5 Dec 2026 there is "today", and each instant reads as the clock below.
@@ -700,6 +701,76 @@ describe('ChatOutline: the preview (M1-45, F17, D40)', () => {
   })
 })
 
+/** A window losing focus blurs its focused element, and gives that element a focus event again when it gets focus back. */
+async function windowRefocus(el: HTMLElement) {
+  el.blur()
+  await flushPromises()
+  el.focus()
+  await flushPromises()
+}
+/** reka forgets a press on its trigger 1 ms after the pointerup. */
+const pressOver = () => new Promise(resolve => setTimeout(resolve, 5))
+
+// A row's preview opens on a focus only as on a row reached by keyboard (WCAG 1.4.13), not on the focus Chromium gives
+// back to a row clicked with the pointer when its window gets focus again.
+describe('ChatOutline: a row\'s preview when focus comes back to it (JF-824)', () => {
+  const preview = () => document.querySelector('[data-testid="chat-outline-preview"]')
+  let restoreFocusVisible: () => void
+  beforeEach(() => {
+    restoreFocusVisible = stubFocusVisible()
+  })
+  afterEach(() => restoreFocusVisible())
+
+  it('opens no preview on a row clicked with the pointer when the window gives it focus back', async () => {
+    const { events } = await mountOutline()
+    clickWithPointer(promptItem(5))
+    await pressOver()
+    expect(events.jump).toEqual([5])
+    expect(document.activeElement).toBe(promptItem(5))
+    expect(preview()).toBeNull()
+
+    await windowRefocus(promptItem(5))
+
+    expect(document.activeElement).toBe(promptItem(5))
+    expect(preview()).toBeNull()
+  })
+
+  it('shows a row reached from the keyboard its preview again when the window gives it focus back', async () => {
+    await mountOutline()
+    await key('Tab', document.body)
+    promptItem(9).focus()
+    await flushPromises()
+    expect(tip(preview())).toBe('Rotate the token Sat 5 Dec 2026 · 9:44 am · row 9 Queued until 9:46 am')
+
+    await windowRefocus(promptItem(9))
+
+    expect(document.activeElement).toBe(promptItem(9))
+    expect(tip(preview())).toBe('Rotate the token Sat 5 Dec 2026 · 9:44 am · row 9 Queued until 9:46 am')
+  })
+
+  it('still previews a hovered row after a pointer click, and the next row ↓ moves focus to', async () => {
+    const { events } = await mountOutline()
+    clickWithPointer(promptItem(5))
+    await pressOver()
+    expect(events.jump).toEqual([5])
+    const row = promptItem(1).firstElementChild!
+    pointer('enter', row)
+    await hoverDelay()
+    await flushPromises()
+    expect(tip(preview())).toBe('Why does the Telegram webhook 404? It started after the renewal. Fri 4 Dec 2026 · 9:12 am · row 1')
+
+    pointer('leave', row)
+    await flushPromises()
+    document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 900, clientY: 900, pointerType: 'mouse' }))
+    await flushPromises()
+    expect(preview()).toBeNull()
+
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(promptItem(9))
+    expect(tip(preview())).toBe('Rotate the token Sat 5 Dec 2026 · 9:44 am · row 9 Queued until 9:46 am')
+  })
+})
+
 // Topics as M1's mockup has them: one on 4 Dec, one across 4 and 5 Dec, then Latest today. A prompt's id is its row.
 const at = (row: number, createdAt: string): OutlinePrompt => ({ id: row, row, createdAt, receivedAt: null, line: `Prompt on row ${row}`, text: `Prompt on row ${row}`, attachments: [] })
 const TOPIC_PROMPTS = [
@@ -1182,5 +1253,90 @@ describe('ChatOutlineSlim (M1-74)', () => {
     props.value = { ...props.value, outline: { ...TOPICS, rows: 58, prompts: TOPIC_PROMPTS.filter(p => p.row <= 34) } }
     await flushPromises()
     expect(document.activeElement).toBe(slimMark('t-4'))
+  })
+
+  // As a row's in the full tree: a mark's preview opens on a focus only as on a mark reached by keyboard (WCAG 1.4.13).
+  describe('a mark\'s preview when focus comes back to it (JF-824)', () => {
+    const slimPreview = () => document.querySelector('[data-testid="chat-outline-slim-preview"]')
+    const drafted = { id: 9, heading: 'Drafting FAQ.md from guest questions', from: 59, to: 70, firstId: 59, lastId: 70 }
+    let restoreFocusVisible: () => void
+    beforeEach(() => {
+      restoreFocusVisible = stubFocusVisible()
+    })
+    afterEach(() => restoreFocusVisible())
+
+    it('opens no preview on a mark clicked with the pointer when the window gives it focus back', async () => {
+      const { headings } = await mountSlim({ outline: TOPICS })
+      clickWithPointer(slimMark('t-4')!)
+      await pressOver()
+      expect(headings).toEqual(['t-4'])
+      expect(document.activeElement).toBe(slimMark('t-4'))
+      expect(slimPreview()).toBeNull()
+
+      await windowRefocus(slimMark('t-4')!)
+
+      expect(document.activeElement).toBe(slimMark('t-4'))
+      expect(slimPreview()).toBeNull()
+    })
+
+    it('shows a mark reached from the keyboard its preview again when the window gives it focus back', async () => {
+      await mountSlim({ outline: TOPICS })
+      await key('Tab', document.body)
+      slimMark('t-7')!.focus()
+      await flushPromises()
+      expect(tip(slimPreview())).toBe('Rotating the bot token and re-registering the webhook Rows 35–58 · 2 prompts')
+
+      await windowRefocus(slimMark('t-7')!)
+
+      expect(document.activeElement).toBe(slimMark('t-7'))
+      expect(tip(slimPreview())).toBe('Rotating the bot token and re-registering the webhook Rows 35–58 · 2 prompts')
+    })
+
+    it('opens no preview on the mark a summary hands focus to from Latest\'s, which the pointer clicked', async () => {
+      const { props, headings } = await mountSlim({ outline: { ...TOPICS, summarizing: true } })
+      clickWithPointer(slimMark('latest')!)
+      await pressOver()
+      expect(headings).toEqual(['latest'])
+
+      props.value = { ...props.value, outline: { ...TOPICS, topics: [...TOPICS.topics, drafted] } }
+      await flushPromises()
+
+      expect(document.activeElement).toBe(slimMark('t-9'))
+      expect(slimPreview()).toBeNull()
+    })
+
+    it('previews the mark a summary hands focus to from Latest\'s, which the keyboard reached', async () => {
+      const { props } = await mountSlim({ outline: { ...TOPICS, summarizing: true } })
+      await key('Tab', document.body)
+      slimMark('latest')!.focus()
+      await flushPromises()
+      expect(tip(slimPreview())).toBe('Latest (not yet summarized) Rows 59–70 · 2 prompts')
+
+      props.value = { ...props.value, outline: { ...TOPICS, topics: [...TOPICS.topics, drafted] } }
+      await flushPromises()
+
+      expect(document.activeElement).toBe(slimMark('t-9'))
+      expect(tip(slimPreview())).toBe('Drafting FAQ.md from guest questions Rows 59–70 · 2 prompts')
+    })
+
+    it('still previews a hovered mark after a pointer click, and the mark ↓ moves focus to', async () => {
+      await mountSlim({ outline: TOPICS })
+      clickWithPointer(slimMark('t-4')!)
+      await pressOver()
+      pointer('enter', slimMark('latest')!)
+      await hoverDelay()
+      await flushPromises()
+      expect(tip(slimPreview())).toBe('Latest (not yet summarized) Rows 59–70 · 2 prompts')
+
+      pointer('leave', slimMark('latest')!)
+      await flushPromises()
+      document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 900, clientY: 900, pointerType: 'mouse' }))
+      await flushPromises()
+      expect(slimPreview()).toBeNull()
+
+      await key('ArrowDown')
+      expect(document.activeElement).toBe(slimMark('t-7'))
+      expect(tip(slimPreview())).toBe('Rotating the bot token and re-registering the webhook Rows 35–58 · 2 prompts')
+    })
   })
 })
