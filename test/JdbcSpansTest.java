@@ -178,7 +178,7 @@ class JdbcSpansTest extends UnitTest {
                 for (int i = 0; i < 10_000 && running.getThreadsAwaitingConnection() == 0; i++) {
                     Thread.sleep(1);
                 }
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }
