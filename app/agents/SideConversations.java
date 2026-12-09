@@ -19,6 +19,7 @@ import services.NotificationBus;
 import services.SessionCompactor;
 import services.SideThreads;
 import services.Tx;
+import services.search.LuceneIndexer;
 import utils.AppClock;
 import utils.ChannelErrorTemplates;
 import utils.GsonHolder;
@@ -126,6 +127,8 @@ public final class SideConversations {
         NOT_FOUND,
         /** The row is no included answer. Nothing changed. */
         NOT_INCLUDED,
+        /** A turn runs in the parent, whose rows may sit after the answer. Nothing changed. */
+        BUSY,
         /** Deleting its row or the rows after it failed, so it was not queued either. Nothing changed. */
         NOT_TAKEN
     }
@@ -175,6 +178,11 @@ public final class SideConversations {
 
     // A web turn's failure writes no row, so only this says why one failed; a restart leaves "ended without a reply".
     private static final Map<Long, Failure> FAILURES = new ConcurrentHashMap<>();
+
+    // One Include marks its side at a time, so the second of two Includes of one answer finds the first's mark. Not the
+    // parent's line lock: a side taking a new prompt holds its row while its turn builds the prompt, and every read and
+    // change of the parent's line would wait out that hold behind the mark.
+    private static final Object MARKING = new Object();
 
     /**
      * Starts a side of {@code parent} answering {@code prompt}, and returns it once its first turn has started; null
@@ -285,10 +293,28 @@ public final class SideConversations {
         return Objects.requireNonNullElse(includeLatest(parentId, sideId), Include.NO_ANSWER);
     }
 
-    /** An Include of the answer read now; null when the side holds a newer row by the time it is marked. */
+    /** An Include of the answer read now; null when the side holds a newer row by the time it is marked or queued. */
     private static @Nullable Include includeLatest(long parentId, long sideId) {
         var found = Tx.run(() -> answerToInclude(parentId, sideId));
         if (!(found instanceof Answer answer)) return ((Refused) found).why();
+        Mark mark;
+        try {
+            synchronized (MARKING) {
+                mark = markIncluded(parentId, sideId, answer.messageId());
+            }
+        } catch (RuntimeException e) {
+            EventLogger.warn("queue", answer.agent().name, ChannelType.WEB.value,
+                    "The answer of side conversation %d could not be marked included, so it was not queued in conversation %d: %s"
+                            .formatted(sideId, parentId, e.getMessage()));
+            return Include.NOT_MARKED;
+        }
+        if (mark != Mark.MARKED) {
+            return switch (mark) {
+                case GONE -> Include.NOT_A_SIDE;
+                case NEWER -> null;
+                default -> Include.ALREADY_INCLUDED;
+            };
+        }
         var metadata = new LinkedHashMap<String, Object>();
         metadata.put(INCLUDED_SIDE_ID, sideId);
         metadata.put("title", answer.title());
@@ -296,20 +322,13 @@ public final class SideConversations {
         var request = new ConversationQueue.QueuedMessage(INCLUDED_FRAME.formatted(answer.title(), answer.text()),
                 ChannelType.WEB.value, answer.peerId(), answer.agent(), false, List.of(), null, false, null, null,
                 null, new Message.Kind(MESSAGE_KIND_INCLUDED, GsonHolder.GSON.toJson(metadata)));
-        var markFailure = new AtomicReference<RuntimeException>();
-        var mark = new AtomicReference<Mark>();
-        var marked = new AtomicBoolean();
+        var still = new AtomicReference<>(Mark.MARKED);
         InterruptedRequests.Requeue queued;
         try {
             queued = ConversationQueue.queueAgain(parentId, request, () -> {
-                try {
-                    mark.set(markIncluded(parentId, sideId, answer.messageId()));
-                } catch (RuntimeException e) {
-                    markFailure.set(e);
-                    return false;
-                }
-                if (mark.get() != Mark.MARKED) return false;
-                marked.set(true);
+                // A read, which waits on no row: the side may have been deleted, or taken a new prompt, since its mark.
+                still.set(Tx.run(() -> stillLatest(parentId, sideId, answer.messageId())));
+                if (still.get() != Mark.MARKED) return false;
                 // In memory only, so the turn that runs it finds the mark: the parent's row is the one its running turn
                 // holds while it builds the prompt, a wait this lock must not take. Written once the lock is let go.
                 if (answer.readOutside()) ConversationService.noteReadOutsideContent(parentId);
@@ -317,25 +336,25 @@ public final class SideConversations {
             });
         } catch (RuntimeException e) {
             // A side left Included with nothing queued could never be included again: its Retry would be refused.
-            if (marked.get()) unmarkIncluded(sideId, answer, e);
+            var unmarkFailure = unmarkIncluded(sideId, answer);
+            if (unmarkFailure != null) e.addSuppressed(unmarkFailure);
             throw e;
-        }
-        if (markFailure.get() != null) {
-            EventLogger.warn("queue", answer.agent().name, ChannelType.WEB.value,
-                    "The answer of side conversation %d could not be marked included, so it was not queued in conversation %d: %s"
-                            .formatted(sideId, parentId, markFailure.get().getMessage()));
-            return Include.NOT_MARKED;
         }
         var outcome = switch (queued) {
             case QUEUED -> Include.QUEUED;
             case STARTED -> Include.STARTED;
             case FULL -> Include.FULL;
-            default -> switch (Objects.requireNonNull(mark.get())) {
-                case GONE -> Include.NOT_A_SIDE;
-                case NEWER -> null;
-                case MARKED, ALREADY -> Include.ALREADY_INCLUDED;
-            };
+            default -> still.get() == Mark.GONE ? Include.NOT_A_SIDE : null;
         };
+        // A side gone took its mark with it; one refused room, or one with a newer row, gets its earlier mark back.
+        if (outcome == Include.FULL || outcome == null) {
+            var unmarkFailure = unmarkIncluded(sideId, answer);
+            if (unmarkFailure != null) {
+                EventLogger.warn("queue", answer.agent().name, ChannelType.WEB.value,
+                        "Side conversation %d stays marked included though its answer was not queued in conversation %d: %s"
+                                .formatted(sideId, parentId, unmarkFailure.getMessage()));
+            }
+        }
         if (outcome == Include.QUEUED || outcome == Include.STARTED) {
             if (answer.readOutside()) persistReadOutsideContent(parentId, answer.agent());
             EventLogger.info("queue", answer.agent().name, ChannelType.WEB.value,
@@ -349,8 +368,9 @@ public final class SideConversations {
      * Sends {@code messageId}, an included answer of {@code parentId}, again, as Regenerate on its reply does (JF-692):
      * the rows after it and its own row leave the transcript and the same request, framed and of the same kind, goes to
      * the end of the line, so the transcript shows the answer under its label once its turn saves it. The rows go under
-     * the line's lock and only once it has room, in one transaction, so a refusal or a failure deletes none of them and
-     * the reply keeps its Regenerate. A plain request goes again through Chat's send instead.
+     * the line's lock, only while no turn runs there and once the line has room, in one transaction, so a refusal or a
+     * failure deletes none of them and the reply keeps its Regenerate. A plain request goes again through Chat's send
+     * instead.
      */
     public static Again includeAgain(long parentId, long messageId) {
         var found = Tx.run(() -> includedToSend(parentId, messageId));
@@ -358,14 +378,29 @@ public final class SideConversations {
         var request = new ConversationQueue.QueuedMessage(included.content(), ChannelType.WEB.value,
                 included.peerId(), included.agent(), false, List.of(), null, false, null, null, null, included.kind());
         var takeFailure = new AtomicReference<RuntimeException>();
-        var queued = ConversationQueue.queueAgain(parentId, request, () -> {
-            try {
-                return Tx.run(() -> rewindTo(parentId, messageId));
-            } catch (RuntimeException e) {
-                takeFailure.set(e);
-                return false;
-            }
-        });
+        var busy = new AtomicBoolean();
+        var taken = new ArrayList<Long>();
+        InterruptedRequests.Requeue queued;
+        try {
+            queued = ConversationQueue.queueAgain(parentId, request, () -> {
+                // A running turn's request and partial reply sit after the answer once saved, and would go with it.
+                if (ConversationQueue.isBusy(parentId)) {
+                    busy.set(true);
+                    return false;
+                }
+                try {
+                    taken.addAll(Tx.run(() -> rewindTo(parentId, messageId)));
+                } catch (RuntimeException e) {
+                    takeFailure.set(e);
+                    return false;
+                }
+                return !taken.isEmpty();
+            });
+        } finally {
+            // Only once the delete committed, and outside the line's lock: the index commit writes files.
+            LuceneIndexer.removeAll(LuceneIndexer.Scope.CONVERSATION_MESSAGE, taken);
+        }
+        if (busy.get()) return Again.BUSY;
         if (takeFailure.get() != null) {
             EventLogger.warn("queue", included.agent().name, ChannelType.WEB.value,
                     "Included answer %d and the rows after it could not be taken out of conversation %d, so it was not queued again: %s"
@@ -380,16 +415,23 @@ public final class SideConversations {
         };
     }
 
-    /** Deletes {@code messageId} and every row after it, newest first; false when it is gone. In the caller's transaction. */
-    private static boolean rewindTo(long parentId, long messageId) {
-        Message row = Message.findById(messageId);
-        if (row == null) return false;
-        List<Message> after = Message.find("conversation.id = ?1 AND id > ?2 ORDER BY id DESC", parentId, messageId)
-                .fetch();
-        // Entity deletes, not a bulk one, so the search index drops each row and its files go with it.
-        for (Message later : after) later.delete();
-        row.delete();
-        return true;
+    /**
+     * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them; the ids
+     * it deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs three
+     * statements however many rows follow; a bulk delete leaves the search index to the caller once it commits.
+     */
+    private static List<Long> rewindTo(long parentId, long messageId) {
+        var em = JPA.em();
+        var ids = em.createQuery("SELECT m.id FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from",
+                Long.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList();
+        if (!ids.contains(messageId)) return List.of();
+        // Its own statement, not the database's cascade: a JPQL delete evicts the cached attachments too.
+        em.createQuery("DELETE FROM MessageAttachment a WHERE a.message.id IN (SELECT m.id FROM Message m"
+                        + " WHERE m.conversation.id = :parent AND m.id >= :from)")
+                .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
+        em.createQuery("DELETE FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from")
+                .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
+        return ids;
     }
 
     private sealed interface ToSend permits Included, NotSent {}
@@ -462,6 +504,7 @@ public final class SideConversations {
 
     /** What marking a side's answer included found. */
     private enum Mark {
+        /** Marked, or, read again, still the side's latest row as it was marked. */
         MARKED,
         /** Another Include of that answer marked it first. */
         ALREADY,
@@ -472,16 +515,14 @@ public final class SideConversations {
     }
 
     /**
-     * Under the parent's queue lock, before its request waits: marks {@code answerId} included while it is still the
-     * side's latest row and not yet marked, which refuses the second of two Includes of one answer that both found it
-     * answered.
+     * Under {@link #MARKING}, before its request takes the parent's line: marks {@code answerId} included while it is
+     * still the side's latest row and not yet marked, which refuses the second of two Includes of one answer that both
+     * found it answered.
      */
     private static Mark markIncluded(long parentId, long sideId, long answerId) {
         return Tx.run(() -> {
-            Conversation side = Conversation.findById(sideId);
-            if (side == null || !Long.valueOf(parentId).equals(side.sideOfId)) return Mark.GONE;
-            var last = latestRow(side);
-            if (last == null || !last.id.equals(answerId)) return Mark.NEWER;
+            var latest = stillLatest(parentId, sideId, answerId);
+            if (latest != Mark.MARKED) return latest;
             return JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = :answer,"
                             + " c.sideIncludedAt = :at WHERE c.id = :id"
                             + " AND (c.sideIncludedThrough IS NULL OR c.sideIncludedThrough <> :answer)")
@@ -490,15 +531,30 @@ public final class SideConversations {
         });
     }
 
-    /** Puts back what {@link #markIncluded} replaced, unless another Include has marked the side since. */
-    private static void unmarkIncluded(long sideId, Answer answer, RuntimeException cause) {
+    /**
+     * {@code MARKED} while {@code answerId} is side {@code sideId}'s latest row, else why it is not; in the caller's
+     * transaction.
+     */
+    private static Mark stillLatest(long parentId, long sideId, long answerId) {
+        Conversation side = Conversation.findById(sideId);
+        if (side == null || !Long.valueOf(parentId).equals(side.sideOfId)) return Mark.GONE;
+        var last = latestRow(side);
+        return last != null && last.id.equals(answerId) ? Mark.MARKED : Mark.NEWER;
+    }
+
+    /**
+     * Puts back what {@link #markIncluded} replaced, unless another Include has marked the side since; the failure, or
+     * null once put back.
+     */
+    private static @Nullable RuntimeException unmarkIncluded(long sideId, Answer answer) {
         try {
             Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = :was,"
                             + " c.sideIncludedAt = :wasAt WHERE c.id = :id AND c.sideIncludedThrough = :answer")
                     .setParameter("was", answer.includedThrough()).setParameter("wasAt", answer.includedAt())
                     .setParameter("id", sideId).setParameter("answer", answer.messageId()).executeUpdate());
+            return null;
         } catch (RuntimeException e) {
-            cause.addSuppressed(e);
+            return e;
         }
     }
 

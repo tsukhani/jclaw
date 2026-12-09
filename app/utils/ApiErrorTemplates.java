@@ -273,6 +273,9 @@ public final class ApiErrorTemplates {
             e(ApiResponses.SIDE_ALREADY_INCLUDED, "The side conversation's latest answer is already included.",
                     "Each answer is included once; a new answer can be included again.",
                     null),
+            e(ApiResponses.REPLY_RUNNING, "The included answer was not sent again: a reply is running here.",
+                    "Sending it again takes out every message after it, and the running reply is writing there.",
+                    "Wait for the reply to end, then press Regenerate again."),
 
             // --- Steer (JF-205) ---
             e(ApiResponses.STEER_NO_TURN, "Nothing was steered: no reply is running, or another one runs now.",

@@ -344,8 +344,9 @@ public class ApiConversationQueueController extends Controller {
      * POST /api/conversations/{id}/messages/{mid}/requeue — Regenerate on the reply to an included side answer (JF-692,
      * D22): the answer's row and every row after it leave the transcript, and the same request, framed and of the same
      * kind, goes to the end of the line, so the transcript shows it under its label again. 404 when no message of this
-     * conversation has that id, 400 when it is no included answer, 409 {@code queue_full} at the limit, 500 when its
-     * rows could not be deleted; a refusal or a failure deletes none of them.
+     * conversation has that id, 400 when it is no included answer, 409 {@code reply_running} while a turn runs here,
+     * whose rows the delete would take, 409 {@code queue_full} at the limit, 500 when its rows could not be deleted; a
+     * refusal or a failure deletes none of them.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
     @Operation(summary = "Send an included side conversation answer again, as Regenerate on its reply does")
@@ -366,6 +367,8 @@ public class ApiConversationQueueController extends Controller {
                     "No message of this conversation has that id: it was sent again or deleted.");
             case NOT_INCLUDED -> ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
                     "It is no side conversation's included answer.");
+            case BUSY -> ApiResponses.error(409, ApiResponses.REPLY_RUNNING,
+                    "A reply is running in this conversation: send it again once it ends.");
             case NOT_TAKEN -> ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,
                     "It could not be taken out of the transcript, so it was not queued again.");
         }

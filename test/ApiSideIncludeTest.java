@@ -5,10 +5,13 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import memory.MemoryAutoCapture;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.PendingInbound;
+import org.h2.api.Trigger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,15 +22,22 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -91,6 +101,44 @@ class ApiSideIncludeTest extends FunctionalTest {
             listed.add(sideJson(side, "included", includedAt(side), null));
             assertEquals(listed, sides(parent));
             assertEquals(List.of(parent.id), heard, "a page open on the parent heard the side's state change");
+        }
+    }
+
+    @Test
+    void anIncludedAnswersTurnCapturesNoMemoryFromTheSidesWordsWhileTheOperatorsOwnTurnDoes() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var included = seedParent(model.provider);
+            var side = seedSide(included, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var plain = seedParent(model.provider);
+            var skipped = "Auto-capture skipped: conversation %d's turn answered a side conversation's included answer, "
+                    .formatted(included.id) + "whose words are the side's, not the operator's";
+
+            EventLogger.captureMatchingForTest(e -> skipped.equals(e.message()), seen -> {
+                try {
+                    assertBody("{\"result\":\"started\"}", include(included, side));
+                    awaitIdle(included.id);
+                    assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(plain,
+                            "Summarize the incident."))).get("status").getAsString());
+                    awaitIdle(plain.id);
+                    // Capture follows the turn's release of its line, so wait for each turn's decision.
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while ((seen.isEmpty() || !MemoryAutoCapture.captureRequestedForTest(plain.id))
+                            && System.nanoTime() < deadline) {
+                        Thread.sleep(50);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                assertEquals(1, seen.size(), "the included answer's turn says why it captured nothing");
+            });
+
+            var shown = transcript(included.id);
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY),
+                    shown.subList(shown.size() - 2, shown.size()), "test precondition: the included answer's turn replied");
+            assertEquals(List.of(false, true), List.of(MemoryAutoCapture.captureRequestedForTest(included.id),
+                    MemoryAutoCapture.captureRequestedForTest(plain.id)),
+                    "the side's words are never captured as the operator's; the operator's own turn still is");
         }
     }
 
@@ -273,19 +321,49 @@ class ApiSideIncludeTest extends FunctionalTest {
         busyWith(parent, 0);
         var outcomes = new CopyOnWriteArrayList<SideConversations.Include>();
         var threads = new ArrayList<Thread>();
-        // Both have read the side answered before either takes the parent's line.
-        synchronized (queueState(parent)) {
+        // Both have read the side answered before either marks it.
+        synchronized (markLock()) {
             for (int i = 0; i < 2; i++) {
                 threads.add(Thread.ofPlatform().start(() -> outcomes.add(SideConversations.include(parent.id,
                         side.id()))));
             }
-            for (var thread : threads) awaitAtTheLine(thread);
+            for (var thread : threads) awaitBlockedIn(thread, SideConversations.class, "includeLatest");
         }
         for (var thread : threads) thread.join(TimeUnit.SECONDS.toMillis(30));
 
         assertEquals(List.of(SideConversations.Include.QUEUED, SideConversations.Include.ALREADY_INCLUDED),
                 outcomes.stream().sorted().toList());
         assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(List.of("included"), states(parent));
+    }
+
+    @Test
+    void anIncludeWaitingOnItsSidesRowLeavesTheParentsLineFreeAndThenQueuesTheAnswer() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 1);
+        var outcome = new AtomicReference<SideConversations.Include>();
+        Thread include = null;
+        // The side's row held while its mark waits, as the side's own turn holds it while it builds a prompt.
+        var gate = RowGate.arm();
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
+                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        try {
+            include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
+            assertTrue(gate[0].await(30, TimeUnit.SECONDS), "test precondition: the Include reached the side's row");
+
+            var line = CompletableFuture.supplyAsync(() -> ConversationQueue.waitingLine(parent.id, null, null, null)
+                    .stream().map(w -> w.message().text()).toList());
+            assertEquals(List.of("Msg 1"), line.get(5, TimeUnit.SECONDS), "the parent's line answers meanwhile");
+        } finally {
+            gate[1].countDown();
+            RowGate.disarm();
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
+            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+        }
+
+        assertEquals(SideConversations.Include.QUEUED, outcome.get());
+        assertEquals(List.of("Msg 1", FRAMED), pendingTexts(parent));
         assertEquals(List.of("included"), states(parent));
     }
 
@@ -408,28 +486,67 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
-    void anIncludedAnswerSentAgainWithNineteenWaitingTakesItsReplyOutAndWaitsLastInTheLineUnderItsLabel() {
+    void anIncludedAnswerSentAgainWithNineteenPausedTakesOutItsReplyAndItsFilesAndRunsAgainUnderItsLabel()
+            throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var included = seedIncluded(parent, side);
+            long reply = Tx.run(() -> {
+                Conversation conversation = Conversation.findById(parent.id);
+                ConversationService.appendAssistantMessage(conversation, "Checking the hook.", null);
+                var saved = ConversationService.appendAssistantMessage(conversation, "It reloads nginx.", null);
+                var file = new MessageAttachment();
+                file.message = saved;
+                file.uuid = UUID.randomUUID().toString();
+                file.originalFilename = "reload-nginx.sh";
+                file.storagePath = "attachments/reload-nginx.sh";
+                file.mimeType = "text/x-shellscript";
+                file.sizeBytes = 42;
+                file.kind = MessageAttachment.KIND_FILE;
+                file.save();
+                return saved.id;
+            });
+            pausedLine(parent, 19);
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(savedRow(parent.id, FRAMED)));
+            assertEquals(0L, Tx.run(() -> MessageAttachment.count("message.id = ?1", reply)),
+                    "the reply's file went with it");
+            var pending = queue(parent).getAsJsonArray("pending");
+            assertEquals(19, pending.size(), "the paused requests kept their places");
+            pending.forEach(p -> assertTrue(p.getAsJsonObject().get("paused").getAsBoolean()));
+            assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
+                    requeue(parent, included));
+        }
+    }
+
+    @Test
+    void anIncludedAnswerSentAgainWhileATurnRunsInTheParentIsRefusedAndTakesNoRowOut() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         var included = seedIncluded(parent, side);
+        Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id), HeldModel.REPLY,
+                null));
+        busyWith(parent, 0);
+        // The running turn's request and first round, saved after the reply the rewind would start above.
         Tx.run(() -> {
             Conversation conversation = Conversation.findById(parent.id);
-            ConversationService.appendAssistantMessage(conversation, "Checking the hook.", null);
-            ConversationService.appendAssistantMessage(conversation, HeldModel.REPLY, null);
+            ConversationService.appendUserMessage(conversation, "Summarize the incident.");
+            ConversationService.appendAssistantMessage(conversation, "Reading the log.", null);
         });
-        busyWith(parent, 19);
 
-        assertBody("{\"result\":\"queued\"}", requeue(parent, included));
-
-        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
-        var pending = queue(parent).getAsJsonArray("pending");
-        assertEquals(20, pending.size());
-        var waiting = pending.get(19).getAsJsonObject();
-        assertEquals(List.of(FRAMED, "side_answer", metadata(side, ANSWER).toString()),
-                List.of(waiting.get("text").getAsString(), waiting.get("messageKind").getAsString(),
-                        waiting.get("metadata").toString()));
-        assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
+        assertError(409, "reply_running", "A reply is running in this conversation: send it again once it ends.",
                 requeue(parent, included));
+
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                "assistant " + HeldModel.REPLY, "user Summarize the incident.", "assistant Reading the log."),
+                transcript(parent.id));
+        assertEquals(List.of(), pendingTexts(parent));
     }
 
     @Test
@@ -450,7 +567,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 POST("/api/conversations/" + parent.id + "/messages/abc/requeue", "application/json", "{}"));
         Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id), HeldModel.REPLY,
                 null));
-        busyWith(parent, 20);
+        pausedLine(parent, 20);
         assertError(409, "queue_full", "20 messages are waiting.", requeue(parent, included));
 
         assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
@@ -459,33 +576,46 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
-    void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndKeepsItsReplyAndIsNeitherQueuedNorMoved() {
-        var parent = seedParent("no-such-provider");
-        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
-        var included = seedIncluded(parent, side);
-        Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id), HeldModel.REPLY,
-                null));
-        busyWith(parent, 0);
-        // A row that references it makes its delete fail, after its reply's, as a database refusing the write would.
-        Tx.run(() -> {
-            JPA.em().createNativeQuery("CREATE TABLE jf692_hold (message_id BIGINT NOT NULL REFERENCES message(id))")
-                    .executeUpdate();
-            JPA.em().createNativeQuery("INSERT INTO jf692_hold VALUES (?1)").setParameter(1, included).executeUpdate();
-        });
-        try {
-            assertError(500, "internal_error",
-                    "It could not be taken out of the transcript, so it was not queued again.",
-                    requeue(parent, included));
-        } finally {
-            Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf692_hold").executeUpdate());
-        }
+    void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndKeepsItsReplyInTheTranscriptAndTheSearchIndex()
+            throws Exception {
+        try (var model = HeldModel.answering(); var index = LuceneTestIndex.openLease()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var included = seedIncluded(parent, side);
+            var reply = "The deploy hook reloads it: jf692reloadtoken.";
+            long replyId = Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(parent.id),
+                    reply, null).id);
+            var search = new DirectLuceneMessageSearchRepository();
+            assertEquals(List.of(replyId), search.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
+                    "jf692reloadtoken", 10), "test precondition: the reply is indexed");
+            // A row that references it makes its delete fail, after its reply's, as a database refusing the write would.
+            Tx.run(() -> {
+                JPA.em().createNativeQuery("CREATE TABLE jf692_hold (message_id BIGINT NOT NULL REFERENCES message(id))")
+                        .executeUpdate();
+                JPA.em().createNativeQuery("INSERT INTO jf692_hold VALUES (?1)").setParameter(1, included)
+                        .executeUpdate();
+            });
+            try {
+                assertError(500, "internal_error",
+                        "It could not be taken out of the transcript, so it was not queued again.",
+                        requeue(parent, included));
+            } finally {
+                Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf692_hold").executeUpdate());
+            }
 
-        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
-                "assistant " + HeldModel.REPLY), transcript(parent.id));
-        assertEquals(List.of(), pendingTexts(parent));
-        assertBody("{\"result\":\"queued\"}", requeue(parent, included));
-        assertEquals(List.of(FRAMED), pendingTexts(parent));
-        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED, "assistant " + reply),
+                    transcript(parent.id));
+            assertEquals(List.of(), pendingTexts(parent));
+            assertEquals(List.of(replyId), search.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
+                    "jf692reloadtoken", 10), "the reply kept is still found");
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(List.of(), search.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "jf692reloadtoken", 10),
+                    "the reply taken out is no longer found");
+        }
     }
 
     @Test
@@ -790,20 +920,76 @@ class ApiSideIncludeTest extends FunctionalTest {
         return ((Map<?, ?>) queues.get(null)).get(parent.id);
     }
 
-    /** Waits until {@code thread} waits for the parent's line, or has ended without reaching it. */
-    private static void awaitAtTheLine(Thread thread) throws InterruptedException {
-        for (int i = 0; i < 600 && thread.isAlive() && !atTheLine(thread); i++) Thread.sleep(50);
-        assertTrue(atTheLine(thread), "test precondition: the Include reached the parent's line");
+    /** The lock Includes mark their sides under, one at a time. */
+    private static Object markLock() throws ReflectiveOperationException {
+        var marking = SideConversations.class.getDeclaredField("MARKING");
+        marking.setAccessible(true);
+        return marking.get(null);
     }
 
-    private static boolean atTheLine(Thread thread) {
+    /** Waits until {@code thread} waits for the parent's line, or has ended without reaching it. */
+    private static void awaitAtTheLine(Thread thread) throws InterruptedException {
+        awaitBlockedIn(thread, ConversationQueue.class, "queueAgain");
+    }
+
+    /** Waits until {@code thread} waits for a lock in {@code owner}'s {@code method}, or has ended short of it. */
+    private static void awaitBlockedIn(Thread thread, Class<?> owner, String method) throws InterruptedException {
+        for (int i = 0; i < 600 && thread.isAlive() && !blockedIn(thread, owner, method); i++) Thread.sleep(50);
+        assertTrue(blockedIn(thread, owner, method), "test precondition: the Include reached " + method);
+    }
+
+    private static boolean blockedIn(Thread thread, Class<?> owner, String method) {
         if (thread.getState() != Thread.State.BLOCKED) return false;
         for (var frame : thread.getStackTrace()) {
-            if (frame.getClassName().equals(ConversationQueue.class.getName()) && frame.getMethodName().equals("queueAgain")) {
-                return true;
-            }
+            if (frame.getClassName().equals(owner.getName()) && frame.getMethodName().equals(method)) return true;
         }
         return false;
+    }
+
+    /** Leaves {@code waiting} paused requests in {@code parent}'s line and no turn running, as Pause all does. */
+    private static void pausedLine(Conversation parent, int waiting) {
+        busyWith(parent, waiting);
+        ConversationQueue.setAllPaused(parent.id, true);
+        ConversationQueue.releaseOwnership(parent.id);
+        assertFalse(ConversationQueue.isBusy(parent.id), "test precondition: no turn runs");
+    }
+
+    /**
+     * An H2 trigger that holds the first conversation row updated once {@link #arm armed} until its release latch counts
+     * down, as a turn's open transaction holds its conversation's row; the test database runs {@code LOCK_MODE=0}, so
+     * no row lock would. H2 loads the class by name, and its copy's static fields are not this test's (a gate kept in
+     * them never fired), so the gate's state lives in the system properties, as JDK objects both copies see.
+     */
+    public static final class RowGate implements Trigger {
+        private static final String GATE = "jf692.rowGate";
+
+        /** Arms the gate; returns the latch the held update counts down, and the one that lets it go. */
+        static CountDownLatch[] arm() {
+            var latches = new CountDownLatch[] {new CountDownLatch(1), new CountDownLatch(1)};
+            System.getProperties().put(GATE, new Object[] {new AtomicBoolean(true), latches[0], latches[1]});
+            return latches;
+        }
+
+        static void disarm() {
+            System.getProperties().remove(GATE);
+        }
+
+        @Override
+        public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
+            if (!(System.getProperties().get(GATE) instanceof Object[] gate)
+                    || !((AtomicBoolean) gate[0]).compareAndSet(true, false)) {
+                return;
+            }
+            ((CountDownLatch) gate[1]).countDown();
+            try {
+                if (!((CountDownLatch) gate[2]).await(60, TimeUnit.SECONDS)) {
+                    throw new SQLException("RowGate was never released");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException(e);
+            }
+        }
     }
 
     private static JsonArray sides(Conversation parent) {

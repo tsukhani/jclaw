@@ -123,6 +123,8 @@ public final class ApiResponses {
     public static final String SIDE_NOT_ANSWERED = "side_not_answered";
     /** 409 — an Include found the side conversation's latest answer already included (JF-692). */
     public static final String SIDE_ALREADY_INCLUDED = "side_already_included";
+    /** 409 — sending an included answer again found a reply running in its conversation (JF-692). */
+    public static final String REPLY_RUNNING = "reply_running";
 
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";

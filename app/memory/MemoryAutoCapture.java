@@ -2,6 +2,7 @@ package memory;
 
 import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
+import agents.SideConversations;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -270,12 +271,22 @@ public final class MemoryAutoCapture {
      * Fire-and-forget capture for a just-completed turn. Spawns a virtual thread
      * so the reply is never blocked, resolves the provider/model, and runs the
      * pipeline. No-op in test mode, when disabled, or when the turn has no
-     * usable content.
+     * usable content or answers no words of the operator's ({@link #chatTurnSource}).
      */
     public static void captureAsync(Agent agent, Long conversationId, String userMessage, String assistantResponse) {
         if (agent == null || conversationId == null) return;
         if (userMessage == null || userMessage.isBlank()
                 || assistantResponse == null || assistantResponse.isBlank()) return;
+        // Read before forking: the turn still holds the conversation queue here, so the
+        // latest USER message is this turn's and not one queued behind it, and the sender
+        // trust is a thread-local the memory-capture thread must not be trusted to inherit.
+        final var turnSource = Tx.run(() -> chatTurnSource(conversationId));
+        if (turnSource == null) {
+            EventLogger.info(EVENT_CATEGORY, agent.name, null, ("Auto-capture skipped: conversation %d's turn answered"
+                    + " a side conversation's included answer, whose words are the side's, not the operator's")
+                    .formatted(conversationId));
+            return;
+        }
         if (Play.runningInTestMode()) {
             CAPTURE_REQUESTS_FOR_TEST.add(conversationId);
             return;
@@ -291,10 +302,6 @@ public final class MemoryAutoCapture {
         // name still rides along purely for the event-log agent column.
         final var agentKey = String.valueOf(agent.id);
         final var agentName = agent.name;
-        // Read before forking: the turn still holds the conversation queue here, so the
-        // latest USER message is this turn's and not one queued behind it, and the sender
-        // trust is a thread-local the memory-capture thread must not be trusted to inherit.
-        final var turnSource = Tx.run(() -> chatTurnSource(conversationId));
         Thread.ofVirtual().name("memory-capture").start(() -> {
             try {
                 // Snapshot provider/model/channel under a short Tx — no Tx is held
@@ -366,11 +373,16 @@ public final class MemoryAutoCapture {
     }
 
     /**
-     * The chat path's provenance for this turn, keyed by the capture model resolved later.
+     * The chat path's provenance for this turn, keyed by the capture model resolved later. Null when the turn answers a
+     * side conversation's answer the operator included (JF-692): its words are the side's agent's, tool and web output
+     * included, which stored as the user's turn would be held as what the operator asserted, and which
+     * JCLAW-1056's assistant-side filter would drop whole, as no candidate from them touches a user turn.
      * Call on the turn's thread, in a Tx: it reads the latest USER message and the sender trust now.
      */
-    public static Function<String, MemoryProvenance> chatTurnSource(Long conversationId) {
-        var messageId = latestUserMessageId(conversationId);
+    public static @Nullable Function<String, MemoryProvenance> chatTurnSource(Long conversationId) {
+        var request = latestUserMessage(conversationId);
+        if (request != null && SideConversations.MESSAGE_KIND_INCLUDED.equals(request.messageKind)) return null;
+        var messageId = request == null ? null : request.id;
         var authorType = DangerousActionGate.operatorTurn(conversationId)
                 ? MemoryAuthorType.HUMAN_TURN
                 : MemoryAuthorType.GUEST_TURN;
@@ -383,12 +395,21 @@ public final class MemoryAutoCapture {
      * joined the turn whose own request the capture reads. Null when it has none. Must run inside a transaction.
      */
     public static @Nullable Long latestUserMessageId(Long conversationId) {
+        var latest = latestUserMessage(conversationId);
+        return latest == null ? null : latest.id;
+    }
+
+    /** The row {@link #latestUserMessageId} names. */
+    private static @Nullable Message latestUserMessage(Long conversationId) {
         var held = BackgroundCompletion.untaken(conversationId);
         List<Message> newest = Message.find("conversation.id = ?1 AND role = ?2"
                         + " AND (messageKind IS NULL OR messageKind NOT IN (?3, ?4)) ORDER BY createdAt DESC, id DESC",
                 conversationId, MessageRole.USER.value, ConversationQueue.SteerForm.REDIRECT.messageKind,
                 ConversationQueue.SteerForm.ASK.messageKind).fetch(held.size() + 1);
-        return newest.stream().map(m -> m.id).filter(id -> !held.contains(id)).findFirst().orElse(null);
+        for (var m : newest) {
+            if (!held.contains(m.id)) return m;
+        }
+        return null;
     }
 
     /**

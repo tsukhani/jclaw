@@ -1855,10 +1855,11 @@ public class ConversationQueue {
      * interrupted or a side's answer, goes to the end of the line, unpaused, and starts at once when nothing runs.
      * Refused at {@link #MAX_QUEUE_SIZE}, as a Chat send is (D6).
      *
-     * @param take takes it off the Interrupted list, or marks the side's answer included, under the lock and before it
-     *             waits, so a failure or a crash never leaves it both listed and waiting: a second Queue again would run
-     *             it twice, and a Dismiss would delete the staged files it waits with. False, and nothing is queued,
-     *             when it is no longer listed, or already included, or could not be taken off.
+     * @param take takes it off the Interrupted list, checks a side's answer is still its latest, or takes an included
+     *             answer's rows out of the transcript, under the lock and before it waits, so a failure or a crash
+     *             never leaves it both listed and waiting: a second Queue again would run it twice, and a Dismiss would
+     *             delete the staged files it waits with. False, and nothing is queued, when it is no longer listed, no
+     *             longer the side's latest, or could not be taken off.
      * @return {@code FULL} at the limit, {@code GONE} when {@code take} was false, else {@code QUEUED} or {@code STARTED}
      */
     public static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, BooleanSupplier take) {
