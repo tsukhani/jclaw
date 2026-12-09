@@ -124,6 +124,45 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aLoginReHashesAStoredHashBelowTheCurrentWorkFactor() throws Exception {
+        var weak = hashAt("rightpass1", 999);
+        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
+
+        assertIsOk(POST("/api/auth/login", "application/json",
+                "{\"username\":\"admin\",\"password\":\"rightpass1\"}"));
+
+        var stored = storedHash();
+        assertEquals("1000", stored.split(":")[1], stored);
+        assertTrue(utils.PasswordHasher.verify("rightpass1", stored));
+    }
+
+    @Test
+    void aLoginLeavesAStoredHashAtTheCurrentWorkFactorAsItIs() {
+        seedPassword("rightpass1");
+        var before = storedHash();
+
+        assertIsOk(POST("/api/auth/login", "application/json",
+                "{\"username\":\"admin\",\"password\":\"rightpass1\"}"));
+
+        assertEquals(before, storedHash());
+    }
+
+    private static String storedHash() {
+        ConfigService.clearCache();
+        return services.Tx.run(() -> ConfigService.get(ApiAuthController.PASSWORD_HASH_KEY));
+    }
+
+    private static String hashAt(String plain, int iterations) throws Exception {
+        var salt = new byte[16];
+        new java.security.SecureRandom().nextBytes(salt);
+        var key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(new javax.crypto.spec.PBEKeySpec(plain.toCharArray(), salt, iterations, 256))
+                .getEncoded();
+        var b64 = java.util.Base64.getEncoder().withoutPadding();
+        return "pbkdf2-sha256:%d:%s:%s".formatted(iterations, b64.encodeToString(salt), b64.encodeToString(key));
+    }
+
+    @Test
     void loginReturns400OnMalformedBody() {
         var resp = POST("/api/auth/login", "application/json", "{not json");
         assertEquals(400, resp.status.intValue());

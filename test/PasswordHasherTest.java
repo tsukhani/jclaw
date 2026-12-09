@@ -69,11 +69,15 @@ class PasswordHasherTest extends UnitTest {
     // 600,000. verify() reads the iteration count from the stored string, not
     // the constant, so a hash written at the old factor must still authenticate.
     @Test
-    void freshHashUsesRaisedIterationCount() {
+    void outsideTestModeNewHashesUseTheOwasp2023WorkFactor() {
+        assertEquals(600_000, PasswordHasher.iterations(false));
+    }
+
+    @Test
+    void underTheTestRunnerAFreshHashRecordsTheTestWorkFactor() {
+        assertEquals(1_000, PasswordHasher.iterations(true));
         var stored = PasswordHasher.hash("x");
-        var iterations = Integer.parseInt(stored.split(":")[1]);
-        assertEquals(600_000, iterations,
-                "new hashes must use the OWASP-2023 PBKDF2-HMAC-SHA256 work factor");
+        assertEquals("1000", stored.split(":")[1]);
     }
 
     @Test
@@ -98,10 +102,13 @@ class PasswordHasherTest extends UnitTest {
     }
 
     @Test
-    void needsRehashTrueForLegacyWorkFactor() {
-        // A hash string written at 150k iterations is below the current 600k,
-        // so a successful login should transparently upgrade it (JCLAW-731).
-        assertTrue(PasswordHasher.needsRehash("pbkdf2-sha256:150000:c2FsdA:aGFzaA"));
+    void needsRehashIsTrueOnlyBelowTheCurrentWorkFactor() {
+        // The current factor here is the test one; in production a pre-JCLAW-731
+        // 150,000-iteration hash sits below 600,000 the same way.
+        assertTrue(PasswordHasher.needsRehash("pbkdf2-sha256:999:c2FsdA:aGFzaA"));
+        assertFalse(PasswordHasher.needsRehash("pbkdf2-sha256:1000:c2FsdA:aGFzaA"));
+        assertFalse(PasswordHasher.needsRehash("pbkdf2-sha256:600000:c2FsdA:aGFzaA"),
+                "a hash above the current factor is never re-hashed down");
     }
 
     @Test
