@@ -1047,6 +1047,66 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(continues).toBe(1)
   })
 
+  it('keeps the link, and its focus, when a read of the thread begun before the Continue answered comes back unmarked', async () => {
+    let release!: () => void
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+    const component = await openChat()
+    continueButton(component, 41).element.focus()
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(1))
+    let answerRead!: () => void
+    const unmarked = structuredClone(thread)
+    gated.set(`/api/conversations/${CONVO}/btw`, new Promise((resolve) => {
+      answerRead = () => resolve(unmarked)
+    }))
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await flushPromises()
+
+    release()
+    await vi.waitFor(() => expect(sideLink(component, 41).exists()).toBe(true))
+    await flushPromises()
+    expect(document.activeElement).toBe(sideLink(component, 41).element)
+    answerRead()
+    await flushPromises()
+
+    expect(sideLink(component, 41).exists()).toBe(true)
+    expect(continueButton(component, 41).exists()).toBe(false)
+    expect(document.activeElement).toBe(sideLink(component, 41).element)
+  })
+
+  it('shows the conversation opened while a Continue was out with its own thread, and says nothing once the Continue answers', async () => {
+    const OPENED = 2131
+    let release!: () => void
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+    serveConversation(OPENED, [
+      { id: 11, role: 'user', content: 'Check the mail queue.', createdAt: '2026-12-05T08:00:00Z' },
+      { id: 12, role: 'assistant', content: 'It is empty.', createdAt: '2026-12-05T08:00:05Z' },
+    ])
+    registerEndpoint(`/api/conversations/${OPENED}/queue`, () => structuredClone(queue))
+    registerEndpoint(`/api/conversations/${OPENED}/btw`, () => ({ limit: 20, exchanges: [exchange(50, 'and the spam folder?', 'Three.')] }))
+    registerEndpoint(`/api/conversations/${OPENED}/btw/usage`, () => [])
+    registerEndpoint(`/api/conversations/${OPENED}/sides`, () => [])
+    const component = await openChat()
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(1))
+    await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(OPENED)
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-entry-key'))).toEqual(['x50']))
+    const said = listen(component)
+
+    release()
+    await vi.waitFor(() => expect(sideList).toHaveLength(1))
+    // Past the 100 ms the section waits before it fills the live region.
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushPromises()
+
+    expect(entries(component).map(e => e.attributes('data-entry-key'))).toEqual(['x50'])
+    expect(said).toEqual([])
+  })
+
   it('says under the exchange why no side conversation started, keeps Continue, and clears the reason on the next press', async () => {
     refusal = { status: 409, code: 'conflict', message: NOT_CHATS_OWN }
     const component = await openChat()

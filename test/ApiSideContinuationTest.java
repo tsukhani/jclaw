@@ -327,7 +327,9 @@ class ApiSideContinuationTest extends FunctionalTest {
         var exchange = ask(chat.conversationId(), QUESTION, ANSWER, soon());
         var firstSide = continued(chat.conversationId(), exchange.id());
         var published = new CopyOnWriteArrayList<String>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> published.add(type + " " + data));
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (type.equals(NotificationBus.BUS_CONVERSATION_BTW)) published.add(type + " " + data);
+        });
         try {
             assertIsOk(DELETE("/api/conversations/" + firstSide));
         } finally {
@@ -336,8 +338,8 @@ class ApiSideContinuationTest extends FunctionalTest {
 
         assertEquals(threadJson(20, exchangeJson(exchange, null)),
                 json(GET("/api/conversations/" + chat.conversationId() + "/btw")));
-        assertTrue(published.contains(NotificationBus.BUS_CONVERSATION_BTW + " {conversationId="
-                + chat.conversationId() + "}"), "the parent's pages reread the thread: " + published);
+        assertEquals(List.of(NotificationBus.BUS_CONVERSATION_BTW + " {conversationId=" + chat.conversationId() + "}"),
+                published);
         var secondSide = continued(chat.conversationId(), exchange.id());
         assertNotEquals(firstSide, secondSide);
         assertEquals(List.of(secondSide), sideIds(chat.conversationId()));
