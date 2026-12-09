@@ -260,7 +260,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     void aRequestWrittenAfterTheStopThatTookTheConversationIsNotSaved() throws Exception {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
         long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, ASK), null);
-        var sink = ConversationSink.announcing(convo, true, generation,
+        var sink = ConversationSink.owningTurn(convo, true, generation,
                 ConversationQueue.ownerCancel(convo.id, generation), List.of());
 
         assertTrue(ConversationQueue.stop(convo.id));
@@ -363,7 +363,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, queued)),
                     "test precondition: the message queues behind the request");
         }
-        var sink = ConversationSink.announcing(convo, true, generation,
+        var sink = ConversationSink.owningTurn(convo, true, generation,
                 ConversationQueue.ownerCancel(convo.id, generation), List.of());
         var written = new CountDownLatch(1);
         var release = new CountDownLatch(1);

@@ -1228,8 +1228,7 @@ public class ConversationQueue {
             if (marker != null) {
                 if (entry != null) InterruptedRequests.linkMarker(entry, marker);
                 // The stop's terminal frame went out before the request committed: an open chat page fetches both now.
-                NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED,
-                        Map.of("conversationId", conversationId));
+                ConversationTurnStream.rowsSaved(conversationId);
             }
         } catch (RuntimeException e) {
             EventLogger.warn(QUEUE, "Stop marker not written for conversation %d: %s"
@@ -1529,14 +1528,17 @@ public class ConversationQueue {
     }
 
     /**
-     * Publish {@link NotificationBus#BUS_CONVERSATION_BUSY} for a change the caller made under the state lock (the
-     * conversation taken or given up, or a message queued), only once it has let the lock go, since the bus's own
-     * listeners run on this thread. Detached: every turn takes and gives up its conversation, and its thread must not
-     * wait on an SSE client. The publish never throws, so a caller always reaches the release of what it acquired.
+     * Announce a change the caller made under the state lock (the conversation taken or given up, or a message queued),
+     * only once it has let the lock go, since the bus's own listeners run on this thread: {@link
+     * NotificationBus#BUS_CONVERSATION_BUSY}, which the outline's listener reads, and the conversation stream's queue
+     * cue, on which every tab open on the conversation reads its queue again. Neither waits on a client: every turn
+     * takes and gives up its conversation, and its thread must not wait on an SSE client. Neither throws, so a caller
+     * always reaches the release of what it acquired.
      */
     private static void announceBusy(Long conversationId, boolean busy) {
         NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_BUSY,
                 Map.of("conversationId", conversationId, "busy", busy));
+        ConversationTurnStream.queueChanged(conversationId);
     }
 
     public static List<Long> pendingIdsOf(List<QueuedMessage> messages) {

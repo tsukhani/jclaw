@@ -2,7 +2,6 @@
 import { GlobeAltIcon } from '@heroicons/vue/24/outline'
 import type { ScrapeJob, ScrapeJobRef } from '~/types/api'
 import { isActive, isEnded, scrapeSite } from '~/utils/scrape-job'
-import { scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
 import ScrapeJobProgress from '~/components/scrapes/ScrapeJobProgress.vue'
 import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 
@@ -14,17 +13,13 @@ import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 const POLL_MS = 3000
 
 const props = defineProps<{ jobRef: ScrapeJobRef }>()
-const jobEnded = inject(scrapeJobEndedKey, () => {})
 
 const job = ref<ScrapeJob | null>(null)
 const deleted = ref(false)
 
 async function load() {
   try {
-    const was = job.value?.state
     job.value = await $fetch<ScrapeJob>(`/api/scrape-jobs/${props.jobRef.id}`)
-    // Watched ending, not found ended: only then is a completion message still on its way.
-    if (was && isActive(was) && isEnded(job.value.state)) jobEnded()
   }
   catch (e) {
     if (apiErrorDetails(e).status === 404) deleted.value = true

@@ -6,6 +6,7 @@ import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,16 +14,13 @@ import play.db.jpa.JPA;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
-import services.NotificationBus;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,11 +28,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A turn streamed to a channel or to voice tells a chat page open on its conversation of each commit that writes,
- * since that page has no stream of it; a turn streamed to the web tab does not, whatever the conversation's channel,
- * since the tab already shows its rows.
+ * A turn streamed to any surface, a channel, voice or the web tab, reaches a chat page open on its conversation as its
+ * frames on the conversation stream, and cues no rows: the page reads its rows when the turn ends (JF-208).
  */
-class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
+class StreamingAgentRunnerViewTest extends TransactionalUnitTest {
 
     private static final String MODEL = "announce-stream-model";
 
@@ -82,52 +79,58 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aTurnStreamedToTelegramAnnouncesItsMessageItsToolRoundAndItsReply() throws Exception {
-        var convo = seedConversation("telegram", "tg-announce");
+    void aTurnStreamedToTelegramReachesAViewAsItsFramesAndCuesNoRows() {
+        var convo = seedConversation("telegram", "tg-view");
 
-        var heard = updatesWhile(convo.id, () -> assertNull(streamAndAwait(convo, "telegram", new AtomicBoolean())));
+        var heard = withoutQueueCues(StreamCues.viewWhile(convo.id,
+                () -> assertNull(streamAndAwait(convo, "telegram", new AtomicBoolean()))));
 
-        assertEquals(List.of(update(convo.id), update(convo.id), update(convo.id)), heard);
+        assertEquals(TOOL_TURN, heard);
         assertEquals(List.of("user", "assistant", "tool", "assistant"), roles(convo.id));
     }
 
     @Test
-    void aTurnStreamedToVoiceAnnouncesItsMessageItsToolRoundAndItsReply() throws Exception {
-        var convo = seedConversation("voice", "admin#voice-announce");
+    void aTurnStreamedToVoiceReachesAViewAsItsFramesAndCuesNoRows() {
+        var convo = seedConversation("voice", "admin#voice-view");
 
-        var heard = updatesWhile(convo.id, () -> assertNull(streamAndAwait(convo, "voice", new AtomicBoolean())));
+        var heard = withoutQueueCues(StreamCues.viewWhile(convo.id,
+                () -> assertNull(streamAndAwait(convo, "voice", new AtomicBoolean()))));
 
-        assertEquals(List.of(update(convo.id), update(convo.id), update(convo.id)), heard);
+        assertEquals(TOOL_TURN, heard);
         assertEquals(List.of("user", "assistant", "tool", "assistant"), roles(convo.id));
     }
 
     @Test
-    void aTurnStreamedToTheWebTabIsNotAnnounced() throws Exception {
-        var convo = seedConversation("web", "web-announce");
+    void aTurnStreamedToTheWebTabReachesAViewAsItsFramesAndCuesNoRows() {
+        var convo = seedConversation("web", "web-view");
 
-        var heard = updatesWhile(convo.id, () -> assertNull(streamAndAwait(convo, "web", new AtomicBoolean())));
+        var heard = withoutQueueCues(StreamCues.viewWhile(convo.id,
+                () -> assertNull(streamAndAwait(convo, "web", new AtomicBoolean()))));
 
-        assertEquals(List.of(), heard, "the tab streaming the turn already shows its rows");
+        assertEquals(TOOL_TURN, heard);
         assertEquals(List.of("user", "assistant", "tool", "assistant"), roles(convo.id));
     }
 
     @Test
-    void aTurnTheWebTabStreamsInATelegramConversationIsNotAnnounced() throws Exception {
+    void aTurnTheWebTabStreamsInATelegramConversationReachesAViewAsItsFramesAndCuesNoRows() {
         var convo = seedConversation("telegram", "tg-from-the-tab");
 
-        var heard = updatesWhile(convo.id, () -> assertNull(streamAndAwait(convo, "web", new AtomicBoolean())));
+        var heard = withoutQueueCues(StreamCues.viewWhile(convo.id,
+                () -> assertNull(streamAndAwait(convo, "web", new AtomicBoolean()))));
 
-        assertEquals(List.of(), heard, "the surface decides, not the conversation's channel");
+        assertEquals(TOOL_TURN, heard);
         assertEquals(List.of("user", "assistant", "tool", "assistant"), roles(convo.id));
     }
 
     @Test
-    void aChannelTurnStoppedBeforeItsFirstWriteAnnouncesNothing() throws Exception {
+    void aChannelTurnStoppedBeforeItsFirstWriteEndsStoppedAndCuesNoRows() {
         var convo = seedConversation("telegram", "tg-stopped");
 
-        var heard = updatesWhile(convo.id, () -> assertNull(streamAndAwait(convo, "telegram", new AtomicBoolean(true))));
+        var heard = withoutQueueCues(StreamCues.viewWhile(convo.id,
+                () -> assertNull(streamAndAwait(convo, "telegram", new AtomicBoolean(true)))));
 
-        assertEquals(List.of(), heard, "the stop refused the user message's commit, so nothing was written to announce");
+        assertEquals(List.of("frame stopped"), heard,
+                "the stop refused the user message's commit, so nothing was written");
         assertEquals(0, calls.get(), "the stopped turn never reached the model");
         // No user row, so the stop marker has no request to answer and is not written either.
         assertEquals(List.of(), roles(convo.id));
@@ -143,28 +146,16 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":"It is now."},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""";
 
-    private interface TurnBody {
-        void run() throws Exception;
-    }
+    /** What a view sees of the stub's turn: one tool round, then the reply, with each call's status frames. */
+    private static final List<String> TOOL_TURN = List.of("frame init", "frame token", "frame status", "frame status",
+            "frame tool_call", "frame status", "frame token", "frame status", "frame status", "frame complete");
 
-    /** The {@code conversation.updated} payloads published for {@code conversationId} while {@code body} runs. */
-    private static List<Map<String, Object>> updatesWhile(Long conversationId, TurnBody body) throws Exception {
-        var heard = new CopyOnWriteArrayList<Map<String, Object>>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
-            if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type) && conversationId.equals(data.get("conversationId"))) {
-                heard.add(data);
-            }
-        });
-        try {
-            body.run();
-        } finally {
-            unsubscribe.run();
-        }
-        return List.copyOf(heard);
-    }
-
-    private static Map<String, Object> update(Long conversationId) {
-        return Map.of("conversationId", conversationId);
+    /**
+     * {@code view} without its queue cues: the release's goes out on the turn's thread after the terminal callback this
+     * test waits for, so it may come after the test stops listening.
+     */
+    private static List<String> withoutQueueCues(List<String> view) {
+        return view.stream().filter(seen -> !seen.equals("cue queue")).toList();
     }
 
     private Conversation seedConversation(String channelType, String peer) {
@@ -181,8 +172,7 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
     }
 
     /** Streams {@code convo}'s turn to {@code surface} and returns its error, or {@code null} once it ends without one. */
-    private static Exception streamAndAwait(Conversation convo, String surface, AtomicBoolean isCancelled)
-            throws InterruptedException {
+    private static @Nullable Exception streamAndAwait(Conversation convo, String surface, AtomicBoolean isCancelled) {
         var error = new AtomicReference<Exception>();
         var terminated = new CountDownLatch(1);
         var cb = new AgentRunner.StreamingCallbacks(
@@ -191,8 +181,13 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
                 e -> { error.set(e); terminated.countDown(); },
                 terminated::countDown);
         AgentRunner.runStreaming(convo.agent, convo.id, surface, convo.peerId, "What time is it?", isCancelled, cb, null);
-        assertTrue(terminated.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
-        awaitIdle(convo.id);
+        try {
+            assertTrue(terminated.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
+            awaitIdle(convo.id);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
         return error.get();
     }
 

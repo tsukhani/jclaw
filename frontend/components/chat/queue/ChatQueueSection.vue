@@ -25,7 +25,7 @@ import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
 import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
 import ChatQueueSteerMenu from '~/components/chat/queue/ChatQueueSteerMenu.vue'
-import type { AnsweredRequestView, InterruptedRequestView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { AnsweredRequestView, InterruptedRequestView, RunningRequestView } from '~/composables/useChatQueue'
 import {
   displayWords,
   firstWords,

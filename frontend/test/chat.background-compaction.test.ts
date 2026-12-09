@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import { serveConversation } from './conversation-endpoint'
-import { fakeConversationStreams } from './conversation-stream'
+import { fakeConversationStreams, streamOn } from './conversation-stream'
 
 // The SSE bus is mocked so a test delivers the server's events to the handlers the page registers.
 const bus = vi.hoisted(() => ({
@@ -103,7 +103,7 @@ describe('a compaction stored after a reply', () => {
 })
 
 describe('a /compact whose request is lost while it runs (JF-429)', () => {
-  it('follows the command on the bus and shows its stored reply after it, as the page read it', async () => {
+  it('follows the command on the bus and shows its stored reply once the stream cues it, as the page read it', async () => {
     const rows = [
       { id: 1, role: 'user', content: 'plan the trip', createdAt: '2026-11-14T10:00:01Z' },
       { id: 2, role: 'assistant', content: 'Here is the plan.', createdAt: '2026-11-14T10:00:02Z' },
@@ -128,7 +128,7 @@ describe('a /compact whose request is lost while it runs (JF-429)', () => {
     emitBus('conversation.compaction', { conversationId: 5,
       compaction: { phase: 'done', tokensBefore: 40000, tokensAfter: 9000, ms: 557786 } })
     rows.push({ id: 3, role: 'assistant', content: '> Conversation Compacted', createdAt: '2026-11-14T10:09:20Z' })
-    emitBus('conversation.updated', { conversationId: 5 })
+    streamOn(5).cue('rows')
     await flushPromises()
 
     expect(card().get('[data-testid="compaction-title"]').text()).toBe('Conversation compacted')

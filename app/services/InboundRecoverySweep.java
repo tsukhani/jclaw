@@ -167,8 +167,7 @@ public final class InboundRecoverySweep {
                 // Re-read in the transaction: under a message added since the boot, the notice would answer nothing.
                 if (conversation == null || hasRequestSince(conversation, asker.cutoff())) return null;
                 ConversationService.appendAssistantMessage(conversation, notice, null);
-                NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_CONVERSATION_UPDATED,
-                        Map.of("conversationId", conversationId));
+                ConversationTurnStream.rowsSaved(conversationId);
                 return toldIn(conversation);
             });
             if (told == null) {

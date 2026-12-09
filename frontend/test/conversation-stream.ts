@@ -13,6 +13,7 @@ export class FakeEventSource {
   onerror: ((e: Event) => void) | null = null
   closed = false
   private nextId = 1
+  private lastId = ''
 
   constructor(readonly url: string) {
     FakeEventSource.all.push(this)
@@ -30,7 +31,13 @@ export class FakeEventSource {
   }
 
   send(frame: object, id = String(this.nextId++)) {
+    this.lastId = id
     this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id } as MessageEvent)
+  }
+
+  /** A `rows` or `queue` cue (JF-208): it carries no id, so the browser hands it the last frame's. */
+  cue(type: 'rows' | 'queue') {
+    this.onmessage?.({ data: JSON.stringify({ type }), lastEventId: this.lastId } as MessageEvent)
   }
 
   /** An error status, which the browser does not retry. */

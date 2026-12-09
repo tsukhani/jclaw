@@ -5,8 +5,9 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * The {@code conversation.busy} payloads ConversationQueue publishes. Every chat tab open on a conversation reads its
- * queue again on one, which is how a change made in one tab reaches the others (JF-202, JF-228).
+ * The {@code conversation.busy} payloads ConversationQueue publishes, which ConversationTopics reads a turn's end from.
+ * The conversation stream's queue cue goes out with each ({@link StreamCues}), and is what a chat tab reads its queue
+ * again on (JF-208).
  */
 public final class BusyAnnouncements {
 

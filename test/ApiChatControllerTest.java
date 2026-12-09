@@ -1380,7 +1380,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aSlashCompactStartedAsATurnPublishesItsCardOnTheBusAndThenItsReplyOnceSaved() throws Exception {
+    void aSlashCompactStartedAsATurnPublishesItsCardOnTheBusAndThenCuesItsReplyOnceSaved() throws Exception {
         // JF-429: a /compact answers only when it is done, and its request can be lost before then.
         login();
         try (var model = HeldModel.replying(_ -> summaryCompletion())) {
@@ -1396,11 +1396,15 @@ class ApiChatControllerTest extends FunctionalTest {
             });
             var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
             var off = NotificationBus.subscribeEvents((type, data) -> {
-                if (!Long.valueOf(chat.conversationId()).equals(data.get("conversationId"))) return;
-                if (NotificationBus.BUS_CONVERSATION_COMPACTION.equals(type)) {
+                if (Long.valueOf(chat.conversationId()).equals(data.get("conversationId"))
+                        && NotificationBus.BUS_CONVERSATION_COMPACTION.equals(type)) {
                     seen.add(((JsonObject) data.get("compaction")).get("phase").getAsString());
-                } else if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type)) {
-                    seen.add("updated: " + assistantReply(chat.conversationId()));
+                }
+            });
+            var offCues = services.ConversationTurnStream.observeCuesForTest((id, cue) -> {
+                if (id == chat.conversationId() && new String(cue, java.nio.charset.StandardCharsets.UTF_8)
+                        .equals("{\"type\":\"rows\"}")) {
+                    seen.add("rows: " + assistantReply(chat.conversationId()));
                 }
             });
             JsonObject answer;
@@ -1408,12 +1412,13 @@ class ApiChatControllerTest extends FunctionalTest {
                 answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/compact")));
             } finally {
                 off.run();
+                offCues.run();
             }
 
             var reply = answer.get("content").getAsString();
             assertTrue(reply.startsWith("> Conversation Compacted"), reply);
-            assertEquals(List.of("start", "progress", "done", "updated: " + reply), seen,
-                    "the card's frames, then the reply, readable when it is announced");
+            assertEquals(List.of("start", "progress", "done", "rows: " + reply), seen,
+                    "the card's frames, then the reply, readable when it is cued");
         }
     }
 

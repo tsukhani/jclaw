@@ -12,6 +12,7 @@ import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.Tx;
 import tools.SubagentSpawnTool.SyncRunOutcome;
@@ -331,6 +332,8 @@ final class SubagentResponses {
 
         parentConv.messageCount++;
         parentConv.save();
+        // No wake follows, so no turn's frames tell an open chat of this row.
+        ConversationTurnStream.rowsSaved(parentConv.id);
         return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback, null,
                 sendsText);
     }

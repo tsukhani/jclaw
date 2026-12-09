@@ -11,7 +11,7 @@ import { fakeConversationStreams, serveTurnStart, streamOn } from './conversatio
  * JCLAW-314 — pages/chat.vue critical user-flow coverage.
  *
  * The existing chat.page.test.ts covers tool-call rendering, subagent
- * transcripts, async-announce polling, attachment gates, and truncation
+ * transcripts, rows a rows cue brings in, attachment gates, and truncation
  * markers. This sibling spec covers the still-uncovered user flows:
  *
  *   - Sending a message: form submit triggers POST /api/chat/turn
@@ -665,7 +665,7 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     expect(section().props('changes')).toBe(1)
   })
 
-  it('gives the live region to the Working… line when work the stream does not report starts after the turn', async () => {
+  it('keeps the list\'s finish in the live region after the turn while the conversation stays busy', async () => {
     serve99(steps('completed', 'in_progress'))
     const component = await open99()
     await startTurn(component)
@@ -673,9 +673,10 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
 
     server.busy = true
     await push({ type: 'complete', content: 'Parser fixed.' })
-    await vi.waitFor(() => expect(component.find('[data-testid="background-turn-progress"]').exists()).toBe(true))
+    for (let i = 0; i < 5; i++) await flushPromises()
 
-    expect(announced(component)).toBe('Working…')
+    expect(component.find('[data-testid="stream-progress"]').exists()).toBe(false)
+    expect(announced(component)).toBe('Checklist done: all 2 steps')
   })
 
   it('lights the unseen dot on the folded section when a step changed while the rail was closed', async () => {

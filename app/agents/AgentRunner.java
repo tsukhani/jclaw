@@ -924,9 +924,8 @@ public class AgentRunner {
         // to write into task_run_message. Constructed at the boundary
         // where AgentRunner takes responsibility for the conversation.
         // Fenced on the acquired generation, so an inline child's rows in a stopped parent conversation drop.
-        // Announcing: no tab streams this sink's rows, an inline child's inside a streamed parent turn included.
         final var sink = releases
-                ? ConversationSink.announcing(conversation, fenced, generation, turnCancel, List.of())
+                ? ConversationSink.owningTurn(conversation, fenced, generation, turnCancel, List.of())
                 : ConversationSink.insideParentTurn(conversation, fenced, generation, turnCancel);
         // Non-streaming callers (background jobs, webhook follow-ups) have
         // no pre-runner queue-accept timestamp, so queue_wait is naturally

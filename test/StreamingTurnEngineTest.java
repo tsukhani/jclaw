@@ -32,7 +32,6 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
-import services.NotificationBus;
 import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool;
@@ -773,26 +772,31 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void anUnreadTurnOnAWebConversationAnnouncesEachCommit() {
+    void anUnreadTurnReachesAViewOfItsConversationAsItsFramesAndCuesNoRows() {
         script.add(json(reply("Hello there.")));
         var convo = seedConversation("web");
 
-        var heard = updatesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+        var heard = StreamCues.viewWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
 
-        assertEquals(List.of(Map.of("conversationId", convo.id), Map.of("conversationId", convo.id)), heard,
-                "no tab streams it, so a chat page open on it learns of the user row and of the reply");
+        assertEquals(ONE_CALL_TURN, heard,
+                "no tab streams it, so a chat page open on it follows it on the conversation stream and reads its rows at its end");
+        assertEquals(List.of("user: Hi", "assistant: Hello there."), rows(convo.id));
     }
 
     @Test
-    void aReadTurnOnAWebConversationAnnouncesNothing() {
+    void aReadTurnReachesAViewOfItsConversationAsItsFramesAndCuesNoRows() {
         script.add(json(reply("Hello there.")));
         var convo = seedConversation("web");
 
-        var heard = updatesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), true));
+        var heard = StreamCues.viewWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), true));
 
-        assertEquals(List.of(), heard, "the tab streaming it already shows its rows");
+        assertEquals(ONE_CALL_TURN, heard);
         assertEquals(List.of("user: Hi", "assistant: Hello there."), rows(convo.id));
     }
+
+    /** A turn of one model call, its reply, as a view of its conversation gets it, with no rows cue. */
+    private static final List<String> ONE_CALL_TURN = List.of("cue queue", "frame init", "frame token", "frame status",
+            "frame status", "frame complete", "cue queue");
 
     // --- an unread call once a view may have seen its output, and when none can have ---
 
@@ -1768,23 +1772,6 @@ class StreamingTurnEngineTest extends UnitTest {
     /** Unset already in a fresh JVM, and every class that sets them deletes them again. */
     private static void noRouterModels() {
         for (var c : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(c));
-    }
-
-    /** The {@code conversation.updated} payloads published for {@code conversationId} while {@code body} runs. */
-    private static List<Map<String, Object>> updatesWhile(Long conversationId, Runnable body) {
-        var heard = new CopyOnWriteArrayList<Map<String, Object>>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
-            if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type)
-                    && conversationId.equals(data.get("conversationId"))) {
-                heard.add(data);
-            }
-        });
-        try {
-            body.run();
-        } finally {
-            unsubscribe.run();
-        }
-        return List.copyOf(heard);
     }
 
     private static void awaitBlockedIn(Thread thread, String method) {

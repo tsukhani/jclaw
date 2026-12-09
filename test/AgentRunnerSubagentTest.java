@@ -417,7 +417,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aResumedTurnAnnouncesEachCommittedRoundAndItsReplyThenGoesIdle() throws Exception {
+    void aResumedTurnReachesAViewOfItsConversationAsATurnOnTheStreamAndCuesOnlyItsQueue() throws Exception {
         ToolRegistryFixture.canonicalForTest();
         var provider = "resume-announce-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         try {
@@ -443,15 +443,9 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             JPA.em().getTransaction().commit();
             JPA.em().getTransaction().begin();
 
-            var heard = new java.util.concurrent.CopyOnWriteArrayList<String>();
-            var unsubscribe = services.NotificationBus.subscribeEvents((type, data) -> {
-                if (!parentConv.id.equals(data.get("conversationId"))) return;
-                if (services.NotificationBus.BUS_CONVERSATION_UPDATED.equals(type)) heard.add("updated");
-                if (services.NotificationBus.BUS_CONVERSATION_BUSY.equals(type)) heard.add("busy=" + data.get("busy"));
-            });
             var resultRef = new AtomicReference<AgentRunner.RunResult>();
             var errorRef = new AtomicReference<Exception>();
-            try {
+            var heard = StreamCues.viewWhile(parentConv.id, () -> {
                 var thread = Thread.ofVirtual().start(() -> {
                     try {
                         var a = Tx.run(() -> (Agent) Agent.findById(parentAgent.id));
@@ -461,16 +455,20 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
                         errorRef.set(e);
                     }
                 });
-                thread.join(30_000);
+                try {
+                    thread.join(30_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
                 assertFalse(thread.isAlive(), "runYieldResume must complete within 30s");
-            } finally {
-                unsubscribe.run();
-            }
+            });
             if (errorRef.get() != null) throw errorRef.get();
 
             assertEquals("Done after one round.", resultRef.get().response());
-            assertEquals(java.util.List.of("busy=true", "updated", "updated", "busy=false"), heard,
-                    "one event for the round's rows, one for the reply, and the release last");
+            assertEquals(java.util.List.of("cue queue", "frame init", "frame token", "frame status", "frame status",
+                    "frame tool_call", "frame status", "frame token", "frame status", "frame status", "frame complete",
+                    "cue queue"), heard, "the round and the reply reach a view as the turn's frames, no rows cue among them");
         } finally {
             ConfigService.delete("provider." + provider + ".baseUrl");
             ConfigService.delete("provider." + provider + ".apiKey");

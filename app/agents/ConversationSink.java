@@ -11,12 +11,10 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
-import services.NotificationBus;
 import services.Tx;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -66,7 +64,6 @@ public class ConversationSink implements AgentExecutionSink {
     private final long generation;
     private final @Nullable AtomicBoolean turnCancel;
     private final List<Long> pendingIds;
-    private final boolean announces;
     /** Whether its rows are the owning turn's, which hold the text that turn streamed; an inline child's are not. */
     private final boolean ownsTurn;
     /**
@@ -77,7 +74,7 @@ public class ConversationSink implements AgentExecutionSink {
     private final AtomicInteger droppedRows = new AtomicInteger();
 
     public ConversationSink(Conversation conversation) {
-        this(conversation, false, 0, null, List.of(), false, false);
+        this(conversation, false, 0, null, List.of(), false);
     }
 
     /**
@@ -85,7 +82,7 @@ public class ConversationSink implements AgentExecutionSink {
      * {@code generation} and {@code turnCancel} (when non-null) is unset.
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel) {
-        this(conversation, true, generation, turnCancel, List.of(), false, true);
+        this(conversation, true, generation, turnCancel, List.of(), true);
     }
 
     /**
@@ -94,34 +91,31 @@ public class ConversationSink implements AgentExecutionSink {
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel,
                             List<Long> pendingIds) {
-        this(conversation, true, generation, turnCancel, pendingIds, false, true);
+        this(conversation, true, generation, turnCancel, pendingIds, true);
     }
 
     /**
-     * The sink of a turn no chat tab streams, one streamed to a channel or to voice included: each commit that
-     * writes publishes {@link NotificationBus#BUS_CONVERSATION_UPDATED} once its rows commit, so an open chat page
-     * fetches them. When {@code fenced}, it writes only while the turn still owns {@code conversation} at
-     * {@code generation} and {@code turnCancel} (when non-null) is unset.
+     * The sink of the turn that owns {@code conversation}. When {@code fenced}, it writes only while the turn still
+     * owns it at {@code generation} and {@code turnCancel} (when non-null) is unset.
      *
      * @param pendingIds the stored rows of the queued messages it carries, deleted with its user-message append
      */
-    public static ConversationSink announcing(Conversation conversation, boolean fenced, long generation,
+    public static ConversationSink owningTurn(Conversation conversation, boolean fenced, long generation,
                                               @Nullable AtomicBoolean turnCancel, List<Long> pendingIds) {
-        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, true, true);
+        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, true);
     }
 
     /**
-     * {@link #announcing} for an inline child, which writes into its parent's conversation inside the parent's turn:
-     * its commits leave the parent's streamed text unsaved, so a stop of the parent still keeps that text.
+     * The sink of an inline child, which writes into its parent's conversation inside the parent's turn: its commits
+     * leave the parent's streamed text unsaved, so a stop of the parent still keeps that text.
      */
     public static ConversationSink insideParentTurn(Conversation conversation, boolean fenced, long generation,
                                                     @Nullable AtomicBoolean turnCancel) {
-        return new ConversationSink(conversation, fenced, generation, turnCancel, List.of(), true, false);
+        return new ConversationSink(conversation, fenced, generation, turnCancel, List.of(), false);
     }
 
     private ConversationSink(Conversation conversation, boolean fenced, long generation,
-                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, boolean announces,
-                             boolean ownsTurn) {
+                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, boolean ownsTurn) {
         if (conversation == null) {
             throw new IllegalArgumentException("conversation must not be null");
         }
@@ -130,14 +124,13 @@ public class ConversationSink implements AgentExecutionSink {
         this.generation = generation;
         this.turnCancel = turnCancel;
         this.pendingIds = List.copyOf(pendingIds);
-        this.announces = announces;
         this.ownsTurn = ownsTurn;
     }
 
     /**
      * Commit {@code writes} under {@link ConversationQueue#commitIfOwner}. A refused commit still
      * runs {@code writes}, so the caller's in-memory state stays consistent, but with every append
-     * turned into a count, and is not {@link #announcing announced}.
+     * turned into a count.
      */
     @Override
     public boolean commit(Runnable writes) {
@@ -153,7 +146,8 @@ public class ConversationSink implements AgentExecutionSink {
     private boolean commit(Runnable writes, boolean reply) {
         if (!fenced) {
             Tx.run(writes);
-            announce();
+            // Unfenced and not the owner: a child inside a conversation nothing owns, whose rows no turn's frames carry.
+            if (!ownsTurn) ConversationTurnStream.rowsSaved(conversation.id);
             return true;
         }
         Runnable fencedWrites = () -> {
@@ -163,21 +157,11 @@ public class ConversationSink implements AgentExecutionSink {
         if (!discarding && (reply
                 ? ConversationQueue.commitReplyIfOwner(conversation.id, generation, turnCancel, fencedWrites)
                 : ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel, fencedWrites))) {
-            announce();
             return true;
         }
         discarding = true;
         writes.run();
         return false;
-    }
-
-    // Outside commitIfOwner's lock, since the bus's own listeners run on this thread; detached, so the turn never
-    // waits on an SSE client.
-    private void announce() {
-        if (announces) {
-            NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_CONVERSATION_UPDATED,
-                    Map.of("conversationId", conversation.id));
-        }
     }
 
     /** Whether a write of this turn, a commit or its request's USER row, was refused: it lost the conversation first. */

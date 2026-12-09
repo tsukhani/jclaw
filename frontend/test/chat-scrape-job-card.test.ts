@@ -4,12 +4,11 @@ import { flushPromises } from '@vue/test-utils'
 import { setResponseStatus, type H3Event } from 'h3'
 import ChatScrapeJobCard from '~/components/chat/ChatScrapeJobCard.vue'
 import ChatScrapeJobNotice from '~/components/chat/ChatScrapeJobNotice.vue'
-import { scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
 import type { ScrapeJob, ScrapeJobState } from '~/types/api'
 
 /**
- * JCLAW-1273: the chat's card for a background scrape — it follows the job while it runs, reads the
- * job again after a reload, and tells the chat page when the job ends.
+ * JCLAW-1273: the chat's card for a background scrape — it follows the job while it runs and reads the
+ * job again after a reload. Its completion message reaches the chat on the conversation stream's cue (JF-208).
  */
 
 function job(id: number, state: ScrapeJobState, pagesRead: number): ScrapeJob {
@@ -36,17 +35,15 @@ afterEach(() => {
 })
 
 describe('chat scrape job card', () => {
-  it('follows a running job, tells the chat when it ends, then stops polling', async () => {
+  it('follows a running job until it ends, then stops polling', async () => {
     let calls = 0
     registerEndpoint('/api/scrape-jobs/31', () => {
       calls += 1
       return calls === 1 ? job(31, 'RUNNING', 5) : job(31, 'SUCCEEDED', 40)
     })
-    const ended = vi.fn()
 
     const card = await mountSuspended(ChatScrapeJobCard, {
       props: { jobRef: { id: 31, url: 'https://docs.example.test/guide', folder: 'scrapes/31' } },
-      global: { provide: { [scrapeJobEndedKey as symbol]: ended } },
     })
     await settle()
     expect(card.text()).toContain('Scraping docs.example.test/guide')
@@ -57,7 +54,6 @@ describe('chat scrape job card', () => {
     await settle()
     expect(card.text()).toContain('Scraped docs.example.test/guide')
     expect(card.text()).toContain('Finished')
-    expect(ended).toHaveBeenCalledTimes(1)
 
     vi.advanceTimersByTime(9000)
     await settle()
@@ -65,18 +61,22 @@ describe('chat scrape job card', () => {
     card.unmount()
   })
 
-  it('shows where a finished job ended after a reload, and does not report it as newly ended', async () => {
-    registerEndpoint('/api/scrape-jobs/32', () => job(32, 'SUCCEEDED', 40))
-    const ended = vi.fn()
+  it('shows where a finished job ended after a reload, and polls it no further', async () => {
+    let calls = 0
+    registerEndpoint('/api/scrape-jobs/32', () => {
+      calls += 1
+      return job(32, 'SUCCEEDED', 40)
+    })
 
     const card = await mountSuspended(ChatScrapeJobCard, {
       props: { jobRef: { id: 32, url: 'https://docs.example.test/guide', folder: 'scrapes/32' } },
-      global: { provide: { [scrapeJobEndedKey as symbol]: ended } },
     })
     await settle()
 
     expect(card.text()).toContain('Finished')
-    expect(ended).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(9000)
+    await settle()
+    expect(calls).toBe(1)
     card.unmount()
   })
 

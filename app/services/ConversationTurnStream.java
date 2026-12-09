@@ -46,6 +46,10 @@ import java.util.function.BiConsumer;
  * <p>A publish never waits on a client: it numbers the frame, keeps it and offers it to each subscriber's bounded
  * queue under the lock, and a subscriber whose queue is full is closed and dropped. Each subscriber's frames are
  * written by its own virtual thread, which waits only on its queue and on the socket.
+ *
+ * <p>A cue ({@link #rowsSaved}, {@link #queueChanged}) tells the views subscribed now that state no turn's frames carry
+ * changed, so each reads it again. It goes out with no id and is never kept: it moves no client's last id, so a
+ * reconnect resumes the turn where it left off, and a view that subscribes later reads that state when it opens.
  */
 public final class ConversationTurnStream {
 
@@ -66,6 +70,10 @@ public final class ConversationTurnStream {
     private static final byte[] RESYNC = TurnFrames.json(TurnFrames.resync());
     /** Without an id line, so the client's last id still names the last frame it got, and a reconnect resumes there. */
     private static final byte[] CAUGHT_UP = dataOnly(TurnFrames.json(TurnFrames.caughtUp()));
+    private static final byte[] ROWS = TurnFrames.json(TurnFrames.rows());
+    private static final byte[] QUEUE = TurnFrames.json(TurnFrames.queue());
+    /** The id a cue's frame carries, below every id {@link #IDS} issues: it is written with no id line. */
+    private static final long UNNUMBERED = 0;
 
     /**
      * Past this, a run of deltas goes on in a new kept frame of its kind, so a long reply is evicted from its oldest
@@ -84,6 +92,8 @@ public final class ConversationTurnStream {
             new CopyOnWriteArrayList<>();
 
     private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> FRAME_OBSERVERS = new CopyOnWriteArrayList<>();
+
+    private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> CUE_OBSERVERS = new CopyOnWriteArrayList<>();
 
     /** Where one subscriber's frames go. Each write is one whole event: its {@code id:} line and its {@code data:} line. */
     public interface Sink {
@@ -314,6 +324,63 @@ public final class ConversationTurnStream {
         } finally {
             channel.lock.unlock();
         }
+    }
+
+    /**
+     * Cue the views of {@code conversationId} that rows were saved there outside every turn's frames, once the ambient
+     * transaction commits, so no view is told of a row it cannot read yet; a rollback cues nothing. A turn's own rows
+     * need none: its frames carry them, and a view reads its saved rows when it ends. Never throws.
+     */
+    public static void rowsSaved(Long conversationId) {
+        try {
+            Tx.afterCommit(() -> cueQuietly(conversationId, ROWS));
+        } catch (RuntimeException e) {
+            EventLogger.warn("turn-stream", "Conversation %d's views were not told of its new rows: %s"
+                    .formatted(conversationId, e.getMessage()));
+        }
+    }
+
+    /** Cue the views of {@code conversationId} that its queue changed, so each reads it again. Never throws. */
+    public static void queueChanged(Long conversationId) {
+        cueQuietly(conversationId, QUEUE);
+    }
+
+    /** A cue's failure is logged: telling the views must never break the write they are told of. */
+    private static void cueQuietly(Long conversationId, byte[] json) {
+        try {
+            cue(conversationId, json);
+        } catch (RuntimeException e) {
+            EventLogger.warn("turn-stream", "A cue to conversation %d's views failed: %s"
+                    .formatted(conversationId, e.getMessage()));
+        }
+    }
+
+    /** Offer {@code json} to every subscriber of {@code conversationId} now, unnumbered and kept for no one. */
+    private static void cue(Long conversationId, byte[] json) {
+        if (!CUE_OBSERVERS.isEmpty()) {
+            for (var observer : CUE_OBSERVERS) observer.accept(conversationId, json);
+        }
+        var channel = CHANNELS.get(conversationId);
+        if (channel == null) return;
+        List<Subscriber> dropped;
+        channel.lock.lock();
+        try {
+            if (channel.retired) return;
+            dropped = channel.fanOut(new Frame(UNNUMBERED, json));
+        } finally {
+            channel.lock.unlock();
+        }
+        closeDropped(channel, dropped);
+    }
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id and each cue's frame, on the cueing thread before any
+     * subscriber gets it, whether or not one follows the conversation. Process-global, as {@link
+     * #observeFramesForTest} is. Returns the handle that removes it.
+     */
+    public static Runnable observeCuesForTest(BiConsumer<Long, byte[]> observer) {
+        CUE_OBSERVERS.add(observer);
+        return () -> CUE_OBSERVERS.remove(observer);
     }
 
     /**
@@ -890,7 +957,7 @@ public final class ConversationTurnStream {
                 var frame = subscriber.queue.take();
                 if (frame == POISON || subscriber.closed) return;
                 subscriber.queuedBytes.addAndGet(-frame.json().length);
-                subscriber.sink.write(event(frame.id(), frame.json()));
+                subscriber.sink.write(frame.id() == UNNUMBERED ? dataOnly(frame.json()) : event(frame.id(), frame.json()));
             }
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();

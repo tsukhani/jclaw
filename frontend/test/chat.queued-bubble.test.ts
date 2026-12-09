@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
 import Chat from '~/pages/chat.vue'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, streamOn } from './conversation-stream'
 

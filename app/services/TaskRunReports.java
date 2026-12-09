@@ -178,13 +178,11 @@ public final class TaskRunReports {
             return false;
         }
         if (posted == null) return false;
-        conversationUpdated(posted.conversation().id);
         try {
             turn.run(posted.agent(), posted.conversation(), posted.notice(), posted.ownerInitiated());
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Task run %d: the turn that reports it failed: %s".formatted(runId, e.getMessage()));
         }
-        conversationUpdated(posted.conversation().id);
         return true;
     }
 
@@ -275,9 +273,5 @@ public final class TaskRunReports {
 
     private static Link link(Object conversationId, @Nullable Object ownerInitiated) {
         return new Link((Long) conversationId, Boolean.TRUE.equals(ownerInitiated));
-    }
-
-    private static void conversationUpdated(Long conversationId) {
-        NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED, Map.of("conversationId", conversationId));
     }
 }

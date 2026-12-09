@@ -4,7 +4,7 @@ import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-uti
 import { setResponseStatus, type H3Event } from 'h3'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
-import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatQueue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams } from './conversation-stream'

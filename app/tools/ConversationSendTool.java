@@ -10,6 +10,7 @@ import models.MessageRole;
 import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.Tx;
 import utils.GsonHolder;
 import utils.JsonArgs;
@@ -313,6 +314,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
         msg.messageKind = MESSAGE_KIND;
         msg.metadata = GsonHolder.GSON.toJson(metadata, Map.class);
         msg.save();
+        // The row is the other side's, so no turn's frames there carry it.
+        ConversationTurnStream.rowsSaved(conv.id);
         return msg;
     }
 }

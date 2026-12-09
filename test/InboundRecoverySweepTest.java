@@ -27,9 +27,9 @@ import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.InboundRecoverySweep;
-import services.NotificationBus;
 import services.RestartService;
 import services.SystemEventDelivery;
 import services.SystemEvents;
@@ -52,7 +52,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -323,11 +322,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(other);
         var restart = askedFrom(agent, web.id);
         restartFinished();
-        var updated = new CopyOnWriteArrayList<Map<String, Object>>();
-        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
-            if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type) && web.id.equals(data.get("conversationId"))) {
-                updated.add(data);
-            }
+        var cued = new CopyOnWriteArrayList<String>();
+        var unsubscribe = ConversationTurnStream.observeCuesForTest((id, json) -> {
+            if (web.id.equals(id) && StreamCues.ROWS.equals(StreamCues.type(json))) cued.add(StreamCues.ROWS);
         });
 
         List<Sent> sent;
@@ -343,7 +340,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         }
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(web));
-        assertEquals(List.of(Map.of("conversationId", web.id)), updated, "open tabs re-read the conversation");
+        assertEquals(List.of(StreamCues.ROWS), cued, "open tabs re-read the conversation");
         assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE),
                 new Sent(peer, ownerNotice(agent, SUCCEEDED))), sent);
         assertEquals(List.of(new Row("user", "summarize my inbox"),

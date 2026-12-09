@@ -409,6 +409,8 @@ class ApiConversationStreamTest extends FunctionalTest {
                     ChannelTurnBroadcastTest.normalized(ConversationTurnStreamTest.data(live)));
             var expected = new java.util.ArrayList<String>();
             expected.add(OPEN);
+            // The turn taking the conversation cues its queue before it begins (JF-208).
+            expected.add("data: {\"type\":\"queue\"}\n\n");
             for (var frame : live) expected.add(event(frame));
             assertEquals(expected, chunks,
                     "the view got each frame of the turn, its first token before the model sent the rest");

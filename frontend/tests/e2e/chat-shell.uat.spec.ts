@@ -184,6 +184,8 @@ type Server = {
   answer: (panel: Panel) => void
   /** Connects the page's /api/events stream with one event about `conversationId`, as NotificationBus writes it. */
   publish: (type: string, conversationId: number, data?: Record<string, unknown>) => Promise<void>
+  /** Sends a cue on `conversationId`'s conversation stream, as ConversationTurnStream writes it, when the page next opens it. */
+  cue: (conversationId: number, type: 'rows' | 'queue') => void
 }
 
 /** Answers every /api request in the page: the conversations' own reads, the exact answers above, else an empty list or object. */
@@ -195,6 +197,9 @@ async function serveChat(page: Page, setup: Setup): Promise<Server> {
   // event arrives on the very response that opens the stream, and the panels' read on that open already shows the
   // change, so the event's own handler is never what a check sees.
   const streams: Route[] = []
+  // Each conversation stream answer ends, so the browser opens the stream again, and a cue goes out on that answer;
+  // the page's read on that open already shows the change, as the event stream's does above.
+  const cues = new Map<number, string[]>()
 
   function conversationAnswer(url: URL): unknown {
     const own = /^\/api\/conversations\/(\d+)(\/.+)?$/.exec(url.pathname)
@@ -221,7 +226,11 @@ async function serveChat(page: Page, setup: Setup): Promise<Server> {
       streams.push(route)
       return
     }
-    if (url.pathname.endsWith('/stream')) return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' })
+    const streamOf = /^\/api\/conversations\/(\d+)\/stream$/.exec(url.pathname)
+    if (streamOf) {
+      const sent = (cues.get(Number(streamOf[1])) ?? []).splice(0).map(type => `data: ${JSON.stringify({ type })}\n\n`)
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `: ok\n\n${sent.join('')}` })
+    }
     if (request.method() !== 'GET') return route.fulfill({ status: 204 })
     const panel = PANELS.find(p => url.pathname.endsWith(`/${p}`))
     if (panel) {
@@ -250,6 +259,9 @@ async function serveChat(page: Page, setup: Setup): Promise<Server> {
       await expect.poll(() => streams.length, 'the page waits on the event stream').toBeGreaterThan(0)
       const body = `data: ${JSON.stringify({ type, data: { conversationId, ...data } })}\n\n`
       for (const stream of streams.splice(0)) await stream.fulfill({ status: 200, contentType: 'text/event-stream', body })
+    },
+    cue: (conversationId, type) => {
+      cues.set(conversationId, [...cues.get(conversationId) ?? [], type])
     },
   }
 }
@@ -566,10 +578,10 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(docked(page, 'rail')).toBeVisible()
     await page.locator('#chat-rail-title').focus()
 
-    // Another tab cancels both requests; the Queue's read as the event stream connects finds none.
+    // Another tab cancels both requests; the Queue's read on the conversation stream's queue cue finds none.
     server.state.waiting = 0
     server.state.clears = 2
-    await server.publish('conversation.busy', SHORT_ID, { busy: false })
+    server.cue(SHORT_ID, 'queue')
 
     await expect(docked(page, 'rail')).toHaveCount(0)
     await expect(toggle(page, 'rail')).toBeFocused()
@@ -605,7 +617,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
 
     // Turns another tab ran meanwhile saved 22 more prompts, which the outline's read as the event stream connects finds.
     server.state.transcripts[SHORT_ID] = exchanges(24)
-    await server.publish('conversation.updated', SHORT_ID)
+    await server.publish('conversation.outline', SHORT_ID)
 
     await expect(page.locator('[data-testid="chat-outline-dot"]')).toBeVisible()
     await expect(toggle(page, 'outline')).toHaveAttribute('aria-label', 'Show outline, updated')

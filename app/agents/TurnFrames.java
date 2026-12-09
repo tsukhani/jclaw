@@ -165,6 +165,23 @@ public final class TurnFrames {
     }
 
     /**
+     * {@code rows}: rows were saved in the conversation outside every turn's frames, a background completion's notice or
+     * a stop's marker, so a view with no turn open reads the rows it does not have; one with a turn open reads them
+     * when that turn ends. A cue ({@link services.ConversationTurnStream#rowsSaved}).
+     */
+    public static Map<String, Object> rows() {
+        return Map.of(TYPE, "rows");
+    }
+
+    /**
+     * {@code queue}: the conversation's queue changed, taken, given up, or a message joined, left or moved in its line,
+     * so a view reads it again. A cue ({@link services.ConversationTurnStream#queueChanged}).
+     */
+    public static Map<String, Object> queue() {
+        return Map.of(TYPE, "queue");
+    }
+
+    /**
      * A frame's JSON as the chat stream writes it: {@code SseStream.send} serializes with a default {@link
      * com.google.gson.Gson}, which {@link GsonHolder#SCRIPT_SAFE} is.
      */

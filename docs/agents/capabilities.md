@@ -42,7 +42,9 @@ to a destination, and whether it marks a web conversation it lands in, JF-717; l
 turn's terminal frame, on the thread that publishes it just before it does, so a test reads what was committed before
 a watcher can get it, JF-216, or what the queue holds there, JF-209; listener-based too),
 `ConversationTurnStream.observeFramesForTest` (each frame a turn publishes before its terminal, the very array, so a
-test tells a frame built once from two equal ones, JF-209; listener-based too), and
+test tells a frame built once from two equal ones, JF-209; listener-based too),
+`ConversationTurnStream.observeCuesForTest` (each `rows` or `queue` cue, on the thread that sends it, whether or not a
+view follows the conversation, JF-208; listener-based too), and
 `ConversationTurnStream.shutdownForTest` (the shutdown hook's close of every stream, for one conversation, so a test
 closes no other class's streams, JF-209). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
 model choice a spawn reads, and `SecretGrants.callWithUpstreamForTest` the client every grant it opens

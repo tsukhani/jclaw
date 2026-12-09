@@ -31,8 +31,8 @@ import static utils.GsonHolder.GSON;
 
 /**
  * Chat's Queue panel (JF-228): what the operator does to the requests waiting in a web conversation's line. Each write
- * changes the server's line, so every tab open on the conversation reads the same one (the {@code conversation.busy}
- * event cues their reads). A request a write names by its id that no longer waits answers 409
+ * changes the server's line, so every tab open on the conversation reads the same one (the conversation stream's
+ * {@code queue} cue starts their reads). A request a write names by its id that no longer waits answers 409
  * {@link ApiResponses#QUEUE_ITEM_GONE} and changes nothing. Another channel's conversation answers 400: its waiting
  * messages are its senders', not the operator's, bar a message the operator sent there from Chat, which Cancel takes.
  *

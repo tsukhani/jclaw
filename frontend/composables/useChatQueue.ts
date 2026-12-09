@@ -1,5 +1,4 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
-import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import { splitQuotedReply } from '~/utils/quoted-reply'
 
@@ -98,19 +97,15 @@ export interface ConversationQueueStatus {
   interrupted?: InterruptedRequestView[]
 }
 
-export interface UseChatBackgroundTurnDeps {
+export interface UseChatQueueDeps {
   selectedConvoId: Ref<number | null>
   /** True while the conversation stream reports a turn, which then renders it. */
   streaming: Ref<boolean>
-  /** Merges the rows the server added since the last fetch (useChatAnnouncePoller's pollForAnnounce). */
-  fetchNewRows: () => Promise<void>
   /** Whether the conversation stream is up; while it is down, no turn's init comes to end a held Queued row. */
   streamUp?: Ref<boolean>
 }
 
-export interface UseChatBackgroundTurn {
-  /** A turn holds the conversation that the stream does not report: the "Working…" line. */
-  backgroundBusy: Ref<boolean>
+export interface UseChatQueue {
   /** From the last read: whether Stop can stop the running turn. */
   stoppable: Ref<boolean>
   /** From the last read: every message queued behind the turn, a waiting subagent result included, which `pending` leaves out. */
@@ -148,17 +143,12 @@ export interface UseChatBackgroundTurn {
 }
 
 /**
- * The open conversation's queue, read from GET /api/conversations/{id}/queue on open, on each reconnect, after each
- * turn, on each `conversation.busy` event and whenever the conversation stream asks (on open, on each turn's `init`).
- * The event is only a cue to read: two threads' transitions can publish out of order.
- *
- * `backgroundBusy` is a turn holding the conversation that the stream does not report (the gap before its `init`, or a
- * stream that is down); it stays false while the stream reports one. When such a turn ends, the rows it wrote last,
- * its reply among them, are fetched.
+ * The open conversation's queue, read from GET /api/conversations/{id}/queue on open, after each turn, and whenever the
+ * conversation stream asks: on its open, on each turn's `init`, and on each `queue` cue, which the server sends as the
+ * queue changes (JF-208). A cue only asks for a read: two threads' changes can be sent out of order.
  */
-export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatBackgroundTurn {
-  const { selectedConvoId, streaming, fetchNewRows } = deps
-  const backgroundBusy = ref(false)
+export function useChatQueue(deps: UseChatQueueDeps): UseChatQueue {
+  const { selectedConvoId, streaming } = deps
   const stoppable = ref(false)
   const queueSize = ref(0)
   const stopDropsQueue = ref(false)
@@ -188,17 +178,15 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   let appliedClears: number | null = null
   let latestRead: Promise<ConversationQueueStatus | null> = Promise.resolve(null)
 
-  /** @param cued a busy event or a bus reopen asked for this read, so a turn may have ended unseen */
-  function refresh(cued = false, init = false): Promise<ConversationQueueStatus | null> {
-    latestRead = readOnce(cued, init)
+  function refresh(init = false): Promise<ConversationQueueStatus | null> {
+    latestRead = readOnce(init)
     return latestRead
   }
 
-  async function readOnce(cued: boolean, init: boolean): Promise<ConversationQueueStatus | null> {
+  async function readOnce(init: boolean): Promise<ConversationQueueStatus | null> {
     const token = reads.begin()
     const convoId = selectedConvoId.value
     if (convoId == null) {
-      backgroundBusy.value = false
       stoppable.value = false
       queueSize.value = 0
       stopDropsQueue.value = false
@@ -216,11 +204,8 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     if (selectedConvoId.value !== convoId) return null
     // Its answer is not what the page shows: a caller waiting to act on the line it read gets the one that is.
     if (!reads.isCurrent(token)) return latestRead
-    const busy = status ? status.busy === true : null
-    // A turn the line was shown for, or one a cue reported, wrote rows this tab did not stream.
-    const unseenRows = !streaming.value && (backgroundBusy.value || cued)
-    backgroundBusy.value = busy === true && !streaming.value
     if (status) {
+      const busy = status.busy === true
       stoppable.value = status.stoppable === true
       queueSize.value = status.queueSize ?? 0
       stopDropsQueue.value = status.stopDropsQueue === true
@@ -245,7 +230,6 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       readWhenAnsweredClear(status.answeredClearsInMs)
       loadedFor.value = convoId
     }
-    if (unseenRows && busy === false) void fetchNewRows()
     return status
   }
 
@@ -260,11 +244,6 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     loadedFor.value = null
   }
 
-  function reread() {
-    backgroundBusy.value = false
-    void refresh()
-  }
-
   watch(selectedConvoId, () => {
     stoppable.value = false
     queueSize.value = 0
@@ -272,20 +251,12 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     pending.value = []
     forgetLine()
     appliedClears = null
-    reread()
+    void refresh()
   }, { immediate: true })
   // Each turn's end: a message queued behind it may run on before its init arrives.
   watch(streaming, (now, was) => {
-    if (was && !now) reread()
+    if (was && !now) void refresh()
   })
-
-  const { onEvent, onOpen } = useEventBus()
-  onEvent('conversation.busy', (data) => {
-    const id = (data as { conversationId?: unknown } | null)?.conversationId
-    if (id != null && id === selectedConvoId.value) void refresh(true)
-  })
-  // The bus replays nothing, so a change published while it was down is read here.
-  onOpen(() => void refresh(true))
 
   // A read can list the message before the send's answer arrives; it carries the quote the server folded in. A request
   // held for its turn's init has left the line, so a send with its words and place is another.
@@ -299,7 +270,6 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   }
 
   return {
-    backgroundBusy,
     stoppable,
     queueSize,
     stopDropsQueue,
@@ -313,7 +283,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     alwaysInterrupt,
     answered,
     interrupted,
-    readQueue: opts => refresh(false, opts?.init === true),
+    readQueue: opts => refresh(opts?.init === true),
     showQueued,
     clearStoppable: () => {
       stoppable.value = false

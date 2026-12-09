@@ -40,9 +40,8 @@ import { useChatAttachments } from '~/composables/useChatAttachments'
 import { useChatScroll } from '~/composables/useChatScroll'
 import { useChatConversation, type ChatConversationLoadHooks } from '~/composables/useChatConversation'
 import { useAgentModel } from '~/composables/useAgentModel'
-import { useChatAnnouncePoller } from '~/composables/useChatAnnouncePoller'
-import { useChatBackgroundTurn, type QueuedMessageView } from '~/composables/useChatBackgroundTurn'
-import { SCRAPE_JOB_REPLY_GRACE_MS, scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
+import { useChatSavedRows } from '~/composables/useChatSavedRows'
+import { useChatQueue, type QueuedMessageView } from '~/composables/useChatQueue'
 import { mcpAppHostKey } from '~/composables/useMcpAppBridge'
 import { useChatSubagents } from '~/composables/useChatSubagents'
 import { openCounts, useChatBackgroundWork } from '~/composables/useChatBackgroundWork'
@@ -344,9 +343,8 @@ const groupedRows = computed(() => groupSelfEditRecords(shownRows.value,
 const displayMessages = computed(() => groupedRows.value.rows)
 
 // Inline-subagent display state (collapsible blocks and run header labels)
-// lives in useChatSubagents. Pure derivation over displayMessages; the
-// async-announce poller below is a separate concern (conversation refresh)
-// and stays here for now.
+// lives in useChatSubagents. Pure derivation over displayMessages; merging
+// saved rows (useChatSavedRows below) is a separate concern.
 const {
   subagentRunSlices,
   initSubagentCollapsedState,
@@ -375,26 +373,14 @@ convHooks.afterLoad = (msgs) => {
 }
 convHooks.afterPrepend = older => initSubagentCollapsedState(older)
 
-// Async-spawn announce / task-delivery poller (JCLAW-270/326) lives in
-// useChatAnnouncePoller. Conversation-refresh, not display — it merges
-// late-arriving rows into messages and applies the subagent-collapse default
-// to the runs a merge adds.
-// Owns its own 5s poll timer; placed after useChatSubagents for that init dep.
-const {
-  hasPendingAsyncAnnounce,
-  hasRecentTaskCreate,
-  pollForAnnounce,
-  mergeSavedRows,
-  holdingRows,
-  keepPollingFor,
-} = useChatAnnouncePoller({ messages, selectedConvoId, streaming, initSubagentCollapsedState, appendRows: appendFollowing })
-provide(scrapeJobEndedKey, () => keepPollingFor(SCRAPE_JOB_REPLY_GRACE_MS))
+// Merges the rows the conversation stream says were saved, applying the subagent-collapse default to the runs a merge
+// adds; placed after useChatSubagents for that dep.
+const { mergeSavedRows, holdingRows } = useChatSavedRows({
+  messages, selectedConvoId, initSubagentCollapsedState, appendRows: appendFollowing,
+})
 
-// The open conversation's queue: whether Stop can stop its turn, the messages queued behind it, and backgroundBusy, a
-// turn the conversation stream does not report (before its init, or while the stream is down), which drives the
-// "Working…" line; such a turn's rows arrive through the poller above.
+// The open conversation's queue: whether Stop can stop its turn, and the messages queued behind it.
 const {
-  backgroundBusy,
   stoppable,
   queueSize,
   stopDropsQueue,
@@ -411,7 +397,7 @@ const {
   readQueue,
   showQueued,
   clearStoppable,
-} = useChatBackgroundTurn({ selectedConvoId, streaming, fetchNewRows: pollForAnnounce, streamUp: conversationStreamUp })
+} = useChatQueue({ selectedConvoId, streaming, streamUp: conversationStreamUp })
 // On a voice conversation Stop discards everything queued behind the turn, a waiting subagent result too, so the button
 // says so (JF-202); on every other conversation the next message runs instead (JF-197b, JF-227).
 const stopDrops = computed(() => (stopDropsQueue.value ? queueSize.value : 0))
@@ -521,7 +507,7 @@ watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
 // The outline (JF-232). The reset above runs as the id changes (flush: 'sync'), ahead of any watcher of the outline's,
 // so the outline's report for the conversation that opened always lands after the frame forgot the last one's.
 const outlineAnnouncement = ref('')
-const outlineRunning = computed(() => streaming.value || backgroundBusy.value)
+const outlineRunning = computed(() => streaming.value)
 const {
   outline: outlineData,
   shown: outlineShown,
@@ -1027,8 +1013,8 @@ const agentSkillsData = computed(() =>
   agentSkillsFetched.value?.agentId === selectedAgentId.value ? agentSkillsFetched.value.skills : [])
 watch(selectedAgentId, () => loadAgentSkills(), { immediate: true })
 // A value the operator adds on the Skills page, or a turn that changed a skill, shows without a reload.
-watch([streaming, backgroundBusy], ([now, busy], [before, wasBusy]) => {
-  if ((before && !now) || (wasBusy && !busy)) loadAgentSkills()
+watch(streaming, (now, before) => {
+  if (before && !now) loadAgentSkills()
 })
 onMounted(() => window.addEventListener('focus', loadAgentSkills))
 onBeforeUnmount(() => window.removeEventListener('focus', loadAgentSkills))
@@ -1119,13 +1105,8 @@ const {
 watch(streamProgressLabel, (label) => {
   if (streaming.value && checklistAnnouncement.value && checklistAnnouncement.value.label !== label) checklistAnnouncement.value = null
 })
-// Work the stream does not report, starting once the turn has ended, is news; the list's start or finish was said.
-watch(backgroundBusy, (busy) => {
-  if (busy && !streaming.value) checklistAnnouncement.value = null
-})
-
-// The region's one line per Background ending or failed Stop (M1 D53), until a turn starts or ends, a turn the stream
-// does not report begins, or the stream's next phase replaces it. A cloud model's label reads "Generating…" from idle
+// The region's one line per Background ending or failed Stop (M1 D53), until a turn starts or ends, or the stream's
+// next phase replaces it. A cloud model's label reads "Generating…" from idle
 // through the whole turn, so the label alone would keep the line for good. An ending is newer than a queued send's or
 // the checklist's line still held, which would otherwise outrank it and keep it unsaid.
 const backgroundAnnouncement = ref('')
@@ -1138,9 +1119,6 @@ watch(backgroundWork.announcement, (text) => {
 watch([streamProgressLabel, selectedConvoId, streamingMessageKey], () => {
   backgroundAnnouncement.value = ''
 })
-watch(backgroundBusy, (busy) => {
-  if (busy) backgroundAnnouncement.value = ''
-})
 
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
@@ -1149,8 +1127,7 @@ const progressAnnouncement = computed(() => {
   if (queuedAnnouncement.value) return queuedAnnouncement.value
   if (checklistAnnouncement.value) return checklistAnnouncement.value.text
   if (backgroundAnnouncement.value) return backgroundAnnouncement.value
-  if (streaming.value) return streamProgressLabel.value
-  return backgroundBusy.value ? 'Working…' : ''
+  return streaming.value ? streamProgressLabel.value : ''
 })
 watch(streamingMessageKey, (key) => {
   queuedAnnouncement.value = ''
@@ -1349,8 +1326,7 @@ const {
 // mountSuspended wait before calling the exposed method, so the async
 // gap doesn't manifest in practice.
 // eslint-disable-next-line vue/no-expose-after-await
-defineExpose({ addAttachments, attachedFiles, attachError, loadConversation, messages,
-  hasPendingAsyncAnnounce, hasRecentTaskCreate, pollForAnnounce, resolveAndLoadConversation,
+defineExpose({ addAttachments, attachedFiles, attachError, loadConversation, messages, resolveAndLoadConversation,
   subagentTranscript })
 
 function exportConversation() {
@@ -1738,24 +1714,6 @@ function exportConversation() {
                 class="text-sm tabular-nums"
                 aria-hidden="true"
               >{{ streamProgressElapsed }}</span>
-            </div>
-            <!--
-              A turn holding the conversation that the stream does not report: before its init, or while the
-              stream is down. No timer: the page cannot know when it started.
-            -->
-            <div
-              v-if="backgroundBusy && !streaming"
-              class="flex items-center gap-2 text-base text-fg-muted"
-              data-testid="background-turn-progress"
-            >
-              <img
-                src="/clawdia-micro.webp"
-                alt=""
-                width="16"
-                height="16"
-                class="h-4 w-4 shrink-0 select-none"
-              >
-              <span class="animate-pulse">Working…</span>
             </div>
             <ChatBrowserSetupBar
               v-if="streaming && browserSetupTurnKey && browserSetup?.active"

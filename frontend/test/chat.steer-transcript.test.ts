@@ -11,7 +11,7 @@ import { fakeConversationStreams, streamOn } from './conversation-stream'
  * the turn's `{"steered":n}` frame has the page read its saved row, which shows above the reply still streaming, under
  * its form's label and in the operator's own words (M1-62), never the framing the model was sent.
  */
-// The SSE bus is mocked so a test delivers the server's events to the handlers the page registers.
+// The SSE bus is mocked: what these tests drive reaches the page on the conversation stream alone.
 const bus = vi.hoisted(() => ({
   handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
 }))
@@ -24,12 +24,6 @@ vi.mock('~/composables/useEventBus', () => ({
     return { on, off: () => {}, onEvent: on, onOpen: () => {} }
   },
 }))
-
-function emitBus(type: string, data: unknown) {
-  for (const entry of bus.handlers) {
-    if (entry.type === type) entry.handler(data, type)
-  }
-}
 
 enableAutoUnmount(afterEach)
 afterAll(() => {
@@ -146,7 +140,7 @@ describe('Chat page — a request steered into the running reply', () => {
       pending = []
       clears = 1
       stream.send({ type: 'status', content: '{"steered":1}' })
-      emitBus('conversation.busy', { conversationId: 5, busy: true })
+      stream.cue('queue')
 
       await vi.waitFor(() => expect(page.find('[data-testid="queued-message"]').exists()).toBe(false))
       await vi.waitFor(() => expect(page.find('[data-testid="steered-text"]').exists()).toBe(true))
@@ -272,9 +266,9 @@ describe('Chat page — Steer from the Queue panel, through to the transcript', 
         metadata: { text: WORDS } })
       pending = []
       clears = 1
-      // As the server's take sends them: the turn's frame, then the busy cue every tab rereads the line on.
+      // As the server's take sends them: the turn's frame, then the queue cue every tab rereads the line on.
       stream.send({ type: 'status', content: '{"steered":1}' })
-      emitBus('conversation.busy', { conversationId: 5, busy: true })
+      stream.cue('queue')
 
       await vi.waitFor(() => expect(page.find('[data-testid="steered-label"]').exists()).toBe(true))
       await vi.waitFor(() => expect(page.find('[data-item-id="61"]').exists()).toBe(false))

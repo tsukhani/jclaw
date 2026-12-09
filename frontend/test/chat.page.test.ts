@@ -943,17 +943,10 @@ describe('Chat page — composer focus on entry', () => {
 })
 
 /**
- * JCLAW-270 async-spawn announce polling. After the parent's streaming turn
- * ends, an async {@code subagent_announce} Message can arrive seconds later;
- * the chat view polls {@code /api/conversations/{id}/messages} every 5s
- * while any tool result reports {@code status:RUNNING} without a matching
- * announce row yet, and stops the instant the announce lands or the page
- * unmounts. Tests below drive the loop by invoking the exposed
- * {@code pollForAnnounce} directly — that's the same code path the
- * {@code setInterval} tick runs, without the harness fragility of fake
- * timers + Nuxt's async-hydration runtime.
+ * Rows saved with no turn on the stream, such as an async subagent's announce (JCLAW-270): the conversation stream's
+ * {@code rows} cue says they were saved, and the page reads them then (JF-208).
  */
-describe('Chat page — async subagent announce polling', () => {
+describe('Chat page — rows a rows cue brings in', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -976,7 +969,6 @@ describe('Chat page — async subagent announce polling', () => {
     const vm = component.vm as unknown as {
       loadConversation: (id: number) => Promise<void>
       loadOlderMessages: () => Promise<void>
-      pollForAnnounce: () => Promise<void>
       messages: Array<{ id?: number }>
     }
     await vm.loadConversation(450)
@@ -999,8 +991,8 @@ describe('Chat page — async subagent announce polling', () => {
 
     // New rows are fetched from the newest settled reply a minute behind the newest row: turn 253.
     asked.length = 0
-    await vm.pollForAnnounce()
-    expect(asked).toEqual([{ after: '9253', limit: '500' }])
+    streamOn(450).cue('rows')
+    await vi.waitFor(() => expect(asked).toEqual([{ after: '9253', limit: '500' }]))
   })
 
   it('loads older turns from a button, for a reader who cannot scroll, and then hands focus to the list', async () => {
@@ -1032,18 +1024,17 @@ describe('Chat page — async subagent announce polling', () => {
     const { rows, component, vm } = await openLongConversation(260)
 
     rows.push({ id: 9261, role: 'assistant', content: 'committed first.', createdAt: longTurnAt(261) })
-    await vm.pollForAnnounce()
-    await flushPromises()
-    expect(component.text()).toContain('committed first.')
+    streamOn(450).cue('rows')
+    await vi.waitFor(() => expect(component.text()).toContain('committed first.'))
 
-    // Saved before 9261, so it carries the lower id, but its transaction commits only after that poll.
+    // Saved before 9261, so it carries the lower id, but its transaction commits only after that read.
     rows.splice(260, 0, { id: 9260, role: 'user', content: 'committed late.', createdAt: longTurnAt(260) })
-    await vm.pollForAnnounce()
-    await flushPromises()
-    expect(component.text()).toContain('committed late.')
+    streamOn(450).cue('rows')
+    await vi.waitFor(() => expect(component.text()).toContain('committed late.'))
+    expect(vm.messages.slice(-2).map(m => m.id)).toEqual([9260, 9261])
   })
 
-  it('polls for new messages when an async subagent run is pending', async () => {
+  it('renders the announce card of an async subagent run once a rows cue says it was saved', async () => {
     setupBaseChatApi()
     registerEndpoint('/api/conversations', () => [
       { id: 401, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
@@ -1051,9 +1042,9 @@ describe('Chat page — async subagent announce polling', () => {
         createdAt: '2026-05-14T10:00:00Z', updatedAt: '2026-05-14T10:00:00Z' },
     ])
     // First call (from loadConversation) returns the pre-announce shape:
-    // user, assistant, tool-result with status:RUNNING. Second call (the
-    // first poll tick) adds the subagent_announce row of a run the agent
-    // waited on — user-role, the kind the chat page still renders as a card.
+    // user, assistant, tool-result with status:RUNNING. The second, on the
+    // cue, adds the subagent_announce row of a run the agent waited on —
+    // user-role, the kind the chat page still renders as a card.
     let messagesCalls = 0
     registerEndpoint('/api/conversations/401/messages', () => {
       messagesCalls++
@@ -1094,218 +1085,22 @@ describe('Chat page — async subagent announce polling', () => {
     await flushPromises()
     const vm = component.vm as unknown as {
       loadConversation: (id: number) => Promise<void>
-      hasPendingAsyncAnnounce: () => boolean
-      pollForAnnounce: () => Promise<void>
     }
     await vm.loadConversation(401)
     await flushPromises()
-
-    // Pre-announce: the loop should recognise the pending state.
-    expect(vm.hasPendingAsyncAnnounce()).toBe(true)
     expect(component.find('[data-testid="subagent-announce-card"]').exists()).toBe(false)
+    expect(messagesCalls).toBe(1)
 
-    // One poll tick — second /messages call returns the announce row.
-    await vm.pollForAnnounce()
-    await flushPromises()
+    streamOn(401).cue('rows')
 
-    expect(component.find('[data-testid="subagent-announce-card"]').exists()).toBe(true)
+    await vi.waitFor(() => expect(component.find('[data-testid="subagent-announce-card"]').exists()).toBe(true))
+    expect(messagesCalls).toBe(2)
     expect(component.text()).toContain('research')
     expect(component.text()).toContain('Lightweight threads dance')
-    // And the pending check now reads false — loop will idle on next tick.
-    expect(vm.hasPendingAsyncAnnounce()).toBe(false)
   })
 
-  it('stops polling once the announce arrives', async () => {
-    setupBaseChatApi()
-    registerEndpoint('/api/conversations', () => [
-      { id: 402, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
-        peerId: 'admin', messageCount: 3, preview: 'stop after announce',
-        createdAt: '2026-05-14T10:00:00Z', updatedAt: '2026-05-14T10:00:00Z' },
-    ])
-    let messagesCalls = 0
-    registerEndpoint('/api/conversations/402/messages', () => {
-      messagesCalls++
-      const base = [
-        { id: 800, role: 'user', content: 'spawn async',
-          createdAt: '2026-05-14T10:00:00Z' },
-        { id: 801, role: 'assistant', content: 'Spawned.',
-          createdAt: '2026-05-14T10:00:01Z' },
-        { id: 802, role: 'tool',
-          content: '{"run_id":"5","conversation_id":"40010","status":"RUNNING"}',
-          createdAt: '2026-05-14T10:00:02Z' },
-      ]
-      if (messagesCalls >= 2) {
-        base.push({
-          id: 803, role: 'system' as unknown as 'tool',
-          content: 'Subagent completed',
-          // @ts-expect-error fixture-only fields not in Message type
-          messageKind: 'subagent_announce',
-          metadata: {
-            runId: 5, label: 'done', status: 'COMPLETED',
-            reply: 'done', childConversationId: 40010,
-          },
-          createdAt: '2026-05-14T10:00:06Z',
-        })
-      }
-      return base
-    })
-
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    const vm = component.vm as unknown as {
-      loadConversation: (id: number) => Promise<void>
-      hasPendingAsyncAnnounce: () => boolean
-      pollForAnnounce: () => Promise<void>
-    }
-    await vm.loadConversation(402)
-    await flushPromises()
-    const callsAfterLoad = messagesCalls
-
-    // Tick #1: announce arrives.
-    await vm.pollForAnnounce()
-    await flushPromises()
-    const callsAfterTick1 = messagesCalls
-    expect(callsAfterTick1).toBeGreaterThan(callsAfterLoad)
-    expect(vm.hasPendingAsyncAnnounce()).toBe(false)
-
-    // Now simulate two more interval ticks. The setInterval callback gates
-    // the network call on hasPendingAsyncAnnounce, so once the announce is
-    // in the list no further /messages calls should fire.
-    // Direct simulate by calling the same tick the interval would: noop.
-    // (We don't expose announcePollTick; the contract is "while pending").
-    // Re-asserting via the gate is enough — the interval handler will
-    // short-circuit on every subsequent tick.
-    expect(vm.hasPendingAsyncAnnounce()).toBe(false)
-  })
-
-  it('does not poll if no async run is pending', async () => {
-    setupBaseChatApi()
-    registerEndpoint('/api/conversations', () => [
-      { id: 403, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
-        peerId: 'admin', messageCount: 2, preview: 'fully sync',
-        createdAt: '2026-05-14T10:00:00Z', updatedAt: '2026-05-14T10:00:00Z' },
-    ])
-    // Synchronous tool result — no status:RUNNING anywhere. The poller's
-    // pending-check should return false even though the conversation does
-    // contain a tool row.
-    registerEndpoint('/api/conversations/403/messages', () => [
-      { id: 900, role: 'user', content: 'do the sync thing',
-        createdAt: '2026-05-14T10:00:00Z' },
-      { id: 901, role: 'assistant', content: '',
-        toolCalls: [
-          { id: 'call_y', type: 'function', icon: 'search',
-            function: { name: 'web_search', arguments: '{}' } },
-        ],
-        createdAt: '2026-05-14T10:00:01Z' },
-      { id: 902, role: 'tool', content: 'sync result body',
-        toolResults: 'call_y',
-        createdAt: '2026-05-14T10:00:02Z' },
-      { id: 903, role: 'assistant', content: 'Here you go.',
-        createdAt: '2026-05-14T10:00:03Z' },
-    ])
-
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    const vm = component.vm as unknown as {
-      loadConversation: (id: number) => Promise<void>
-      hasPendingAsyncAnnounce: () => boolean
-    }
-    await vm.loadConversation(403)
-    await flushPromises()
-
-    expect(vm.hasPendingAsyncAnnounce()).toBe(false)
-  })
-
-  it('triggers polling after a task_manager.createTask scheduled-task tool result', async () => {
-    // Bug 1 follow-up: after the user schedules a task, the fire that lands
-    // on the server has no SSE channel back to this tab — auto-delivery
-    // would otherwise only surface on manual reload. hasRecentTaskCreate
-    // detects the createTask fingerprint in tool-call results and keeps the
-    // poller awake long enough for the auto-delivered Message row to land.
-    setupBaseChatApi()
-    registerEndpoint('/api/conversations', () => [
-      { id: 410, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
-        peerId: 'admin', messageCount: 2, preview: 'task scheduled',
-        createdAt: '2026-05-14T10:00:00Z', updatedAt: '2026-05-14T10:00:00Z' },
-    ])
-    registerEndpoint('/api/conversations/410/messages', () => [
-      { id: 1200, role: 'user', content: 'remind me in 1m',
-        createdAt: new Date().toISOString() },
-      { id: 1201, role: 'assistant', content: 'Scheduled.',
-        createdAt: new Date().toISOString() },
-    ])
-
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    const vm = component.vm as unknown as {
-      loadConversation: (id: number) => Promise<void>
-      hasRecentTaskCreate: () => boolean
-      messages: Array<{ role: string, toolCalls?: Array<{ id: string, name: string, icon: string, arguments: string, resultText?: string | null }> }>
-    }
-    await vm.loadConversation(410)
-    await flushPromises()
-
-    // Without a task_manager tool call: poll trigger off.
-    expect(vm.hasRecentTaskCreate()).toBe(false)
-
-    // Splice a task_manager tool call onto the assistant row, mirroring the
-    // post-stream SSE shape. Detection keys on the tool name only —
-    // resultText is intentionally absent here to prove the simpler signal
-    // works even when the SSE frame omitted the result body.
-    const assistant = vm.messages.find(m => m.role === 'assistant')!
-    assistant.toolCalls = [{
-      id: 'call_task', name: 'task_manager', icon: 'tasks', arguments: '{"action":"createTask"}',
-      resultText: null,
-    }]
-
-    expect(vm.hasRecentTaskCreate()).toBe(true)
-  })
-
-  it('detects pending state from inline assistant.toolCalls (post-stream shape)', async () => {
-    // Regression: between stream-end and the next reload, the SSE tool_call
-    // frame folds the result into assistant.toolCalls[i].resultText rather
-    // than emitting a separate tool-role row. Without this branch, the
-    // poller would never fire on a same-page spawn-and-wait flow and the
-    // user would have to navigate away to see the announce land.
-    setupBaseChatApi()
-    registerEndpoint('/api/conversations', () => [
-      { id: 404, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
-        peerId: 'admin', messageCount: 2, preview: 'post-stream pending',
-        createdAt: '2026-05-14T10:00:00Z', updatedAt: '2026-05-14T10:00:00Z' },
-    ])
-    // Server has only the assistant row + tool row; the test then mutates the
-    // local list to mimic the post-stream shape (no separate tool-role row,
-    // result inline on the assistant row).
-    registerEndpoint('/api/conversations/404/messages', () => [
-      { id: 1000, role: 'user', content: 'spawn async',
-        createdAt: '2026-05-14T10:00:00Z' },
-      { id: 1001, role: 'assistant', content: 'Spawned!',
-        createdAt: '2026-05-14T10:00:01Z' },
-    ])
-
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    const vm = component.vm as unknown as {
-      loadConversation: (id: number) => Promise<void>
-      hasPendingAsyncAnnounce: () => boolean
-      messages: Array<{ role: string, toolCalls?: Array<{ id: string, name: string, icon: string, arguments: string, resultText?: string | null }> }>
-    }
-    await vm.loadConversation(404)
-    await flushPromises()
-
-    // Splice the inline-toolCall onto the streamed assistant row, mirroring
-    // what the chat page's tool_call SSE handler does live.
-    const assistant = vm.messages.find(m => m.role === 'assistant')!
-    assistant.toolCalls = [{
-      id: 'call_async', name: 'subagent_spawn', icon: 'users', arguments: '{}',
-      resultText: '{"run_id":"7","conversation_id":"40020","status":"RUNNING"}',
-    }]
-
-    expect(vm.hasPendingAsyncAnnounce()).toBe(true)
-  })
-
-  it('does not duplicate the user bubble when the announce arrives via poll', async () => {
-    // Regression: pollForAnnounce used to filter additions purely by
+  it('does not duplicate the user bubble when a rows cue brings in the announce', async () => {
+    // Regression: the announce poll used to filter additions purely by
     // id-not-in-knownIds. Optimistic local rows have id=null, so the
     // server-side copies of those same rows (which DO have ids) sailed
     // past the filter and got appended a second time. Symptom: the user
@@ -1361,7 +1156,6 @@ describe('Chat page — async subagent announce polling', () => {
     await flushPromises()
     const vm = component.vm as unknown as {
       loadConversation: (id: number) => Promise<void>
-      pollForAnnounce: () => Promise<void>
       messages: Array<{
         id: number | null
         role: string
@@ -1392,10 +1186,9 @@ describe('Chat page — async subagent announce polling', () => {
         }] },
     )
 
-    // Tick the poll. The next /messages fetch returns the full 5-row shape
-    // including the announce.
-    await vm.pollForAnnounce()
-    await flushPromises()
+    // The next /messages fetch returns the full 5-row shape including the announce.
+    streamOn(405).cue('rows')
+    await vi.waitFor(() => expect(vm.messages.some(m => m.role === 'system')).toBe(true))
 
     // Exactly ONE user row should remain — the optimistic one, now with its
     // server id backfilled. The assistant row's id should also be backfilled
@@ -1407,27 +1200,6 @@ describe('Chat page — async subagent announce polling', () => {
     expect(userRows[0]!.id).toBe(1100)
     const assistantWithContent = vm.messages.find(m => m.role === 'assistant' && m.content?.startsWith('Run id'))
     expect(assistantWithContent?.id).toBe(1103)
-    // Announce row should now be present in the local list.
-    expect(vm.messages.some(m => m.role === 'system')).toBe(true)
-  })
-
-  it('clears the polling interval on unmount', async () => {
-    setupBaseChatApi()
-    // Spy on the global clearInterval so we can assert the unmount hook
-    // releases the timer rather than leaving it dangling — leaked intervals
-    // are a real-world bug source when the test harness reuses jsdom across
-    // `it` blocks.
-    const clearSpy = vi.spyOn(globalThis, 'clearInterval')
-
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-
-    component.unmount()
-    await flushPromises()
-
-    // At least one clearInterval call must have happened; the chat page
-    // owns the announce poll's setInterval handle in onUnmounted.
-    expect(clearSpy).toHaveBeenCalled()
   })
 })
 

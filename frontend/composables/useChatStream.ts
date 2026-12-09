@@ -2,8 +2,8 @@ import { nextTick, onUnmounted, ref, triggerRef, watch, type Ref, type ShallowRe
 import type { CommandPick, PendingOverrides } from '~/composables/useAgentModel'
 import { useStreamMarkdownRender } from '~/composables/useStreamMarkdownRender'
 import type { UploadedAttachment } from '~/composables/useChatAttachments'
-import type { MergeSavedRowsOptions } from '~/composables/useChatAnnouncePoller'
-import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatQueue'
+import type { MergeSavedRowsOptions } from '~/composables/useChatSavedRows'
 import { useConversationStream, type TurnFrame } from '~/composables/useConversationStream'
 import { useEventBus } from '~/composables/useEventBus'
 import { apiErrorDetails } from '~/composables/useApiMutation'
@@ -161,15 +161,15 @@ export interface UseChatStreamDeps {
   browserSetupTurnKey: Ref<string | null>
   startBrowserSetupPolling: () => void
   startVideoPolling: () => void
-  /** Fetches the rows saved since the last read and merges them in server order (useChatAnnouncePoller). */
+  /** Fetches the rows saved since the last read and merges them in server order (useChatSavedRows). */
   mergeSavedRows: (opts?: MergeSavedRowsOptions) => Promise<void>
-  /** Reads the conversation's queue: busy, stoppable, the queued messages (useChatBackgroundTurn). */
+  /** Reads the conversation's queue: busy, stoppable, the queued messages (useChatQueue). */
   readQueue: (opts?: { init?: boolean }) => Promise<ConversationQueueStatus | null>
   /** Shows a message the server just queued until the next queue read lists it. */
   showQueued: (message: QueuedMessageView) => void
-  /** Whether the last merge held back a saved row for a send not yet answered (useChatAnnouncePoller). */
+  /** Whether the last merge held back a saved row for a send not yet answered (useChatSavedRows). */
   holdingRows?: () => boolean
-  /** Hides Stop until a new turn's own queue read says whether it applies (useChatBackgroundTurn). */
+  /** Hides Stop until a new turn's own queue read says whether it applies (useChatQueue). */
   clearStoppable?: () => void
   /** JCLAW-1196: picks made on a fresh chat, carried by the message that creates its conversation. */
   pendingOverrides?: { readonly value: PendingOverrides | null }
@@ -865,7 +865,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     triggerRef(messages)
   }
 
-  // The stream will not reopen by itself: the Working… line and the poller show the turn until the page reopens it.
+  // The stream will not reopen by itself: what was saved and queued shows until the page reopens it.
   function giveUpTurn() {
     dropUnseenTurn()
     void mergeRows()
@@ -894,6 +894,16 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     }
     if (event.type === 'resync') {
       handleResync()
+      return
+    }
+    // Cues: the server changed what no turn's frames carry (JF-208). Rows saved while a turn runs are read at its end,
+    // so its rounds never refetch rows the page shows.
+    if (event.type === 'queue') {
+      void readQueue()
+      return
+    }
+    if (event.type === 'rows') {
+      if (!turn) void mergeRows()
       return
     }
     // A compaction runs in the turn's prologue, ahead of its init, so its frames belong to no bubble.

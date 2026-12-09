@@ -74,7 +74,7 @@ class ConversationSinkReceivedAtTest extends UnitTest {
 
     private static Message append(Conversation conversation, List<Long> pendingIds) {
         Tx.run(() -> {
-            var sink = ConversationSink.announcing(conversation, false, 0, null, pendingIds);
+            var sink = ConversationSink.owningTurn(conversation, false, 0, null, pendingIds);
             sink.appendUserMessage("queued words", null);
         });
         return Tx.run(() -> Message.<Message>find("conversation.id = ?1 AND role = 'user'", conversation.id).first());

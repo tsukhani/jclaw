@@ -26,6 +26,7 @@ import utils.AppClock;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-327 tests: the shared dispatch backbone for the {@code message}
@@ -155,6 +156,27 @@ class DeliveryDispatcherTest extends UnitTest {
         assertEquals(1, msgs.size(),
                 "message landed on the parent-chain root, not the child conversation");
         assertEquals("from subagent", ((models.Message) msgs.get(0)).content);
+    }
+
+    @Test
+    void aWebDeliveryCuesTheRootConversationsViewsToReadItOnceItCommits() {
+        var parent = createAgent("ds-web-cue-p");
+        var child = createAgent("ds-web-cue-c");
+        var ids = Tx.run(() -> {
+            var rootConv = services.ConversationService.create(parent, "web", "admin");
+            var childConv = services.ConversationService.create(child, "web", "admin");
+            childConv.parentConversation = rootConv;
+            childConv.save();
+            return new long[] {rootConv.id, childConv.id};
+        });
+        var childHeard = new AtomicReference<List<String>>();
+
+        var rootHeard = StreamCues.heardWhile(ids[0], StreamCues.ROWS, () -> childHeard.set(StreamCues.heardWhile(ids[1],
+                StreamCues.ROWS, () -> assertTrue(Tx.run(() -> DeliveryDispatcher.dispatch(child, "web", "ignored",
+                        "from subagent")).ok()))));
+
+        assertEquals(List.of(StreamCues.ROWS), rootHeard, "the chat open on the root reads the message live");
+        assertEquals(List.of(), childHeard.get());
     }
 
     @Test

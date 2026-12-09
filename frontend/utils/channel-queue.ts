@@ -1,4 +1,4 @@
-import type { QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import type { QueuedMessageView } from '~/composables/useChatQueue'
 
 const CHANNEL_NAMES: Record<string, string> = { telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp' }
 

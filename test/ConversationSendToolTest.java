@@ -199,6 +199,40 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSendToTheChildCuesOnlyTheChildConversationsViewsToReadIt() {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        var parentHeard = new AtomicReference<List<String>>();
+
+        var childHeard = StreamCues.heardWhile(childConv.id, StreamCues.ROWS, () -> parentHeard.set(
+                StreamCues.heardWhile(parentConv.id, StreamCues.ROWS, () -> send(parentAgent.id,
+                        "{\"target\":\"child\",\"runId\":\"" + run.id + "\",\"message\":\"check radarr\"}"))));
+
+        assertEquals(List.of(StreamCues.ROWS), childHeard, "the transcript panel open on the child reads the row");
+        assertEquals(List.of(), parentHeard.get());
+    }
+
+    @Test
+    void aSendToTheParentCuesOnlyTheParentConversationsViewsToReadIt() {
+        seedRun(SubagentRun.Status.RUNNING);
+        var childHeard = new AtomicReference<List<String>>();
+
+        var parentHeard = StreamCues.heardWhile(parentConv.id, StreamCues.ROWS, () -> childHeard.set(
+                StreamCues.heardWhile(childConv.id, StreamCues.ROWS,
+                        () -> send(childAgent.id, "{\"message\":\"status: scanning\"}"))));
+
+        assertEquals(List.of(StreamCues.ROWS), parentHeard, "the chat open on the parent reads the row");
+        assertEquals(List.of(), childHeard.get());
+    }
+
+    @Test
+    void aRefusedSendCuesNothing() {
+        var heard = StreamCues.heardWhile(parentConv.id, StreamCues.ROWS,
+                () -> send(childAgent.id, "{\"target\":\"parent\",\"message\":\"orphan\"}"));
+
+        assertEquals(List.of(), heard);
+    }
+
+    @Test
     void childToParentRecordsPayloadTypeInMetadata() throws Exception {
         seedRun(SubagentRun.Status.RUNNING);
         var json = invokeTool(childAgent.id,
@@ -259,6 +293,15 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         assertFalse(thread.isAlive(), "conversation_send must complete within 10s");
         if (errorRef.get() != null) throw errorRef.get();
         return resultRef.get();
+    }
+
+    /** {@link #invokeTool} for a body that cannot throw a checked exception. */
+    private void send(Long callerAgentId, String argsJson) {
+        try {
+            invokeTool(callerAgentId, argsJson);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void commitAndReopen() {

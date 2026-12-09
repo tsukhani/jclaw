@@ -9,7 +9,7 @@ import type {
   RunningOrigin,
   RunningRequestView,
   SteerForm,
-} from '~/composables/useChatBackgroundTurn'
+} from '~/composables/useChatQueue'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 
@@ -45,7 +45,7 @@ export interface UseChatQueueActionsDeps {
   alwaysInterrupt: Ref<boolean>
   /**
    * Reads the queue again: the server's answer, or null when the read failed. Every other tab reads it on the
-   * `conversation.busy` event each write publishes.
+   * conversation stream's `queue` cue, which each write sends.
    */
   reread: () => Promise<ConversationQueueStatus | null>
   /** Says it through the page's polite live region (D53), which stays mounted while the rail folds or closes. */

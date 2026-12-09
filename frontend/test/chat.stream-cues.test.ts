@@ -4,11 +4,11 @@ import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-uti
 import { setResponseStatus } from 'h3'
 import { defineComponent, h, ref } from 'vue'
 import Chat from '~/pages/chat.vue'
-import { useChatBackgroundTurn, type UseChatBackgroundTurn } from '~/composables/useChatBackgroundTurn'
+import { useChatQueue, type UseChatQueue } from '~/composables/useChatQueue'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, serveTurnStart, streamOn, type FakeEventSource } from './conversation-stream'
 
-// The SSE bus is mocked so a test delivers the server's events to the handlers the page registers.
+// The SSE bus is mocked: what a test checks here reaches the page on the conversation stream alone (JF-208).
 const bus = vi.hoisted(() => ({
   handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
   openHandlers: [] as Array<() => void>,
@@ -29,12 +29,6 @@ vi.mock('~/composables/useEventBus', () => ({
     }
   },
 }))
-
-function emitBus(type: string, data: unknown) {
-  for (const entry of bus.handlers) {
-    if (entry.type === type) entry.handler(data, type)
-  }
-}
 
 enableAutoUnmount(afterEach)
 // A page's last reads can land after the file's environment closes, which vitest reports as a teardown error.
@@ -87,7 +81,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-type ChatVm = { loadConversation: (id: number) => Promise<void>, backgroundBusy: boolean }
+type ChatVm = { loadConversation: (id: number) => Promise<void> }
 
 function vmOf(component: VueWrapper) {
   return component.vm as unknown as ChatVm
@@ -101,60 +95,43 @@ async function openConversation(convoId: number) {
   return component
 }
 
-function backgroundLine(component: VueWrapper) {
-  return component.find('[data-testid="background-turn-progress"]')
-}
-
 function announcer(component: VueWrapper) {
   return component.find('[data-testid="chat-progress-announcer"]')
 }
 
-describe('Chat page — a turn the page is not streaming', () => {
-  it('shows Working… while such a turn holds the open conversation', async () => {
-    serveConversation(5, [row(1, 'user', 'find the report'), row(2, 'assistant', 'Starting on it.')])
+function streamingProgress(component: VueWrapper) {
+  return component.find('[data-testid="stream-progress"]')
+}
+
+function queuedTexts(component: VueWrapper) {
+  return component.findAll('[data-testid="queued-message"]').map(r => r.find('.rounded-2xl').text())
+}
+
+describe('Chat page — what the conversation stream cues', () => {
+  it('shows a busy conversation\'s turn once the stream begins it, and no line of its own before', async () => {
+    serveConversation(5, [row(1, 'user', 'find the report')])
     busy[5] = true
     serveQueue(5)
-
     const component = await openConversation(5)
+    await vi.waitFor(() => expect(queueReads[5]).toBe(1))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(streamingProgress(component).exists()).toBe(false)
+    expect(announcer(component).text()).toBe('')
 
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-    const line = backgroundLine(component)
-    expect(announcer(component).text()).toBe('Working…')
-    expect(line.find('[role="status"]').exists()).toBe(false)
-    expect(line.text()).toBe('Working…')
-    expect(line.element.firstElementChild).toBe(line.find('img').element)
-    expect(line.find('img').attributes('alt')).toBe('')
-    expect(component.find('[data-testid="stream-progress"]').exists()).toBe(false)
+    const stream = streamOn(5)
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Looking' })
+
+    await vi.waitFor(() => expect(streamingProgress(component).exists()).toBe(true))
+    expect(announcer(component).text()).toBe('Generating…')
   })
 
-  it('says Working… once such a turn starts after a Background ending was announced', async () => {
-    const crawl = { kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'main', status: 'RUNNING',
-      recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 2_000, outcome: null,
-      stopping: false, childConversationId: null, childAgentId: null, taskId: null }
-    let listing: { running: object[], ended: object[] } = { running: [crawl], ended: [] }
-    registerEndpoint('/api/conversations/5/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', ...listing }))
-    serveConversation(5, [row(1, 'user', 'crawl the hotels')])
-    serveQueue(5)
-    const component = await openConversation(5)
-
-    listing = { running: [], ended: [{ ...crawl, status: 'COMPLETED', recordedStatus: 'COMPLETED',
-      endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000 }] }
-    emitBus('conversation.background_work', { conversationId: 5 })
-    await vi.waitFor(() => expect(announcer(component).text()).toBe('held.test completed'))
-
-    busy[5] = true
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
-
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-    expect(announcer(component).text()).toBe('Working…')
-  })
-
-  it('shows nothing while the open conversation is idle, or when its queue cannot be read', async () => {
+  it('says nothing while the open conversation is idle, or when its queue cannot be read', async () => {
     serveConversation(5, [row(1, 'user', 'hello')])
     serveQueue(5)
     const idle = await openConversation(5)
     expect(queueReads[5]).toBe(1)
-    expect(backgroundLine(idle).exists()).toBe(false)
+    expect(streamingProgress(idle).exists()).toBe(false)
     expect(announcer(idle).text()).toBe('')
     idle.unmount()
 
@@ -164,125 +141,88 @@ describe('Chat page — a turn the page is not streaming', () => {
       return { error: 'queue unavailable' }
     })
     const unreadable = await openConversation(6)
-    expect(backgroundLine(unreadable).exists()).toBe(false)
+    expect(streamingProgress(unreadable).exists()).toBe(false)
+    expect(announcer(unreadable).text()).toBe('')
   })
 
-  it('renders a round the turn commits and, once the conversation goes idle, its reply', async () => {
+  it('renders the rows a rows cue says were saved while no turn runs, with one read', async () => {
     const rows = [row(1, 'user', 'find the report')]
-    serveConversation(5, rows)
-    busy[5] = true
+    const asked = serveConversation(5, rows)
     serveQueue(5)
     const component = await openConversation(5)
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
+    const reads = asked.length
 
-    rows.push(row(2, 'assistant', 'Halfway through the report.'))
-    emitBus('conversation.updated', { conversationId: 5 })
-    await vi.waitFor(() => expect(component.text()).toContain('Halfway through the report.'))
-    expect(backgroundLine(component).exists()).toBe(true)
+    rows.push(row(2, 'assistant', 'The report is ready.'))
+    streamOn(5).cue('rows')
 
-    rows.push(row(3, 'assistant', 'The report is ready.'))
-    busy[5] = false
-    emitBus('conversation.busy', { conversationId: 5, busy: false })
-
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(false))
-    expect(announcer(component).text()).toBe('')
     await vi.waitFor(() => expect(component.text()).toContain('The report is ready.'))
+    // No reply here is a minute old, so the read starts before the oldest row shown.
+    expect(asked.slice(reads)).toEqual([{ after: '0', limit: '500' }])
     expect(component.text().split('The report is ready.')).toHaveLength(2)
   })
 
-  it('renders the reply of a turn that ended before any read saw it busy', async () => {
+  it('shows a row once however many rows cues announce it', async () => {
     const rows = [row(1, 'user', 'hello')]
     serveConversation(5, rows)
     serveQueue(5)
     const component = await openConversation(5)
-    expect(backgroundLine(component).exists()).toBe(false)
 
-    // A fast turn, or one whose only reply is an error row written outside the announcing sink.
     rows.push(row(2, 'assistant', 'No provider is configured for this agent.'))
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
-    emitBus('conversation.busy', { conversationId: 5, busy: false })
+    streamOn(5).cue('rows')
+    streamOn(5).cue('rows')
 
     await vi.waitFor(() => expect(component.text()).toContain('No provider is configured for this agent.'))
+    for (let i = 0; i < 5; i++) await flushPromises()
     expect(component.text().split('No provider is configured for this agent.')).toHaveLength(2)
-    expect(backgroundLine(component).exists()).toBe(false)
   })
 
-  it('renders the rows committed while the event stream was down once it reconnects', async () => {
+  it('fetches nothing on a rows cue while a turn streams, and shows the cued row once the turn ends', async () => {
+    const rows = [row(1, 'user', 'earlier')]
+    const asked = serveConversation(5, rows)
+    serveQueue(5)
+    const component = await openConversation(5)
+    const stream = streamOn(5)
+    rows.push(row(2, 'user', 'the next question'))
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Work' })
+    await vi.waitFor(() => expect(component.text()).toContain('the next question'))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    const reads = asked.length
+
+    rows.push(row(3, 'system', 'A background task finished.'))
+    stream.cue('rows')
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(asked.length).toBe(reads)
+
+    rows.push(row(4, 'assistant', 'Working on it is done.'))
+    stream.send({ type: 'complete', content: 'Working on it is done.' })
+    await vi.waitFor(() => expect(component.text()).toContain('A background task finished.'))
+    expect(component.text().split('Working on it is done.')).toHaveLength(2)
+  })
+
+  it('renders the rows saved while the conversation stream was away once it reopens', async () => {
     const rows = [row(1, 'user', 'hello')]
     serveConversation(5, rows)
     serveQueue(5)
     const component = await openConversation(5)
 
     rows.push(row(2, 'assistant', 'Written during the outage.'))
-    for (const handler of bus.openHandlers) handler()
+    streamOn(5).open()
 
     await vi.waitFor(() => expect(component.text()).toContain('Written during the outage.'))
     expect(queueReads[5]).toBe(2)
-    expect(backgroundLine(component).exists()).toBe(false)
   })
 
-  it('keeps Working… showing across a reconnect while the turn still runs', async () => {
-    serveConversation(5, [row(1, 'user', 'hello')])
-    busy[5] = true
-    let held = false
-    let release!: () => void
-    const reconnectRead = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    serveQueue(5, async () => {
-      if (held) await reconnectRead
-      return { busy: busy[5] === true, queueSize: 0 }
-    })
-    const component = await openConversation(5)
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-
-    held = true
-    for (const handler of bus.openHandlers) handler()
-    await vi.waitFor(() => expect(queueReads[5]).toBe(2))
-    expect(backgroundLine(component).exists()).toBe(true)
-
-    release()
-    for (let i = 0; i < 5; i++) await flushPromises()
-    expect(backgroundLine(component).exists()).toBe(true)
-  })
-
-  it('reads the queue again on a busy change, since the event alone may arrive out of order', async () => {
+  it('reads the queue once for each queue cue', async () => {
     serveConversation(5, [row(1, 'user', 'hello')])
     serveQueue(5)
-    const component = await openConversation(5)
-
-    busy[5] = true
-    emitBus('conversation.busy', { conversationId: 5, busy: false })
-
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-    expect(queueReads[5]).toBe(2)
-  })
-
-  it('ignores a busy change in another conversation', async () => {
-    serveConversation(5, [row(1, 'user', 'hello')])
-    serveQueue(5)
-    serveQueue(6)
-    busy[6] = true
-    const component = await openConversation(5)
-
-    emitBus('conversation.busy', { conversationId: 6, busy: true })
-    await flushPromises()
-
+    await openConversation(5)
     expect(queueReads[5]).toBe(1)
-    expect(queueReads[6]).toBeUndefined()
-    expect(backgroundLine(component).exists()).toBe(false)
-  })
 
-  it('reads the queue again when the event stream reconnects', async () => {
-    serveConversation(5, [row(1, 'user', 'hello')])
-    serveQueue(5)
-    const component = await openConversation(5)
-    expect(backgroundLine(component).exists()).toBe(false)
-
-    busy[5] = true
-    for (const handler of bus.openHandlers) handler()
-
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
+    streamOn(5).cue('queue')
+    await vi.waitFor(() => expect(queueReads[5]).toBe(2))
+    streamOn(5).cue('queue')
+    await vi.waitFor(() => expect(queueReads[5]).toBe(3))
   })
 
   it('drops a queue read that lands after the operator switched conversations', async () => {
@@ -298,21 +238,20 @@ describe('Chat page — a turn the page is not streaming', () => {
 
     await vmOf(component).loadConversation(6)
     await flushPromises()
-    answer({ busy: true, queueSize: 0 })
+    const firstQueue = { busy: true, queueSize: 1, stoppable: true,
+      pending: [{ text: 'queued in the first', attachmentNames: [], position: 1 }] }
+    answer(firstQueue)
     for (let i = 0; i < 5; i++) await flushPromises()
 
     expect(component.text()).toContain('second conversation')
     expect(queueReads[6]).toBe(1)
-    expect(vmOf(component).backgroundBusy).toBe(false)
-    expect(backgroundLine(component).exists()).toBe(false)
+    expect(queuedTexts(component)).toEqual([])
+    expect(component.find('[data-testid="chat-stop"]').exists()).toBe(false)
   })
 })
 
 describe('Chat page — a message another tab queues', () => {
-  const queuedTexts = (component: VueWrapper) =>
-    component.findAll('[data-testid="queued-message"]').map(r => r.find('.rounded-2xl').text())
-
-  it('shows it as a Queued row as soon as the busy event the queueing publishes arrives, and Stop, which keeps it, says only Stop generating', async () => {
+  it('shows it as a Queued row as soon as the queue cue the queueing sends arrives, and Stop, which keeps it, says only Stop generating', async () => {
     serveConversation(5, [row(1, 'user', 'long job')])
     let status: Record<string, unknown> = { busy: true, queueSize: 0, stoppable: true, stopDropsQueue: false, pending: [] }
     serveQueue(5, async () => structuredClone(status) as { busy: boolean, queueSize: number })
@@ -325,7 +264,7 @@ describe('Chat page — a message another tab queues', () => {
     const reads = queueReads[5]!
 
     status = { ...status, queueSize: 1, pending: [{ text: 'sent from tab A', attachmentNames: [], position: 1 }] }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(queuedTexts(component)).toEqual(['sent from tab A']))
     expect(queueReads[5]).toBe(reads + 1)
@@ -368,13 +307,11 @@ describe('Chat page — a message another tab queues', () => {
     return { component, queue }
   }
 
-  const streamingProgress = (component: VueWrapper) => component.find('[data-testid="stream-progress"]')
-
   it('empties its Queued rows at once when a /queue clear drops them, while the turn streams on', async () => {
     const { component, queue } = await streamingWithTwoQueued()
 
     queue.status = { ...queue.status, queueSize: 0, pending: [], clears: 1 }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(queuedTexts(component)).toEqual([]))
     expect(streamingProgress(component).exists()).toBe(true)
@@ -385,7 +322,7 @@ describe('Chat page — a message another tab queues', () => {
     const reads = queueReads[5]!
 
     queue.status = { ...queue.status, queueSize: 0, pending: [] }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(queueReads[5]).toBe(reads + 1))
     for (let i = 0; i < 5; i++) await flushPromises()
@@ -396,19 +333,19 @@ describe('Chat page — a message another tab queues', () => {
     const { component, queue } = await streamingWithTwoQueued()
     queue.status = { ...queue.status, queueSize: 1, pending: [{ text: 'third', attachmentNames: [], position: 1 }],
       clears: 1 }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
     await vi.waitFor(() => expect(queuedTexts(component)).toEqual(['third']))
     const reads = queueReads[5]!
 
     queue.status = { ...queue.status, queueSize: 0, pending: [] }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(queueReads[5]).toBe(reads + 1))
     for (let i = 0; i < 5; i++) await flushPromises()
     expect(queuedTexts(component)).toEqual(['third'])
   })
 
-  it('typed /queue clear: the command answers, and the busy event its clear publishes empties the Queued rows', async () => {
+  it('typed /queue clear: the command answers, and the queue cue its clear sends empties the Queued rows', async () => {
     const bodies = serveTurnStart(() => ({ status: 'command', conversationId: 5, content: 'Dropped 2 waiting messages.',
       saved: false }))
     const { component, queue } = await streamingWithTwoQueued()
@@ -417,7 +354,7 @@ describe('Chat page — a message another tab queues', () => {
     await component.find('form').trigger('submit.prevent')
     await vi.waitFor(() => expect(component.text()).toContain('Dropped 2 waiting messages.'))
     queue.status = { ...queue.status, queueSize: 0, pending: [], clears: 1 }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(queuedTexts(component)).toEqual([]))
     expect(bodies.map(b => b.message)).toEqual(['/queue clear'])
@@ -436,7 +373,7 @@ describe('Chat page — a message another tab queues', () => {
     await vi.waitFor(() => expect(stop().attributes('title')).toBe('Stop generating'))
 
     status = { ...status, queueSize: 1, pending: [{ text: 'said while it answered', attachmentNames: [], position: 1 }] }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
 
     await vi.waitFor(() => expect(stop().text()).toBe('Stop and drop 1 queued'))
   })
@@ -465,7 +402,7 @@ describe('Chat page — a send the server queues', () => {
     await component.find('form').trigger('submit.prevent')
 
     status = { ...status, queueSize: 1, pending: [{ id: 61, text: listed, attachmentNames: [], position: 1 }] }
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    streamOn(5).cue('queue')
     const rows = () => component.findAll('[data-testid="queued-message"]').map(r => r.find('.rounded-2xl').text())
     await vi.waitFor(() => expect(rows()).toHaveLength(1))
     answer()
@@ -488,11 +425,10 @@ describe('the queue read\'s hold on a message its turn took', () => {
     const pending = [{ text: 'and then this', attachmentNames: [], position: 1 }]
     let status: Record<string, unknown> = { busy: true, queueSize: 1, stoppable: true, pending }
     serveQueue(5, async () => structuredClone(status) as { busy: boolean, queueSize: number })
-    let api!: UseChatBackgroundTurn
+    let api!: UseChatQueue
     await mountSuspended(defineComponent({
       setup() {
-        api = useChatBackgroundTurn({ selectedConvoId: ref(5), streaming: ref(false), fetchNewRows: async () => {},
-          streamUp: ref(streamUp) })
+        api = useChatQueue({ selectedConvoId: ref(5), streaming: ref(false), streamUp: ref(streamUp) })
         return () => h('div')
       },
     }))
@@ -523,10 +459,10 @@ describe('the answered requests a read lists (JF-689)', () => {
 
   async function mountReader() {
     serveQueue(5, async () => structuredClone(status) as { busy: boolean, queueSize: number })
-    let api!: UseChatBackgroundTurn
+    let api!: UseChatQueue
     await mountSuspended(defineComponent({
       setup() {
-        api = useChatBackgroundTurn({ selectedConvoId: ref(5), streaming: ref(false), fetchNewRows: async () => {} })
+        api = useChatQueue({ selectedConvoId: ref(5), streaming: ref(false) })
         return () => h('div')
       },
     }))
@@ -579,30 +515,29 @@ describe('Chat page — the turns the conversation stream reports', () => {
     return stream
   }
 
-  it('shows no Working… line during a turn the stream reports, even on a busy event, nor after it when nothing is queued', async () => {
+  it('reads the queue on a queue cue during a turn the stream reports, keeps its progress, and says nothing once it ends', async () => {
     const rows = [row(1, 'user', 'earlier')]
     serveConversation(5, rows)
     serveQueue(5)
     const component = await openConversation(5)
     const stream = await sendAndStart(component, 5, rows)
+    const reads = queueReads[5]!
 
     busy[5] = true
-    emitBus('conversation.busy', { conversationId: 5, busy: true })
+    stream.cue('queue')
+    await vi.waitFor(() => expect(queueReads[5]).toBe(reads + 1))
     for (let i = 0; i < 5; i++) await flushPromises()
-    expect(vmOf(component).backgroundBusy).toBe(false)
-    expect(backgroundLine(component).exists()).toBe(false)
+    expect(streamingProgress(component).exists()).toBe(true)
     expect(announcer(component).text()).toBe('Generating…')
 
     busy[5] = false
     stream.send({ type: 'complete', content: 'Hello' })
-    await vi.waitFor(() => expect(component.find('[data-testid="stream-progress"]').exists()).toBe(false))
+    await vi.waitFor(() => expect(streamingProgress(component).exists()).toBe(false))
     for (let i = 0; i < 5; i++) await flushPromises()
-    expect(vmOf(component).backgroundBusy).toBe(false)
-    expect(backgroundLine(component).exists()).toBe(false)
     expect(announcer(component).text()).toBe('')
   })
 
-  it('shows Working… from a turn\'s end until the queued message\'s init, which the stream then renders', async () => {
+  it('shows nothing from a turn\'s end until the queued message\'s init, then the turn the stream begins', async () => {
     const rows = [row(1, 'user', 'earlier')]
     serveConversation(5, rows)
     serveQueue(5)
@@ -612,20 +547,20 @@ describe('Chat page — the turns the conversation stream reports', () => {
     busy[5] = true
     rows.push(row(3, 'assistant', 'Hello'))
     stream.send({ type: 'complete', content: 'Hello' })
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-    expect(component.find('[data-testid="stream-progress"]').exists()).toBe(false)
-    expect(announcer(component).text()).toBe('Working…')
+    await vi.waitFor(() => expect(streamingProgress(component).exists()).toBe(false))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(announcer(component).text()).toBe('')
 
     rows.push(row(4, 'user', 'the queued follow-up'))
     stream.send({ type: 'init', conversationId: 5 })
-    await vi.waitFor(() => expect(component.find('[data-testid="stream-progress"]').exists()).toBe(true))
-    expect(backgroundLine(component).exists()).toBe(false)
+    await vi.waitFor(() => expect(streamingProgress(component).exists()).toBe(true))
     await vi.waitFor(() => expect(component.text()).toContain('the queued follow-up'))
     expect(component.text().split('hello')).toHaveLength(2)
   })
 })
 
-describe('Chat page — tool calls a turn the page is not streaming adds', () => {
+// A subagent run inline in a conversation nothing owns saves its rounds with no turn on the stream, cueing each (JF-208).
+describe('Chat page — tool calls rows cues bring in', () => {
   type ToolRow = { id: number, role: string, content: string | null, createdAt: string, reasoning?: string, toolCalls?: unknown[], toolResults?: string }
 
   const at = (id: number) => `2026-11-06T10:00:${String(id).padStart(2, '0')}Z`
@@ -661,29 +596,24 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
     return component.findAll('pre').map(p => p.text())
   }
 
-  async function busyConversation(rows: ToolRow[]) {
+  async function openWith(rows: ToolRow[]) {
     serveConversation(5, rows)
-    busy[5] = true
     serveQueue(5)
-    const component = await openConversation(5)
-    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
-    return component
+    return openConversation(5)
   }
 
   function commit(rows: ToolRow[], ...added: ToolRow[]) {
     rows.push(...added)
-    emitBus('conversation.updated', { conversationId: 5 })
+    streamOn(5).cue('rows')
   }
 
   function finish(rows: ToolRow[], reply: ToolRow) {
-    rows.push(reply)
-    busy[5] = false
-    emitBus('conversation.busy', { conversationId: 5, busy: false })
+    commit(rows, reply)
   }
 
   it('shows each call once, on one collapsed block that grows, and the block a reload shows once the reply lands', async () => {
     const rows = [said(1, 'user', 'run it three times')]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
 
     commit(rows, ...round(2, 'call_a'))
     await vi.waitFor(() => expect(blocks(component)).toEqual(['1 tool call, closed']))
@@ -703,7 +633,7 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
 
   it('keeps a block the operator opened open on the row that takes its calls, through a round and the reply', async () => {
     const rows = [said(1, 'user', 'run it twice'), ...round(2, 'call_a')]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
     await component.find('button[title="Expand tool calls"]').trigger('click')
     await vi.waitFor(() => expect(blocks(component)).toEqual(['1 tool call, open']))
 
@@ -717,7 +647,7 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
 
   it('keeps each call open or closed as the operator left it when its block moves', async () => {
     const rows = [said(1, 'user', 'run it three times'), ...round(2, 'call_a'), ...round(4, 'call_b')]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
     await component.find('button[title="Expand tool calls"]').trigger('click')
     await vi.waitFor(() => expect(openResults(component)).toEqual(['call_b done']))
     await component.find('button[title="Expand this call"]').trigger('click')
@@ -735,7 +665,7 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
       said(1, 'user', 'run it'), ...round(2, 'call_a'), said(4, 'assistant', 'The run is done.'),
       said(5, 'user', 'run it again'),
     ]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
     await component.find('button[title="Expand tool calls"]').trigger('click')
     await vi.waitFor(() => expect(blocks(component)).toEqual(['1 tool call, open']))
 
@@ -745,7 +675,7 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
 
   it('shows a call\'s result when it commits after the call', async () => {
     const rows = [said(1, 'user', 'run it'), callRow(2, 'call_a')]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
     await component.find('button[title="Expand tool calls"]').trigger('click')
     await vi.waitFor(() => expect(blocks(component)).toEqual(['1 tool call, open']))
     expect(openResults(component)).toEqual([])
@@ -757,7 +687,7 @@ describe('Chat page — tool calls a turn the page is not streaming adds', () =>
 
   it('keeps a reasoning card the operator opened open across a merge', async () => {
     const rows = [said(1, 'user', 'run it'), { ...said(2, 'assistant', 'Starting on it.'), reasoning: 'Plan the run first.' }]
-    const component = await busyConversation(rows)
+    const component = await openWith(rows)
     await component.find('button[title="Expand reasoning"]').trigger('click')
     await vi.waitFor(() => expect(component.find('[data-reasoning-body]').exists()).toBe(true))
 

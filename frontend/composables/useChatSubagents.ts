@@ -9,8 +9,8 @@ import type { Message } from '~/types/api'
  * derived header/status labels the ChatMessage renderer consumes. This is pure display
  * derivation over the already-filtered `displayMessages` list plus a collapsed
  * Set — it does not touch the network or the message store, so it stays a
- * separate cohesive unit from the async-announce poller (which is conversation
- * refresh, not display).
+ * separate cohesive unit from useChatSavedRows (which is conversation refresh,
+ * not display).
  */
 
 /**

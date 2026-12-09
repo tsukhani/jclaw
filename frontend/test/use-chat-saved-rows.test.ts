@@ -1,39 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { defineComponent, h, ref, shallowRef } from 'vue'
 import type { Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import {
-  useChatAnnouncePoller,
-  type UseChatAnnouncePoller,
-  type UseChatAnnouncePollerDeps,
-} from '~/composables/useChatAnnouncePoller'
-
-// The SSE bus is mocked so a test delivers an event to the handler the poller registers.
-const { busHandlers, emitBus } = vi.hoisted(() => {
-  const busHandlers: Array<{ type: string, handler: (data: unknown, type: string) => void }> = []
-  function emitBus(type: string, data: unknown) {
-    for (const h of busHandlers) if (h.type === type) h.handler(data, type)
-  }
-  return { busHandlers, emitBus }
-})
-
-mockNuxtImport('useEventBus', () => {
-  const on = (type: string, handler: (data: unknown, type: string) => void) => {
-    busHandlers.push({ type, handler })
-  }
-  return () => ({ on, off: () => {}, onEvent: on, onOpen: () => {} })
-})
+  useChatSavedRows,
+  type UseChatSavedRows,
+  type UseChatSavedRowsDeps,
+} from '~/composables/useChatSavedRows'
 
 let messageReads = 0
 
-async function settle() {
-  for (let i = 0; i < 4; i++) await flushPromises()
-}
-
 afterEach(() => {
-  busHandlers.length = 0
   vi.useRealTimers()
 })
 
@@ -52,19 +30,18 @@ function msg(over: Partial<Message>): Message {
   return { role: 'user', content: '', ...over } as Message
 }
 
-async function mountPoller(over: Partial<UseChatAnnouncePollerDeps> = {}) {
-  const deps: UseChatAnnouncePollerDeps = {
+async function mountMerger(over: Partial<UseChatSavedRowsDeps> = {}) {
+  const deps: UseChatSavedRowsDeps = {
     messages: shallowRef<Message[]>([]),
     selectedConvoId: ref<number | null>(null),
-    streaming: ref(false),
     initSubagentCollapsedState: vi.fn(),
     ...over,
   }
-  let api!: UseChatAnnouncePoller
+  let api!: UseChatSavedRows
   const wrapper = await mountSuspended(
     defineComponent({
       setup() {
-        api = useChatAnnouncePoller(deps)
+        api = useChatSavedRows(deps)
         return () => h('div')
       },
     }),
@@ -72,51 +49,22 @@ async function mountPoller(over: Partial<UseChatAnnouncePollerDeps> = {}) {
   return { wrapper, deps, api }
 }
 
-describe('useChatAnnouncePoller', () => {
-  it('detects a pending async announce from a tool-role row, cleared once announced', async () => {
-    const messages = shallowRef<Message[]>([
-      msg({ role: 'tool', content: '{"status":"RUNNING","run_id":"r1"}' }),
-    ])
-    const { api } = await mountPoller({ messages })
-    expect(api.hasPendingAsyncAnnounce()).toBe(true)
-    // Announce row for r1 lands → no longer pending.
-    messages.value = [...messages.value, msg({ messageKind: 'subagent_announce', metadata: { runId: 'r1' } } as Partial<Message>)]
-    expect(api.hasPendingAsyncAnnounce()).toBe(false)
-  })
-
-  it('detects a pending async announce from an assistant toolCall resultText', async () => {
-    const { api } = await mountPoller({
-      messages: shallowRef([
-        msg({ role: 'assistant', toolCalls: [{ id: 't', name: 'spawn', resultText: '{"status":"RUNNING","run_id":"r2"}' }] } as Partial<Message>),
-      ]),
-    })
-    expect(api.hasPendingAsyncAnnounce()).toBe(true)
-  })
-
-  it('hasRecentTaskCreate is true for a fresh task_manager call and false once stale', async () => {
-    const recent = await mountPoller({
-      messages: shallowRef([
-        msg({ role: 'assistant', toolCalls: [{ id: 't', name: 'task_manager' }] } as Partial<Message>), // no createdAt → "now"
-      ]),
-    })
-    expect(recent.api.hasRecentTaskCreate()).toBe(true)
-
-    const stale = await mountPoller({
-      messages: shallowRef([
-        msg({
-          role: 'assistant',
-          createdAt: new Date(Date.now() - 40 * 60_000).toISOString(), // 40 min ago > 30 min grace
-          toolCalls: [{ id: 't', name: 'task_manager' }],
-        } as Partial<Message>),
-      ]),
-    })
-    expect(stale.api.hasRecentTaskCreate()).toBe(false)
-  })
-
-  it('pollForAnnounce appends newly-arrived rows by id', async () => {
+describe('useChatSavedRows', () => {
+  it('reads no rows on its own, however long the conversation stays open', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
     const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' })])
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(5) })
-    await api.pollForAnnounce()
+    await mountMerger({ messages, selectedConvoId: ref(5) })
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+    expect(messageReads).toBe(0)
+    expect(messages.value.map(m => m.id)).toEqual([1])
+  })
+
+  it('appends the rows saved since the newest shown, by id', async () => {
+    const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' })])
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(5) })
+    await api.mergeSavedRows()
     expect(messages.value).toHaveLength(2) // id 2 appended
     expect(messages.value[1]).toMatchObject({ id: 2, messageKind: 'subagent_announce' })
   })
@@ -134,9 +82,9 @@ describe('useChatAnnouncePoller', () => {
       msg({ id: 2, role: 'assistant', content: 'Spawning subagent: scout', subagentRunId: 9, createdAt: at }),
     ])
     const initSubagentCollapsedState = vi.fn()
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(7), initSubagentCollapsedState })
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(7), initSubagentCollapsedState })
 
-    await api.pollForAnnounce()
+    await api.mergeSavedRows()
 
     expect(messages.value.map(m => m.id)).toEqual([1, 2, 3, 4])
     expect(initSubagentCollapsedState.mock.calls.map(([rows]) => (rows as Message[]).map(m => m.id))).toEqual([[4]])
@@ -167,9 +115,9 @@ describe('useChatAnnouncePoller', () => {
       serveConversation(7, [{ id: 1, role: 'user', content: 'go', createdAt: at }, callRow(2, 'a'), resultRow(3, 'a')])
       const owner = msg({ id: 2, role: 'assistant', content: null, createdAt: at, toolCalls: [shownCall('a', null)], toolCallsCollapsed: false })
       const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'go', createdAt: at }), owner])
-      const { api } = await mountPoller({ messages, selectedConvoId: ref(7) })
+      const { api } = await mountMerger({ messages, selectedConvoId: ref(7) })
 
-      await api.pollForAnnounce()
+      await api.mergeSavedRows()
 
       expect(messages.value.map(m => m.id)).toEqual([1, 2, 3])
       expect(messages.value[1]).toBe(owner)
@@ -194,15 +142,15 @@ describe('useChatAnnouncePoller', () => {
           toolCalls: [shownCall('a', 'a done'), shownCall('c', 'c done')], toolCallsCollapsed: true }),
         msg({ id: 7, role: 'tool', content: 'c done', createdAt: at }),
       ])
-      const { api } = await mountPoller({ messages, selectedConvoId: ref(7) })
+      const { api } = await mountMerger({ messages, selectedConvoId: ref(7) })
 
-      await api.pollForAnnounce()
+      await api.mergeSavedRows()
 
       expect(messages.value.map(m => m.id)).toEqual([1, 2, 3, 4, 5, 6, 7])
       expect(owners(messages.value)).toEqual([[6, ['a: a done', 'b: b done', 'c: c done']]])
     })
 
-    it('drops the older of two overlapping polls when it lands last, so its window changes nothing', async () => {
+    it('drops the older of two overlapping merges when it lands last, so its window changes nothing', async () => {
       const older = [{ id: 1, role: 'user', content: 'go', createdAt: at }, callRow(2, 'a'), resultRow(3, 'a')]
       const newer = [...older, callRow(4, 'b'), resultRow(5, 'b')]
       let reads = 0
@@ -219,11 +167,11 @@ describe('useChatAnnouncePoller', () => {
         return structuredClone(newer)
       })
       const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'go', createdAt: at })])
-      const { api } = await mountPoller({ messages, selectedConvoId: ref(8) })
+      const { api } = await mountMerger({ messages, selectedConvoId: ref(8) })
 
-      const first = api.pollForAnnounce()
+      const first = api.mergeSavedRows()
       await vi.waitFor(() => expect(reads).toBe(1))
-      await api.pollForAnnounce()
+      await api.mergeSavedRows()
       const merged = messages.value
       expect(owners(merged)).toEqual([[4, ['a: a done', 'b: b done']]])
 
@@ -238,11 +186,11 @@ describe('useChatAnnouncePoller', () => {
       serveConversation(7, [{ id: 1, role: 'user', content: 'go', createdAt: at }, callRow(2, 'a'), resultRow(3, 'a')])
       const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'go', createdAt: at })])
       const appendRows = vi.fn((append: () => void) => append())
-      const { api } = await mountPoller({ messages, selectedConvoId: ref(7), appendRows })
+      const { api } = await mountMerger({ messages, selectedConvoId: ref(7), appendRows })
 
-      await api.pollForAnnounce()
+      await api.mergeSavedRows()
       const merged = messages.value
-      await api.pollForAnnounce()
+      await api.mergeSavedRows()
 
       expect(appendRows).toHaveBeenCalledTimes(1)
       expect(messages.value).toBe(merged)
@@ -258,51 +206,21 @@ describe('useChatAnnouncePoller', () => {
       append()
       seen.push(messages.value.map(m => m.id as number))
     })
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(5), appendRows })
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(5), appendRows })
 
-    await api.pollForAnnounce()
-    await api.pollForAnnounce()
+    await api.mergeSavedRows()
+    await api.mergeSavedRows()
 
     expect(seen).toEqual([[1], [1, 2]])
     expect(appendRows).toHaveBeenCalledTimes(1)
   })
 
-  it('pollForAnnounce is a no-op with no open conversation', async () => {
+  it('reads nothing with no open conversation', async () => {
     const messages = shallowRef<Message[]>([msg({ role: 'user', content: 'hi' })])
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(null) })
-    await api.pollForAnnounce()
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(null) })
+    await api.mergeSavedRows()
+    expect(messageReads).toBe(0)
     expect(messages.value).toHaveLength(1)
-  })
-
-  it('reloads the open conversation when the server says it changed, and ignores another one', async () => {
-    const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' })])
-    await mountPoller({ messages, selectedConvoId: ref(5) })
-
-    emitBus('conversation.updated', { conversationId: 6 })
-    await settle()
-    expect(messageReads).toBe(0)
-
-    emitBus('conversation.updated', { conversationId: 5 })
-    await settle()
-    expect(messageReads).toBe(1)
-    expect(messages.value.map(m => m.id)).toEqual([1, 2])
-  })
-
-  it('leaves a change that lands mid-stream to the poll once the stream ends', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' })])
-    const streaming = ref(true)
-    await mountPoller({ messages, selectedConvoId: ref(5), streaming })
-
-    emitBus('conversation.updated', { conversationId: 5 })
-    await settle()
-    expect(messageReads).toBe(0)
-
-    streaming.value = false
-    vi.advanceTimersByTime(5000)
-    await settle()
-    expect(messageReads).toBe(1)
-    expect(messages.value.map(m => m.id)).toEqual([1, 2])
   })
 
   it('fetches a resync\'s full reload from just before the oldest shown row, not from the newest settled one', async () => {
@@ -314,7 +232,7 @@ describe('useChatAnnouncePoller', () => {
     ]
     const asked = serveConversation(9, rows)
     const messages = shallowRef<Message[]>(rows.map(r => msg({ ...r } as Partial<Message>)))
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(9), streaming: ref(true) })
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(9) })
 
     await api.mergeSavedRows()
     await api.mergeSavedRows({ full: true })
@@ -334,7 +252,7 @@ describe('useChatAnnouncePoller', () => {
       { id: 6, role: 'assistant', content: 'Here it is.', createdAt: at },
     ])
     const messages = shallowRef<Message[]>([])
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(9), streaming: ref(true) })
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(9) })
     await api.mergeSavedRows()
     const reply = () => messages.value.find(m => m.id === 6)!
     expect(reply().toolCalls!.map(tc => tc.id)).toEqual(['c1'])
@@ -347,13 +265,10 @@ describe('useChatAnnouncePoller', () => {
   it('merges the rows a streaming turn asks for, leaving its bubble unpaired and last', async () => {
     const bubble = msg({ _key: 'bubble', role: 'assistant', content: 'Working on it' })
     const messages = shallowRef<Message[]>([msg({ id: 1, role: 'user', content: 'hi' }), bubble])
-    const { api } = await mountPoller({ messages, selectedConvoId: ref(5), streaming: ref(true) })
-
-    await api.pollForAnnounce()
-    expect(messageReads).toBe(1)
-    expect(messages.value.map(m => m.id ?? m._key)).toEqual([1, 'bubble'])
+    const { api } = await mountMerger({ messages, selectedConvoId: ref(5) })
 
     await api.mergeSavedRows({ pairable: m => m !== bubble })
+    expect(messageReads).toBe(1)
     expect(messages.value.map(m => m.id ?? m._key)).toEqual([1, 2, 'bubble'])
     expect(bubble.id).toBeUndefined()
   })

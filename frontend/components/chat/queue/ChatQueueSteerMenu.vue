@@ -8,7 +8,7 @@ import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuS
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { CHAT_SHELL } from '~/composables/useChatShell'
 import { useMenuTabOrder } from '~/composables/useMenuTabOrder'
-import type { SteerForm } from '~/composables/useChatBackgroundTurn'
+import type { SteerForm } from '~/composables/useChatQueue'
 
 const props = withDefaults(defineProps<{
   subject: string

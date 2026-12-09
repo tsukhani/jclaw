@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
-import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatQueue'
 import type { Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, FakeEventSource, openStreamsOn, serveTurnStart, streamOn } from './conversation-stream'
@@ -95,7 +95,6 @@ afterEach(() => {
 
 type ChatVm = {
   loadConversation: (id: number) => Promise<void>
-  pollForAnnounce: () => Promise<void>
   messages: Message[]
 }
 
@@ -391,7 +390,8 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await type(component, 'and one more thing')
 
     expect(bodies.map(b => b.message)).toEqual(['and one more thing'])
-    await vi.waitFor(() => expect(announcer(component).text()).toBe('Working…'))
+    await vi.waitFor(() => expect(progressLine(component).exists()).toBe(false))
+    expect(announcer(component).text()).toBe('')
     expect(queuedRows(component)).toEqual([])
     await vi.waitFor(() => expect(shown(component)).toEqual(['user: long job', `assistant: ${stopped}`,
       'user: and one more thing']))
@@ -982,7 +982,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     // Another tab's message is saved meanwhile, and a merge brings it in.
     rows.push(row(2, 'user', 'from another tab'))
-    await vmOf(component).pollForAnnounce()
+    streamOn(5).cue('rows')
     await vi.waitFor(() => expect(component.text()).toContain('from another tab'))
     answer()
 
@@ -992,7 +992,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
   it('shows a saved message with a waiting send\'s text once that send is answered as queued', async () => {
     const rows = [row(1, 'user', 'long job')]
-    serveConversation(5, rows)
+    const asked = serveConversation(5, rows)
     serveQueue(5, { busy: true, stoppable: true })
     let answer!: () => void
     const answered = new Promise<void>((resolve) => {
@@ -1008,7 +1008,9 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     // Another tab sent the same words first; until this send is answered, that row may be its saved copy.
     rows.push(row(2, 'user', 'again'))
-    await vmOf(component).pollForAnnounce()
+    const reads = asked.length
+    streamOn(5).cue('rows')
+    await vi.waitFor(() => expect(asked.length).toBe(reads + 1))
     for (let i = 0; i < 5; i++) await flushPromises()
     expect(shown(component)).toEqual(['user: long job', 'user: again'])
     answer()
@@ -1725,7 +1727,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     const { component } = await openConversation(5)
 
     rows.splice(1, 0, row(2, 'system', 'A task reported in.', { messageKind: 'task_run_result' }))
-    await vmOf(component).pollForAnnounce()
+    streamOn(5).cue('rows')
 
     await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2, 3]))
     const live = component.findAll('[data-testid]').map(e => e.attributes('data-testid'))
@@ -1817,5 +1819,49 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await flushPromises()
     expect(vmOf(component).messages).toEqual([])
     expect(openStreamsOn(5)).toEqual([])
+  })
+})
+
+describe('Chat page — a long tool-only turn (JF-208)', () => {
+  const at = (i: number) => new Date(Date.UTC(2026, 11, 9, 10, 0, 0) + i * 1000).toISOString()
+  const ROUNDS = 137
+
+  it('fetches no rows for any round of a 275-row tool-only turn, and reads the saved rows once at its end', async () => {
+    const rows: Row[] = [{ id: 1, role: 'user', content: `run it ${ROUNDS} times`, createdAt: at(0) }]
+    const asked = serveConversation(5, rows)
+    serveQueue(5, { busy: true, stoppable: true })
+    const { component, stream } = await openConversation(5)
+    stream.send({ type: 'init', conversationId: 5 })
+    await vi.waitFor(() => expect(progressLine(component).exists()).toBe(true))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    const reads = asked.length
+
+    for (let r = 0; r < ROUNDS; r++) {
+      const callId = `call_${r}`
+      // As the server saves a round before its frame goes out: the call's row, then its result's.
+      rows.push(
+        { id: 2 + 2 * r, role: 'assistant', content: null, createdAt: at(1 + 2 * r),
+          toolCalls: [{ id: callId, type: 'function', function: { name: 'exec', arguments: '{}' } }] },
+        { id: 3 + 2 * r, role: 'tool', content: `${callId} done`, createdAt: at(2 + 2 * r), toolResults: callId })
+      stream.send({ type: 'tool_call', id: callId, name: 'exec', arguments: '{}', resultText: `${callId} done` })
+      await flushPromises()
+    }
+    for (let i = 0; i < 5; i++) await flushPromises()
+
+    expect(rows).toHaveLength(275)
+    expect(asked.length).toBe(reads)
+    expect(component.findAll('button[title$="tool calls"]').map(b => b.text().replace(/\s+/g, ' ').trim()))
+      .toEqual([`${ROUNDS} tool calls`])
+
+    rows.push({ id: 276, role: 'assistant', content: 'All runs are done.', createdAt: at(276) })
+    setQueue(5, { busy: false })
+    stream.send({ type: 'complete', content: 'All runs are done.' })
+
+    await vi.waitFor(() => expect(vmOf(component).messages.at(-1)?.id).toBe(276))
+    // No reply is shown yet, so the read starts before the oldest row shown.
+    expect(asked.slice(reads)).toEqual([{ after: '0', limit: '500' }])
+    expect(component.findAll('button[title$="tool calls"]').map(b => b.text().replace(/\s+/g, ' ').trim()))
+      .toEqual([`${ROUNDS} tool calls`])
+    expect(times(component, 'All runs are done.')).toBe(1)
   })
 })

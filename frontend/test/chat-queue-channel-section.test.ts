@@ -6,7 +6,7 @@ import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import { useChatQueueActions } from '~/composables/useChatQueueActions'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 
 /**
  * The read-only Queue of a Telegram, Slack or WhatsApp conversation (JF-690) against a fake of the server's line: the

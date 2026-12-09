@@ -7,7 +7,7 @@ import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { useConfirm } from '~/composables/useConfirm'
 import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
 /**

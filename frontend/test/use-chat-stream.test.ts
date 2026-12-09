@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { defineComponent, h, ref, shallowRef } from 'vue'
 import type { ChecklistItem, Message } from '~/types/api'
-import type { ConversationQueueStatus } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus } from '~/composables/useChatQueue'
 import { useChatStream, type UseChatStream, type UseChatStreamDeps } from '~/composables/useChatStream'
 import ChatToolCalls from '~/components/chat/ChatToolCalls.vue'
 import { fakeConversationStreams, FakeEventSource, openStreamsOn, serveTurnStart, streamOn } from './conversation-stream'
@@ -1826,7 +1826,7 @@ describe('useChatStream', () => {
         await vi.advanceTimersByTimeAsync(600_000)
         expect(FakeEventSource.all).toHaveLength(11)
         expect(openStreamsOn(42)).toEqual([])
-        // Given up: the turn is dropped, so the Working… line and the poller show it from here.
+        // Given up: the turn is dropped, and its saved rows show in its place.
         expect(deps.streaming.value).toBe(false)
         expect(deps.messages.value).toEqual([])
         expect(deps.mergeSavedRows).toHaveBeenLastCalledWith({ pairable: expect.any(Function) })
@@ -1834,6 +1834,54 @@ describe('useChatStream', () => {
       finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('cues (JF-208)', () => {
+    it('reads the queue once on a queue cue, and merges no rows', async () => {
+      const deps = onConversation(42)
+      await mountStream(deps)
+      await flushPromises()
+      const reads = (deps.readQueue as ReturnType<typeof vi.fn>).mock.calls.length
+      const merges = (deps.mergeSavedRows as ReturnType<typeof vi.fn>).mock.calls.length
+
+      streamOn(42).cue('queue')
+      await flushPromises()
+
+      expect((deps.readQueue as ReturnType<typeof vi.fn>).mock.calls.slice(reads)).toEqual([[]])
+      expect(deps.mergeSavedRows).toHaveBeenCalledTimes(merges)
+    })
+
+    it('merges the saved rows once on a rows cue while no turn runs', async () => {
+      const deps = onConversation(42)
+      await mountStream(deps)
+      await flushPromises()
+      const merges = (deps.mergeSavedRows as ReturnType<typeof vi.fn>).mock.calls.length
+
+      streamOn(42).cue('rows')
+      await flushPromises()
+
+      expect((deps.mergeSavedRows as ReturnType<typeof vi.fn>).mock.calls.slice(merges))
+        .toEqual([[{ pairable: expect.any(Function) }]])
+    })
+
+    it('leaves a rows cue during a turn to the merge its terminal frame runs, and opens no bubble for it', async () => {
+      const deps = onConversation(42)
+      await mountStream(deps)
+      streamOn(42).send({ type: 'init', conversationId: 42 })
+      streamOn(42).send({ type: 'token', content: 'Work' })
+      await flushPromises()
+      const merges = (deps.mergeSavedRows as ReturnType<typeof vi.fn>).mock.calls.length
+
+      streamOn(42).cue('rows')
+      streamOn(42).cue('rows')
+      await flushPromises()
+      expect(deps.mergeSavedRows).toHaveBeenCalledTimes(merges)
+      expect(deps.messages.value.map(m => m.content)).toEqual(['Work'])
+
+      streamOn(42).send({ type: 'complete', content: 'Work done.' })
+      await flushPromises()
+      expect(deps.mergeSavedRows).toHaveBeenCalledTimes(merges + 1)
     })
   })
 

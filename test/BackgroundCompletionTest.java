@@ -170,6 +170,29 @@ class BackgroundCompletionTest extends UnitTest {
     }
 
     @Test
+    void withWakingOnAnAnnounceReachesAViewAsARowsCueThenTheTurnThatReadsIt() {
+        setWaking("true");
+        var chat = chat("cue-wake-on");
+        var run = run(chat, "alpha", false);
+
+        var heard = StreamCues.viewWhile(chat.conversationId(), () -> complete(chat, run, "alpha"));
+
+        assertEquals(List.of("cue rows", "cue queue", "frame init", "frame token", "frame status", "frame status",
+                "frame complete", "cue queue"), heard,
+                "the notice, which no turn's frames carry, then the woken turn, whose rows a view reads at its end");
+    }
+
+    @Test
+    void withWakingUnsetAnAnnounceReachesAViewAsOneRowsCueAndNoTurn() {
+        var chat = chat("cue-wake-unset");
+        var run = run(chat, "alpha", false);
+
+        var heard = StreamCues.viewWhile(chat.conversationId(), () -> complete(chat, run, "alpha"));
+
+        assertEquals(List.of("cue rows"), heard, "no wake follows the card, so the cue alone shows it");
+    }
+
+    @Test
     void withWakingOnARunThatCompletesWakesTheAgentToReadItsReply() {
         setWaking("true");
         var chat = chat("wake-done");

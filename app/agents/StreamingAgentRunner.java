@@ -809,23 +809,17 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * Every write of the turn goes through this one sink, fenced on its ownership. A turn no tab streams announces its
-     * commits, one streamed to a channel or to voice or one no reader is attached to: a chat page open on the
-     * conversation has no stream of it. The surface decides, not the conversation's channel: a tab streams its own turn
-     * in whatever conversation it opened. An inline child writes inside its parent's turn, as the sync engine's does.
+     * Every write of the turn goes through this one sink, fenced on its ownership. An inline child writes inside its
+     * parent's turn, as the sync engine's does.
      */
     private static ConversationSink sinkFor(TurnRequest turn, Conversation conversation, long generation,
                                             AtomicBoolean isCancelled) {
-        boolean announces = !turn.reader() || !ChannelType.WEB.value.equals(turn.channelType());
         return switch (turn.ownership()) {
             case TurnOwnership.Inline _ -> ConversationSink.insideParentTurn(conversation,
                     ConversationQueue.isBusy(conversation.id), generation, null);
-            case TurnOwnership.Owned owned -> announces
-                    ? ConversationSink.announcing(conversation, true, generation, isCancelled, owned.pendingIds())
-                    : new ConversationSink(conversation, generation, isCancelled, owned.pendingIds());
-            case TurnOwnership.Acquire _ -> announces
-                    ? ConversationSink.announcing(conversation, true, generation, isCancelled, List.of())
-                    : new ConversationSink(conversation, generation, isCancelled);
+            case TurnOwnership.Owned owned -> new ConversationSink(conversation, generation, isCancelled,
+                    owned.pendingIds());
+            case TurnOwnership.Acquire _ -> new ConversationSink(conversation, generation, isCancelled);
         };
     }
 

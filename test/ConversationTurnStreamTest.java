@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.Tx;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -33,6 +34,8 @@ class ConversationTurnStreamTest extends UnitTest {
     private static final String RESYNC = "{\"type\":\"resync\"}";
     private static final String MARK = "{\"type\":\"status\",\"content\":\"next turn\"}";
     private static final String CAUGHT_UP = "data: {\"type\":\"caught_up\"}\n\n";
+    private static final String ROWS_CUE = "data: {\"type\":\"rows\"}\n\n";
+    private static final String QUEUE_CUE = "data: {\"type\":\"queue\"}\n\n";
 
     private static final Pattern EVENT = Pattern.compile("\\Aid: (\\d+)\ndata: ([^\n]*)\n\n\\z");
 
@@ -129,6 +132,79 @@ class ConversationTurnStreamTest extends UnitTest {
         assertEquals(COMPLETE, parse(raw.get(2)).data());
         unsubscribe.run();
         unsubscribeIds.run();
+    }
+
+    @Test
+    void aCueReachesEveryViewerAtOnceWithNoIdLineAndIsNotReplayedToAReconnect() {
+        long conversation = conversation();
+        var watching = new RecordingSink(true);
+        var unsubscribeWatching = ConversationTurnStream.subscribe(conversation, null, watching);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publish(json(INIT));
+        ConversationTurnStream.rowsSaved(conversation);
+        ConversationTurnStream.queueChanged(conversation);
+
+        var raw = watching.awaitRaw(3);
+        var init = parse(raw.get(0));
+        assertEquals(INIT, init.data());
+        assertEquals(List.of(ROWS_CUE, QUEUE_CUE), raw.subList(1, 3));
+
+        var reconnect = new RecordingSink(true);
+        var unsubscribeReconnect = ConversationTurnStream.subscribe(conversation, init.id(), reconnect, true);
+        turn.end(json(COMPLETE));
+        var resumed = reconnect.awaitRaw(2);
+        assertEquals(CAUGHT_UP, resumed.get(0), "the cues are not kept, so nothing after init is missed");
+        assertEquals(COMPLETE, parse(resumed.get(1)).data());
+        assertEquals(2, reconnect.raw().size());
+        unsubscribeReconnect.run();
+        unsubscribeWatching.run();
+    }
+
+    @Test
+    void aCueReachesAViewerBetweenTurns() {
+        long conversation = conversation();
+        var sink = new RecordingSink(true);
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink, true);
+
+        ConversationTurnStream.queueChanged(conversation);
+        ConversationTurnStream.rowsSaved(conversation);
+
+        assertEquals(List.of(CAUGHT_UP, QUEUE_CUE, ROWS_CUE), sink.awaitRaw(3));
+        unsubscribe.run();
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+    }
+
+    @Test
+    void aCueToAConversationNoViewFollowsLeavesNoState() {
+        long conversation = conversation();
+
+        var heard = StreamCues.heardWhile(conversation, StreamCues.QUEUE, () -> {
+            ConversationTurnStream.queueChanged(conversation);
+            ConversationTurnStream.rowsSaved(conversation);
+        });
+
+        assertEquals(List.of(StreamCues.QUEUE), heard);
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+    }
+
+    @Test
+    void aRowsCueWaitsForTheCommitAndARollbackSendsNone() {
+        long conversation = conversation();
+        var heldUntilCommit = new ArrayList<List<String>>();
+
+        var committed = StreamCues.heardWhile(conversation, StreamCues.ROWS, () -> Tx.run(() -> {
+            ConversationTurnStream.rowsSaved(conversation);
+            heldUntilCommit.add(StreamCues.heardWhile(conversation, StreamCues.ROWS, () -> {}));
+        }));
+        var rolledBack = StreamCues.heardWhile(conversation, StreamCues.ROWS, () -> assertThrows(
+                IllegalStateException.class, () -> Tx.run((Runnable) () -> {
+                    ConversationTurnStream.rowsSaved(conversation);
+                    throw new IllegalStateException("rolled back");
+                })));
+
+        assertEquals(List.of(List.of()), heldUntilCommit);
+        assertEquals(List.of(StreamCues.ROWS), committed);
+        assertEquals(List.of(), rolledBack);
     }
 
     @Test
@@ -1592,15 +1668,38 @@ class ConversationTurnStreamTest extends UnitTest {
 
     /** Records every event; {@link #awaitData} waits for the frame that ends what a test expects. */
     static final class RecordingSink implements ConversationTurnStream.Sink {
+        private static final Pattern CUE = Pattern.compile("\\Adata: \\{\"type\":\"(rows|queue)\"\\}\n\n\\z");
+
         private final List<String> raw = new ArrayList<>(); // guarded by this
+        private final List<String> cues = new ArrayList<>(); // guarded by this
+        private final boolean keepsCues;
         final AtomicReference<Thread> writer = new AtomicReference<>();
         final CountDownLatch closed = new CountDownLatch(1);
+
+        RecordingSink() {
+            this(false);
+        }
+
+        /**
+         * @param keepsCues whether a {@code rows} or {@code queue} cue is recorded among the other writes; otherwise it
+         *                  is set apart in {@link #cues}, since a queue cue goes out on every acquire and release, and a
+         *                  test about a turn's frames would have to step over each
+         */
+        RecordingSink(boolean keepsCues) {
+            this.keepsCues = keepsCues;
+        }
 
         @Override
         public synchronized void write(byte[] event) {
             writer.set(Thread.currentThread());
-            raw.add(new String(event, StandardCharsets.UTF_8));
+            var written = new String(event, StandardCharsets.UTF_8);
+            if (!keepsCues && CUE.matcher(written).matches()) cues.add(written);
+            else raw.add(written);
             notifyAll();
+        }
+
+        synchronized List<String> cues() {
+            return List.copyOf(cues);
         }
 
         @Override

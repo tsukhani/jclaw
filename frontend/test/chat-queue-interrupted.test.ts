@@ -12,7 +12,7 @@ import type {
   ConversationQueueStatus,
   InterruptedRequestView,
   QueuedMessageView,
-} from '~/composables/useChatBackgroundTurn'
+} from '~/composables/useChatQueue'
 
 /**
  * The Queue section's Always interrupt, answered requests and Interrupted subpanel (JF-689) against a fake of the

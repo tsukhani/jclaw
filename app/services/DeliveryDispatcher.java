@@ -445,14 +445,15 @@ public final class DeliveryDispatcher {
         msg.metadata = GsonHolder.GSON.toJson(metadata, Map.class);
         msg.save();
         if (outsideText) ConversationService.markReadOutsideContent(conv.id);
+        ConversationTurnStream.rowsSaved(conv.id);
         return DispatchResult.delivered();
     }
 
     /** Helper for callers (UI / docs / tool schemas): is {@code channelType}
      *  a deliverable channel via this dispatcher? Includes {@code web} —
-     *  routes to the calling agent's parent-chain root conversation so the
-     *  chat UI's poller picks the message up live, even for agents that
-     *  don't talk to an external chat platform. */
+     *  routes to the calling agent's parent-chain root conversation, which
+     *  a chat open on it reads live on its stream's cue, even for agents
+     *  that don't talk to an external chat platform. */
     public static boolean isSupported(String channelType) {
         if (channelType == null) return false;
         return switch (channelType.toLowerCase()) {

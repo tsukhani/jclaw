@@ -12,6 +12,7 @@ import play.db.jpa.JPA;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.TaskRunReports;
 import services.Tx;
@@ -80,7 +81,8 @@ public final class BackgroundCompletion {
 
     /**
      * Save {@code content} in {@code conversation} as a USER-role notice of {@code messageKind}, held for the turn
-     * {@link #wake} starts for it. Call inside the transaction that records the completion, and wake once it commits.
+     * {@link #wake} starts for it, and cue the conversation's views to read it once it commits: no turn's frames carry
+     * it. Call inside the transaction that records the completion, and wake once it commits.
      *
      * @param messageKind one of the kinds {@link #isNotice} knows: a subagent announce, a task run's result or a scrape
      *                    job's completion
@@ -96,6 +98,7 @@ public final class BackgroundCompletion {
         message.save();
         // Before the commit, so no turn reads the row before its own does.
         HELD.compute(conversation.id, (_, ids) -> with(ids, message.id));
+        ConversationTurnStream.rowsSaved(conversation.id);
         return message;
     }
 

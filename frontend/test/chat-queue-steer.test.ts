@@ -6,7 +6,7 @@ import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { STEER_MISSED_NOTE, STEER_NOT_YOURS_NOTE, startedByLine, useChatQueueActions } from '~/composables/useChatQueueActions'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 
 /**
  * Steer in the Queue panel (JF-205, M1-24): the menu's two forms, what each sends, what the item says once the server
