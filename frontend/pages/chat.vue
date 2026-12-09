@@ -51,7 +51,7 @@ import { useConversationSummaries } from '~/composables/useConversationSummaries
 import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, type SummaryMarker } from '~/utils/summary-markers'
 import { useChatReplyHandoff } from '~/composables/useChatReplyHandoff'
 import { QUOTE_KIND_LABELS, quoteFor, splitQuotedReply } from '~/utils/quoted-reply'
-import { steeredOf } from '~/utils/steered-message'
+import { requestLabels, wordsOf } from '~/utils/steered-message'
 import { includedOf } from '~/utils/included-answer'
 import { useStreamProgress } from '~/composables/useStreamProgress'
 import { findProviderModel, isLocalProvider, modelSupportsTools } from '~/composables/useProviders'
@@ -1383,8 +1383,8 @@ function exportConversation() {
   for (const msg of displayMessages.value) {
     if (msg.role === 'user') {
       // A steered Ask's content is the framing the model was sent, not what the operator wrote.
-      const steered = steeredOf(msg)
-      lines.push(steered ? `## User (${steered.label})\n\n${steered.text}\n` : `## User\n\n${msg.content}\n`)
+      const labels = requestLabels(msg)
+      lines.push(labels.length ? `## User (${labels.join(' · ')})\n\n${wordsOf(msg)}\n` : `## User\n\n${msg.content}\n`)
     }
     else if (msg.role === 'assistant') {
       lines.push(`## Assistant\n\n${msg.content}\n`)

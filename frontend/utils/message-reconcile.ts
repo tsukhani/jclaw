@@ -1,4 +1,5 @@
 import { splitQuotedReply } from '~/utils/quoted-reply'
+import { INCLUDED_KIND } from '~/utils/included-answer'
 import { hydrateToolCalls } from '~/utils/tool-calls'
 import { initCollapsedState } from '~/utils/thinking'
 import type { Message, MessageAttachment, ToolCall } from '~/types/api'
@@ -151,13 +152,17 @@ interface Turns {
 }
 
 /**
- * Only a message with no kind starts a turn where it is saved: a steered request is saved inside the turn it joined
- * (JF-205), and a notice can be saved while another turn runs.
+ * Only a message with no kind, or a side's answer the operator included, which waits in line as any request does
+ * (JF-692), starts a turn where it is saved: a steered request is saved inside the turn it joined (JF-205), and a notice
+ * can be saved while another turn runs.
  */
 function turnsOf(rows: Message[]): Turns {
   const ids = (keep: (r: Message) => boolean) => [...new Set(rows.filter(r => typeof r.id === 'number' && keep(r))
     .map(r => r.id!))].sort((a, b) => a - b)
-  return { starts: ids(r => r.role === 'user' && !r.messageKind), replies: ids(r => r.role === 'assistant') }
+  return {
+    starts: ids(r => r.role === 'user' && (!r.messageKind || r.messageKind === INCLUDED_KIND)),
+    replies: ids(r => r.role === 'assistant'),
+  }
 }
 
 /**

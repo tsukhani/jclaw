@@ -316,6 +316,31 @@ describe('Side conversations in Chat (JF-233)', () => {
   })
 })
 
+describe('Replying to an included side answer (JF-692)', () => {
+  it('quotes it as the side\'s answer, never as the operator\'s message', async () => {
+    const answer = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+    serveConversation(PARENT, [
+      { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+      { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+      { id: 3, role: 'user', content: `From side conversation “Find which certbot hook reloads nginx”:\n\n${answer}`,
+        messageKind: 'side_answer', metadata: { sideId: 9306, title: 'Find which certbot hook reloads nginx', text: answer },
+        createdAt: '2026-12-05T07:41:00Z' },
+      { id: 4, role: 'assistant', content: 'So the deploy hook reloads it.', createdAt: '2026-12-05T07:41:05Z' },
+    ] as never)
+    const bodies = serveTurnStart(() => ({ status: 'started' }))
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(component.find('[data-message-id="3"]').exists()).toBe(true), { timeout: 3000 })
+
+    await component.find('[data-message-id="3"] [data-testid="reply-message"]').trigger('click')
+    expect(component.findAll('[data-testid="reply-quote"] div div').map(d => d.text()))
+      .toEqual(['Replying to a side conversation\'s answer', answer])
+    await send(component, 'Is that the only one?')
+
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    expect([bodies[0]!.message, bodies[0]!.quote]).toEqual(['Is that the only one?', { kind: 'side_answer', text: answer }])
+  })
+})
+
 describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
   const TITLE = 'Find which certbot hook reloads nginx'
   const ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'

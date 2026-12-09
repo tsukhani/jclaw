@@ -183,6 +183,36 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id).apply("m1").sourceMessageId());
     }
 
+    private static final String SIDE_SKIP = "Auto-capture skipped: conversation %d's turn answered a side"
+            + " conversation's included answer, whose words are the side's, not the operator's";
+
+    /** The capture events a turn answering a side's included answer logs, for {@code a}'s web chat. */
+    private static List<String> skipsOfAnIncludedAnswersTurn(Agent a) {
+        var conv = ConversationService.create(a, "web", "u-provenance-side-" + a.id);
+        ConversationService.appendUserMessage(conv, "Is the hook fixed?");
+        ConversationService.appendAssistantMessage(conv, "Not yet.", null);
+        ConversationService.appendUserMessage(conv, "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.",
+                null, null, new models.Message.Kind("side_answer",
+                        "{\"sideId\":7,\"title\":\"Find the hook\",\"text\":\"The deploy hook.\"}"));
+        var events = services.EventLogger.captureForTest(
+                () -> MemoryAutoCapture.captureAsync(a, conv.id, "From side conversation", "So the deploy hook."));
+        assertNull(MemoryAutoCapture.chatTurnSource(conv.id), "test precondition: the turn answers the side's words");
+        assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
+        return events.stream().map(services.EventLogger.Captured::message)
+                .filter(m -> m.startsWith("Auto-capture skipped:")).map(m -> m.replace(String.valueOf(conv.id), "#"))
+                .toList();
+    }
+
+    @Test
+    void anIncludedAnswersTurnSaysWhyItCapturedNothingOnlyWhereCaptureIsOn() {
+        assertEquals(List.of(SIDE_SKIP.replace("%d", "#")), skipsOfAnIncludedAnswersTurn(agent));
+
+        var off = newAgent("provenance-capture-off");
+        off.memoryAutocaptureEnabled = false;
+        off.save();
+        assertEquals(List.of(), skipsOfAnIncludedAnswersTurn(off), "a turn that captures nothing anyway gives no reason");
+    }
+
     @Test
     void theChatPathStampsAGuestTurnAsGuestButKeepsTheExtractorActor() {
         var conv = ConversationService.create(agent, "telegram", "u-provenance-guest");

@@ -541,6 +541,49 @@ describe('Conversation detail page', () => {
       vi.unstubAllGlobals()
     })
 
+  it('shows a side\'s included answer under its side\'s label, queued or steered in, and exports it so (JF-692)',
+    async () => {
+      const meta = { sideId: 9306, title: 'Find the hook', text: 'The deploy hook reloads nginx.' }
+      const framed = 'From side conversation “Find the hook”:\n\nThe deploy hook reloads nginx.'
+      setupApi({ messages: [
+        msg({ id: 1, role: 'user', content: 'Check the three configs.' }),
+        msg({ id: 2, role: 'user', messageKind: 'steer_redirect', metadata: meta, content: framed }),
+        msg({ id: 3, role: 'assistant', content: 'Staging is fine.' }),
+        msg({ id: 4, role: 'user', messageKind: 'side_answer', metadata: meta, content: framed }),
+      ] })
+      const c = await mountPage()
+
+      expect(c.findAll('[data-testid="message-steered"]').map(s => s.text())).toEqual(['Redirected the reply'])
+      expect(c.findAll('[data-testid="message-included"]').map(s => s.text()))
+        .toEqual(['Included from side conversation “Find the hook”', 'Included from side conversation “Find the hook”'])
+      expect(c.findAll('[data-testid="message-body-raw"]').map(b => b.text()))
+        .toEqual(['Check the three configs.', 'The deploy hook reloads nginx.', 'The deploy hook reloads nginx.'])
+
+      let captured: Blob | null = null
+      vi.stubGlobal('URL', {
+        ...URL,
+        createObjectURL: vi.fn((b: Blob) => {
+          captured = b
+          return 'blob:mock'
+        }),
+        revokeObjectURL: vi.fn(),
+      })
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
+        .trigger('click')
+      await flushPromises()
+
+      const turns = (await captured!.text()).split('---\n')[1]!.split(/^## /m).slice(1)
+        .map(t => t.replace(/ — .*\n\n/, '|').trim())
+      expect(turns).toEqual(['user|Check the three configs.',
+        'user (Redirected the reply · Included from side conversation “Find the hook”)|The deploy hook reloads nginx.',
+        'assistant|Staging is fine.',
+        'user (Included from side conversation “Find the hook”)|The deploy hook reloads nginx.'])
+
+      clickSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
+
   it('labels a tool call in the export rather than exporting an empty turn', async () => {
     setupApi({ messages: [msg({ id: 1, role: 'assistant', content: '' })] })
     const c = await mountPage()

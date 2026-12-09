@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { quoteFor, splitQuotedReply } from '~/utils/quoted-reply'
+import { QUOTE_KIND_LABELS, quoteFor, splitQuotedReply } from '~/utils/quoted-reply'
 import type { Message } from '~/types/api'
 
 function msg(o: Partial<Message>): Message {
@@ -53,11 +53,17 @@ describe('quoteFor (JCLAW-1299)', () => {
     expect(quoteFor(ask)).toEqual({ kind: 'user', text: 'Only staging.' })
   })
 
-  it('quotes an included side answer by the answer its bubble shows, not the line the model read above it (JF-692)', () => {
-    const included = msg({ role: 'user', messageKind: 'side_answer',
-      metadata: { sideId: 9306, title: 'Find the hook', text: 'The deploy hook reloads nginx.' },
+  it('quotes an included side answer as the side\'s, by the answer its bubble shows, never as the operator\'s message (JF-692)', () => {
+    const meta = { sideId: 9306, title: 'Find the hook', text: 'The deploy hook reloads nginx.' }
+    const included = msg({ role: 'user', messageKind: 'side_answer', metadata: meta,
       content: 'From side conversation “Find the hook”:\n\nThe deploy hook reloads nginx.' })
-    expect(quoteFor(included)).toEqual({ kind: 'user', text: 'The deploy hook reloads nginx.' })
+    const steered = msg({ role: 'user', messageKind: 'steer_redirect', metadata: meta,
+      content: 'From side conversation “Find the hook”:\n\nThe deploy hook reloads nginx.' })
+    expect([quoteFor(included), quoteFor(steered)]).toEqual([
+      { kind: 'side_answer', text: 'The deploy hook reloads nginx.' },
+      { kind: 'side_answer', text: 'The deploy hook reloads nginx.' },
+    ])
+    expect(QUOTE_KIND_LABELS.side_answer).toBe('Replying to a side conversation\'s answer')
   })
 
   it('quotes a reply by its own words, never nesting the block it carried', () => {

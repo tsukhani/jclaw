@@ -310,3 +310,35 @@ describe('Chat page — export of a steered request', () => {
       + '## Assistant\n\nStaging is fine.\n')
   })
 })
+
+describe('Chat page — export of an included side answer (JF-692)', () => {
+  const ANSWER = 'The deploy hook reloads nginx.'
+  const SIDE_FRAMED = `From side conversation “Find the hook”:\n\n${ANSWER}`
+  const META = { sideId: 9306, title: 'Find the hook', text: ANSWER }
+
+  it('exports it under its side\'s label, queued or steered in, never as the operator\'s own words', async () => {
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      blobs.push(blob as Blob)
+      return 'blob:test'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const page = await openConversation([
+      { id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' },
+      { id: 4, role: 'user', content: SIDE_FRAMED, createdAt: '2026-12-09T07:39:20Z', messageKind: 'steer_redirect', metadata: META },
+      { id: 5, role: 'assistant', content: 'Staging is fine.', createdAt: '2026-12-09T07:39:30Z' },
+      { id: 6, role: 'user', content: SIDE_FRAMED, createdAt: '2026-12-09T07:40:20Z', messageKind: 'side_answer', metadata: META },
+      { id: 7, role: 'assistant', content: 'So the deploy hook.', createdAt: '2026-12-09T07:40:30Z' },
+    ])
+
+    await page.find('button[title="Export as Markdown"]').trigger('click')
+    await flushPromises()
+
+    expect(blobs).toHaveLength(1)
+    expect(await blobs[0]!.text()).toBe(`# conversation\n\n## User\n\n${TASK}\n\n`
+      + `## User (Redirected the reply · Included from side conversation “Find the hook”)\n\n${ANSWER}\n\n`
+      + '## Assistant\n\nStaging is fine.\n\n'
+      + `## User (Included from side conversation “Find the hook”)\n\n${ANSWER}\n\n`
+      + '## Assistant\n\nSo the deploy hook.\n')
+  })
+})

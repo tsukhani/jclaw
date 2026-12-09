@@ -373,11 +373,14 @@ public class MemoryTool implements ToolRegistry.Tool {
      * Inside a conversation the store answers the latest turn's "remember that…": the operator's
      * when {@link DangerousActionGate#operatorTurn} says so, a guest's otherwise (JCLAW-1353).
      * A subagent or a task run has no human behind it, and a human actor would make the row
-     * firm in the graph tier (JCLAW-1318). Must run inside a transaction.
+     * firm in the graph tier (JCLAW-1318). Nor does a turn reading a side conversation's answer
+     * the operator included (JF-692): the side's words, web text it read among them, are no
+     * statement of the operator's, though the operator sent them. Must run inside a transaction.
      */
     private static MemoryProvenance toolProvenance(Agent agent) {
         var conversationId = ToolContext.conversationId();
-        var messageId = conversationId == null ? null : MemoryAutoCapture.latestUserMessageId(conversationId);
+        var request = conversationId == null ? null : MemoryAutoCapture.turnRequest(conversationId);
+        var messageId = request == null ? null : request.messageId();
         if (agent.isSubagent()) {
             return new MemoryProvenance(conversationId, messageId, MemoryProvenance.subagent(agent.id),
                     MemoryAuthorType.AGENT_SYNTHESIZED, List.of());
@@ -386,6 +389,10 @@ public class MemoryTool implements ToolRegistry.Tool {
             var taskRunId = ToolContext.taskRunId();
             var actor = MemoryProvenance.process(taskRunId == null ? "memory-tool" : "task-run/" + taskRunId);
             return new MemoryProvenance(null, null, actor, MemoryAuthorType.AGENT_SYNTHESIZED, List.of());
+        }
+        if (request != null && request.sideActor() != null) {
+            return new MemoryProvenance(conversationId, messageId, request.sideActor(),
+                    MemoryAuthorType.AGENT_SYNTHESIZED, List.of());
         }
         if (DangerousActionGate.operatorTurn(conversationId)) {
             return new MemoryProvenance(conversationId, messageId,

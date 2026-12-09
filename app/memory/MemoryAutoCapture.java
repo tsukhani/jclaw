@@ -2,7 +2,6 @@ package memory;
 
 import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
-import agents.SideConversations;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -277,6 +276,11 @@ public final class MemoryAutoCapture {
         if (agent == null || conversationId == null) return;
         if (userMessage == null || userMessage.isBlank()
                 || assistantResponse == null || assistantResponse.isBlank()) return;
+        // JCLAW-539 (skip subagents) + JCLAW-534 (per-agent enable, on by
+        // default): the agent-level eligibility gate, factored out so it's
+        // unit-testable without the async / test-mode plumbing below. First, so
+        // a turn that would capture nothing reads no conversation.
+        if (!captureEligible(agent)) return;
         // Read before forking: the turn still holds the conversation queue here, so the
         // latest USER message is this turn's and not one queued behind it, and the sender
         // trust is a thread-local the memory-capture thread must not be trusted to inherit.
@@ -291,10 +295,6 @@ public final class MemoryAutoCapture {
             CAPTURE_REQUESTS_FOR_TEST.add(conversationId);
             return;
         }
-        // JCLAW-539 (skip subagents) + JCLAW-534 (per-agent enable, on by
-        // default): the agent-level eligibility gate, factored out so it's
-        // unit-testable without the async / test-mode plumbing above.
-        if (!captureEligible(agent)) return;
 
         // Memory is partitioned on the immutable agent id, not the mutable name
         // (JCLAW-531): a rename must not strand prior memories, and a name later
@@ -381,7 +381,7 @@ public final class MemoryAutoCapture {
      */
     public static @Nullable Function<String, MemoryProvenance> chatTurnSource(Long conversationId) {
         var request = latestUserMessage(conversationId);
-        if (request != null && SideConversations.MESSAGE_KIND_INCLUDED.equals(request.messageKind)) return null;
+        if (request != null && ConversationService.holdsSideAnswer(request.messageKind, request.metadata)) return null;
         var messageId = request == null ? null : request.id;
         var authorType = DangerousActionGate.operatorTurn(conversationId)
                 ? MemoryAuthorType.HUMAN_TURN
@@ -397,6 +397,40 @@ public final class MemoryAutoCapture {
     public static @Nullable Long latestUserMessageId(Long conversationId) {
         var latest = latestUserMessage(conversationId);
         return latest == null ? null : latest.id;
+    }
+
+    /**
+     * The turn's request in a conversation, as {@link #latestUserMessageId} finds it.
+     *
+     * @param sideActor the {@link MemoryProvenance#side} actor of a side conversation's answer the operator included that
+     *                  the turn reads (JF-692): its request's, else the newest steered into it since; null when it reads
+     *                  none
+     */
+    public record TurnRequest(@Nullable Long messageId, @Nullable String sideActor) {}
+
+    /**
+     * {@code conversationId}'s {@link TurnRequest}. A request steered into the turn counts here, though never as the
+     * turn's own: whatever the model stores after reading a side's answer may rest on it. Must run inside a transaction.
+     */
+    public static TurnRequest turnRequest(Long conversationId) {
+        var request = latestUserMessage(conversationId);
+        if (request == null) return new TurnRequest(null, null);
+        if (ConversationService.holdsSideAnswer(request.messageKind, request.metadata)) {
+            return new TurnRequest(request.id, sideActor(request));
+        }
+        List<Message> steered = Message.find("conversation.id = ?1 AND role = ?2 AND messageKind IN (?3, ?4)"
+                        + " AND (createdAt > ?5 OR (createdAt = ?5 AND id > ?6)) ORDER BY createdAt DESC, id DESC",
+                conversationId, MessageRole.USER.value, ConversationQueue.SteerForm.REDIRECT.messageKind,
+                ConversationQueue.SteerForm.ASK.messageKind, request.createdAt, request.id).fetch();
+        for (var m : steered) {
+            if (ConversationService.holdsSideAnswer(m.messageKind, m.metadata)) return new TurnRequest(request.id, sideActor(m));
+        }
+        return new TurnRequest(request.id, null);
+    }
+
+    private static String sideActor(Message row) {
+        var included = ConversationService.includedAnswer(row.messageKind, row.metadata);
+        return MemoryProvenance.side(included == null ? null : included.sideId());
     }
 
     /** The row {@link #latestUserMessageId} names. */

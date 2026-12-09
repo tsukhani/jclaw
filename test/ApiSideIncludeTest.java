@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -127,8 +128,8 @@ class ApiSideIncludeTest extends FunctionalTest {
                         Thread.sleep(50);
                     }
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(e);
+                    // The flag stays clear: this thread reads H2 next, and an interrupt there closes the database file.
+                    throw new AssertionError("interrupted while waiting for the turns' capture decisions", e);
                 }
                 assertEquals(1, seen.size(), "the included answer's turn says why it captured nothing");
             });
@@ -240,6 +241,65 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertEquals("From side conversation \u201cfirst\u201d:\n\nIt is up.",
                 pending.get(19).getAsJsonObject().get("text").getAsString());
         assertEquals(List.of("answered", "included"), states(parent), "the refused side can be included later");
+    }
+
+    @Test
+    void anIncludeIntoAFullLineNeverMarksItsSideSoAnotherTabsIncludeIsNotRefusedAsIncluded() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 20);
+        var outcome = new AtomicReference<SideConversations.Include>();
+        Thread include = null;
+        var gate = RowGate.arm();
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
+                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        try {
+            include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
+            for (int i = 0; i < 600 && include.isAlive() && gate[0].getCount() == 1; i++) Thread.sleep(50);
+            assertEquals(1, gate[0].getCount(), "a full line refused the Include before it wrote the side's row");
+        } finally {
+            gate[1].countDown();
+            RowGate.disarm();
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
+            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+        }
+
+        assertEquals(SideConversations.Include.FULL, outcome.get());
+        assertEquals(List.of("answered"), states(parent));
+        assertEquals(20, pendingTexts(parent).size());
+    }
+
+    @Test
+    void aLineThatFillsWhileItsSideIsMarkedPutsTheMarkBackAndTellsEveryTab() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 19);
+        var outcome = new AtomicReference<SideConversations.Include>();
+        var heard = new CopyOnWriteArrayList<Object>();
+        Runnable unsubscribe = () -> {};
+        Thread include = null;
+        var gate = RowGate.arm();
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
+                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        try {
+            include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
+            assertTrue(gate[0].await(30, TimeUnit.SECONDS), "test precondition: the Include found room and marks");
+            ConversationQueue.tryAcquire(parent.id, request(parent, "Msg 20"));
+            assertEquals(20, pendingTexts(parent).size(), "test precondition: the line filled meanwhile");
+            unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+                if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+            });
+        } finally {
+            gate[1].countDown();
+            RowGate.disarm();
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
+            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+            unsubscribe.run();
+        }
+
+        assertEquals(SideConversations.Include.FULL, outcome.get());
+        assertEquals(List.of("answered"), states(parent));
+        assertEquals(List.of(parent.id), heard, "a page open on the parent reads the side answered again");
     }
 
     @Test
@@ -768,20 +828,39 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     /**
-     * Includes {@code side}'s answer on a thread of its own, which reads the answer and then waits for the parent's
-     * line while this test holds it, runs {@code meanwhile}, then lets the Include go on; returns what it did.
+     * Includes {@code side}'s answer on a thread of its own, which reads the answer, marks the side and then waits for
+     * the parent's line while another thread holds it, runs {@code meanwhile}, then lets the Include go on; returns
+     * what it did.
      */
     private static SideConversations.Include includeWhileTheLineIsHeld(Conversation parent, Side side,
                                                                        Runnable meanwhile) throws Exception {
         var outcome = new AtomicReference<SideConversations.Include>();
-        Thread thread;
-        synchronized (queueState(parent)) {
-            thread = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
-            awaitAtTheLine(thread);
-            meanwhile.run();
+        var line = queueState(parent);
+        var held = new CountDownLatch(1);
+        var release = new Semaphore(0);
+        Thread include;
+        Thread holder;
+        // The line is taken only once the Include waits to mark, past the room check that reads the line under its lock.
+        synchronized (markLock()) {
+            include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
+            awaitBlockedIn(include, SideConversations.class, "includeLatest");
+            holder = Thread.ofPlatform().start(() -> {
+                synchronized (line) {
+                    held.countDown();
+                    release.acquireUninterruptibly();
+                }
+            });
+            assertTrue(held.await(30, TimeUnit.SECONDS), "test precondition: the line is held");
         }
-        thread.join(TimeUnit.SECONDS.toMillis(30));
-        assertFalse(thread.isAlive(), "the Include never ended");
+        try {
+            awaitAtTheLine(include);
+            meanwhile.run();
+        } finally {
+            release.release();
+        }
+        holder.join(TimeUnit.SECONDS.toMillis(30));
+        include.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(include.isAlive(), "the Include never ended");
         return outcome.get();
     }
 
@@ -938,12 +1017,12 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertTrue(blockedIn(thread, owner, method), "test precondition: the Include reached " + method);
     }
 
+    /** The top frame only: a thread blocked on a lock deeper down, as inside a transaction, is not at this one. */
     private static boolean blockedIn(Thread thread, Class<?> owner, String method) {
         if (thread.getState() != Thread.State.BLOCKED) return false;
-        for (var frame : thread.getStackTrace()) {
-            if (frame.getClassName().equals(owner.getName()) && frame.getMethodName().equals(method)) return true;
-        }
-        return false;
+        var stack = thread.getStackTrace();
+        return stack.length > 0 && stack[0].getClassName().equals(owner.getName())
+                && stack[0].getMethodName().equals(method);
     }
 
     /** Leaves {@code waiting} paused requests in {@code parent}'s line and no turn running, as Pause all does. */
@@ -986,8 +1065,8 @@ class ApiSideIncludeTest extends FunctionalTest {
                     throw new SQLException("RowGate was never released");
                 }
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new SQLException(e);
+                // The flag stays clear: this is H2's own thread, inside the statement.
+                throw new SQLException("RowGate's wait was interrupted", e);
             }
         }
     }

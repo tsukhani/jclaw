@@ -204,6 +204,18 @@ describe('backfillServerIds', () => {
     expect(local[1]!.id).toBe(3)
   })
 
+  it('pairs a reply bubble with its own turn\'s reply, not that of a side\'s answer included behind it and answered first (JF-692)', () => {
+    const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'One.' })]
+    const fresh = [m({ id: 3, role: 'assistant', content: 'One.' }),
+      m({ id: 4, role: 'user', content: 'From side conversation “Find the hook”:\n\nThe deploy hook.', messageKind: 'side_answer',
+        metadata: { sideId: 9306, title: 'Find the hook', text: 'The deploy hook.' } }),
+      m({ id: 5, role: 'assistant', content: 'So the deploy hook.' })]
+
+    backfillServerIds(local, fresh)
+
+    expect(local[1]!.id).toBe(3)
+  })
+
   it('pairs a reply bubble with the reply after a request steered into its turn, which starts no turn of its own', () => {
     const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'Done.' })]
     const fresh = [m({ id: 3, role: 'assistant', content: '' }), m({ id: 4, role: 'tool', content: 'result' }),

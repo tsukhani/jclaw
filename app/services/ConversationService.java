@@ -474,12 +474,20 @@ public class ConversationService {
 
     /**
      * Whether a USER row of {@code messageKind} holds words the operator wrote: a request, or one they steered into a
-     * turn. A side conversation's answer they included holds the side's words, queued or steered in (JF-692): steered,
-     * it takes the steer's kind and keeps the side's id in its {@code metadata}.
+     * turn, but never a {@link #holdsSideAnswer side's answer} they included.
      */
     public static boolean operatorWrote(@Nullable String messageKind, @Nullable String metadata) {
         if (messageKind == null) return true;
-        return ConversationQueue.SteerForm.ofKind(messageKind) != null && includedAnswer(messageKind, metadata) == null;
+        return ConversationQueue.SteerForm.ofKind(messageKind) != null && !holdsSideAnswer(messageKind, metadata);
+    }
+
+    /**
+     * Whether a USER row of {@code messageKind} holds a side conversation's answer the operator included, queued or
+     * steered into a turn (JF-692): the side's words, its tool and web output among them, though the operator sent
+     * them. Steered, the row takes the steer's kind and keeps the side's id in its {@code metadata}.
+     */
+    public static boolean holdsSideAnswer(@Nullable String messageKind, @Nullable String metadata) {
+        return SideConversations.MESSAGE_KIND_INCLUDED.equals(messageKind) || includedAnswer(messageKind, metadata) != null;
     }
 
     /**

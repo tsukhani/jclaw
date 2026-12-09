@@ -30,13 +30,15 @@ public final class QuotedReply {
             "assistant", "an earlier reply from you",
             "user", "an earlier message of mine",
             "delivered", "a message delivered to this chat",
-            "reminder", "a reminder");
+            "reminder", "a reminder",
+            "side_answer", "a side conversation's answer I included");
 
     /**
      * The web kinds whose text did not come from this chat's own turns: a delivery, which can carry whatever its
-     * sender read, and a reminder, whose text an agent wrote (JF-717).
+     * sender read, a reminder, whose text an agent wrote (JF-717), and a side conversation's answer, which can carry
+     * what the side read (JF-692): the Include marks only the chat it lands in, and a reply can quote it in another.
      */
-    private static final Set<String> WEB_OUTSIDE_KINDS = Set.of("delivered", "reminder");
+    private static final Set<String> WEB_OUTSIDE_KINDS = Set.of("delivered", "reminder", "side_answer");
 
     /** What a {@link #block}'s first line starts with: a whole message quoted, or part of one. */
     public static final String REPLYING_TO = "[Replying to ";

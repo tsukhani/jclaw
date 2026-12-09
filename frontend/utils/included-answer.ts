@@ -37,6 +37,19 @@ export function includedLine(text: string, kind: RequestKind = {}): string | nul
 
 const KINDS = new Set([INCLUDED_KIND, 'steer_redirect', 'steer_ask'])
 
+/**
+ * ConversationService.holdsSideAnswer: whether a USER row holds a side's answer the operator included, queued or steered
+ * in, whose words are the side's, never the operator's, though the operator sent them.
+ */
+export function holdsSideAnswer(msg: { messageKind?: string | null, metadata?: unknown }): boolean {
+  return msg.messageKind === INCLUDED_KIND || includedOf(msg) != null
+}
+
+/** M1-64's label, which a raw view or an export names an included answer by. */
+export function includedLabel(included: IncludedAnswer): string {
+  return `Included from side conversation “${included.title}”`
+}
+
 export function includedOf(msg: { messageKind?: string | null, metadata?: unknown, content?: string | null }): IncludedAnswer | null {
   if (!msg.messageKind || !KINDS.has(msg.messageKind)) return null
   const meta = msg.metadata as { sideId?: unknown, title?: unknown, text?: unknown } | null | undefined

@@ -1,11 +1,13 @@
 import type { ChatQuote, ChatQuoteKind, Message } from '~/types/api'
 import { wordsOf } from '~/utils/steered-message'
+import { holdsSideAnswer } from '~/utils/included-answer'
 
 export const QUOTE_KIND_LABELS: Record<ChatQuoteKind, string> = {
   assistant: 'Replying to the agent',
   user: 'Replying to your message',
   delivered: 'Replying to a delivered message',
   reminder: 'Replying to a reminder',
+  side_answer: 'Replying to a side conversation\'s answer',
 }
 
 /** The quoted block a reply carries at the start of its stored text, and the reply after it. */
@@ -44,5 +46,6 @@ export function quoteFor(msg: Message): ChatQuote {
 
 function quoteKindOf(msg: Message): ChatQuoteKind {
   if (msg.messageKind === 'subagent_send') return 'delivered'
+  if (holdsSideAnswer(msg)) return 'side_answer'
   return msg.role === 'assistant' ? 'assistant' : 'user'
 }

@@ -297,6 +297,9 @@ public final class SideConversations {
     private static @Nullable Include includeLatest(long parentId, long sideId) {
         var found = Tx.run(() -> answerToInclude(parentId, sideId));
         if (!(found instanceof Answer answer)) return ((Refused) found).why();
+        // Before the mark: one put back after a refusal would have shown another tab the side included meanwhile, and
+        // refused that tab's Include as already done.
+        if (ConversationQueue.isFull(parentId)) return Include.FULL;
         Mark mark;
         try {
             synchronized (MARKING) {
@@ -338,6 +341,7 @@ public final class SideConversations {
             // A side left Included with nothing queued could never be included again: its Retry would be refused.
             var unmarkFailure = unmarkIncluded(sideId, answer);
             if (unmarkFailure != null) e.addSuppressed(unmarkFailure);
+            publish(parentId);
             throw e;
         }
         var outcome = switch (queued) {
@@ -346,7 +350,8 @@ public final class SideConversations {
             case FULL -> Include.FULL;
             default -> still.get() == Mark.GONE ? Include.NOT_A_SIDE : null;
         };
-        // A side gone took its mark with it; one refused room, or one with a newer row, gets its earlier mark back.
+        // A side gone took its mark with it; one refused room, or one with a newer row, gets its earlier mark back, which
+        // a tab that read the side in between hears of.
         if (outcome == Include.FULL || outcome == null) {
             var unmarkFailure = unmarkIncluded(sideId, answer);
             if (unmarkFailure != null) {
@@ -354,6 +359,7 @@ public final class SideConversations {
                         "Side conversation %d stays marked included though its answer was not queued in conversation %d: %s"
                                 .formatted(sideId, parentId, unmarkFailure.getMessage()));
             }
+            publish(parentId);
         }
         if (outcome == Include.QUEUED || outcome == Include.STARTED) {
             if (answer.readOutside()) persistReadOutsideContent(parentId, answer.agent());

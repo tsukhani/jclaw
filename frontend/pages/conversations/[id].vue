@@ -11,7 +11,8 @@ import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vu
 import { computeUsageCostBreakdown, type MessageUsage } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
-import { steeredOf } from '~/utils/steered-message'
+import { requestLabels, steeredOf, wordsOf } from '~/utils/steered-message'
+import { includedLabel, includedOf } from '~/utils/included-answer'
 
 const route = useRoute()
 const router = useRouter()
@@ -167,9 +168,9 @@ function exportConversation() {
     ...messages.value.flatMap((m, idx) => {
       const ts = new Date(m.createdAt).toLocaleString()
       // A steered Ask's content is the framing the model was sent; the operator wrote only the words under it.
-      const steered = steeredOf(m)
-      const said = steered ? `${m.role} (${steered.label})` : m.role
-      return [`## ${said} — ${ts}\n\n${steered?.text ?? (m.content || '(tool call)')}\n`, ...markersAt(idx)]
+      const labels = requestLabels(m)
+      const said = labels.length ? `${m.role} (${labels.join(' · ')})` : m.role
+      return [`## ${said} — ${ts}\n\n${wordsOf(m) || '(tool call)'}\n`, ...markersAt(idx)]
     }),
   ].join('\n')
 
@@ -413,6 +414,11 @@ function exportConversation() {
                 data-testid="message-steered"
                 class="text-xs text-fg-muted"
               >{{ steeredOf(msg)!.label }}</span>
+              <span
+                v-if="includedOf(msg)"
+                data-testid="message-included"
+                class="text-xs text-fg-muted"
+              >{{ includedLabel(includedOf(msg)!) }}</span>
               <span class="text-xs text-fg-muted">{{ new Date(msg.createdAt).toLocaleTimeString() }}</span>
               <span
                 v-if="msg.role === 'assistant' && msg.usage?.modelId"
@@ -434,7 +440,7 @@ function exportConversation() {
               data-testid="message-body-raw"
               class="bg-muted border border-border px-3 py-2 text-sm text-fg-primary whitespace-pre-wrap break-words"
             >
-              {{ steeredOf(msg)?.text ?? (msg.content || '(tool call)') }}
+              {{ wordsOf(msg) || '(tool call)' }}
             </div>
           </div>
           <ConversationSummaryMarker

@@ -5,7 +5,8 @@ import { h } from 'vue'
 import type { SortingState } from '@tanstack/vue-table'
 import type { DataTableColumn } from '~/utils/data-table'
 import { fetchConversationMessages } from '~/utils/conversation-messages'
-import { steeredOf } from '~/utils/steered-message'
+import { steeredOf, wordsOf } from '~/utils/steered-message'
+import { includedLabel, includedOf } from '~/utils/included-answer'
 import { ChatBubbleLeftRightIcon, PencilSquareIcon, StarIcon as StarOutlineIcon } from '@heroicons/vue/24/outline'
 import { StarIcon as StarSolidIcon } from '@heroicons/vue/24/solid'
 
@@ -840,13 +841,18 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
                 data-testid="message-steered"
                 class="text-xs text-fg-muted"
               >{{ steeredOf(msg)!.label }}</span>
+              <span
+                v-if="includedOf(msg)"
+                data-testid="message-included"
+                class="text-xs text-fg-muted"
+              >{{ includedLabel(includedOf(msg)!) }}</span>
               <span class="text-xs text-fg-muted">{{ new Date(msg.createdAt).toLocaleTimeString() }}</span>
             </div>
             <div
               data-testid="message-body-raw"
               class="bg-muted border border-border px-3 py-2 text-sm text-fg-primary whitespace-pre-wrap break-words"
             >
-              {{ steeredOf(msg)?.text ?? (msg.content || '(tool call)') }}
+              {{ wordsOf(msg) || '(tool call)' }}
             </div>
           </div>
         </div>

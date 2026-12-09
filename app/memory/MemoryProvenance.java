@@ -43,6 +43,8 @@ public record MemoryProvenance(@Nullable Long sourceConversationId, @Nullable Lo
 
     static final String SUBAGENT_ACTOR_PREFIX = "process:subagent/";
 
+    static final String SIDE_ACTOR_PREFIX = "process:side";
+
     public MemoryProvenance {
         derivedFrom = derivedFrom == null ? List.of() : List.copyOf(new LinkedHashSet<>(derivedFrom));
         if (!derivedFrom.isEmpty() && authorType != MemoryAuthorType.CONSOLIDATION_DERIVED) {
@@ -87,9 +89,22 @@ public record MemoryProvenance(@Nullable Long sourceConversationId, @Nullable Lo
         return SUBAGENT_ACTOR_PREFIX + agentId;
     }
 
-    /** Whether restating an existing row under this provenance may raise its corroboration count. */
+    /**
+     * The actor string for a turn reading a side conversation's answer the operator included (JF-692), by the side's
+     * id, or bare when its row no longer names one.
+     */
+    public static String side(@Nullable Long sideId) {
+        return sideId == null ? SIDE_ACTOR_PREFIX : SIDE_ACTOR_PREFIX + "/" + sideId;
+    }
+
+    /**
+     * Whether restating an existing row under this provenance may raise its corroboration count: never a guest's, a
+     * subagent's or a side conversation's, whose count would make the row firm (JCLAW-1318) on words the operator never
+     * stated.
+     */
     public boolean mayCorroborate() {
-        return authorType != MemoryAuthorType.GUEST_TURN && !actor.startsWith(SUBAGENT_ACTOR_PREFIX);
+        return authorType != MemoryAuthorType.GUEST_TURN && !actor.startsWith(SUBAGENT_ACTOR_PREFIX)
+                && !actor.startsWith(SIDE_ACTOR_PREFIX);
     }
 
     public MemoryProvenance withSource(@Nullable Long conversationId, @Nullable Long messageId) {

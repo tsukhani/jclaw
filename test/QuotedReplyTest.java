@@ -136,6 +136,8 @@ class QuotedReplyTest extends UnitTest {
         assertEquals("[Replying to an earlier reply from you]\n> a", QuotedReply.webBlock("assistant", "a"));
         assertEquals("[Replying to an earlier message of mine]\n> u", QuotedReply.webBlock("user", "u"));
         assertEquals("[Replying to a message delivered to this chat]\n> d", QuotedReply.webBlock("delivered", "d"));
+        assertEquals("[Replying to a side conversation's answer I included]\n> s",
+                QuotedReply.webBlock("side_answer", "s"));
     }
 
     @Test
@@ -155,6 +157,13 @@ class QuotedReplyTest extends UnitTest {
                 QuotedReply.webTurn("ok", "assistant", "a"));
         assertEquals(new QuotedReply.Turn("[Replying to an earlier message of mine]\n> u\n\nok", false),
                 QuotedReply.webTurn("ok", "user", "u"));
+    }
+
+    @Test
+    void aWebReplyToAnIncludedSideAnswerNamesItTheSidesAndCarriesOutsideText() {
+        // JF-692: the side's words, never the operator's, and they may carry what the side read.
+        assertEquals(new QuotedReply.Turn("[Replying to a side conversation's answer I included]\n> s\n\nok", true),
+                QuotedReply.webTurn("ok", "side_answer", "s"));
     }
 
     @Test

@@ -553,7 +553,7 @@ export interface SubagentAnnounceMetadata {
 }
 
 /** What a web reply quotes; the server maps the kind to the label the agent reads (JCLAW-1299). */
-export type ChatQuoteKind = 'assistant' | 'user' | 'delivered' | 'reminder'
+export type ChatQuoteKind = 'assistant' | 'user' | 'delivered' | 'reminder' | 'side_answer'
 
 export interface ChatQuote {
   kind: ChatQuoteKind

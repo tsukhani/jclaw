@@ -529,6 +529,24 @@ describe('useChatOutline: keeping the outline current', () => {
     expect(server.outlineCalls).toBe(OPENED + 2)
   })
 
+  it('fetches nothing at once for a side\'s answer steered into the running reply, which is no prompt of the operator\'s (JF-692)', async () => {
+    server.rows = exchanges(200)
+    const { conv } = await mountChat()
+    running.value = true
+    land(conv, turnRows[0]!)
+    await settle()
+    land(conv, turnRows[1]!, turnRows[2]!)
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 1)
+
+    land(conv, { id: 407, role: 'user', messageKind: 'steer_redirect',
+      metadata: { sideId: 9306, title: 'Find the hook', text: 'The deploy hook.' },
+      content: 'From side conversation “Find the hook”:\n\nThe deploy hook.', createdAt: '2024-12-05T08:00:07Z' } as Message)
+    await settle()
+
+    expect(server.outlineCalls).toBe(OPENED + 1)
+  })
+
   it('fetches it twice for a turn whose rows all land after its end, as the conversation stream brings them', async () => {
     server.rows = exchanges(200)
     const { conv, outline } = await mountChat()

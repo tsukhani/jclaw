@@ -263,6 +263,87 @@ class MemoryToolTest extends TransactionalUnitTest {
                 memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD));
     }
 
+    // --- JF-692: a side conversation's answer the operator included ---
+
+    private static final long SIDE_ID = 9306L;
+    private static final String SIDE_ANSWER = "The deploy hook reloads nginx.";
+    private static final String SIDE_FRAMED = "From side conversation \u201cFind the hook\u201d:\n\n" + SIDE_ANSWER;
+
+    private static models.Message.Kind includedKind() {
+        return new models.Message.Kind("side_answer",
+                "{\"sideId\":" + SIDE_ID + ",\"title\":\"Find the hook\",\"text\":\"" + SIDE_ANSWER + "\"}");
+    }
+
+    private models.Conversation webChatWithRequest(String request) {
+        var conv = services.ConversationService.create(agent, "web", "admin");
+        services.ConversationService.appendUserMessage(conv, request);
+        services.ConversationService.appendAssistantMessage(conv, "Noted.", null);
+        return conv;
+    }
+
+    private static void assertSides(models.Memory m, Long sourceMessageId) {
+        assertEquals(java.util.List.of("process:side/" + SIDE_ID, models.MemoryAuthorType.AGENT_SYNTHESIZED,
+                        sourceMessageId),
+                java.util.Arrays.asList(m.actor, m.authorType, m.sourceMessageId));
+        assertEquals(memory.MemoryTrust.GraphTier.TENTATIVE,
+                memory.MemoryTrust.graphTier(m.actor, java.util.List.of(), 0, memory.MemoryTrust.DEFAULT_FIRM_THRESHOLD));
+    }
+
+    @Test
+    void aStoreWhileAnsweringAnIncludedSideAnswerIsTheSidesNeverTheOperators() {
+        var conv = webChatWithRequest("Is the hook fixed?");
+        var included = services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+
+        assertEquals("Remembered [core]: The deploy hook reloads nginx",
+                in(conv, "{\"action\":\"store\",\"text\":\"The deploy hook reloads nginx\"}"));
+
+        assertSides(onlyMemory(), included.id);
+    }
+
+    @Test
+    void aStoreAfterASideAnswerWasSteeredIntoTheOperatorsTurnIsTheSidesToo() {
+        for (var form : services.ConversationQueue.SteerForm.values()) {
+            var conv = webChatWithRequest("Is the hook fixed?");
+            var request = services.ConversationService.appendUserMessage(conv, "Check the deploy hooks.");
+            services.ConversationService.appendSteeredMessage(conv, new services.ConversationQueue.Steered(SIDE_FRAMED,
+                    form, java.time.Instant.now(), null, includedKind()));
+
+            var text = "The %s deploy hook reloads nginx".formatted(form.name().toLowerCase(java.util.Locale.ROOT));
+            assertEquals("Remembered [core]: " + text, in(conv, "{\"action\":\"store\",\"text\":\"" + text + "\"}"));
+
+            assertSides(onlyMemory(), request.id);
+        }
+    }
+
+    @Test
+    void theOperatorsOwnTurnAfterAnIncludedAnswersIsTheOperatorsAgain() {
+        var conv = webChatWithRequest("Is the hook fixed?");
+        services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+        services.ConversationService.appendAssistantMessage(conv, "So the deploy hook does it.", null);
+        var request = services.ConversationService.appendUserMessage(conv, "Remember that the router is upstairs.");
+        // A plain request steered in is the operator's too, and leaves the turn theirs.
+        services.ConversationService.appendSteeredMessage(conv, new services.ConversationQueue.Steered(
+                "Only the router.", services.ConversationQueue.SteerForm.REDIRECT, java.time.Instant.now(), null));
+
+        in(conv, ROUTER_STORE);
+
+        var m = onlyMemory();
+        assertOperator(m);
+        assertEquals(request.id, m.sourceMessageId);
+    }
+
+    @Test
+    void aSideAnswersRestatementDoesNotCorroborateTheOperatorsRow() {
+        seed("The deploy hook reloads nginx");
+        var conv = webChatWithRequest("Is the hook fixed?");
+        services.ConversationService.appendUserMessage(conv, SIDE_FRAMED, null, null, includedKind());
+
+        var out = in(conv, "{\"action\":\"store\",\"text\":\"The deploy hook reloads nginx\"}");
+
+        assertEquals("Already remembered: \"The deploy hook reloads nginx\"", out);
+        assertEquals(0, corroborations(onlyMemory().id));
+    }
+
     @Test
     void aGuestRestatementDoesNotCorroborateOrQuoteTheOperatorsRow() {
         seed("The user keeps the router upstairs");

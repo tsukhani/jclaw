@@ -103,6 +103,9 @@ registerEndpoint('/api/conversations/101/messages', () => [
     content: 'The operator asked this while you were working. Answer it, then carry on with the task you were doing from '
       + 'where you left off, without restarting, changing or dropping it.\n\nQuestion: Which runner does it use?',
     createdAt: '2026-06-29T10:03:00Z' },
+  { id: 5, role: 'user', messageKind: 'side_answer',
+    metadata: { sideId: 9306, title: 'Find the hook', text: 'The deploy hook reloads nginx.' },
+    content: 'From side conversation “Find the hook”:\n\nThe deploy hook reloads nginx.', createdAt: '2026-06-29T10:04:00Z' },
 ])
 
 beforeEach(() => {
@@ -507,7 +510,22 @@ describe('Conversations — a steered request in the quick preview', () => {
       expect([...panel.querySelectorAll('[data-testid="message-steered"]')].map(s => s.textContent))
         .toEqual(['Asked during the reply'])
       expect([...panel.querySelectorAll('[data-testid="message-body-raw"]')].map(b => b.textContent!.trim()))
-        .toEqual(['hello from user', 'assistant says hi', '(tool call)', 'Which runner does it use?'])
+        .toEqual(['hello from user', 'assistant says hi', '(tool call)', 'Which runner does it use?',
+          'The deploy hook reloads nginx.'])
+    })
+
+  it('shows a side\'s included answer under its side\'s label, as the chat does, never as the operator\'s words (JF-692)',
+    async () => {
+      const component = await mountSuspended(Conversations)
+      await flushPromises()
+
+      await component.find('button[title="Quick preview"]').trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const panel = document.body.querySelector('[data-slot="sheet-content"]')!
+      expect([...panel.querySelectorAll('[data-testid="message-included"]')].map(s => s.textContent))
+        .toEqual(['Included from side conversation “Find the hook”'])
     })
 })
 

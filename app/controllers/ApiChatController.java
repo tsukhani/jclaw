@@ -187,7 +187,7 @@ public class ApiChatController extends Controller {
         }
         if (turn == null) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
-                    "'quote' needs a non-blank 'text' and a 'kind' of assistant, user, delivered or reminder");
+                    "'quote' needs a non-blank 'text' and a 'kind' of assistant, user, delivered, reminder or side_answer");
             throw ApiResponses.unreachable();
         }
         return turn;

@@ -1851,6 +1851,18 @@ public class ConversationQueue {
     }
 
     /**
+     * Whether {@link #MAX_QUEUE_SIZE} requests already wait in {@code conversationId}, as {@link #queueAgain} refuses one
+     * more at. The line can fill once this answers, so that refusal still decides.
+     */
+    public static boolean isFull(Long conversationId) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            return state.listedCount() >= MAX_QUEUE_SIZE;
+        }
+    }
+
+    /**
      * Queue again (JF-689 D1), and a side conversation's Include (JF-692): {@code message}, a request a stop listed as
      * interrupted or a side's answer, goes to the end of the line, unpaused, and starts at once when nothing runs.
      * Refused at {@link #MAX_QUEUE_SIZE}, as a Chat send is (D6).
