@@ -15,6 +15,7 @@ import models.Conversation;
 import models.Message;
 import models.MessageRole;
 import org.jspecify.annotations.Nullable;
+import services.ConversationQueue;
 import services.Tx;
 import utils.AppClock;
 import utils.JsonArgs;
@@ -243,14 +244,17 @@ public class CheckListTool implements ToolRegistry.Tool {
     /**
      * Counted in messages a person sent, not time or all messages: one tool-heavy turn adds dozens of the latter.
      * A subagent's returning result is a user-role row too (it wakes the parent), tagged with a kind, and an inline
-     * child's rows carry its run id; neither counts, or delegating four steps would erase a live list.
+     * child's rows carry its run id; neither counts, or delegating four steps would erase a live list. A request the
+     * operator steered into a turn has a kind too, and counts.
      */
     private static boolean abandoned(Conversation conversation) {
         var updatedAt = conversation.checklistUpdatedAt;
         if (updatedAt == null) return true;
-        long later = Tx.run(() -> Message.count("conversation.id = ?1 AND role = ?2 AND messageKind IS NULL"
+        long later = Tx.run(() -> Message.count("conversation.id = ?1 AND role = ?2"
+                        + " AND (messageKind IS NULL OR messageKind IN (?4, ?5))"
                         + " AND subagentRunId IS NULL AND createdAt > ?3",
-                conversation.id, MessageRole.USER.value, updatedAt));
+                conversation.id, MessageRole.USER.value, updatedAt, ConversationQueue.SteerForm.REDIRECT.messageKind,
+                ConversationQueue.SteerForm.ASK.messageKind));
         return later > ABANDONED_AFTER_USER_MESSAGES;
     }
 

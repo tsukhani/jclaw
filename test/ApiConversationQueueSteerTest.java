@@ -1,3 +1,4 @@
+import agents.BackgroundCompletion;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -11,7 +12,10 @@ import play.test.FunctionalTest;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
+import services.TaskRunReports;
 import services.Tx;
+import services.scrape.ScrapeJobService;
+import tools.SubagentSpawnTool;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -295,8 +299,141 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         var convo = seed("telegram");
         busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
 
-        assertStatus(400, steer(convo, "{\"form\":\"ask\"}"));
+        assertError(400, "invalid_request", "A telegram conversation's waiting messages are its senders'.",
+                steer(convo, "{\"form\":\"ask\"}"));
 
         assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    @Test
+    void aSteerIntoATurnBeingStoppedIsRefusedSinceItCouldNeverJoin() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        long turn = ConversationQueue.snapshot(convo.id, "web").running().turn();
+        flag.set(true);
+
+        assertError(409, "steer_no_turn", NO_TURN, steer(convo, "{\"form\":\"redirect\",\"turn\":" + turn + "}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    @Test
+    void aSteerForAReplyThatEndedWhileOneThatWouldRefuseItRunsSaysWhyAndChangesNothing() {
+        var convo = seed("web");
+        var wake = new QueuedMessage("", convo.channelType, convo.peerId, convo.agent, true, List.of());
+        long running = busyWith(convo, wake, queued(convo, WAITING));
+
+        assertError(409, "steer_not_yours", NOT_YOURS,
+                steer(convo, "{\"form\":\"ask\",\"turn\":" + (running - 1) + "}"));
+
+        assertEquals(WAITING + " | steer=null | refusal=not_yours", item(convo));
+    }
+
+    @Test
+    void pausingASteeredRequestWithdrawsItsSteerSoNoBoundaryTakesIt() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"redirect\"}"));
+        long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
+
+        assertEquals(ConversationQueue.ItemChange.DONE, ConversationQueue.setPaused(convo.id, item, true));
+
+        assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
+        assertEquals(List.of(), ConversationQueue.takeSteered(convo.id, flag, _ -> true));
+        assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
+    }
+
+    @Test
+    void pauseAllWithdrawsEverySteer() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        assertBody("{\"result\":\"steered\"}", steer(convo, "{\"form\":\"ask\"}"));
+
+        assertEquals(1, ConversationQueue.setAllPaused(convo.id, true));
+
+        assertEquals(WAITING + " | steer=null | refusal=null | paused", item(convo));
+        assertEquals(List.of(), ConversationQueue.takeSteered(convo.id, flag, _ -> true));
+    }
+
+    @Test
+    void aBoundaryWithNothingSteeredTakesNothingAndWritesNothing() {
+        var convo = seed("web");
+        var flag = new AtomicBoolean(false);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, RUNNING), flag) >= 0);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, queued(convo, WAITING)));
+        int clears = ConversationQueue.snapshot(convo.id, "web").clears();
+
+        var heard = BusyAnnouncements.heardWhile(convo.id, () -> assertEquals(List.of(),
+                ConversationQueue.takeSteered(convo.id, flag, _ -> {
+                    throw new AssertionError("the boundary wrote with nothing steered");
+                })));
+
+        assertEquals(List.of(), heard, "no tab is told to read the line again");
+        assertEquals(clears, ConversationQueue.snapshot(convo.id, "web").clears());
+        assertEquals(WAITING + " | steer=null | refusal=null", item(convo));
+    }
+
+    // ── Who started the running reply (M1-13) ──
+
+    @Test
+    void theReadNamesTheTaskWhoseResultTheRunningReplyAnswers() {
+        var convo = seed("web");
+        Long notice = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(convo.id), "The digest ran.",
+                TaskRunReports.MESSAGE_KIND_RESULT, "{\"taskName\":\"Hourly occupancy digest\",\"runId\":7}").id);
+        try {
+            busyWith(convo, QueuedMessage.wake("web", convo.peerId, convo.agent, notice), queued(convo, WAITING));
+
+            var running = running(convo);
+            assertTrue(running.get("text").isJsonNull());
+            assertEquals(JsonParser.parseString("{\"kind\":\"task\",\"name\":\"Hourly occupancy digest\"}"),
+                    running.get("startedBy"));
+        } finally {
+            BackgroundCompletion.release(convo.id, notice);
+        }
+    }
+
+    @Test
+    void theOperatorsOwnRunningRequestNamesNoOneElse() {
+        var convo = seed("web");
+        busyWith(convo, queued(convo, RUNNING), queued(convo, WAITING));
+
+        var running = running(convo);
+        assertEquals(RUNNING, running.get("text").getAsString());
+        assertTrue(running.get("startedBy").isJsonNull());
+    }
+
+    @Test
+    void eachKindOfNoticeNamesWhatStartedItsWorkAndANoticeWithNoNameNamesNone() {
+        var convo = seed("web");
+        var notices = Tx.run(() -> {
+            Conversation c = Conversation.findById(convo.id);
+            return List.of(
+                    BackgroundCompletion.post(c, "Subagent completed (report)", SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,
+                            "{\"label\":\"Draft the report\",\"status\":\"COMPLETED\"}").id,
+                    BackgroundCompletion.post(c, "Background scrape job 3 finished", ScrapeJobService.MESSAGE_KIND_COMPLETE,
+                            "{\"jobId\":3,\"url\":\"https://example.com/docs\"}").id,
+                    BackgroundCompletion.post(c, "Subagent completed (subagent run)",
+                            SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, "{\"label\":\"\"}").id);
+        });
+        try {
+            assertEquals(List.of(new BackgroundCompletion.Origin("subagent", "Draft the report"),
+                            new BackgroundCompletion.Origin("scrape", "https://example.com/docs"),
+                            new BackgroundCompletion.Origin("subagent", null)),
+                    notices.stream().map(BackgroundCompletion::originOf).toList());
+        } finally {
+            notices.forEach(id -> BackgroundCompletion.release(convo.id, id));
+        }
+    }
+
+    private static JsonObject running(Conversation convo) {
+        var response = GET("/api/conversations/" + convo.id + "/queue");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonObject("running");
     }
 }

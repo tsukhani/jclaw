@@ -40,6 +40,14 @@ export interface RunningRequestView {
   text: string | null
   attachmentNames: string[]
   startedAt: string
+  /** What started the background work whose result the turn runs (JF-205, M1-13); null for a request. */
+  startedBy?: RunningOrigin | null
+}
+
+/** The task, subagent run or scrape whose result a running turn answers; `name` is null when it has none. */
+export interface RunningOrigin {
+  kind: 'task' | 'subagent' | 'scrape'
+  name: string | null
 }
 
 /** A request answered in the conversation, which the Queue panel shows grayed out for a while (JF-689 D4). */

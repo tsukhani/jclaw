@@ -1,4 +1,5 @@
 import type { ChatQuote, ChatQuoteKind, Message } from '~/types/api'
+import { wordsOf } from '~/utils/steered-message'
 
 export const QUOTE_KIND_LABELS: Record<ChatQuoteKind, string> = {
   assistant: 'Replying to the agent',
@@ -37,7 +38,7 @@ export function splitQuotedReply(content: string | null | undefined): QuotedRepl
 
 /** The quote a Reply on {@code msg} starts; a message that itself quotes is quoted by its own words only. */
 export function quoteFor(msg: Message): ChatQuote {
-  const content = msg.content ?? ''
+  const content = wordsOf(msg)
   return { kind: quoteKindOf(msg), text: splitQuotedReply(content)?.reply ?? content }
 }
 

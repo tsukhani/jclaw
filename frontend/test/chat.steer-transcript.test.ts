@@ -10,9 +10,25 @@ import { fakeConversationStreams, streamOn } from './conversation-stream'
  * the turn's `{"steered":n}` frame has the page read its saved row, which shows above the reply still streaming, under
  * its form's label and in the operator's own words (M1-62), never the framing the model was sent.
  */
-vi.mock('~/composables/useEventBus', () => ({
-  useEventBus: () => ({ on: () => {}, off: () => {}, onEvent: () => {}, onOpen: () => {} }),
+// The SSE bus is mocked so a test delivers the server's events to the handlers the page registers.
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
 }))
+
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => {
+    const on = (type: string, handler: (data: unknown, type: string) => void) => {
+      bus.handlers.push({ type, handler })
+    }
+    return { on, off: () => {}, onEvent: on, onOpen: () => {} }
+  },
+}))
+
+function emitBus(type: string, data: unknown) {
+  for (const entry of bus.handlers) {
+    if (entry.type === type) entry.handler(data, type)
+  }
+}
 
 enableAutoUnmount(afterEach)
 afterAll(() => {
@@ -24,11 +40,24 @@ const WORDS = 'Only the staging config, skip production.'
 const FRAMED = 'The operator asked this while you were working. Answer it, then carry on with the task you were doing '
   + 'from where you left off, without restarting, changing or dropping it.\n\nQuestion: ' + WORDS
 
-interface Row { id: number, role: string, content: string, createdAt: string, messageKind?: string, metadata?: object }
+interface Row {
+  id: number
+  role: string
+  content: string | null
+  createdAt: string
+  messageKind?: string
+  metadata?: object
+  toolCalls?: object[]
+  toolResults?: string
+  roundText?: string
+}
 
 let pending: Array<Record<string, unknown>>
+let clears: number
 
 beforeEach(() => {
+  bus.handlers.length = 0
+  clears = 0
   fakeConversationStreams()
   clearNuxtData()
   pending = [{ id: 61, text: WORDS, attachmentNames: [], position: 1, paused: false, queuedAt: '2026-12-09T07:39:05Z',
@@ -42,7 +71,7 @@ beforeEach(() => {
   registerEndpoint('/api/subagent-runs', () => [])
   registerEndpoint('/api/mcp-servers/elicitations', () => [])
   registerEndpoint('/api/conversations/5/queue', () => ({
-    busy: true, queueSize: pending.length, stoppable: true, stopDropsQueue: false, pending, clears: 0, limit: 20,
+    busy: true, queueSize: pending.length, stoppable: true, stopDropsQueue: false, pending, clears, limit: 20,
     channel: 'web', running: { turn: 9, text: TASK, attachmentNames: [], startedAt: '2026-12-09T07:38:48Z' },
   }))
 })
@@ -65,7 +94,66 @@ const transcript = (page: VueWrapper) => page.find('[data-testid="chat-messages"
   ? page.find('[data-testid="chat-messages"]').text()
   : page.text()
 
+const times = (text: string, part: string) => text.split(part).length - 1
+
+/** Round one as the server saves it before the steered row: its call with the text the model wrote, then its result. */
+const ROUND_ONE: Row[] = [
+  { id: 2, role: 'assistant', content: null, createdAt: '2026-12-09T07:39:00Z', roundText: 'Reading the configs.',
+    toolCalls: [{ id: 'a', type: 'function', function: { name: 'exec', arguments: '{"command":"cat staging.conf"}' } }] },
+  { id: 3, role: 'tool', content: 'ok', createdAt: '2026-12-09T07:39:01Z', toolResults: 'a' },
+]
+const STEERED: Row = { id: 4, role: 'user', content: FRAMED, createdAt: '2026-12-09T07:39:20Z', messageKind: 'steer_ask',
+  metadata: { text: WORDS } }
+
 describe('Chat page — a request steered into the running reply', () => {
+  it('in the tab watching the reply, round one\'s text and call show once, above the steered row', async () => {
+    const rows: Row[] = [{ id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' }]
+    const page = await openConversation(rows)
+    const stream = streamOn(5)
+    stream.open()
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Reading the configs.' })
+    stream.send({ type: 'tool_call', id: 'a', name: 'exec', arguments: '{"command":"cat staging.conf"}', resultText: 'ok' })
+    await vi.waitFor(() => expect(transcript(page)).toContain('cat staging.conf'))
+
+    rows.push(...ROUND_ONE, STEERED)
+    pending = []
+    stream.send({ type: 'status', content: '{"steered":1}' })
+    await vi.waitFor(() => expect(page.find('[data-testid="steered-label"]').exists()).toBe(true))
+    stream.send({ type: 'token', content: ' Staging is fine.' })
+    await vi.waitFor(() => expect(transcript(page)).toContain('Staging is fine.'))
+
+    const text = transcript(page)
+    expect(times(text, 'Reading the configs.')).toBe(1)
+    expect(times(text, 'cat staging.conf')).toBe(1)
+    expect(text.indexOf(TASK)).toBeLessThan(text.indexOf('Reading the configs.'))
+    expect(text.indexOf('Reading the configs.')).toBeLessThan(text.indexOf('cat staging.conf'))
+    expect(text.indexOf('cat staging.conf')).toBeLessThan(text.indexOf('Asked during the reply'))
+    expect(text.indexOf('Asked during the reply')).toBeLessThan(text.indexOf('Staging is fine.'))
+  })
+
+  it('in a tab that reads the line on the busy cue, the request leaves it and its words show once, as the steered row',
+    async () => {
+      const rows: Row[] = [{ id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' }, ...ROUND_ONE]
+      const page = await openConversation(rows)
+      const stream = streamOn(5)
+      stream.open()
+      stream.send({ type: 'init', conversationId: 5 })
+      await vi.waitFor(() => expect(page.find('[data-testid="queued-message"]').exists()).toBe(true))
+      expect(page.find('[data-testid="queued-message"]').text()).toContain(WORDS)
+
+      rows.push(STEERED)
+      pending = []
+      clears = 1
+      stream.send({ type: 'status', content: '{"steered":1}' })
+      emitBus('conversation.busy', { conversationId: 5, busy: true })
+
+      await vi.waitFor(() => expect(page.find('[data-testid="queued-message"]').exists()).toBe(false))
+      await vi.waitFor(() => expect(page.find('[data-testid="steered-text"]').exists()).toBe(true))
+      expect(page.find('[data-testid="steered-text"]').text()).toBe(WORDS)
+      expect(times(page.text(), WORDS)).toBe(1)
+    })
+
   it('shows the steered row above the reply still streaming, labeled, in the operator\'s words', async () => {
     const rows: Row[] = [{ id: 1, role: 'user', content: TASK, createdAt: '2026-12-09T07:38:48Z' }]
     const page = await openConversation(rows)

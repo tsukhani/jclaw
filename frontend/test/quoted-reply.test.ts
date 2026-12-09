@@ -47,6 +47,12 @@ describe('quoteFor (JCLAW-1299)', () => {
     expect(quoteFor(msg({ role: 'user', content: 'd', messageKind: 'subagent_send' })).kind).toBe('delivered')
   })
 
+  it('quotes a request steered in as an Ask by the operator\'s words, not the framing the model was sent (JF-205)', () => {
+    const ask = msg({ messageKind: 'steer_ask', metadata: { text: 'Only staging.' },
+      content: 'The operator asked this while you were working. Answer it, then carry on.\n\nQuestion: Only staging.' })
+    expect(quoteFor(ask)).toEqual({ kind: 'user', text: 'Only staging.' })
+  })
+
   it('quotes a reply by its own words, never nesting the block it carried', () => {
     expect(quoteFor(msg({ content: '[Replying to x]\n> earlier\n\nmy words' })).text).toBe('my words')
   })

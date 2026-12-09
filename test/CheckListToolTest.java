@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import services.AgentService;
+import services.ConversationQueue;
 import services.ConversationService;
 import tools.CheckListTool;
 import tools.SubagentSpawnTool;
@@ -107,6 +108,26 @@ class CheckListToolTest extends TransactionalUnitTest {
 
         assertNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))));
         assertNull(reload().checklist, "an abandoned list is cleared, so the chat stops showing it too");
+    }
+
+    @Test
+    void requestsTheOperatorSteeredIntoATurnAgeTheListAsTheirOtherMessagesDo() {
+        storeTwoItems(Instant.now().minusSeconds(60));
+        ConversationService.appendUserMessage(conversation, "unrelated");
+        steer("Only the staging config.", ConversationQueue.SteerForm.REDIRECT);
+        steer("Which runner does it use?", ConversationQueue.SteerForm.ASK);
+        assertNotNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))),
+                "three later user messages leave the list current");
+
+        steer("Skip production.", ConversationQueue.SteerForm.REDIRECT);
+
+        assertNull(CheckListTool.reminder(conversation, List.of(ChatMessage.user("hi"))));
+        assertNull(reload().checklist);
+    }
+
+    private void steer(String text, ConversationQueue.SteerForm form) {
+        ConversationService.appendSteeredMessage(conversation,
+                new ConversationQueue.Steered(text, form, Instant.now(), null));
     }
 
     @Test

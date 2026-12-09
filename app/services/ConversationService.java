@@ -1,6 +1,9 @@
 package services;
 
 import agents.BackgroundCompletion;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -16,6 +19,7 @@ import services.transcription.PendingTranscripts;
 import services.transcription.TranscriptionRouter;
 import utils.GsonHolder;
 import utils.JpqlFilter;
+import utils.JsonArgs;
 
 import java.time.Instant;
 import java.util.List;
@@ -367,7 +371,6 @@ public class ConversationService {
                                           @Nullable String usageJson, @Nullable String reasoning,
                                           @Nullable Instant receivedAt) {
         var msg = new Message();
-        msg.conversation = conversation;
         msg.role = role.value;
         msg.content = content;
         msg.toolCalls = toolCalls;
@@ -375,6 +378,12 @@ public class ConversationService {
         msg.usageJson = usageJson;
         msg.reasoning = reasoning;
         msg.receivedAt = receivedAt;
+        return append(conversation, msg);
+    }
+
+    /** Save {@code msg}, filled in but for its conversation, as {@code conversation}'s newest row. */
+    private static Message append(Conversation conversation, Message msg) {
+        msg.conversation = conversation;
         // JCLAW-267: stamp the inline-subagent-run marker on every message
         // persisted during an inline-mode child run so the chat UI can fold
         // the nested-turn trace into a collapsible block. ThreadLocal is null
@@ -384,6 +393,8 @@ public class ConversationService {
         msg.save();
 
         conversation.messageCount++;
+        var role = MessageRole.fromValue(msg.role);
+        var content = msg.content;
         if (role == MessageRole.USER && content != null && conversation.preview == null) {
             // Budget is the @Column(length=100) cap on Conversation.preview, not
             // the input length — so truncate to 97 and reserve 3 chars for the
@@ -412,12 +423,28 @@ public class ConversationService {
      * words under {@code text} in its metadata, which the transcript shows.
      */
     public static Message appendSteeredMessage(Conversation conversation, ConversationQueue.Steered steered) {
-        var msg = appendMessage(conversation, MessageRole.USER, steered.form().content(steered.text()), null, null, null,
-                null, steered.queuedAt());
+        var msg = new Message();
+        msg.role = MessageRole.USER.value;
+        msg.content = steered.form().content(steered.text());
+        msg.receivedAt = steered.queuedAt();
         msg.messageKind = steered.form().messageKind;
         msg.metadata = GsonHolder.GSON.toJson(Map.of("text", steered.text()));
-        msg.save();
-        return msg;
+        return append(conversation, msg);
+    }
+
+    /**
+     * The words the operator wrote in {@code m}: for a row they steered into a turn, the text its metadata keeps, since an
+     * Ask's content is the framing the model was sent around them; else the row's content.
+     */
+    public static @Nullable String operatorWords(Message m) {
+        if (ConversationQueue.SteerForm.ofKind(m.messageKind) == null || m.metadata == null) return m.content;
+        try {
+            var parsed = JsonParser.parseString(m.metadata);
+            var text = parsed instanceof JsonObject object ? JsonArgs.optString(object, "text") : null;
+            return text != null ? text : m.content;
+        } catch (JsonParseException _) {
+            return m.content;
+        }
     }
 
     /**

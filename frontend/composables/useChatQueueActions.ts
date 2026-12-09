@@ -6,6 +6,7 @@ import type {
   ConversationQueueStatus,
   InterruptedRequestView,
   QueuedMessageView,
+  RunningOrigin,
   RunningRequestView,
   SteerForm,
 } from '~/composables/useChatBackgroundTurn'
@@ -147,6 +148,14 @@ export function steerNote(item: QueuedMessageView): QueueItemNote | null {
     return { tone: 'info', text: `Steered as ${form}: it joins before the reply’s next model call.`, verb: 'steer' }
   }
   return null
+}
+
+/** M1-13, F20: who started a running reply the operator didn't, which is why its Steers are unavailable. */
+export function startedByLine(origin: RunningOrigin): string {
+  const { kind, name } = origin
+  if (kind === 'task') return `Started by ${name ? `the task “${name}”` : 'a task'}, not by you`
+  if (kind === 'subagent') return `Started by ${name ? `the subagent “${name}”` : 'a subagent'}, not by you`
+  return `Started by ${name ? `the scrape of ${name}` : 'a scrape'}, not by you`
 }
 
 /** Why Steer is unavailable on it (D16, F20, F21, F24); undefined when it is offered. */
@@ -371,27 +380,35 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     }
   }
 
+  /** Requests whose Steer is unanswered: a second activation, Enter then a click, sends and announces nothing more. */
+  const steering = new Set<number>()
   async function steer(item: QueueLineItem, form: SteerForm) {
-    if (sending.value.has(item.id)) return
-    // The turn the page shows running: one that ended meanwhile never takes it.
-    const turn = deps.running.value?.turn
-    const result = await itemSend(item, '/steer', 'POST', { form, ...(turn != null ? { turn } : {}) })
-    if (result.stale) return
-    void reread()
-    if (result.ok) {
-      // A missed Steer is said by the read that shows it, in every tab alike.
-      if (result.answer.result !== 'missed') {
-        announce(form === 'ask' ? `Asked “${subjectOf(item)}” during the reply` : `Redirected the reply with “${subjectOf(item)}”`)
+    if (sending.value.has(item.id) || steering.has(item.id)) return
+    steering.add(item.id)
+    try {
+      // The turn the page shows running: one that ended meanwhile never takes it.
+      const turn = deps.running.value?.turn
+      const result = await itemSend(item, '/steer', 'POST', { form, ...(turn != null ? { turn } : {}) })
+      if (result.stale) return
+      void reread()
+      if (result.ok) {
+        // A missed Steer is said by the read that shows it, in every tab alike.
+        if (result.answer.result !== 'missed') {
+          announce(form === 'ask' ? `Asked “${subjectOf(item)}” during the reply` : `Redirected the reply with “${subjectOf(item)}”`)
+        }
+        return
       }
-      return
+      if (result.details?.code === 'steer_not_yours') {
+        // Nothing is lost: it runs as its own turn, so this is information, not an error (F20).
+        notes.value = { ...notes.value, [item.id]: { tone: 'info', text: STEER_NOT_YOURS_NOTE, verb: 'steer' } }
+        announce(`“${subjectOf(item)}”: ${STEER_NOT_YOURS_NOTE}`)
+        return
+      }
+      fail(item, 'steer', result.details, () => void steer(item, form))
     }
-    if (result.details?.code === 'steer_not_yours') {
-      // Nothing is lost: it runs as its own turn, so this is information, not an error (F20).
-      notes.value = { ...notes.value, [item.id]: { tone: 'info', text: STEER_NOT_YOURS_NOTE, verb: 'steer' } }
-      announce(`“${subjectOf(item)}”: ${STEER_NOT_YOURS_NOTE}`)
-      return
+    finally {
+      steering.delete(item.id)
     }
-    fail(item, 'steer', result.details, () => void steer(item, form))
   }
 
   async function setPaused(item: QueueLineItem, paused: boolean) {

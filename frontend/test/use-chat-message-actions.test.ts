@@ -69,6 +69,25 @@ describe('useChatMessageActions', () => {
     expect(api.copiedMessageId.value).toBe(7)
   })
 
+  // An Ask is saved inside the framing the model was sent; the operator's own words are its metadata's (JF-205, D15).
+  const FRAMED_ASK = msg({ id: 9, role: 'user', messageKind: 'steer_ask', metadata: { text: 'Only staging, skip production.' },
+    content: 'The operator asked this while you were working. Answer it, then carry on with the task you were doing from '
+      + 'where you left off, without restarting, changing or dropping it.\n\nQuestion: Only staging, skip production.' })
+
+  it('copyMessage on a request steered in as an Ask copies the operator\'s words, not the framing', async () => {
+    const { api } = await mountActions()
+    await api.copyMessage(FRAMED_ASK)
+    expect(writeText).toHaveBeenCalledWith('Only staging, skip production.')
+  })
+
+  it('editUserMessage on a request steered in as an Ask puts the operator\'s words in the composer', async () => {
+    const input = ref('')
+    const el = { focus: vi.fn(), setSelectionRange: vi.fn(), scrollIntoView: vi.fn(), value: '' } as unknown as HTMLTextAreaElement
+    const { api } = await mountActions({ input, chatInput: ref(el) })
+    await api.editUserMessage(FRAMED_ASK)
+    expect(input.value).toBe('Only staging, skip production.')
+  })
+
   it('copyReasoning writes only the reasoning under a namespaced key', async () => {
     const { api } = await mountActions()
     await api.copyReasoning(msg({ id: 7, reasoning: 'because' }))

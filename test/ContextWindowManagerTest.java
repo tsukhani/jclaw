@@ -4,8 +4,10 @@ import agents.PromptAnchor;
 import agents.UsageMetricsBuilder;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
+import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.LlmTypes.Usage;
 import llm.OpenAiProvider;
@@ -400,6 +402,27 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         var out = trimToBudget(messages, providerWith(100_000, 8000), List.of(), 1);
 
         assertEquals(List.of(ChatMessage.system("System prompt.\n\n" + trimNotice(1, false)), messages.get(2)), out);
+    }
+
+    @Test
+    void aResendTrimKeepsTheTurnsOwnQuestionItsLastRoundAndAMessageSteeredIntoIt() throws Exception {
+        var call = new ToolCall("c1", "function", new FunctionCall("noop", "{}"));
+        var messages = List.of(ChatMessage.system("System prompt."), ChatMessage.user("Old question."),
+                ChatMessage.assistant("Old answer."), ChatMessage.user("Current question?"),
+                ChatMessage.assistant("", List.of(call)), ChatMessage.toolResult("c1", "noop", "ok"),
+                steered("Only the staging config."));
+
+        var out = trimToBudget(messages, providerWith(100_000, 8000), List.of(), 1);
+
+        assertEquals(List.of(ChatMessage.system("System prompt.\n\n" + trimNotice(2, false)), messages.get(3),
+                messages.get(4), messages.get(5), messages.get(6)), out);
+    }
+
+    /** A user message as the tool loop adds one the operator steered into the turn (JF-205). */
+    private static ChatMessage steered(String text) throws Exception {
+        var m = Class.forName("agents.SteerJoin").getDeclaredMethod("userMessage", String.class);
+        m.setAccessible(true);
+        return (ChatMessage) m.invoke(null, text);
     }
 
     @Test

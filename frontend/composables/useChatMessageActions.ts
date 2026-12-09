@@ -1,5 +1,6 @@
 import { nextTick, ref, triggerRef, type Ref, type ShallowRef } from 'vue'
 import type { Message, MessageAttachment, ToolCall } from '~/types/api'
+import { wordsOf } from '~/utils/steered-message'
 
 /**
  * Per-message user actions (JCLAW-690 stage 5e; behaviour extracted verbatim
@@ -74,7 +75,7 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
       // Copy the raw source — for assistant turns that means the markdown, not
       // the rendered HTML. Pasting into a doc or another chat stays faithful to
       // what the model actually produced.
-      await navigator.clipboard.writeText(msg.content ?? '')
+      await navigator.clipboard.writeText(wordsOf(msg))
       copiedMessageId.value = msg.id ?? msg._key ?? null
       setTimeout(() => {
         if (copiedMessageId.value === (msg.id ?? msg._key ?? null)) copiedMessageId.value = null
@@ -202,7 +203,7 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
 
   async function editUserMessage(msg: Message) {
     if (streaming.value) return
-    input.value = msg.content ?? ''
+    input.value = wordsOf(msg)
     await nextTick()
     const el = chatInput.value
     if (el) {

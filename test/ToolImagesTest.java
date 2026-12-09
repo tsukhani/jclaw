@@ -841,6 +841,26 @@ class ToolImagesTest extends UnitTest {
     }
 
     @Test
+    void aRoundBeforeAMessageSteeredIntoTheTurnKeepsItsImagesAfterItsOwnResults() throws Exception {
+        var images = new ToolImages();
+        var first = new ToolImage("one.png", JPEG, 2, 2, 2, 2);
+        var second = new ToolImage("two.png", JPEG, 3, 3, 3, 3);
+        addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {result(first)});
+        addRound(images, List.of(call("c2")), new ToolRegistry.ToolResult[] {result(second)});
+        var steered = Class.forName("agents.SteerJoin").getDeclaredMethod("userMessage", String.class);
+        steered.setAccessible(true);
+        var view = List.of(ChatMessage.user("look"),
+                ChatMessage.assistant("", List.of(call("c1"))), tool("c1"),
+                (ChatMessage) steered.invoke(null, "Only the header."),
+                ChatMessage.assistant("", List.of(call("c2"))), tool("c2"));
+
+        var woven = images.weave(view, true);
+
+        assertEquals(List.of(view.get(0), view.get(1), view.get(2), carrierOf(first), view.get(3), view.get(4),
+                view.get(5), carrierOf(second)), woven);
+    }
+
+    @Test
     void aCallIdAnEarlierTurnUsedDoesNotPlaceThisTurnsImages() throws Exception {
         var images = new ToolImages();
         var shot = new ToolImage("one.png", JPEG, 2, 2, 2, 2);

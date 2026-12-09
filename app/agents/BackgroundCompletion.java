@@ -1,5 +1,8 @@
 package agents;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -15,6 +18,7 @@ import services.Tx;
 import services.scrape.ScrapeJobService;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
+import utils.JsonArgs;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -164,6 +168,48 @@ public final class BackgroundCompletion {
                 .setParameter("floor", floor)
                 .setParameter("ids", noticeIds)
                 .executeUpdate();
+    }
+
+    /**
+     * What started the background work a notice reports, which the Queue panel names on the running item of the turn its
+     * wake starts, since that turn did not start from the operator (JF-205, M1-13).
+     *
+     * @param kind {@code task}, {@code subagent} or {@code scrape}
+     * @param name the task's name, the subagent run's label or the scraped address; null when the notice names none
+     */
+    public record Origin(String kind, @Nullable String name) {}
+
+    /** The origin of notice {@code noticeId}; null when its row is gone or is no notice. */
+    public static @Nullable Origin originOf(Long noticeId) {
+        return Tx.run(() -> {
+            Message message = Message.findById(noticeId);
+            if (message == null || !isNotice(message)) return null;
+            var kind = switch (message.messageKind) {
+                case TaskRunReports.MESSAGE_KIND_RESULT -> "task";
+                case SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE -> "subagent";
+                case ScrapeJobService.MESSAGE_KIND_COMPLETE -> "scrape";
+                default -> null;
+            };
+            if (kind == null) return null;
+            var field = switch (kind) {
+                case "task" -> "taskName";
+                case "subagent" -> "label";
+                default -> "url";
+            };
+            return new Origin(kind, nameIn(message.metadata, field));
+        });
+    }
+
+    private static @Nullable String nameIn(@Nullable String metadata, String field) {
+        if (metadata == null) return null;
+        try {
+            var parsed = JsonParser.parseString(metadata);
+            if (!(parsed instanceof JsonObject object)) return null;
+            var name = JsonArgs.optString(object, field);
+            return name == null || name.isBlank() ? null : name;
+        } catch (JsonParseException _) {
+            return null;
+        }
     }
 
     /** Whether {@code message} is a USER-role notice of a background completion, taken or not. */

@@ -31,6 +31,7 @@ import {
   firstWords,
   requestWords,
   runPlaces,
+  startedByLine,
   steerDisabledReason,
   steerNote,
   subjectOf,
@@ -378,7 +379,7 @@ function swallowClick(e: MouseEvent) {
   e.stopPropagation()
 }
 const dragging = computed(() => (drag.value?.active ? drag.value : null))
-/** M1-14 highlighted: the Move menu covers part of its item, so the ring says which one it moves. */
+/** M1-14 highlighted: the Move or Steer menu covers part of its item, so the ring says which one it acts on. */
 const menuFor = ref<number | null>(null)
 const draggedItem = computed(() => (dragging.value ? items.value.find(i => i.id === dragging.value?.id) ?? null : null))
 // Where the dragged request would run if dropped here: its place among those that will run in the new order (VA11).
@@ -582,6 +583,13 @@ const draggedRank = computed(() => {
                 {{ quoteLine(runningSaid.quote) }}
               </p>
             </template>
+            <p
+              v-if="running.startedBy"
+              data-testid="queue-running-started-by"
+              class="mt-0.5 text-xs break-words text-fg-primary"
+            >
+              {{ startedByLine(running.startedBy) }}
+            </p>
           </li>
 
           <template
@@ -743,6 +751,7 @@ const draggedRank = computed(() => {
                         :subject="subject"
                         :disabled-reason="steerDisabledReason(item, sending.has(item.id))"
                         @steer="form => actions.steer(item, form)"
+                        @update:open="menuFor = $event ? item.id : menuFor === item.id ? null : menuFor"
                       />
                       <ChatQueueIconButton
                         :label="`Cancel: ${subject}`"

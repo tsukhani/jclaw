@@ -1634,9 +1634,11 @@ public final class SessionCompactor {
             for (int i = 0; i < page.size() && room > 0; i++) {
                 var m = (Message) page.get(i);
                 if (!usersOwnWords(m)) continue;
+                // The preview's handle names the stored row, so a shortened steered Ask keeps its framing's head.
                 var preview = quote.previewChars() > 0
                         ? ToolResultPruner.preview(m.content, m.content.length(), quote.previewChars()) : null;
-                var text = (preview != null ? preview : m.content).strip();
+                var words = ConversationService.operatorWords(m);
+                var text = (preview != null ? preview : words != null ? words : m.content).strip();
                 long tokens = Math.max(1, text.length() / 4);
                 if (tokens > room) {
                     text = cutMiddle(text, (int) Math.min(Integer.MAX_VALUE, room * 4));
@@ -1653,11 +1655,12 @@ public final class SessionCompactor {
 
     /**
      * A message the user wrote: a subagent's result wakes its parent as a user row with a kind, and an inline child's
-     * rows carry its run id, so neither counts.
+     * rows carry its run id, so neither counts. A request the operator steered into a turn has a kind too, and counts.
      */
     private static boolean usersOwnWords(Message m) {
-        return MessageRole.USER.value.equals(m.role) && m.messageKind == null && m.subagentRunId == null
-                && m.content != null && !m.content.isBlank();
+        return MessageRole.USER.value.equals(m.role)
+                && (m.messageKind == null || ConversationQueue.SteerForm.ofKind(m.messageKind) != null)
+                && m.subagentRunId == null && m.content != null && !m.content.isBlank();
     }
 
     private static String quoted(String text) {

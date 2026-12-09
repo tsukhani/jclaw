@@ -590,8 +590,8 @@ public final class ContextWindowManager {
      * {@code messages} cut to {@code budget} estimated tokens: oversized tool results truncated
      * first, recent ones included, then the oldest messages after the first dropped, each tool call
      * with its results. The latest user turn — its run of consecutive user messages, the clock block
-     * among them — and the final message or call-and-results group always stay, and the system
-     * message says how many went, as {@link #trimToContextWindow} does. Null when the list
+     * among them — the messages steered into it, and the final message or call-and-results group always stay, and the
+     * system message says how many went, as {@link #trimToContextWindow} does. Null when the list
      * already fits or nothing could be removed.
      */
     static @Nullable List<ChatMessage> trimToBudget(List<ChatMessage> messages, Agent agent, Conversation conv,
@@ -642,7 +642,7 @@ public final class ContextWindowManager {
         int i = 1;
         while (i < finalGroup && total + notice > budget) {
             int end = groupEnd(working, i);
-            if (i < userTurnStart || i > latestUser) {
+            if ((i < userTurnStart || i > latestUser) && !SteerJoin.isSteered(working.get(i))) {
                 for (int j = i; j < end; j++) {
                     total -= messageTokens(working.get(j), pictures, providerName, modelId) + added[j];
                     dropped[j] = true;
@@ -699,9 +699,13 @@ public final class ContextWindowManager {
         return end;
     }
 
-    /** Where the last message's group starts: its tool-call turn when the list ends on tool results. */
+    /**
+     * Where the last message's group starts: its tool-call turn when the list ends on tool results, the messages steered
+     * into the turn after them aside, since they join just before the next call.
+     */
     private static int finalGroupStart(List<ChatMessage> messages) {
         int last = messages.size() - 1;
+        while (last > 0 && SteerJoin.isSteered(messages.get(last))) last--;
         int start = last;
         while (start > 0 && MessageRole.TOOL.value.equals(messages.get(start).role())) start--;
         return start == last || isToolCallTurn(messages.get(start)) ? start : start + 1;
@@ -709,7 +713,8 @@ public final class ContextWindowManager {
 
     private static int latestUserIndex(List<ChatMessage> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {
-            if (MessageRole.USER.value.equals(messages.get(i).role())) return i;
+            var message = messages.get(i);
+            if (MessageRole.USER.value.equals(message.role()) && !SteerJoin.isSteered(message)) return i;
         }
         return -1;
     }

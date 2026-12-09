@@ -666,8 +666,9 @@ public final class ToolImages {
     private Woven woven(List<ChatMessage> view, boolean vision) {
         if (rounds.stream().noneMatch(Round::hasImages)) return new Woven(view, false);
         var pixels = vision && !downgraded;
-        // The turn's rounds all follow its last user message (its question, or the clock after it), and an earlier
-        // turn's results precede it: bounding the search there keeps a reused call id from matching an earlier turn.
+        // The turn's rounds all follow its last user message (its question, or the clock after it; a message steered
+        // into the turn sits among its rounds), and an earlier turn's results precede it: bounding the search there
+        // keeps a reused call id from matching an earlier turn.
         var floor = lastUserIndex(view);
         var cursor = view.size();
         var out = new ArrayList<>(view);
@@ -688,7 +689,8 @@ public final class ToolImages {
 
     private static int lastUserIndex(List<ChatMessage> view) {
         for (int i = view.size() - 1; i >= 0; i--) {
-            if (MessageRole.USER.value.equals(view.get(i).role())) return i;
+            var message = view.get(i);
+            if (MessageRole.USER.value.equals(message.role()) && !SteerJoin.isSteered(message)) return i;
         }
         return -1;
     }

@@ -70,8 +70,8 @@ public final class ToolResultPruner {
     }
 
     /**
-     * Pure core (test seam). Eligible: TOOL-role messages before the last user message and
-     * outside the last {@code protectRecent} messages, with a String body of at least
+     * Pure core (test seam). Eligible: TOOL-role messages before the last user message, one steered into the turn aside,
+     * and outside the last {@code protectRecent} messages, with a String body of at least
      * {@code minChars} that is not already a stub. That includes {@code ccr_retrieve}'s own
      * output: exempt, a fetched copy stayed in every later call of the conversation. A result whose tool
      * declares it a standing instruction ({@link ToolRegistry.Tool#keepsResultInContext}, a skill's text)
@@ -179,7 +179,7 @@ public final class ToolResultPruner {
 
     private static int lastUserIndex(List<ChatMessage> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {
-            if (isUser(messages.get(i))) return i;
+            if (isUser(messages.get(i)) && !SteerJoin.isSteered(messages.get(i))) return i;
         }
         return messages.size();
     }
@@ -204,11 +204,15 @@ public final class ToolResultPruner {
         return cutoff;
     }
 
-    /** The current turn's user message: the last one that is not the clock {@link CurrentTimeInjector} appends. */
+    /**
+     * The current turn's user message: the last one that is neither the clock {@link CurrentTimeInjector} appends nor
+     * one {@link SteerJoin steered} into the turn.
+     */
     private static int turnUserIndex(List<ChatMessage> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {
             var m = messages.get(i);
-            if (isUser(m) && !(m.content() instanceof String body && CurrentTimeInjector.isClockBlock(body))) return i;
+            if (isUser(m) && !SteerJoin.isSteered(m)
+                    && !(m.content() instanceof String body && CurrentTimeInjector.isClockBlock(body))) return i;
         }
         return messages.size();
     }

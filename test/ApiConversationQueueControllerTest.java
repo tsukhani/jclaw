@@ -135,7 +135,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                    "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Add the timeline as a table","attachmentNames":[],
-                   "startedAt":"2026-12-05T07:38:48Z"},
+                   "startedAt":"2026-12-05T07:38:48Z","startedBy":null},
                  "limit":20,"channel":"web","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
                  "answeredClearsInMs":null,"interrupted":[]}
                 """.formatted(id(convo, "Compare these two configs"), id(convo, "Then open a ticket"),
@@ -362,7 +362,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                    "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true,"steer":null,"steerRefusal":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
-                   "startedAt":"2026-12-05T07:36:10Z"},
+                   "startedAt":"2026-12-05T07:36:10Z","startedBy":null},
                  "limit":20,"channel":"telegram","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
                  "answeredClearsInMs":null,"interrupted":[]}
                 """.formatted(id(convo, "Hi, is the pool open on Sunday?"),

@@ -319,10 +319,16 @@ public class ConversationQueue {
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
         int holds;
         /**
-         * How many {@link #clearWaiting} and {@link #dropWaiting} calls dropped a message. A read after a clear lists
-         * fewer messages while busy, as one after a hand-over does, and the chat page tells the two apart by this count.
+         * How many {@link #clearWaiting}, {@link #dropWaiting} and {@link #takeSteered} calls took a message out of the
+         * line. A read after one lists fewer messages while busy, as one after a hand-over does, and the chat page tells
+         * the two apart by this count: it stops holding the requests gone as about to be sent.
          */
         int clears;
+        /**
+         * The requests {@link #takeSteered} joined to the turn {@link #ownerTurn} names, which the Queue panel then lists
+         * as that turn's own request is: answered with its reply, or interrupted by its stop. Guarded by the state's lock.
+         */
+        final List<TakenSteer> steeredIn = new ArrayList<>();
         /** Counts the lines {@link #takeLine} took to store, so {@link #storeLine} writes only the newest. */
         final AtomicLong linesTaken = new AtomicLong();
         /** Orders the line's stores, which run outside this state's lock (JF-228 D5). */
@@ -355,6 +361,7 @@ public class ConversationQueue {
             ownerReplySaved = false;
             ownerMessage = null;
             ownerStartedAt = null;
+            steeredIn.clear();
             noteIfEmpty(this);
             return wasProcessing;
         }
@@ -435,7 +442,19 @@ public class ConversationQueue {
         var owner = state.ownerMessage;
         if (owner == null || !followed(owner)) return;
         state.answered.add(new Answered(ITEMS.incrementAndGet(), owner.text(), owner.attachmentNames(), AppClock.now()));
+        for (var steered : steeredIntoOwner(state)) {
+            state.answered.add(new Answered(ITEMS.incrementAndGet(), steered.text(), steered.attachmentNames(),
+                    AppClock.now()));
+        }
         while (state.answered.size() > MAX_ANSWERED) state.answered.removeFirst();
+    }
+
+    /** A request {@link #takeSteered} joined to the turn {@code turn}. */
+    record TakenSteer(long turn, QueuedMessage message) {}
+
+    /** Under the state lock: the requests steered into the owner's turn, in the order they joined it. */
+    private static List<QueuedMessage> steeredIntoOwner(QueueState state) {
+        return state.steeredIn.stream().filter(t -> t.turn() == state.ownerTurn).map(TakenSteer::message).toList();
     }
 
     /** Returned by {@link #tryAcquireOwnership} when the message was queued instead of acquiring. */
@@ -997,14 +1016,21 @@ public class ConversationQueue {
             return StopListing.NONE;
         }
         // Under the lock, as the marker is, so a reread the hand-over cues finds it listed.
+        boolean listed = false;
         try {
             var entry = InterruptedRequests.record(conversationId, owner, interrupter,
                     state.ownerRequestPending ? null : marker);
-            if (entry == null) return StopListing.NONE;
-            if (markerOwed) state.markerOwedEntry = entry;
-            return new StopListing(true, null);
+            if (entry != null) {
+                if (markerOwed) state.markerOwedEntry = entry;
+                listed = true;
+            }
+            // Its row is saved, under the turn's own: the marker closes both, and either can run again.
+            for (var steered : steeredIntoOwner(state)) {
+                if (InterruptedRequests.record(conversationId, steered, interrupter, null) != null) listed = true;
+            }
+            return new StopListing(listed, null);
         } catch (RuntimeException e) {
-            return new StopListing(false, e);
+            return new StopListing(listed, e);
         }
     }
 
@@ -1676,8 +1702,10 @@ public class ConversationQueue {
      * @param turn      the turn's id, which Run now names (JF-226)
      * @param text      the request; null when the turn runs a subagent's result, which is no one's request
      * @param startedAt when the turn took the conversation, ISO-8601
+     * @param startedBy what started the background work whose result the turn runs (JF-205, M1-13); null for a request
      */
-    public record RunningView(long turn, @Nullable String text, List<String> attachmentNames, String startedAt) {}
+    public record RunningView(long turn, @Nullable String text, List<String> attachmentNames, String startedAt,
+                              BackgroundCompletion.@Nullable Origin startedBy) {}
 
     /**
      * A conversation's queue as the chat page reads it, taken under one lock so its parts agree.
@@ -1715,6 +1743,8 @@ public class ConversationQueue {
         boolean batches = channelType != null && EXTERNAL_CHANNELS.contains(channelType);
         // Only Chat's own conversations offer Steer (JF-205): elsewhere the waiting messages are their senders'.
         boolean web = ChannelType.WEB.value.equals(channelType);
+        Snapshot snapshot;
+        @Nullable Long notice = null;
         synchronized (state) {
             int turn = 0;
             int end = 0;
@@ -1737,7 +1767,8 @@ public class ConversationQueue {
             var owner = state.ownerMessage;
             if (state.processing && state.ownerCancel != null && owner != null && state.ownerStartedAt != null) {
                 running = new RunningView(state.ownerTurn, owner.skipUserAppend() ? null : owner.text(),
-                        owner.attachmentNames(), state.ownerStartedAt.toString());
+                        owner.attachmentNames(), state.ownerStartedAt.toString(), null);
+                notice = owner.notice();
             }
             expireAnswered(state);
             @Nullable Long answeredClearsInMs = null;
@@ -1749,10 +1780,17 @@ public class ConversationQueue {
                     .map(a -> new AnsweredView(a.id(), a.text(), a.attachmentNames(), a.answeredAt().toString()))
                     .toList();
             if (answered.isEmpty()) answeredClearsInMs = null;
-            return new Snapshot(state.processing, state.pending.size(), operatorStoppable(state, channelType),
+            snapshot = new Snapshot(state.processing, state.pending.size(), operatorStoppable(state, channelType),
                     stopDropsQueue(channelType), views, state.clears, running, MAX_QUEUE_SIZE, answered,
                     answeredClearsInMs);
         }
+        var running = snapshot.running();
+        // A database read, so outside the lock a turn's boundary takes (takeSteered).
+        if (running == null || notice == null) return snapshot;
+        return new Snapshot(snapshot.busy(), snapshot.queueSize(), snapshot.stoppable(), snapshot.stopDropsQueue(),
+                snapshot.pending(), snapshot.clears(), new RunningView(running.turn(), running.text(),
+                running.attachmentNames(), running.startedAt(), BackgroundCompletion.originOf(notice)),
+                snapshot.limit(), snapshot.answered(), snapshot.answeredClearsInMs());
     }
 
     /**
@@ -1987,6 +2025,12 @@ public class ConversationQueue {
             return null;
         }
 
+        /** The form a row of {@code messageKind} was steered with; null for a row no one steered. */
+        public static @Nullable SteerForm ofKind(@Nullable String messageKind) {
+            for (var form : values()) if (form.messageKind.equals(messageKind)) return form;
+            return null;
+        }
+
         /** What the model is sent, and the row saves. */
         public String content(String text) {
             return this == ASK ? ASK_FRAMING.formatted(text) : text;
@@ -2019,7 +2063,7 @@ public class ConversationQueue {
         MISSED,
         /** It no longer waits. Nothing changed. */
         GONE,
-        /** No turn runs, or not the one named. Nothing changed. */
+        /** No turn runs, it is stopping, or another than the one named runs. Nothing changed. */
         NO_TURN,
         ATTACHMENTS,
         NOT_YOURS
@@ -2031,7 +2075,10 @@ public class ConversationQueue {
     /**
      * Steer one waiting request into the running turn (JF-205): it joins that turn as a user message after the turn's
      * current tool round, before its next model call ({@link #takeSteered}), and never enters a call or a reply under
-     * way. Its pause is cleared, since a steer that misses runs it as its own turn. Steering again changes the form.
+     * way. Its pause is cleared, since a steer that misses runs it as its own turn, and pausing it again withdraws the
+     * steer (JF-228: a paused request is skipped by every hand-over). Steering again changes the form. A turn other than
+     * {@code turn} running now is {@link SteerResult#NOT_YOURS} when it would refuse the request on trust (F20), else
+     * {@link SteerResult#NO_TURN}.
      *
      * @param turn the {@link #ownerTurn id} of the turn the page showed running; null steers into whatever runs
      */
@@ -2043,11 +2090,16 @@ public class ConversationQueue {
         synchronized (state) {
             var waiting = state.find(itemId);
             if (waiting == null || !waiting.listed()) return SteerResult.GONE;
+            // A stopping turn takes nothing more at a boundary (takeSteered), so a steer into it could never join.
             if (!state.processing || state.ownerCancel == null || state.ownerMessage == null
-                    || (turn != null && turn != state.ownerTurn)) {
+                    || state.ownerCancel.get()) {
                 return SteerResult.NO_TURN;
             }
             var refusal = state.steerRefusal(waiting);
+            if (turn != null && turn != state.ownerTurn) {
+                // F20: the reply the page showed ended and one that would refuse the request runs now; nothing is lost.
+                return refusal == SteerRefusal.NOT_YOURS ? SteerResult.NOT_YOURS : SteerResult.NO_TURN;
+            }
             if (refusal == SteerRefusal.ATTACHMENTS) return SteerResult.ATTACHMENTS;
             if (refusal == SteerRefusal.NOT_YOURS) return SteerResult.NOT_YOURS;
             waiting.steer = form;
@@ -2081,7 +2133,8 @@ public class ConversationQueue {
             if (!state.processing || state.ownerCancel != turnFlag || turnFlag.get() || state.ownerReplySaved) {
                 return List.of();
             }
-            var joining = state.pending.stream().filter(w -> w.listed() && state.steerOf(w) != null).toList();
+            var joining = state.pending.stream().filter(w -> w.listed() && !w.paused && state.steerOf(w) != null)
+                    .toList();
             if (joining.isEmpty()) return List.of();
             taken = joining.stream().map(w -> new Steered(w.message.text(), Objects.requireNonNull(w.steer),
                     w.queuedAt, w.message.pendingId())).toList();
@@ -2095,6 +2148,8 @@ public class ConversationQueue {
             }
             if (!written) return List.of();
             state.pending.removeAll(joining);
+            state.steeredIn.removeIf(t -> t.turn() != state.ownerTurn);
+            for (var w : joining) state.steeredIn.add(new TakenSteer(state.ownerTurn, w.message));
             // Gone for good, as a clear's are: the reader must not hold its list for a turn that will never start.
             state.clears++;
             noteIfEmpty(state);
@@ -2169,6 +2224,7 @@ public class ConversationQueue {
             var waiting = state.find(itemId);
             if (waiting == null || !waiting.listed()) return ItemChange.GONE;
             waiting.paused = paused;
+            if (paused) waiting.steer = null;
             line = takeLine(state);
             handed = paused ? Handed.NONE : startIdle(state);
             busy = state.processing;
@@ -2194,6 +2250,7 @@ public class ConversationQueue {
             for (var waiting : state.pending) {
                 if (waiting.listed() && waiting.paused != paused) {
                     waiting.paused = paused;
+                    if (paused) waiting.steer = null;
                     changed++;
                 }
             }

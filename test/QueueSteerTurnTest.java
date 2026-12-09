@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
 import agents.ToolRegistry;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
@@ -22,12 +23,14 @@ import services.ConversationQueue;
 import services.ConversationQueue.SteerForm;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.InterruptedRequests;
 import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +51,9 @@ class QueueSteerTurnTest extends UnitTest {
 
     private static final String MODEL = "steer-model";
     private static final String NOOP = "jf205_noop";
+    private static final String FETCH = "jf205_fetch";
+    /** Over the 4,000-character floor at which ToolResultPruner stubs an earlier result. */
+    private static final String FETCHED = "r".repeat(5_000);
     private static final String TASK = "Check the three configs, then summarise them.";
     private static final String STEERED = "Only the staging config, skip production.";
     private static final String FRAMED = "The operator asked this while you were working. Answer it, then carry on with "
@@ -67,7 +73,7 @@ class QueueSteerTurnTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistryFixture.publishForTest(List.of(noopTool()));
+        ToolRegistryFixture.publishForTest(List.of(noopTool(), fetchTool()));
         provider = "jf205-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         serverThreads = Executors.newCachedThreadPool();
@@ -124,8 +130,18 @@ class QueueSteerTurnTest extends UnitTest {
             startDrained(convo, TASK, STEERED);
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
             assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
-            release.countDown();
-            awaitIdle(convo, 5);
+            int clears = ConversationQueue.snapshot(convo.id, "web").clears();
+            var heard = BusyAnnouncements.heardWhile(convo.id, () -> {
+                release.countDown();
+                awaitIdleUnchecked(convo, 5);
+            });
+
+            assertEquals(List.of(BusyAnnouncements.busy(convo.id, true), BusyAnnouncements.busy(convo.id, false)),
+                    heard, "every tab reads the line the take left, then the end of the turn");
+            assertEquals(clears + 1, ConversationQueue.snapshot(convo.id, "web").clears(),
+                    "a tab stops holding the steered request as about to be sent");
+            assertEquals(List.of(STEERED, TASK), ConversationQueue.snapshot(convo.id, "web").answered().stream()
+                    .map(ConversationQueue.AnsweredView::text).toList(), "both are answered by the turn's reply");
 
             assertEquals(2, bodies.size(), "the steer made no model call of its own");
             assertEquals(userMessage(STEERED), lastMessage(bodies.get(1)));
@@ -189,6 +205,87 @@ class QueueSteerTurnTest extends UnitTest {
         assertEquals(List.of("user: " + TASK, "assistant: All three summarised.", "user: " + STEERED,
                 "assistant: Staging only, noted."), rows(convo.id));
         assertEquals(List.of("null", "null", "null", "null"), kinds(convo.id));
+    }
+
+    @Test
+    void aSteerJoiningALaterRoundLeavesTheTurnsLongRequestAndEarlierResultsWholeInTheNextCall() throws Exception {
+        var convo = seedConversation();
+        // Over the 40,000 characters past which an earlier turn's message is shortened on this 100,000-token window.
+        var longTask = "Summarise the notes below. " + "n".repeat(45_000);
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(json(fetches(1)), json(fetches(2)), heldThen(reached, release, fetches(3)),
+                json(reply("Summarised."))));
+        startDrained(convo, longTask, STEERED);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached its third call");
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+        } finally {
+            release.countDown();
+        }
+        // The request, a call row and a result row for each of the 12 fetches, the steered row and the reply.
+        awaitIdle(convo, 1 + 12 * 2 + 1 + 1);
+
+        assertEquals(4, bodies.size());
+        var sent = messagesOf(bodies.get(3));
+        assertEquals(List.of(longTask, STEERED), userTexts(sent), "the turn's request goes whole beside the steer");
+        assertEquals(Collections.nCopies(12, FETCHED), toolTexts(sent),
+                "no result of the turn's own rounds is stubbed");
+    }
+
+    @Test
+    void aSteeredRequestPausedBeforeTheBoundaryStaysOutOfTheTurnAndWaitsPaused() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()), json(reply("All three summarised."))));
+        startDrained(convo, TASK, STEERED);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.ASK));
+            long item = ConversationQueue.snapshot(convo.id, "web").pending().getFirst().id();
+            assertEquals(ConversationQueue.ItemChange.DONE, ConversationQueue.setPaused(convo.id, item, true));
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(convo, 4);
+
+        assertEquals(2, bodies.size());
+        assertEquals("tool", JsonParser.parseString(lastMessage(bodies.get(1))).getAsJsonObject().get("role")
+                .getAsString());
+        assertEquals(List.of("user: " + TASK, "assistant: ", "tool: ok", "assistant: All three summarised."),
+                rows(convo.id));
+        var waiting = ConversationQueue.snapshot(convo.id, "web").pending();
+        assertEquals(List.of(STEERED + " paused=true steer=null"), waiting.stream()
+                .map(p -> p.text() + " paused=" + p.paused() + " steer=" + p.steer()).toList());
+    }
+
+    @Test
+    void aStopAfterASteerJoinedListsTheSteeredRequestAsInterruptedBesideTheTurnsOwn() throws Exception {
+        var convo = seedConversation();
+        var release = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        var secondRelease = new CountDownLatch(1);
+        var secondReached = new CountDownLatch(1);
+        script.addAll(List.of(heldThen(reached, release, toolCall()),
+                heldThen(secondReached, secondRelease, reply("Never shown."))));
+        startDrained(convo, TASK, STEERED);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            assertEquals(ConversationQueue.SteerResult.MARKED, steer(convo, SteerForm.REDIRECT));
+            release.countDown();
+            assertTrue(secondReached.await(30, TimeUnit.SECONDS), "test precondition: the steer joined the next call");
+
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
+        } finally {
+            release.countDown();
+            secondRelease.countDown();
+        }
+        await(() -> !ConversationQueue.isBusy(convo.id), "the conversation is free");
+
+        assertEquals(List.of(STEERED, TASK), InterruptedRequests.list(convo.id).stream()
+                .map(InterruptedRequests.View::text).toList(), "either can be queued again");
+        assertEquals(List.of(), ConversationQueue.snapshot(convo.id, "web").answered());
     }
 
     @Test
@@ -283,6 +380,40 @@ class QueueSteerTurnTest extends UnitTest {
         return "";
     }
 
+    private static void awaitIdleUnchecked(Conversation convo, int rows) {
+        try {
+            awaitIdle(convo, rows);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    private static JsonArray messagesOf(String body) {
+        return JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
+    }
+
+    /** The user messages a request carries, the clock line a turn's first call adds aside. */
+    private static List<String> userTexts(JsonArray messages) {
+        var texts = new ArrayList<String>();
+        for (var element : messages) {
+            var message = element.getAsJsonObject();
+            if (!"user".equals(message.get("role").getAsString())) continue;
+            var content = message.get("content").getAsString();
+            if (!content.contains(CurrentTimeInjector.HEADING)) texts.add(content);
+        }
+        return texts;
+    }
+
+    private static List<String> toolTexts(JsonArray messages) {
+        var texts = new ArrayList<String>();
+        for (var element : messages) {
+            var message = element.getAsJsonObject();
+            if ("tool".equals(message.get("role").getAsString())) texts.add(message.get("content").getAsString());
+        }
+        return texts;
+    }
+
     private static void awaitIdle(Conversation convo, int rows) throws InterruptedException {
         await(() -> !ConversationQueue.isBusy(convo.id) && rows(convo.id).size() == rows,
                 "the conversation is free with " + rows + " rows");
@@ -340,6 +471,30 @@ class QueueSteerTurnTest extends UnitTest {
             }
             @Override public String execute(String argsJson, Agent agent) { return "ok"; }
         };
+    }
+
+    private static ToolRegistry.Tool fetchTool() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return FETCH; }
+            @Override public String description() { return "Returns a long page, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) { return FETCHED; }
+        };
+    }
+
+    /** A completion calling {@link #FETCH} four times, with ids of its own round. */
+    private static String fetches(int round) {
+        var calls = new ArrayList<String>();
+        for (int k = 1; k <= 4; k++) {
+            calls.add("{\"id\":\"call_r%d_%d\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":\"{}\"}}"
+                    .formatted(round, k, FETCH));
+        }
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[%s]},
+                "finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(String.join(",", calls));
     }
 
     private static Responder json(String completion) {

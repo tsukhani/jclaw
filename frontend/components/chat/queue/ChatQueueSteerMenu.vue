@@ -1,19 +1,20 @@
 <script setup lang="ts">
 // M1-24 Steer (JF-205): one text menu button, "↳ Steer", with the two forms, each with its one-line meaning. Where Steer
 // cannot apply it stays in place, aria-disabled, and a hover, focus, click or tap says why (F19).
-import { computed, inject, ref, useId } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ArrowTurnDownRightIcon, QuestionMarkCircleIcon } from '@heroicons/vue/24/outline'
 import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from '~/components/ui/dropdown-menu'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { CHAT_SHELL } from '~/composables/useChatShell'
+import { useMenuTabOrder } from '~/composables/useMenuTabOrder'
 import type { SteerForm } from '~/composables/useChatBackgroundTurn'
 
 const props = withDefaults(defineProps<{
   subject: string
   disabledReason?: string
 }>(), { disabledReason: undefined })
-const emit = defineEmits<{ steer: [form: SteerForm] }>()
+const emit = defineEmits<{ 'steer': [form: SteerForm], 'update:open': [open: boolean] }>()
 const shell = inject(CHAT_SHELL, null)
 const btn = ref<HTMLElement | null>(null)
 const menuId = useId()
@@ -32,6 +33,15 @@ function focusFirstItem(e: Event) {
   e.preventDefault()
   first.focus({ preventScroll: true })
 }
+const open = ref(false)
+watch(open, value => emit('update:open', value))
+// The trigger goes with the running reply, so an item must not keep the open menu's highlight once it has.
+onBeforeUnmount(() => {
+  if (open.value) emit('update:open', false)
+})
+const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () => {
+  open.value = false
+})
 </script>
 
 <template>
@@ -59,6 +69,7 @@ function focusFirstItem(e: Event) {
   </ChatShellTip>
   <DropdownMenuRoot
     v-else
+    v-model:open="open"
     :modal="false"
   >
     <DropdownMenuTrigger as-child>
@@ -86,6 +97,8 @@ function focusFirstItem(e: Event) {
       data-testid="queue-steer-menu"
       :data-menu-for="menuId"
       @open-auto-focus="focusFirstItem"
+      @close-auto-focus="onCloseAutoFocus"
+      @keydown.capture="onMenuKeydown"
     >
       <DropdownMenuLabel class="px-2 pt-1 pb-1.5 text-xs font-normal text-fg-muted">
         Steer into the running reply

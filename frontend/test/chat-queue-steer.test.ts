@@ -5,7 +5,7 @@ import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
-import { STEER_MISSED_NOTE, STEER_NOT_YOURS_NOTE, useChatQueueActions } from '~/composables/useChatQueueActions'
+import { STEER_MISSED_NOTE, STEER_NOT_YOURS_NOTE, startedByLine, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
 
 /**
@@ -94,9 +94,10 @@ async function settle() {
   for (let i = 0; i < 20; i++) await flushPromises()
 }
 
-async function mountQueue() {
+/** Attached to the document where a test follows focus, which jsdom tracks only for attached nodes. */
+async function mountQueue({ attach = false } = {}) {
   serveLine()
-  const wrapper = await mountSuspended(Host)
+  const wrapper = await mountSuspended(Host, attach ? { attachTo: document.body } : {})
   await settle()
   return wrapper
 }
@@ -258,5 +259,102 @@ describe('Steer: refused or failed', () => {
 
     expect(note(w, 44).text()).toBe('Couldn’t steer it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
     expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
+  })
+})
+
+describe('Steer: pressed twice before its answer', () => {
+  it('sends one Steer and says so once, as Enter then a click would', async () => {
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    refusal = async () => {
+      await held
+      line = line.map(x => (x.id === 44 ? { ...x, steer: 'redirect' as const } : x))
+      return { result: 'steered' }
+    }
+    const w = await mountQueue()
+
+    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect')
+    answer()
+    await settle()
+
+    expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'redirect', turn: 41 } }])
+    expect(announced).toEqual([`Redirected the reply with “${SUBJECT}”`])
+  })
+})
+
+describe('Steer: the open menu and focus', () => {
+  const tab = async (shiftKey = false) => {
+    const press = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(press)
+    await settle()
+    return press.defaultPrevented
+  }
+
+  it('Tab closes it and goes on to the control after Steer, not to the page\'s start', async () => {
+    const w = await mountQueue({ attach: true })
+    await steerButton(w, 44).trigger('click')
+    await settle()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('queue-steer-redirect')
+
+    expect(await tab()).toBe(true)
+
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(w.find('[data-item-id="44"] [data-action="cancel"]').element)
+  })
+
+  it('Shift+Tab closes it and goes back to Steer', async () => {
+    const w = await mountQueue({ attach: true })
+    await steerButton(w, 44).trigger('click')
+    await settle()
+
+    expect(await tab(true)).toBe(true)
+
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(steerButton(w, 44).element)
+  })
+
+  it('rings the item it acts on while it is open, and only then', async () => {
+    line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
+    const w = await mountQueue({ attach: true })
+    const ringed = () => [44, 45].filter(id => w.find(`[data-item-id="${id}"]`).classes().includes('ring-1'))
+
+    await steerButton(w, 44).trigger('click')
+    await settle()
+    expect(ringed()).toEqual([44])
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await settle()
+    expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
+    expect(ringed()).toEqual([])
+  })
+})
+
+describe('The running reply: who started it (M1-13)', () => {
+  const startedBy = (w: Wrapper) => w.find('[data-testid="queue-running-started-by"]')
+
+  it.each([
+    [{ kind: 'task' as const, name: 'Hourly occupancy digest' }, 'Started by the task “Hourly occupancy digest”, not by you'],
+    [{ kind: 'task' as const, name: null }, 'Started by a task, not by you'],
+    [{ kind: 'subagent' as const, name: 'cert audit' }, 'Started by the subagent “cert audit”, not by you'],
+    [{ kind: 'subagent' as const, name: null }, 'Started by a subagent, not by you'],
+    [{ kind: 'scrape' as const, name: 'https://example.com/rates' }, 'Started by the scrape of https://example.com/rates, not by you'],
+    [{ kind: 'scrape' as const, name: null }, 'Started by a scrape, not by you'],
+  ])('a reply answering %o says so under it', async (origin, said) => {
+    running = { turn: 41, text: null, attachmentNames: [], startedAt: '2026-12-05T07:38:48Z', startedBy: origin }
+    line = [item(44, TICKET, { steerRefusal: 'not_yours' })]
+    const w = await mountQueue()
+
+    expect(startedByLine(origin)).toBe(said)
+    expect(startedBy(w).text()).toBe(said)
+    expect(steerButton(w, 44).attributes('aria-description')).toBe('Unavailable: the running reply didn’t start from you')
+  })
+
+  it('the operator\'s own request names no one else', async () => {
+    const w = await mountQueue()
+
+    expect(startedBy(w).exists()).toBe(false)
   })
 })

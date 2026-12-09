@@ -433,10 +433,28 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     let dropped = false
     for (const m of messages.value) {
       if (typeof m.id === 'number' || !m.toolCalls?.some(tc => shownOnSavedRow(tc.id))) continue
-      m.toolCalls = m.toolCalls.filter(tc => !shownOnSavedRow(tc.id))
+      const moved = new Set(m.toolCalls.filter(tc => shownOnSavedRow(tc.id)).map(tc => tc.id))
+      m.toolCalls = m.toolCalls.filter(tc => !moved.has(tc.id))
+      // As a saved row taking calls from a block the reader left open opens, so does one taking the open bubble's.
+      if (m.toolCallsCollapsed === false) {
+        for (const r of messages.value) {
+          if (typeof r.id === 'number' && r.toolCalls?.some(tc => moved.has(tc.id))) r.toolCallsCollapsed = false
+        }
+      }
       dropped = true
     }
     if (dropped) triggerRef(messages)
+  }
+
+  /**
+   * A request is steered in only after a round's tool results are saved, so every round the bubble streamed before it
+   * is on a saved row above it, text and calls alike: the bubble keeps what came after, and nothing shows twice.
+   */
+  function dropTextSavedRowsShow(m: StreamingMessage, savedText: number) {
+    if (!savedText) return
+    streamContent.value = streamContent.value.slice(savedText).trimStart()
+    m.content = streamContent.value
+    flushStreamRender()
   }
 
   function stopStreaming() {
@@ -880,7 +898,11 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // A request steered into the turn is saved between its tool rows and its reply (JF-205): read it now, so it shows
     // above the reply still streaming, in every tab watching the turn.
     if (event.type === 'status' && typeof event.content === 'string' && event.content.startsWith('{"steered"')) {
-      void mergeRows()
+      const open = turn
+      const savedText = streamContent.value.length
+      void mergeRows().then(() => {
+        if (open && turn === open) dropTextSavedRowsShow(open.bubble, savedText)
+      })
       return
     }
     // A trim comes from the prologue too, or from a resend mid-turn, and shows by the composer, not in the bubble.

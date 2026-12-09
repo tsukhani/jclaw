@@ -1,5 +1,7 @@
 package agents;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import llm.LlmTypes.ChatMessage;
 import org.jspecify.annotations.Nullable;
 import services.ConversationQueue;
@@ -18,7 +20,25 @@ final class SteerJoin {
     /** The status frame that tells the turn's viewers a steered request was saved, so they read its row. */
     static final String STEERED_STATUS = "{\"steered\":%d}";
 
+    // By instance: a steered message is the newest user message of the calls after it joins, and the steps that find the
+    // turn's own request as the newest one (ToolResultPruner, ContextWindowManager, ToolImages) skip it, or they would
+    // treat the request and the turn's earlier rounds as an earlier turn's, shortening them. A later turn loads the row
+    // as an ordinary message, which is what it is by then.
+    private static final Cache<ChatMessage, Boolean> STEERED = Caffeine.newBuilder().weakKeys().build();
+
     private SteerJoin() {}
+
+    /** A user message steered into the running turn, which {@link #isSteered} knows. */
+    static ChatMessage userMessage(String content) {
+        var message = ChatMessage.user(content);
+        STEERED.put(message, Boolean.TRUE);
+        return message;
+    }
+
+    /** Whether {@code message} joined the running turn as a steer, after the turn's own request. */
+    static boolean isSteered(ChatMessage message) {
+        return STEERED.getIfPresent(message) != null;
+    }
 
     /**
      * Save the requests steered into the turn whose cancel flag is {@code turnFlag} and add them to {@code messages},
@@ -32,7 +52,7 @@ final class SteerJoin {
         var steered = ConversationQueue.takeSteered(conversationId, turnFlag,
                 taken -> sink.commit(() -> taken.forEach(sink::appendSteeredMessage)));
         if (steered.isEmpty()) return;
-        for (var request : steered) messages.add(ChatMessage.user(request.form().content(request.text())));
+        for (var request : steered) messages.add(userMessage(request.form().content(request.text())));
         EventLogger.info("queue", "%d steered request(s) joined the turn in conversation %d"
                 .formatted(steered.size(), conversationId));
         if (onStatus != null) onStatus.accept(STEERED_STATUS.formatted(steered.size()));
