@@ -275,10 +275,10 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     }
     const error = post.errorDetails.value
     const why = error?.status == null ? 'JClaw didn\'t answer, so no side conversation started.' : error.message
+    // An exchange the server no longer keeps stays, with this reason under it, until the next read drops it (M1 F23):
+    // dropping it now would take the reason off the screen and the focus of the pressed Continue with it.
     continueFailures.value = { ...continueFailures.value, [exchange.id]: why }
     announce(why)
-    // An exchange the thread no longer keeps leaves this tab as it left the others.
-    if (error?.status === 404) void load()
     return null
   }
 

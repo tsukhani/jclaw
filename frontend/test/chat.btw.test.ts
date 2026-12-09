@@ -992,18 +992,26 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(document.activeElement).toBe(sideLink(component, 41).element)
   })
 
-  it('reads Continuing… while the side starts, and a second press starts no other', async () => {
+  it('reads Continuing… while the side starts, unavailable with its reason, and a second press starts no other', async () => {
     let release!: () => void
     continueHold = new Promise((resolve) => {
       release = resolve
     })
     const component = await openChat()
+    const button = continueButton(component, 41)
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    expect(button.attributes('aria-description')).toBeUndefined()
 
-    await continueButton(component, 41).trigger('click')
+    await button.trigger('click')
     await vi.waitFor(() => expect(continues).toBe(1))
     await flushPromises()
     expect(words(continueButton(component, 41))).toBe('Continuing…')
-    await continueButton(component, 41).trigger('click')
+    expect(continueButton(component, 41).element).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('aria-description')).toBe('Unavailable: it’s being started now')
+    expect(button.find('[data-testid="chat-btw-continuing-spinner"]').classes()).toContain('motion-reduce:animate-none')
+    expect(continueButton(component, 40).attributes('aria-disabled')).toBeUndefined()
+    await button.trigger('click')
     await flushPromises()
     release()
 
@@ -1035,18 +1043,51 @@ describe('Continue as a side conversation (JF-693)', () => {
     expect(entry(component, 41).find('[data-testid="chat-btw-continue-failure"]').exists()).toBe(false)
   })
 
-  it('drops an exchange the server no longer keeps and says why', async () => {
+  it('keeps an exchange the server no longer keeps, its reason under it and focus on its Continue, until the thread is read again', async () => {
     refusal = { status: 404, code: 'not_found', message: NOT_HELD }
     const component = await openChat()
     const said = listen(component)
-    // Dismissed in another tab while this one still showed it.
+    // Past its day while this tab still showed it.
     thread = { limit: 20, exchanges: [] }
+    const readsBefore = threadReads
+    continueButton(component, 41).element.focus()
 
     await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(said).toContain(NOT_HELD))
     await flushPromises()
 
+    expect(threadReads).toBe(readsBefore)
+    expect(entries(component).map(e => e.attributes('data-entry-key'))).toEqual(['x40', 'x41'])
+    expect(text(component, '[data-entry-key="x41"] [data-testid="chat-btw-continue-failure"]')).toBe(NOT_HELD)
+    expect(document.activeElement).toBe(continueButton(component, 41).element)
+    expect(continueButton(component, 41).attributes('aria-disabled')).toBeUndefined()
+
+    emitBus('conversation.btw', { conversationId: CONVO })
+
     await vi.waitFor(() => expect(entries(component)).toHaveLength(0))
-    await vi.waitFor(() => expect(said).toContain(NOT_HELD))
+  })
+
+  it('hands focus to the exchange now in its place when a reread drops the one being continued', async () => {
+    let release!: () => void
+    continueHold = new Promise((resolve) => {
+      release = resolve
+    })
+    refusal = { status: 404, code: 'not_found', message: NOT_HELD }
+    const component = await openChat()
+    continueButton(component, 41).element.focus()
+    await continueButton(component, 41).trigger('click')
+    await vi.waitFor(() => expect(continues).toBe(1))
+
+    // Another tab's question pushed it past the thread's limit.
+    thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.')] }
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await vi.waitFor(() => expect(entries(component)).toHaveLength(1))
+    await flushPromises()
+
+    expect(document.activeElement).toBe(entry(component, 40).element)
+    release()
+    await flushPromises()
+    expect(document.activeElement).toBe(entry(component, 40).element)
   })
 
   it('says JClaw did not answer when the request goes unanswered', async () => {

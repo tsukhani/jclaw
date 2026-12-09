@@ -18,6 +18,7 @@ import services.ConversationDeletionCascade;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.NotificationBus;
+import services.SessionCompactor;
 import services.SideThreads;
 import services.Tx;
 import utils.AppClock;
@@ -201,8 +202,21 @@ class ApiSideContinuationTest extends FunctionalTest {
     }
 
     @Test
-    void aConversationThatDoesNotExistIsNotFound() {
-        assertStatus(404, continueAt(Long.MAX_VALUE, 1));
+    void aConversationThatDoesNotExistIsRefusedAsDeleted() {
+        assertRefused(continueAt(Long.MAX_VALUE, 1), 404, "not_found", SideConversations.GONE);
+        assertRefused(POST("/api/conversations/abc/btw/1/side", "application/json", "{}"), 404, "not_found",
+                SideConversations.GONE);
+    }
+
+    @Test
+    void anExchangeIdThatIsNotANumberIsRefusedAsNotKeptAndStartsNoSide() {
+        var chat = seed("no-such-provider");
+        ask(chat.conversationId(), QUESTION, ANSWER, soon());
+
+        var refused = POST("/api/conversations/" + chat.conversationId() + "/btw/abc/side", "application/json", "{}");
+
+        assertRefused(refused, 404, "not_found", SideConversations.NOT_HELD);
+        assertEquals(List.of(), sideIds(chat.conversationId()));
     }
 
     @Test
@@ -231,31 +245,48 @@ class ApiSideContinuationTest extends FunctionalTest {
 
         var sideId = continued(chat.conversationId(), exchange.id());
 
-        var lastInherited = Tx.run(() -> Message.<Message>findById(inheritedThrough(sideId)).createdAt);
-        assertEquals(List.of("user " + QUESTION + " @ " + lastInherited, "assistant " + ANSWER + " @ " + lastInherited),
+        var after = Tx.run(() -> Message.<Message>findById(inheritedThrough(sideId)).createdAt).plusMillis(1);
+        assertEquals(List.of("user " + QUESTION + " @ " + after, "assistant " + ANSWER + " @ " + after),
                 datedAfterInherited(sideId));
         assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + QUESTION, "assistant " + ANSWER),
                 loaded(sideId), "a turn of the side reads the exchange after the inherited rows");
     }
 
     @Test
+    void anExchangeAskedTheMomentTheNewestParentRowWasSavedIsDatedAfterIt() {
+        var chat = seed("no-such-provider");
+        var newest = Tx.run(() -> {
+            Message last = Message.find("conversation.id = ?1 ORDER BY id DESC", chat.conversationId()).first();
+            return last.createdAt;
+        });
+        var exchange = ask(chat.conversationId(), QUESTION, ANSWER, newest);
+
+        var sideId = continued(chat.conversationId(), exchange.id());
+
+        var after = newest.plusMillis(1);
+        assertEquals(List.of("user " + QUESTION + " @ " + after, "assistant " + ANSWER + " @ " + after),
+                datedAfterInherited(sideId), "no floor on the exchange can share a time with an inherited row");
+    }
+
+    @Test
+    void aSideOfACompactedParentContinuingAnExchangeAskedBeforeItsQuotedWordsQuotesWhatTheParentQuotes() {
+        var chat = seed("no-such-provider");
+        var summarizedAskAt = compactAll(chat.conversationId());
+        var exchange = ask(chat.conversationId(), QUESTION, ANSWER, summarizedAskAt.minus(1, ChronoUnit.MINUTES));
+        var parentQuotes = quoted(chat.conversationId());
+        assertEquals(List.of(ASKED + " @ " + summarizedAskAt), parentQuotes,
+                "the parent's next turn quotes the user's summarized words");
+
+        var sideId = continued(chat.conversationId(), exchange.id());
+
+        assertEquals(parentQuotes, quoted(sideId));
+        assertEquals(List.of("user " + QUESTION, "assistant " + ANSWER), loaded(sideId));
+    }
+
+    @Test
     void aSideOfACompactedParentWithNoRowPastItsFloorStillReadsTheContinuedExchange() {
         var chat = seed("no-such-provider");
-        Tx.run(() -> {
-            Conversation conversation = Conversation.findById(chat.conversationId());
-            List<Message> rows = Message.find("conversation = ?1 ORDER BY id", conversation).fetch();
-            var segment = new SessionCompaction();
-            segment.conversation = conversation;
-            segment.turnCount = 1;
-            segment.summaryTokens = 10;
-            segment.model = "summary-model";
-            segment.summary = "They asked about step two, which moved the data to the archive table.";
-            segment.coversFrom = rows.getFirst().createdAt;
-            segment.coversTo = rows.getLast().createdAt;
-            segment.save();
-            conversation.compactionSince = rows.getLast().createdAt.plusMillis(1);
-            conversation.save();
-        });
+        compactAll(chat.conversationId());
         var exchange = ask(chat.conversationId(), QUESTION, ANSWER, AppClock.now().plusMillis(2));
         assertEquals(List.of(), loaded(chat.conversationId()), "the parent's next turn reads only its summary");
 
@@ -390,6 +421,36 @@ class ApiSideContinuationTest extends FunctionalTest {
             List<Conversation> rows = Conversation.find("sideOfId = ?1 ORDER BY id", parentId).fetch();
             return rows.stream().map(c -> c.id).toList();
         });
+    }
+
+    /**
+     * Summarizes every row of {@code conversationId} into one segment with its floor past them, as a compaction that
+     * kept nothing would, and gives the time of its first row, the user's question.
+     */
+    private static Instant compactAll(long conversationId) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            List<Message> rows = Message.find("conversation = ?1 ORDER BY id", conversation).fetch();
+            var segment = new SessionCompaction();
+            segment.conversation = conversation;
+            segment.turnCount = 1;
+            segment.summaryTokens = 10;
+            segment.model = "summary-model";
+            segment.summary = "They asked about step two, which moved the data to the archive table.";
+            segment.coversFrom = rows.getFirst().createdAt;
+            segment.coversTo = rows.getLast().createdAt;
+            segment.save();
+            conversation.compactionSince = rows.getLast().createdAt.plusMillis(1);
+            conversation.save();
+            return rows.getFirst().createdAt;
+        });
+    }
+
+    /** The summarized user messages a turn of {@code conversationId} quotes, as "text @ the time it is dated". */
+    private static List<String> quoted(long conversationId) {
+        return Tx.run(() -> SessionCompactor.quotedUserMessages(ConversationService.findById(conversationId),
+                        new SessionCompactor.UserQuote(1_000, 0)).stream()
+                .map(m -> m.content + " @ " + m.createdAt).toList());
     }
 
     private static long inheritedThrough(long sideId) {

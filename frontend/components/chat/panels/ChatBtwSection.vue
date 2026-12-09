@@ -83,21 +83,26 @@ watch(() => props.entries, (entries) => {
   if (answered) entryEl(answered.key)?.focus()
 }, { flush: 'post' })
 
-// Continue leaves with the button it is, once the side starts: the link that takes its place takes the focus it had.
-let continued: string | null = null
+// Continue leaves with the button it is, once the side starts: the link that takes its place takes the focus it had. An
+// exchange a reread drops meanwhile, as one pushed past the thread's limit, hands it to the one now in its place (2.4.3).
+let continued: { key: string, index: number } | null = null
 function continueAsSide(entry: BtwEntry) {
-  continued = entry.key
+  continued = { key: entry.key, index: props.entries.findIndex(e => e.key === entry.key) }
   emit('continue', entry.key)
 }
 watch(() => props.entries, (entries) => {
   if (!continued) return
-  const key = continued
+  const { key, index } = continued
   const entry = entries.find(e => e.key === key)
   if (entry?.continuing) return
   continued = null
-  if (entry?.sideId == null) return
   if (document.activeElement && document.activeElement !== document.body) return
-  entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-side-link"]')?.focus()
+  if (!entry) {
+    const neighbor = entries[Math.min(index, entries.length - 1)]
+    if (neighbor) entryEl(neighbor.key)?.focus()
+    return
+  }
+  if (entry.sideId != null) entryEl(key)?.querySelector<HTMLElement>('[data-testid="chat-btw-side-link"]')?.focus()
 }, { flush: 'post' })
 
 const now = () => Date.now()
@@ -236,8 +241,8 @@ const now = () => Date.now()
                 target="_blank"
                 rel="noopener"
                 data-testid="chat-btw-side-link"
-                class="inline-flex items-center gap-1 h-6 px-1 rounded-md text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2
-                       focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current"
+                class="inline-flex items-center gap-1 min-h-6 px-1 rounded-md text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2
+                       focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
               >Continued as a side conversation<ArrowTopRightOnSquareIcon
                 class="w-3.5 h-3.5"
                 aria-hidden="true"

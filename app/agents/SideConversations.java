@@ -232,10 +232,13 @@ public final class SideConversations {
                 var firstLoaded = loaded.first();
                 var lastLoaded = loaded.last();
                 var last = lastLoaded != null ? lastLoaded : quoted;
-                // Rows sort by date, so the exchange takes the newest inherited row's when a parent row saved after its
-                // question would otherwise sort behind it.
+                // Rows sort by date, so the exchange follows the newest inherited row when a parent row saved after its
+                // question would otherwise sort behind it. Strictly after: a floor loads createdAt >= it and the quote
+                // reads createdAt < it, so a floor on the exchange that tied an inherited row would load that row past
+                // the floor and drop it from the quote.
                 var exchangeAt = continued == null ? null
-                        : last != null && last.createdAt.isAfter(continued.askedAt()) ? last.createdAt : continued.askedAt();
+                        : last != null && !continued.askedAt().isAfter(last.createdAt) ? last.createdAt.plusMillis(1)
+                        : continued.askedAt();
                 // A floor, as the parent has one: a history that opens past it on a tool call then leads with the note a
                 // provider needs before an assistant row (JF-236), and the quote reads the rows behind it.
                 if (parent.compactionSince != null) {
