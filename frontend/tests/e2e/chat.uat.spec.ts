@@ -281,6 +281,8 @@ test.describe('UAT-15 chat', () => {
     await turns.push({ type: 'init', conversationId: 990005 }, { type: 'token', content: 'Working on it' })
 
     await expect(queued.getByTestId('queued-label')).toHaveText(['Queued · next', 'Queued · 2nd'])
+    // A waiting message's actions are the Queue's: its bubble offers none (D12).
+    await expect(queued.getByRole('button')).toHaveCount(0)
     await expect(stop).toHaveAttribute('aria-label', 'Stop generating')
     await expect(stop).toHaveText('')
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()

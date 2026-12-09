@@ -78,7 +78,7 @@ import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSe
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import { displayWords, firstWords, queuedStatus, runPlaces, useChatQueueActions, type QueueLineItem } from '~/composables/useChatQueueActions'
+import { displayWords, firstWords, queuedStatus, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
 import { isChannelQueue, ownQueuedLabel } from '~/utils/channel-queue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
@@ -592,27 +592,18 @@ const queueActions = useChatQueueActions({
   announce: announceQueueOutcome,
 })
 const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
-// The bubbles act on the Queue's own line and share its "Sending…" and notes, so Send now on a bubble is Run now on its
-// item (D13). A request its turn took has nothing left to act on. On a Telegram, Slack or WhatsApp conversation the
-// operator's own bubble shows its status alone (M1-31): its Cancel is the Queue group's (D11).
-const BUBBLE_VERBS = new Set(['run', 'cancel'])
-const queuedBubbles = computed(() => {
-  const listed = new Map<number, QueueLineItem>(queueIsOperators.value ? queueActions.items.value.map(i => [i.id, i]) : [])
-  return queuedRows.value.map((q) => {
-    const item = q.id == null ? null : listed.get(q.id) ?? null
-    const note = item ? queueActions.notes.value[item.id] : undefined
-    const sending = q.taken || (q.id != null && queueActions.sending.value.has(q.id))
-    return {
-      ...q,
-      key: q.id == null ? `queued-${q.position}-${q.text}` : `queued-${q.id}`,
-      item,
-      // Sent, it runs whatever pause it held: the server clears it, and M1-61 is drawn as M1-59.
-      paused: q.paused === true && !sending,
-      sending,
-      note: note && BUBBLE_VERBS.has(note.verb) ? note : null,
-    }
-  })
-})
+// A bubble says "Sending…" while the Queue's Run now on its request waits for the server (M1-61, F24), as it does once
+// its turn has taken the request.
+const queuedBubbles = computed(() => queuedRows.value.map((q) => {
+  const sending = q.taken || (q.id != null && queueActions.sending.value.has(q.id))
+  return {
+    ...q,
+    key: q.id == null ? `queued-${q.position}-${q.text}` : `queued-${q.id}`,
+    // Sent, it runs whatever pause it held: the server clears it, and M1-61 is drawn as M1-59.
+    paused: q.paused === true && !sending,
+    sending,
+  }
+}))
 const queueArrivals = ref(0)
 // A conversation's first read is no arrival: only a read that lists more than the one before it on the same conversation.
 let lastQueueCount: { convo: number | null, waiting: number } = { convo: null, waiting: 0 }
@@ -1231,11 +1222,6 @@ watch(queueFull, (refused) => {
 watch(queueWaiting, (now, was) => {
   if (now < was) queueFull.value = false
 })
-// Outside a turn the transcript follows no growth by itself, so a line under a bubble (F23) would push the bubbles below
-// it out of view for a reader at the end.
-watch(() => queuedBubbles.value.flatMap(b => (b.note ? [`${b.key} ${b.note.text}`] : [])).join('\n'), () => {
-  nextTick(followToBottom)
-})
 
 // A view's ui/message fills the composer and never sends; a draft already typed stays above a blank line.
 provide(mcpAppHostKey, {
@@ -1783,11 +1769,6 @@ function exportConversation() {
               :status="queued.status"
               :paused="queued.paused"
               :sending="queued.sending"
-              :actionable="queued.item != null"
-              :note="queued.note"
-              @send-now="queued.item && queueActions.runNow(queued.item)"
-              @cancel="queued.item && queueActions.cancel(queued.item)"
-              @leave="focusInput"
             />
           </div>
           <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below.

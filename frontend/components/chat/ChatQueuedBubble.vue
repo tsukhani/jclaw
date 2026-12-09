@@ -1,12 +1,9 @@
 <script setup lang="ts">
-// M1-59..M1-61: a request waiting in line, drawn as the operator's bubble at the end of the chat. Under it, always shown:
-// where it stands, then Send now (the Queue's Run now, D13) and Cancel. Pausing and reordering stay in the Queue (D12).
-import { computed, onBeforeUnmount, onBeforeUpdate, onUpdated, ref } from 'vue'
-import { PaperAirplaneIcon, PaperClipIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+// M1-59..M1-61: a request waiting in line, drawn as the operator's bubble at the end of the chat with where it stands
+// under it. It offers no action: Run now, Steer, Cancel, Pause and reordering are the Queue's (D12, revised 2026-12-09).
+import { computed } from 'vue'
+import { PaperClipIcon } from '@heroicons/vue/24/outline'
 import { PauseCircleIcon } from '@heroicons/vue/16/solid'
-import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue'
-import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
-import { subjectOf, type QueueItemNote } from '~/composables/useChatQueueActions'
 import { splitQuotedReply } from '~/utils/quoted-reply'
 
 const props = withDefaults(defineProps<{
@@ -16,63 +13,15 @@ const props = withDefaults(defineProps<{
   /** "Queued · next", "Queued · 2nd", or "Paused". */
   status: string
   paused?: boolean
-  /** Send now was pressed and the server has not answered (M1-61, F24). */
+  /** The Queue's Run now was pressed and the server has not answered, or its turn took the request (M1-61, F24). */
   sending?: boolean
-  /** Send now and Cancel are offered: the request is in a web conversation's line as the server last listed it. */
-  actionable?: boolean
-  /** A refused or failed Send now or Cancel (M1-27, F23). */
-  note?: QueueItemNote | null
-}>(), { paused: false, sending: false, actionable: false, note: null })
-const emit = defineEmits<{
-  sendNow: []
-  cancel: []
-  /** It left the page with keyboard focus inside: its request ran or was canceled. */
-  leave: []
-}>()
+}>(), { paused: false, sending: false })
 
 const quoted = computed(() => splitQuotedReply(props.text))
-const subject = computed(() => subjectOf(props))
-
-const root = ref<HTMLElement | null>(null)
-const statusEl = ref<HTMLElement | null>(null)
-// Send now gives way to "Sending…" and comes back with the answer, and a Retry leaves with its note: focus on either
-// would fall to the page (WCAG 2.4.3), so it moves to what took its place. Only focus the change itself took moves: once
-// the operator has moved on, a later change, such as its turn taking the request, pulls nothing back.
-let focusedBefore: HTMLElement | null = null
-onBeforeUpdate(() => {
-  const active = document.activeElement
-  // Kept until onUpdated: Chromium can render the bubble twice in one flush, the second time with focus already fallen.
-  if (active instanceof HTMLElement && root.value?.contains(active)) focusedBefore = active
-})
-onUpdated(() => {
-  const was = focusedBefore
-  focusedBefore = null
-  if (!was || was.isConnected) return
-  const active = document.activeElement
-  if (active && active !== document.body && active.isConnected) return
-  const action = props.sending ? null : was.dataset.then ?? was.dataset.action ?? null
-  const same = action ? root.value?.querySelector<HTMLElement>(`[data-action="${action}"]`) : null
-  ;(same ?? statusEl.value)?.focus()
-})
-
-function keyboardFocused(el: Element): boolean {
-  try {
-    return el.matches(':focus-visible')
-  }
-  catch {
-    return false
-  }
-}
-// Only keyboard focus follows it out: a tap's would raise a phone's keyboard in the message box the page moves it to.
-onBeforeUnmount(() => {
-  const active = document.activeElement
-  if (active && root.value?.contains(active) && keyboardFocused(active)) emit('leave')
-})
 </script>
 
 <template>
   <div
-    ref="root"
     data-testid="queued-message"
     class="flex justify-end"
   >
@@ -117,61 +66,27 @@ onBeforeUnmount(() => {
         :class="paused ? 'border border-dashed border-input text-fg-primary' : 'bg-muted text-fg-strong'"
         v-text="text"
       />
-      <div class="flex items-center gap-1 min-h-6">
-        <!-- Focusable from script only: focus on Send now lands here while it gives way to "Sending…". -->
-        <span
-          ref="statusEl"
-          tabindex="-1"
-          data-testid="queued-label"
-          class="inline-flex items-center text-xs rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
-          :class="sending ? 'gap-1.5 font-medium text-fg-primary whitespace-nowrap' : ['gap-1 text-fg-muted', actionable ? 'mr-1' : '']"
-        >
-          <template v-if="sending">
-            <span
-              aria-hidden="true"
-              class="w-3 h-3 shrink-0 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
-            />
-            Sending…
-          </template>
-          <template v-else>
-            <PauseCircleIcon
-              v-if="paused"
-              class="w-3.5 h-3.5 shrink-0 text-warning"
-              aria-hidden="true"
-            />
-            {{ status }}
-          </template>
-        </span>
-        <template v-if="actionable && !sending">
-          <ChatQueueIconButton
-            :label="`Send now: ${subject}`"
-            tip="Send now (stops the current reply)"
-            tone="send"
-            :icon="PaperAirplaneIcon"
-            icon-class="w-4 h-4 -rotate-45"
-            data-action="run"
-            data-testid="queued-send-now"
-            @press="emit('sendNow')"
+      <span
+        data-testid="queued-label"
+        class="inline-flex items-center text-xs"
+        :class="sending ? 'gap-1.5 font-medium text-fg-primary whitespace-nowrap' : 'gap-1 text-fg-muted'"
+      >
+        <template v-if="sending">
+          <span
+            aria-hidden="true"
+            class="w-3 h-3 shrink-0 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
           />
-          <ChatQueueIconButton
-            :label="`Cancel: ${subject}`"
-            tip="Cancel"
-            tone="danger"
-            :icon="XMarkIcon"
-            data-action="cancel"
-            data-testid="queued-cancel"
-            @press="emit('cancel')"
-          />
+          Sending…
         </template>
-      </div>
-      <ChatQueueNote
-        v-if="note"
-        data-testid="queued-note"
-        :note="note"
-        :retry-label="`Retry: ${subject}`"
-        retry-testid="queued-retry"
-        :then="note.verb === 'cancel' ? 'cancel' : 'run'"
-      />
+        <template v-else>
+          <PauseCircleIcon
+            v-if="paused"
+            class="w-3.5 h-3.5 shrink-0 text-warning"
+            aria-hidden="true"
+          />
+          {{ status }}
+        </template>
+      </span>
     </div>
   </div>
 </template>
