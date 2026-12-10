@@ -28,9 +28,12 @@ import services.NotificationBus;
 import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
+import utils.AppClock;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,6 +59,11 @@ class ApiSideIncludeTest extends FunctionalTest {
     private static final String ANSWER = "Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.";
     private static final String FRAMED = "From side conversation \u201c" + TITLE + "\u201d:\n\n" + ANSWER;
     private static final String NOOP = "jf692_noop";
+    /**
+     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds, so
+     * seeding under it shows on any OS whether a test expects the time the API reads back.
+     */
+    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(284));
     private final List<Long> used = new ArrayList<>();
 
     @BeforeEach
@@ -901,11 +909,11 @@ class ApiSideIncludeTest extends FunctionalTest {
         return made;
     }
 
-    /** Appends {@code rows} to the side; returns the last one's time. */
+    /** Appends {@code rows} to the side; returns the last one's time as the database keeps it. */
     private static String append(Side side, String... rows) {
-        return Tx.run(() -> {
+        Long lastId = AppClock.callWith(SUB_MICROSECOND, () -> Tx.run(() -> {
             Conversation conversation = Conversation.findById(side.id());
-            String last = conversation.createdAt.toString();
+            Long last = null;
             for (var row : rows) {
                 var cut = row.indexOf(' ');
                 var text = row.substring(cut + 1);
@@ -920,10 +928,14 @@ class ApiSideIncludeTest extends FunctionalTest {
                     }
                     default -> throw new IllegalArgumentException(row);
                 };
-                last = message.createdAt.toString();
+                last = message.id;
             }
             return last;
-        });
+        }));
+        // Read in a transaction of its own: the saved entity's field keeps the clock's nanoseconds.
+        return Tx.run(() -> lastId == null
+                ? Conversation.<Conversation>findById(side.id()).createdAt.toString()
+                : Message.<Message>findById(lastId).createdAt.toString());
     }
 
     /** Holds {@code parent} as if a turn ran, with {@code waiting} requests behind it, so nothing it queues runs. */
