@@ -633,7 +633,7 @@ class ApiSideIncludeTest extends FunctionalTest {
     @Test
     void anIncludedAnswerWhoseRowCannotBeTakenOutIs500AndKeepsItsReplyInTheTranscriptAndTheSearchIndex()
             throws Exception {
-        try (var model = HeldModel.answering(); var index = LuceneTestIndex.openLease()) {
+        try (var model = HeldModel.answering(); var _ = LuceneTestIndex.openLease()) {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             var included = seedIncluded(parent, side);

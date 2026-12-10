@@ -840,6 +840,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     followToBottom()
   }
 
+  function handleStreamErrorEvent(m: StreamingMessage, event: { content?: unknown }) {
+    m.content = typeof event.content === 'string' ? event.content : ''
+    // A failed turn saves no reply row, so nothing pairs with it and it keeps its place.
+    m._local = true
+  }
+
   function handleStreamStoppedEvent(m: StreamingMessage) {
     // Keep what already streamed and mark it, rather than replacing the bubble with an error.
     const existing = m.content || streamContent.value || ''
@@ -988,9 +994,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
         endTurn()
         break
       case 'error':
-        m.content = typeof event.content === 'string' ? event.content : ''
-        // A failed turn saves no reply row, so nothing pairs with it and it keeps its place.
-        m._local = true
+        handleStreamErrorEvent(m, event as { content?: unknown })
         endTurn()
         break
       case 'stopped':

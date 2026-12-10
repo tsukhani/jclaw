@@ -1771,31 +1771,13 @@ public class ConversationQueue {
             return new Snapshot(false, 0, false, stopDropsQueue(channelType), List.of(), 0, null, MAX_QUEUE_SIZE,
                     List.of(), null);
         }
-        var views = new ArrayList<PendingView>();
         boolean batches = channelType != null && EXTERNAL_CHANNELS.contains(channelType);
         // Only Chat's own conversations offer Steer (JF-205): elsewhere the waiting messages are their senders'.
         boolean web = ChannelType.WEB.value.equals(channelType);
         Snapshot snapshot;
         @Nullable Long notice = null;
         synchronized (state) {
-            int turn = 0;
-            int end = 0;
-            for (int at = 0; at < state.pending.size(); at++) {
-                if (at == end) {
-                    turn++;
-                    end = turnEnd(state.pending, at);
-                }
-                var waiting = state.pending.get(at);
-                if (!waiting.listed()) continue;
-                var message = waiting.message;
-                var refusal = web ? state.steerRefusal(waiting) : null;
-                var kind = message.kind();
-                views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
-                        waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
-                        state.steerWire(waiting), refusal == null ? null : refusal.wire,
-                        kind == null ? null : kind.messageKind(),
-                        kind == null || kind.metadata() == null ? null : JsonParser.parseString(kind.metadata())));
-            }
+            var views = pendingViews(state, web, batches);
             @Nullable RunningView running = null;
             var owner = state.ownerMessage;
             if (state.processing && state.ownerCancel != null && owner != null && state.ownerStartedAt != null) {
@@ -1824,6 +1806,30 @@ public class ConversationQueue {
                 snapshot.pending(), snapshot.clears(), new RunningView(running.turn(), running.text(),
                 running.attachmentNames(), running.startedAt(), BackgroundCompletion.originOf(notice)),
                 snapshot.limit(), snapshot.answered(), snapshot.answeredClearsInMs());
+    }
+
+    /** The listed waiting requests as the Queue panel shows them; the caller holds {@code state}'s lock. */
+    private static List<PendingView> pendingViews(QueueState state, boolean web, boolean batches) {
+        var views = new ArrayList<PendingView>();
+        int turn = 0;
+        int end = 0;
+        for (int at = 0; at < state.pending.size(); at++) {
+            if (at == end) {
+                turn++;
+                end = turnEnd(state.pending, at);
+            }
+            var waiting = state.pending.get(at);
+            if (!waiting.listed()) continue;
+            var message = waiting.message;
+            var refusal = web ? state.steerRefusal(waiting) : null;
+            var kind = message.kind();
+            views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
+                    waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
+                    state.steerWire(waiting), refusal == null ? null : refusal.wire,
+                    kind == null ? null : kind.messageKind(),
+                    kind == null || kind.metadata() == null ? null : JsonParser.parseString(kind.metadata())));
+        }
+        return views;
     }
 
     /**

@@ -380,9 +380,11 @@ public final class SideConversations {
      */
     public static Again includeAgain(long parentId, long messageId) {
         var found = Tx.run(() -> includedToSend(parentId, messageId));
-        if (!(found instanceof Included included)) return ((NotSent) found).why();
-        var request = new ConversationQueue.QueuedMessage(included.content(), ChannelType.WEB.value,
-                included.peerId(), included.agent(), false, List.of(), null, false, null, null, null, included.kind());
+        if (!(found instanceof Included(var content, var kind, var agent, var peerId))) {
+            return ((NotSent) found).why();
+        }
+        var request = new ConversationQueue.QueuedMessage(content, ChannelType.WEB.value, peerId, agent, false,
+                List.of(), null, false, null, null, null, kind);
         var takeFailure = new AtomicReference<RuntimeException>();
         var busy = new AtomicBoolean();
         var taken = new ArrayList<Long>();
@@ -408,7 +410,7 @@ public final class SideConversations {
         }
         if (busy.get()) return Again.BUSY;
         if (takeFailure.get() != null) {
-            EventLogger.warn("queue", included.agent().name, ChannelType.WEB.value,
+            EventLogger.warn("queue", agent.name, ChannelType.WEB.value,
                     "Included answer %d and the rows after it could not be taken out of conversation %d, so it was not queued again: %s"
                             .formatted(messageId, parentId, takeFailure.get().getMessage()));
             return Again.NOT_TAKEN;
