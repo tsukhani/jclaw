@@ -27,7 +27,7 @@ import java.util.function.BooleanSupplier;
 /**
  * JCLAW-677: response shaping into the parent transcript, extracted from
  * {@link SubagentSpawnTool}: inline start/end boundary markers, terminal
- * lifecycle events, the async announce card, and the yielded-parent resume.
+ * lifecycle events, the async announce card, and the parent's wake.
  */
 final class SubagentResponses {
 

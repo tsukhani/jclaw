@@ -740,7 +740,7 @@ public final class HarnessSandbox {
     public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
                             boolean launchServices, ProgramLock programs, List<Path> ownFolders) {
 
-        /** The fence with LaunchServices closed and no program locked, as for the Main Agent's commands. */
+        /** The fence with LaunchServices closed and no program locked. */
         public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
             this(readOnly, writable, hidden, readable, jvmPid, false);
         }
@@ -1786,7 +1786,8 @@ public final class HarnessSandbox {
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
      *                       shared {@code /tmp}
-     * @param serviceMounts  {@link #mainFenceServiceMounts}, first, so a JClaw folder beneath one is bound back
+     * @param serviceMounts  {@link #mainFenceServiceMounts}, before the fence's own binds, so a JClaw folder beneath
+     *                       one is bound back
      * @param displayCookies {@link #displayCookies}, files that exist, as for {@code attachSocket}
      * @param cookieFolders  {@link #renamableFolders} of {@code displayCookies}, outermost first
      */
@@ -3383,8 +3384,8 @@ public final class HarnessSandbox {
     }
 
     /**
-     * JClaw's own secret folders, which may not exist yet: the backups, the files skill updates kept and the folder
-     * skill copies are built in.
+     * JClaw's own secret folders, which may not exist yet: the backups, the files skill updates kept, the folder
+     * skill copies are built in, and the loosened MCP servers' runner files.
      */
     public static List<Path> ownSecretFolders() {
         return List.of(DatabaseService.backupsDir(), KeptSkillFiles.root(), WorkspaceFiles.skillStagingRoot(),

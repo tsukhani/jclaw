@@ -378,7 +378,7 @@ public final class SkillConformanceService {
      * The staged binaries that are commands: each file no text by its name that is a program by its header or
      * shebang ({@link SkillVaultConverter#isRunnable}), wherever it sits. tools/ also holds the data, templates, fonts
      * and images code uses as they are (JF-410), so sitting there makes no file a command, and a values or key file's
-     * name never is one: marking one executable would make the vault converter keep what it holds.
+     * name never is one.
      */
     private static List<Path> stagedCommandFiles(Path stagedDir) {
         try (var walk = Files.walk(stagedDir)) {

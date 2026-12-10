@@ -64,7 +64,7 @@ import java.util.function.Consumer;
  * "nothing to do" reason rather than throwing.
  *
  * <p><b>Test gap (intentional).</b> The original H2-corruption bug cannot be
- * reproduced under {@code play autotest}: the test profile uses H2's in-memory
+ * reproduced in the test suite: the test profile uses H2's in-memory
  * mode, which has no FileChannel, so {@code Thread.interrupt()} on the
  * carrier thread is harmless there. The flag-based design is what we ship;
  * future maintainers MUST NOT reintroduce {@code Thread.interrupt()} on the

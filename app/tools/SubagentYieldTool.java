@@ -165,7 +165,7 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         return """
                 Wait for an async-spawned subagent. With the run id of a chat `subagent_spawn` \
                 with `async=true`, your AgentRunner loop exits without emitting a final assistant \
-                reply; once the child terminates (completion, failure, or timeout), its final output \
+                reply; once the child terminates (completion, failure, timeout, or a kill), its final output \
                 is delivered back as your next user-role message and your loop resumes from there. \
                 A `tasks[]` batch child, or any async child in a task fire, is waited for here \
                 instead and its result returned inline, without suspending. Use this when you want \

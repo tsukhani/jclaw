@@ -156,7 +156,8 @@ public class SubagentRun extends Model {
      *
      * <p>Defaults to {@code false} for every plain async spawn that the
      * parent never yields into; that branch keeps the JCLAW-270 semantics
-     * verbatim (system-role announce, no resume call).
+     * (system-role announce, no resume call) unless
+     * {@code subagent.wakeOnCompletion} is on.
      */
     @Column(nullable = false)
     public boolean yielded = false;

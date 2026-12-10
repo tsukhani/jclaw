@@ -94,7 +94,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     // rogue value can't wedge a request for minutes.
     private static final long RETRY_AFTER_MAX_SECONDS = 60;
 
-    /** The sync turn's usage while {@link #callCountingRounds} runs; unbound everywhere else. */
+    /** The sync turn's or side question's usage while {@link #callCountingRounds} runs; unbound everywhere else. */
     private static final ScopedValue<TurnUsage> TURN_ROUNDS = ScopedValue.newInstance();
 
     // OpenAI-compatible JSON field names used across request/response (de)serialization
@@ -1150,7 +1150,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel) {
         var admission = LlmResilience.beginStream(primary.config().name());
         // A conversation-level provider override can make the effective primary the agent's own
-        // fallback; then the fallback is the breaker that just refused, not somewhere to go.
+        // fallback; then the fallback is the primary itself, not somewhere to go.
         if (fallback == null || !fallback.coversFor(primary)) {
             return primary.chatStreamAccumulate(admission, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
@@ -1214,15 +1214,15 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     /**
      * Runs {@code body} with every round a {@link #chatStreamed} call completes folded into {@code usage}, as the
      * streaming loop folds its own, so a sync turn's usage record comes from the same accumulators (JF-149). Only the
-     * sync tool loop calls {@code chatStreamed}, and a nested turn binds its own.
+     * sync tool loop and a side question call {@code chatStreamed}, and a nested turn binds its own.
      */
     public static <T> T callCountingRounds(TurnUsage usage, Supplier<T> body) {
         return ScopedValue.where(TURN_ROUNDS, usage).call(body::get);
     }
 
     /**
-     * {@link #chatWithFailover} over a streamed exchange, for the sync tool loop: a stream is limited by
-     * silence rather than by the length of the reply, so a long answer that keeps producing tokens is not
+     * {@link #chatWithFailover} over a streamed exchange, for the sync tool loop and a side question: a stream is
+     * limited by silence rather than by the length of the reply, so a long answer that keeps producing tokens is not
      * cut off at 180 s and asked again from the top. Nothing reaches a reader before this returns, so unlike
      * the chat's stream a failed attempt can still be retried or handed to the fallback.
      */

@@ -2100,7 +2100,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     @Test
     void aMessageQueuedBehindARunningTurnAnnouncesTheConversationBusy() {
-        // Every tab open on the conversation re-reads its queue on this and shows the message waiting (JF-202).
+        // The outline's listener reads this; every open tab re-reads its queue on the stream's queue cue sent with it
+        // (JF-208).
         long convId = 16002L;
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
 

@@ -42,7 +42,10 @@ import static utils.GsonHolder.GSON;
 @With(AuthCheck.class)
 public class ApiConversationQueueController extends Controller {
 
-    /** @param result what the write did: {@code done}, or for Run now {@code stopped}, {@code promoted} or {@code started} */
+    /**
+     * @param result what the write did: {@code done}; Run now {@code stopped}, {@code promoted} or {@code started};
+     *               Steer {@code steered} or {@code missed}; Queue again {@code queued} or {@code started}
+     */
     public record ResultResponse(String result) {}
 
     /** @param changed how many requests the write changed */

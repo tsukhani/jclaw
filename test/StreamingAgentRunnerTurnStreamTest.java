@@ -1066,8 +1066,8 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     /**
      * Frames as JSON trees, the first token's timestamp replaced: the tab and the broadcast each stamp their own. The
-     * watchers' init also carries when the turn started (JF-202) and the turn's id (JF-226), which the tab's never
-     * does; they go too.
+     * watchers' init also carries when the turn started (JF-202), the turn's id (JF-226) and the saved request's id
+     * (JF-942), which the tab's never does; they go too.
      */
     static List<JsonElement> normalized(List<String> frames) {
         var trees = new ArrayList<JsonElement>();

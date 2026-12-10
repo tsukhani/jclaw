@@ -97,7 +97,10 @@ public final class ConversationTurnStream {
 
     private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> CUE_OBSERVERS = new CopyOnWriteArrayList<>();
 
-    /** Where one subscriber's frames go. Each write is one whole event: its {@code id:} line and its {@code data:} line. */
+    /**
+     * Where one subscriber's frames go. Each write is one whole event: its {@code data:} line, after an {@code id:}
+     * line except for a cue or {@code caught_up}.
+     */
     public interface Sink {
         void write(byte[] event);
 

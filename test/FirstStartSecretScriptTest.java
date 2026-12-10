@@ -305,7 +305,7 @@ class FirstStartSecretScriptTest extends UnitTest {
         harness.append(steps);
         // $0 is what the messages name as the command; the script's own name keeps the assertions exact.
         var pb = new ProcessBuilder("/bin/bash", "-c", harness.toString(), "jclaw.sh").redirectErrorStream(true);
-        // The autotest server runs with a generated PLAY_SECRET, which would stand in for the one under test.
+        // The test JVM runs with a PLAY_SECRET of its own, which would stand in for the one under test.
         pb.environment().remove("PLAY_SECRET");
         pb.environment().remove("PLAY_SECRET_PREVIOUS");
         pb.environment().put("PATH", tmp.resolve("bin") + ":" + System.getenv("PATH"));

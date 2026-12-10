@@ -92,7 +92,7 @@ public class CheckListTool implements ToolRegistry.Tool {
                 mark that item completed and the next one in_progress, and send that call in the same response \
                 as the next item's first tool call, not in a response of its own. \
                 Never save several completions for one later call. \
-                Your reply ends the turn and nothing updates the list after it, so mark the last finished item completed before you write it.""";
+                Your reply ends the turn, so mark the last finished item completed before you write it.""";
     }
 
     @Override

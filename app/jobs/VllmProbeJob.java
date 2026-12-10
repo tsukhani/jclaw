@@ -23,7 +23,7 @@ public class VllmProbeJob extends Job<Void> {
     @Override
     public void doJob() {
         // Skip in test mode — same rationale as the other local-provider probe jobs: operator
-        // guidance only, zero signal under autotest, and a path for external-state flakiness.
+        // guidance only, zero signal under test, and a path for external-state flakiness.
         if (Play.runningInTestMode()) return;
         ProbeJobs.run("vllm", "provider.vllm.baseUrl",
                 "Start a vLLM OpenAI-compatible server (e.g. `vllm serve <model>`, default port 8000) "

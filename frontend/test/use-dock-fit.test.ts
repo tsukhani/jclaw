@@ -3,7 +3,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useDockFit } from '~/composables/useDockFit'
 
-// happy-dom lays nothing out, so each part of the chat column reports the height a browser measured for it (D21's
+// jsdom lays nothing out, so each part of the chat column reports the height a browser measured for it (D21's
 // tables: a 56 px top bar and 47 px chat header at 844 × 390, an 87 px top bar and 91 px header at 390 × 844).
 function part(height: number): HTMLElement {
   const el = document.createElement('div')

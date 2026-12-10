@@ -191,7 +191,7 @@ class StreamingAgentRunnerViewTest extends TransactionalUnitTest {
         return error.get();
     }
 
-    /** The terminal callback runs after the release, but the turn's thread may still be in its finally. */
+    /** A channel turn releases after its terminal callback, and a turn's thread may still be in its finally. */
     private static void awaitIdle(Long conversationId) throws InterruptedException {
         for (int i = 0; i < 100 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
         assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");

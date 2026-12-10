@@ -39,10 +39,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * defaults for the rest, instead of forcing a brittle full
  * interface implementation.
  *
- * <p>The autotest classloader / lifecycle makes the live
- * {@code DbSchedulerBootstrapJob.scheduler()} observably null at
- * test method time even though the bootstrap log shows the
- * scheduler started; a stub avoids that whole problem and gives us
+ * <p>{@code DbSchedulerBootstrapJob} skips the scheduler start in test
+ * mode, so {@code DbSchedulerBootstrapJob.scheduler()} is null at
+ * test method time; a stub avoids that whole problem and gives us
  * a tight contract check: did the service call the right method
  * with the right arguments?
  *

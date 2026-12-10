@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 import static com.google.gson.JsonParser.parseString;
 
 /**
- * The extension socket over a real connection to the autotest server: the origin check, the hello
+ * The extension socket over a real connection to the test server: the origin check, the hello
  * handshake, the hello deadline, and a request answered end to end. The pairing token is minted in a
  * committed transaction because the server thread must see it.
  */

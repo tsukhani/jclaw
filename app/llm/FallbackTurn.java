@@ -22,7 +22,7 @@ public final class FallbackTurn {
 
     private FallbackTurn() {}
 
-    /** The fallback serving one conversation's turn. */
+    /** The provider and model serving one conversation's turn or call. */
     public static final class Binding {
         private final @Nullable Long conversationId;
         private final Conversation conversation;
@@ -76,7 +76,7 @@ public final class FallbackTurn {
         return ScopedValue.where(BOUND, new Binding(conversation, provider, modelId)).call(body);
     }
 
-    /** The fallback bound for {@code conversation}, or null outside one or inside another conversation's. */
+    /** The binding for {@code conversation}, or null outside one or inside another conversation's. */
     public static @Nullable Binding current(@Nullable Conversation conversation) {
         if (conversation == null || !BOUND.isBound()) return null;
         var binding = BOUND.get();

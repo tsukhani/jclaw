@@ -207,7 +207,7 @@ public final class RegistrySkillImporter {
 
     /**
      * Conform → reserved-name check → {@code beforePublish}, which may stop the import → scan,
-     * sanitize and publish with the layout kept: the steps every import shares.
+     * convert to the vault format, sanitize and publish: the steps every import shares.
      */
     private static ImportResult conformAndPublish(Path staged, String fallbackName, String provenance, String origin,
                                                   @Nullable Function<String, @Nullable ImportResult> beforePublish) {

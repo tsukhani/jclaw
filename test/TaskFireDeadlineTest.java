@@ -27,7 +27,7 @@ import java.util.concurrent.ScheduledFuture;
  */
 class TaskFireDeadlineTest extends UnitTest {
 
-    // Distinct sentinel run ids per test so concurrent methods don't interfere.
+    // Distinct sentinel run ids per test, so no test sees another's registry state.
     private static final Long RUN_FIRE = 990_803_101L;
     private static final Long RUN_DISARM = 990_803_102L;
     private static final Long RUN_DISABLED = 990_803_103L;

@@ -50,7 +50,8 @@ import java.util.function.Consumer;
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates and every listing is
  * of a conversation it creates. Live scrape jobs run through {@link ScrapeJobService#submitForTest} with a crawler that
- * fetches nothing; the rows seeded directly are RUNNING or finished, which no dispatch in this class starts.
+ * fetches nothing; the rows seeded directly are running, paused, interrupted or finished, which no dispatch in this
+ * class starts.
  */
 class BackgroundWorkTest extends UnitTest {
 

@@ -319,9 +319,10 @@ public class ConversationQueue {
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
         int holds;
         /**
-         * How many {@link #clearWaiting}, {@link #dropWaiting} and {@link #takeSteered} calls took a message out of the
-         * line. A read after one lists fewer messages while busy, as one after a hand-over does, and the chat page tells
-         * the two apart by this count: it stops holding the requests gone as about to be sent.
+         * How many {@link #clearWaiting}, {@link #dropWaiting}, {@link #cancel(Long, long)}, {@link #cancelFromChat}
+         * and {@link #takeSteered} calls took a message out of the line. A read after one lists fewer messages while
+         * busy, as one after a hand-over does, and the chat page tells the two apart by this count: it stops holding
+         * the requests gone as about to be sent.
          */
         int clears;
         /**
@@ -487,7 +488,8 @@ public class ConversationQueue {
      * @return {@code true} when acquired (caller should process the
      *         message), {@code false} when the conversation is already
      *         being processed and the message was queued / handled
-     *         in line (JF-245)
+     *         in line (JF-245), or a Chat send was refused at
+     *         {@link #MAX_QUEUE_SIZE}
      */
     public static boolean tryAcquire(Long conversationId, QueuedMessage message) {
         return tryAcquireOwnership(conversationId, message, null) >= 0;
@@ -1364,7 +1366,7 @@ public class ConversationQueue {
      * {@code true} — the caller inherits ownership of the conversation queue
      * and is responsible for releasing it (via {@link #releaseOwnership},
      * or by re-entering {@code drain} after their run completes; the re-entry
-     * will see an empty pending deque and clear the flag itself).
+     * will find nothing runnable and clear the flag itself).
      *
      * <p>Keeping ownership atomic across the pop closes a prior race where a
      * new inbound message could {@code tryAcquire} in the gap between drain
@@ -1373,8 +1375,8 @@ public class ConversationQueue {
      *
      * <p>Does NOT remove the QueueState from the map — avoids a race between
      * {@code remove()} and a concurrent {@code computeIfAbsent()} that would
-     * permanently orphan the conversation. Idle entries are harmless (empty
-     * deque + processing=false) and will be reused on the next message.
+     * permanently orphan the conversation. Idle entries are harmless
+     * (processing=false) and will be reused on the next message.
      *
      * <p>On Telegram, Slack and WhatsApp returns the front sender's unbroken run of waiting messages; elsewhere just
      * the next message.
@@ -1383,7 +1385,7 @@ public class ConversationQueue {
      * @param generation     the generation the caller acquired with; a stale one
      *                       (the conversation was {@link #stop}ped since) changes nothing
      * @return the next message(s) to process, or an empty list when the
-     *         queue is empty (in which case ownership is released)
+     *         queue holds nothing runnable (in which case ownership is released)
      */
     public static List<QueuedMessage> drain(Long conversationId, long generation) {
         var state = queues.get(conversationId);
@@ -1468,7 +1470,7 @@ public class ConversationQueue {
      * Release queue ownership explicitly. Callers that received a non-empty
      * result from {@link #drain} must either call this on completion or
      * re-invoke {@code drain} (which releases ownership automatically when
-     * the pending deque is empty).
+     * nothing runnable waits).
      *
      * <p>This is the fail-safe exit path for drained-message processors —
      * their {@code finally} block calls this to guarantee {@code processing}

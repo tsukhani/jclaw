@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
  * the HTTP boundary, where an agent's {@code jclaw_api} bearer call is distinguishable from
  * the operator's session and nowhere else.
  *
- * <p>Holds the {@link ToolRegistryFixture} lock: the gate consults the process-global tool
+ * <p>Stubs the registry through {@link ToolRegistryFixture}: the gate consults the process-global tool
  * registry to decide whether a tool is dangerous.
  */
 class TaskFireOriginTrustTest extends FunctionalTest {

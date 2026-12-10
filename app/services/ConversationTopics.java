@@ -920,7 +920,7 @@ public final class ConversationTopics {
 
     /**
      * @param first the conversation's first part, with no topic before it; otherwise its last topic's rows were all
-     *              deleted, and the part starts a topic of its own all the same
+     *              deleted or it follows a fold, and the part starts a topic of its own all the same
      */
     static String userMessage(@Nullable String lastHeading, boolean first, List<String> exchanges) {
         String opening;

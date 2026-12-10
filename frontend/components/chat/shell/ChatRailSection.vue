@@ -75,7 +75,10 @@ onMounted(() => {
 onBeforeUnmount(() => observer?.disconnect())
 
 defineExpose({
-  /** A /btw answer is the one arrival that expands its section: the operator asked for it and waits on it. */
+  /**
+   * A /btw answer, or the outcome of a /side this tab sent, expands its section: the operator asked for it and waits
+   * on it.
+   */
   expand: () => setOpen(true),
   isOpen: readonly(isOpen),
 })

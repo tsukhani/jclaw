@@ -149,7 +149,7 @@ Commands:
   setup     One-time per-clone bootstrap: wires git hooks (.githooks/),
             installs frontend dependencies (so pre-commit's lint-staged works),
             generates certs/.env (with a fresh application secret) if missing,
-            and verifies both 'origin' and 'github' remotes exist. Run once
+            and checks 'origin', adding the 'github' remote when missing. Run once
             after every fresh clone. Idempotent — safe to re-run.
   init-worktree
             Slim per-worktree bootstrap: ensures certs/.env carries a fresh
@@ -602,8 +602,8 @@ Usage: ${INVOKE} setup
 One-time per-clone bootstrap (developer flow). Wires git hooks
 (.githooks/), installs frontend dependencies so pre-commit's
 lint-staged is available, generates certs/.env with a fresh
-application secret if missing, and verifies both 'origin' and
-'github' remotes are configured. Idempotent — safe to re-run after
+application secret if missing, and checks 'origin', adding the
+'github' remote when missing. Idempotent — safe to re-run after
 every fresh clone.
 
 Example:
@@ -2982,7 +2982,7 @@ do_setup() {
 
 # ─── Production deploy ───
 
-# Build a self-contained dist artifact that runs on a JDK-only host:
+# Build the developer-distribution zip:
 # precompiled bytecode replaces the Java source tree, the built static
 # SPA replaces the Nuxt source tree. Per Play 1.x's
 # deployment.textile § "Deploying without source code", the runtime only
@@ -4250,9 +4250,9 @@ kill_orphan_jvms() {
         cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
         # The whole argument, as a string: a substring or pattern match on .../jclaw also takes .../jclaw-old (JCLAW-1436).
         [[ " $cmd " == *" -Dapplication.path=$SCRIPT_DIR "* ]] || continue
-        # The fork puts that path on every JVM it starts, FirePhoque and playEvolutions among them: killing one fails that run.
+        # The fork puts that path on every JVM it starts, test JVMs and playEvolutions among them: killing one fails that run.
         [[ " $cmd " == *" play.server.Server "* ]] || continue
-        # A test server (play autotest, including the pre-push suite) carries the same path but is live: killing it fails the run.
+        # A test server (`play test`) carries the same path but is live: killing it fails the run.
         case "$cmd" in
             *-Dplay.id=test*) continue ;;
         esac

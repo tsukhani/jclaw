@@ -81,7 +81,7 @@ public final class DeliveryDispatcher {
         public enum Status {
             /** Message accepted by the channel API. */
             DELIVERED,
-            /** Channel type is unknown or unsupported (e.g. agent's conversation lives on a non-deliverable channel like {@code web}). */
+            /** Channel type is unknown or unsupported. */
             CHANNEL_UNSUPPORTED,
             /** Channel binding/config row missing — operator hasn't connected this channel yet. */
             FAILED_NO_CONFIG,

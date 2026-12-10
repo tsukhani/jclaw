@@ -475,7 +475,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * link" directive became actively harmful (some models produced duplicate
      * links). The replacement is descriptive rather than prescriptive.
      *
-     * <p>Exposed for unit tests; not part of the public tool API.
+     * <p>Shared with ChromeControlTool and the unit tests; not part of the public tool API.
      */
     public static String formatScreenshotResult(String url) {
         // The one remaining directive — "don't quote the file path" — targets

@@ -5,8 +5,8 @@ export type TurnFrame = { type?: string } & Record<string, unknown>
 
 export interface ConversationStreamHandlers {
   /**
-   * A frame, with the SSE id the server numbered it with; the same frame replayed carries the same id. A `rows` or
-   * `queue` cue has none of its own, so it comes with the last frame's, and is never replayed.
+   * A frame, with the SSE id the server numbered it with; the same frame replayed carries the same id. A `rows`,
+   * `queue` or `checklist` cue has none of its own, so it comes with the last frame's, and is never replayed.
    */
   onFrame: (frame: TurnFrame, eventId: string) => void
   /** The stream opened, or reopened after a drop. */

@@ -13,7 +13,10 @@ export interface ChecklistProgress {
 
 export interface ChatChecklistOptions {
   conversationId: Readonly<Ref<number | null>>
-  /** The running turn's latest checklist call: null until it makes one, and across conversations. */
+  /**
+   * The running turn's latest checklist call, or the list a `checklist` cue carries once it ended: null until either,
+   * and across conversations.
+   */
   live: Readonly<Ref<readonly ChecklistItem[] | null>>
   /** The conversation row's list, which /reset and abandonment clear. */
   stored: Readonly<Ref<readonly ChecklistItem[] | null | undefined>>

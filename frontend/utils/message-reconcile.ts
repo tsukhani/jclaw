@@ -38,7 +38,7 @@ import type { Message, MessageAttachment, ToolCall } from '~/types/api'
  *
  * {@link reconcileWindow} below is the merge every incremental fetch of
  * hydrated rows goes through: the chat page's live merge ({@link mergeNewRows})
- * and the subagent transcript panel alike.
+ * and a Background row's subagent transcript (useSubagentTranscript) alike.
  */
 
 /** Set of message ids already present on local rows. */

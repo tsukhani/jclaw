@@ -74,8 +74,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Driving the FailureHandler directly bypasses db-scheduler's
  * polling layer in the same spirit as
  * {@code TaskFireFunctionalTest} — we exercise the production
- * code path byte-for-byte without fighting the autotest lifecycle
- * around the live scheduler.
+ * code path byte-for-byte without a live scheduler, which test mode
+ * never starts.
  */
 class TaskRetryRoundtripTest extends TransactionalUnitTest {
 

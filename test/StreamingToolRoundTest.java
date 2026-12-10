@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Tests that streaming tool call recursion is capped at MAX_TOOL_ROUNDS.
+ * Context-window trimming, the DEFAULT_MAX_TOOL_ROUNDS range and cancelledReturn's fallback.
  */
 class StreamingToolRoundTest extends UnitTest {
 

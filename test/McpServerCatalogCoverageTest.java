@@ -18,9 +18,10 @@ import java.util.Set;
  * exercise it by publishing synthetic handles into the registry and
  * asserting the rendered markdown shape.
  *
- * <p>Pattern borrowed from {@code McpDiscoveryTest}: snapshot the live
- * registry in {@code @BeforeEach}, restore in {@code @AfterEach} so the
- * test doesn't leak handles into sibling tests.
+ * <p>Pattern borrowed from {@code McpDiscoveryTest}: install the canonical
+ * native set in {@code @BeforeEach} and restore it in {@code @AfterEach}
+ * ({@code ToolRegistryFixture}) so the test doesn't leak handles into
+ * sibling tests.
  */
 class McpServerCatalogCoverageTest extends TransactionalUnitTest {
 

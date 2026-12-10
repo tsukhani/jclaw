@@ -278,10 +278,11 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
     the entire announce surface; the full reply lives at the
     /conversations/{childConversationId} link). Branches off
     ahead of the user/assistant message rendering so the
-    SYSTEM-role row doesn't fall into either bubble path.
+    announce row, SYSTEM- or USER-role, doesn't fall into either
+    bubble path.
   -->
-  <!-- data-message-id on every row shown: the outline's scroll-spy and jump find a row by it, and a card can open a
-       topic's stretch (JF-691). -->
+  <!-- data-message-id on every row shown but a self-edit record: the outline's scroll-spy and jump find a row by it,
+       and a card can open a topic's stretch (JF-691). -->
   <ChatSubagentRow
     v-if="msg.messageKind === 'subagent_announce'"
     v-show="!runSlice || !runSlice?.collapsed"

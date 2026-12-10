@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The Chat page's side-panel frame (JF-676). One container sizes everything from the page's own width W, so the nav's
 // open or collapsed state counts without the frame reading it. Each slot's header row is 49 px, a one-row chat
-// header's height, so one line runs across the page. Overlays and their scrim cover the overlay host only, never the
-// docked cards or the composer, and are non-modal, so the composer stays usable.
+// header's height, so one line runs across the page. Overlays and their scrim cover the overlay host, and as a sheet
+// the docked cards too, never the composer, and are non-modal, so the composer stays usable.
 import { computed, inject, onBeforeUnmount, onMounted, ref, watchEffect, watchSyncEffect } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { PanelLeftClose, PanelRightClose } from '@lucide/vue'
@@ -19,7 +19,10 @@ defineSlots<{
   header?: () => unknown
   notices?: () => unknown
   transcript?: () => unknown
-  /** Cards docked above the composer (the elicitation form): a sheet may cover them, nothing else. */
+  /**
+   * Cards docked above the composer (the elicitation form or the self-edit approval prompt): a sheet may cover them,
+   * nothing else.
+   */
   dock?: () => unknown
   composer?: () => unknown
   outline?: (props: { mode: 'docked' | 'overlay' }) => unknown

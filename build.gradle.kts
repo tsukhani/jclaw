@@ -446,7 +446,7 @@ dependencies {
 
     // Readability4J — Kotlin port of Mozilla Readability, drives WebFetchTool's
     // main-content extraction (JCLAW-775). Pins an old jsoup transitively; the
-    // 1.23.2 above wins on the resolved classpath. WebFetchTool falls back to a
+    // 1.24.1 above wins on the resolved classpath. WebFetchTool falls back to a
     // Jsoup boilerplate strip if this yields no article, so a readability miss
     // (or throw) never surfaces as an empty result.
     implementation("net.dankito.readability4j:readability4j:1.0.8") {

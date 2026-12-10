@@ -426,7 +426,7 @@ class QueueSteerTurnTest extends UnitTest {
                 "assistant: Staging only, noted."), rows(convo.id));
     }
 
-    // --- sync, the engine an API or app turn runs on ---
+    // --- sync, the engine a channel's webhook and an ACP child run take ---
 
     @Test
     void aSyncTurnTakesARequestSteeredDuringItsFirstRoundBeforeItsNextCall() throws Exception {

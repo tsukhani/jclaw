@@ -91,7 +91,8 @@ const filteredAgents = computed(() => {
 
 const isCloud = computed(() => form.value.transport === 'CLOUD_API')
 
-// The Cloud API's callback path is fixed; its host is the Channels page's Funnel or WireGuard address.
+// The Cloud API's callback path is fixed; its host is the Channels page's Funnel or WireGuard address, else the
+// page's own public HTTPS origin.
 const { defaultPublicBase } = usePublicBaseUrl()
 const callbackUrl = computed(() =>
   defaultPublicBase.value ? `${defaultPublicBase.value.replace(/\/$/, '')}/api/webhooks/whatsapp` : '')
@@ -769,8 +770,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               can afford to lose — never your primary line.
             </li>
             <li>
-              You'll link the number by scanning a QR code in a later step (pairing
-              isn't wired up yet).
+              You'll link the number by scanning a QR code in a later step.
             </li>
           </ul>
         </div>

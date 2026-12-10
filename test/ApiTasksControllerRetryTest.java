@@ -74,7 +74,7 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /** See ApiTasksControllerRunTest for the rationale. */
+    /** Apply a Task mutation and commit it before the next HTTP call. */
     private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
         services.Tx.run(() -> {
             var task = (Task) Task.findById(taskId);

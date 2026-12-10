@@ -120,7 +120,7 @@ public final class McpAllowlist {
     }
 
     /**
-     * Drop every MCP grant held by one agent. A subagent's grants are written
+     * Drop every MCP allowlist row held by one agent. A subagent's grants are written
      * once at spawn and the broadcast never revisits them, so each spawn would
      * otherwise leak one row per tool per server permanently — the agent row
      * outlives the run to keep its transcript readable.

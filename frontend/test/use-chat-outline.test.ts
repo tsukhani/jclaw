@@ -482,7 +482,7 @@ describe('useChatOutline: keeping the outline current', () => {
     expect(server.outlineCalls).toBe(OPENED + 1)
     expect(outline.prompts.value.at(-1)!.id).toBe(401)
 
-    // As the poller brings a turn's rounds while the stream is away.
+    // As merges bring a turn's rounds while the stream is away.
     for (const row of turnRows.slice(1, -1)) {
       land(conv, row)
       await settle()

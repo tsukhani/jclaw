@@ -29,8 +29,8 @@ import java.util.List;
 
 /**
  * JCLAW-1279: what reaches the operator's alert channel when unattended work fails, and what does
- * not. The breaker decisions are driven directly, each test on a breaker name of its own, so none
- * of them needs the process-wide destination key set.
+ * not. The breaker decisions are driven directly, each test on a breaker name of its own, so only
+ * the tests through {@code sentNaming} set the process-wide destination key.
  */
 class OperatorAlertsTest extends UnitTest {
 

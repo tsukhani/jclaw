@@ -1348,7 +1348,7 @@ watch(() => [props.agentId, props.skillName], () => {
       </fieldset>
       <!-- A skill's SKILL.md sits in the agent's workspace, which the agent can write: its text is a hint, never a fact. -->
       <p
-        v-if="formDeclared !== null"
+        v-if="formDeclared !== null && !formJar"
         class="text-xs text-amber-800 dark:text-amber-300"
         data-testid="secret-form-caution"
       >

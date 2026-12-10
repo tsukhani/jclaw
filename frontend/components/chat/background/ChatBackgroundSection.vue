@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The Activity rail's Background section (JF-207, M1-53..M1-58 and M1-73): the conversation's subagent runs, coding
 // runs, scrape jobs and task runs, each with its status, elapsed time and Stop. An ended row moves under "Just ended"
-// with its outcome, and leaves once it has been in view for ten seconds with the pointer and focus elsewhere in the
+// with its outcome, and leaves once it has been in view for ten seconds with the pointer and focus outside the
 // section, so a failure is never pulled from under the operator nor gone before they saw it (D48, F5). The transcript's
 // own cards stay the record.
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'

@@ -28,8 +28,7 @@ import java.util.Comparator;
  * <p>Uses {@code mockwebserver3}
  * so the fetcher makes real OkHttp calls to a server we control, pointed at it
  * via the {@code jclaw.skills.catalog.github.{api,raw}.url} config seam (the
- * GitHub analog of {@code ClawhubSkillFetcher}'s BASE_URL_PROPERTY). Only this
- * test class reads or writes those properties.
+ * GitHub analog of {@code ClawhubSkillFetcher}'s BASE_URL_PROPERTY).
  */
 class GithubSkillFetcherTest extends UnitTest {
 

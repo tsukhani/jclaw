@@ -17,8 +17,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Functional HTTP tests for {@code ApiProvidersController.discoverModels}.
- * The endpoint surfaces three distinct error contracts before invoking the
+ * Functional HTTP tests for {@code ApiProvidersController}.
+ * Its {@code discoverModels} surfaces three distinct error contracts before invoking the
  * remote model-discovery call:
  *
  * <ul>

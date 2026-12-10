@@ -37,9 +37,9 @@ import services.search.MessageSearch;
  * Play 1.x's {@code Fixtures.deleteDatabase}. The direct Lucene path
  * no longer has that interaction (it lives entirely on disk, outside
  * the JDBC metadata Fixtures iterates over), but we keep the skip:
- * autotest runs don't need an open FSDirectory locked against the
+ * test runs don't need an open FSDirectory locked against the
  * file, and skipping avoids cross-suite contention when parallel
- * worktrees run autotest.
+ * worktrees run the suite.
  *
  * <p>Sibling to {@link DbSchedulerSchemaInitJob} — both are
  * {@code @OnApplicationStart} schema-readiness jobs. Play 1.x

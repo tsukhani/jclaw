@@ -51,8 +51,8 @@ import java.util.function.Supplier;
  * Telegram streaming, generic channel) BEFORE the LLM round fires. A
  * recognized command short-circuits the turn: the caller persists a canned
  * assistant response, optionally mutates conversation state, and returns
- * without starting a turn. Only /compact, for its summary, and /btw, for its
- * side answer, call a model. Unknown slash-prefixed input falls through
+ * without starting a turn in it. Only /compact, /btw and /side, which starts
+ * one beside it, call a model. Unknown slash-prefixed input falls through
  * as normal user text — no hard rejection.
  *
  * <p>The "do nothing if not mine" contract is important: slash literals

@@ -31,7 +31,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // JCLAW-1153: shell.sandbox is process-global and read on every execute(),
-        // so these runs must not overlap ShellExecSandboxTest turning it on.
+        // so these runs must not inherit an earlier class turning it on.
         ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         cleanupTestAgent();

@@ -387,7 +387,7 @@ pipeline {
                         // matches what Sonar's binaries path sees.
                         //
                         // That works because playPrecompile runs with
-                        // playId="test" (Play1Plugin.kt:220) — so precompiled/
+                        // playId="test" (Play1Plugin.kt:225) — so precompiled/
                         // and the tmp/classes the test JVMs actually loaded are
                         // both Play test-mode-enhanced and carry matching
                         // class IDs. JaCoCo matches execution data to classes

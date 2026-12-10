@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-339: a coding run the operator approved to edit JClaw's own files is still confined: it writes the checkout but
- * JClaw's secret folders, which it cannot read either, and nothing outside.
+ * not JClaw's secret folders, which it cannot read either, the entries it keeps read-only, or anything outside.
  */
 class JclawEditSandboxTest extends UnitTest {
 

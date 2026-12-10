@@ -223,8 +223,8 @@ const {
 const input = ref('')
 // JCLAW-1299: the message the next send replies to, shown above the composer until sent or dismissed.
 const pendingQuote = ref<ChatQuote | null>(null)
-// JCLAW-1569: during a turn the stream's latest checklist call; otherwise the stored row, which /reset
-// and abandonment clear.
+// JCLAW-1569: the stream's latest checklist call, or the list a `checklist` cue carries once the turn has ended;
+// otherwise the stored row, which /reset and abandonment clear.
 const liveChecklist = ref<ChecklistItem[] | null>(null)
 watch(selectedConvoId, () => {
   liveChecklist.value = null
@@ -699,8 +699,8 @@ const meterCompactAt = computed(() => {
   return u.compactAt != null && u.measuredWindow === window ? u.compactAt : null
 })
 
-// The meter's counts come from the open conversation's row, fetched when the sidebar's 50 do not include it, and
-// again when useChatStream, set up below, hears that a compaction outside a turn changed it.
+// The meter's counts come from the open conversation's row, fetched when the 50 conversations the page lists do not
+// include it, and again when useChatStream, set up below, hears that a compaction outside a turn changed it.
 const meterRowRevision = ref(0)
 const meterConversation = useOpenConversationRow(selectedConvoId, currentConversation, streaming, meterRowRevision)
 const sideOf = computed(() => meterConversation.value?.sideOf ?? null)
@@ -1362,7 +1362,7 @@ const {
 
 // JCLAW-25: expose the attachment-gate surface so vitest can exercise the
 // visionSupported refusal without needing to synthesize a drag-drop or
-// file-input event. Kept minimal — only the three symbols the test asserts
+// file-input event. Kept minimal — only the symbols the tests assert
 // against are surfaced. Hoisting defineExpose above the top-level awaits
 // would require moving attachedFiles + addAttachments + the vision/audio
 // computed refs ahead of the `await useFetch('/api/config')` call, which
@@ -1759,7 +1759,8 @@ function exportConversation() {
               its terminal frame) with an elapsed timer counted from the
               turn's start, so a slow turn no longer looks hung and a late
               view shows how long it has run. Two phases off client-observable
-              stream state:
+              stream state, unless every running call waits on the operator,
+              when it says what for:
                 • "Prefilling…" — stream open, no token yet (prompt prefill /
                   model load; the GPU-busy-but-blank window, esp. on local
                   models). This is the gap the old pre-first-byte placeholder

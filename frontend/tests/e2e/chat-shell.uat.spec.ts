@@ -13,10 +13,10 @@ import { test, expect } from './helpers'
  * Every /api request is answered in the page, so the spec reads nothing from the instance it runs against and writes
  * nothing to it. The panels fill the slots from those answers as from the server's: requests waiting in the Queue and
  * subagents at work in the background dock the rail, and a transcript of 20 prompts or more, or three screens tall
- * (M1 D41), docks the outline. A change after the load reaches the page when its /api/events stream connects: the
- * Queue, Background and the outline read again on every connect, and that read carries the change. The event sent on
- * the connection moves nothing a check sees, so no case here covers a panel's handler for an event. The load window's
- * cases time a panel's answer.
+ * (M1 D41), docks the outline. A change after the load reaches the page as a panel reads again: Background and the
+ * outline on every connect of its /api/events stream, the Queue on its conversation stream's open or `queue` cue. The
+ * event sent on the connection moves nothing a check sees, so no case here covers a panel's handler for an event. The
+ * load window's cases time a panel's answer.
  *
  * Reduced motion makes the slide-in instant, so a box is read where it ends; the one check that needs the slide turns
  * motion back on. Every check runs in light and in dark, the schemes M1's shots were taken in.
@@ -178,7 +178,10 @@ type Setup = {
 }
 
 type Server = {
-  /** What the server holds: a change reaches the page once `publish` connects its event stream and the panels read again. */
+  /**
+   * What the server holds: a change reaches the page once `publish` connects its event stream, or a `cue` goes out on
+   * its conversation stream, and the panels read again.
+   */
   state: { waiting: number, running: number, clears: number, transcripts: Record<number, Row[]> }
   /** Answers the held reads of `panel`, and each later one at once. */
   answer: (panel: Panel) => void

@@ -76,7 +76,7 @@ import java.util.function.Supplier;
  * <p>The factory-method shape (never public static client fields) gives a
  * single Information Expert, declared intent at every call site, and a
  * single place to evolve tuning. It is also what makes the transport
- * substitutable: {@link #runWith} rebinds all six accessors at once
+ * substitutable: {@link #runWith} rebinds all five accessors at once
  * (JCLAW-1151), which a call site holding its own client could not offer.
  *
  * <p><b>Per-call timeouts.</b> Use {@link okhttp3.Call#timeout()

@@ -17,7 +17,7 @@ import java.util.Locale;
  * developer instance with no indication anywhere in the UI.
  *
  * <p>{@code totalBytes} covers the whole directory rather than just the two categories
- * below, so ad-hoc files (autotest runs, a hand-copied log) cannot hide from the total.
+ * below, so ad-hoc files (test runs, a hand-copied log) cannot hide from the total.
  *
  * @param liveBytes     size of the appender's current file, or -1 when absent
  * @param archiveCount  compressed rolled-over files

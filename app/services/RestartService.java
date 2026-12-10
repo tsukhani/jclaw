@@ -332,7 +332,7 @@ public final class RestartService {
     /** Where {@code jclaw.sh restart} records its phases, under the application root. */
     static final String STATUS_FILE = "logs/restart-status.json";
 
-    /** {@link #STATUS_FILE}; the autotest server, which shares the checkout, reads its own. */
+    /** {@link #STATUS_FILE}; each test JVM, which shares the checkout, reads its own. */
     public static Path statusFile() {
         return restartFile("restart-status.json");
     }

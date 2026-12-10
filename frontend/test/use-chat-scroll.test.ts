@@ -1271,7 +1271,7 @@ describe('useChatScroll', () => {
 
     layout({ scrollTop: 800, scrollHeight: 1000, clientHeight: 200 })
     el.dispatchEvent(new Event('scroll'))
-    // An expanded subagent chip above takes 80 px; the browser keeps scrollTop.
+    // A question docked above the message box takes 80 px; the browser keeps scrollTop.
     layout({ scrollTop: 800, scrollHeight: 1000, clientHeight: 120 })
     resize.fire([el])
     expect(el.scrollTop).toBe(1000)

@@ -94,7 +94,7 @@ public class NotificationBus {
     public static final long LISTENER_TIMEOUT_MS = 3_000L;
 
     // Per-task virtual threads so every listener dispatch runs concurrently — the
-    // per-listener timeout then actually caps the publisher, instead of futures
+    // per-listener timeout then actually caps the dispatcher, instead of futures
     // queueing behind a fixed worker count. A stalled SSE writer parks in the fork's PF-134
     // backpressure wait (LazyChunkedInput.writeChunk), which unmounts a virtual thread cleanly.
     private static final ExecutorService EXECUTOR = Executors.newThreadPerTaskExecutor(

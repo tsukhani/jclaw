@@ -17,7 +17,7 @@ import static utils.ErrorTemplateSupport.e;
  * nothing at runtime: javac inlines a {@code static final String} into the caller, so the
  * reference compiles to the same literal and adds no dependency on {@code ApiResponses}.
  * Registering by code is what makes the surface stories cheap:
- * the ~214 API call sites already funnel through {@code ApiResponses}, so they gain a remedy
+ * the API call sites already funnel through {@code ApiResponses}, so they gain a remedy
  * from this table without being edited. Only a site whose default is too generic to help needs
  * to supply its own.
  *

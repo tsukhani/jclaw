@@ -923,7 +923,7 @@ describe('ChatQueueSection: tooltips during a drag', () => {
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
     await settle()
     await hover(w.find('[data-testid="queue-clear-all"]').element)
-    expect(tooltips()).toEqual(['Clear all waiting (asks first)'])
+    expect(tooltips()).toEqual(['Clear all waiting (asks first when two or more wait)'])
     const tipBox = document.querySelector('[role="tooltip"]')!.closest('[data-side]')!.firstElementChild!
 
     tipBox.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientY: 200, pointerType: 'mouse' }))

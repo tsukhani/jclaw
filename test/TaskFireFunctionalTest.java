@@ -45,9 +45,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * </ul>
  *
  * <p>We don't spin up a live db-scheduler instance in the test JVM:
- * the autotest classloader / lifecycle quirk makes
- * {@code DbSchedulerBootstrapJob.scheduler()} unreliable at test
- * method time, and direct invocation gives the same coverage of the
+ * {@code DbSchedulerBootstrapJob} starts no scheduler in test mode, so
+ * {@code scheduler()} is null at test method time, and direct
+ * invocation gives the same coverage of the
  * production lambda. The self-rescheduling CompletionHandler path
  * (CRON / INTERVAL) is covered by unit tests for the helpers; this
  * test exercises the one-shot IMMEDIATE path that's the dominant

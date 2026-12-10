@@ -33,8 +33,8 @@ import java.util.function.Consumer;
  * Branch coverage for {@link ContextWindowManager}'s context-window
  * arithmetic and tool-result truncation decisions (JCLAW-707) — the
  * clamp/floor/cap branches of {@link ContextWindowManager#effectiveMaxTokens},
- * the no-op / drop / truncate branches of {@code trimToContextWindow}, the
- * tool-schema token estimator, and the safety-multiplier fall-through arms not
+ * the no-op / drop / truncate branches of {@code trimToContextWindow}, and
+ * the safety-multiplier fall-through arms not
  * reached by {@code ContextWindowSafetyMultiplierTest} (which always passes
  * both provider and model non-null and never exercises a blank config value).
  *

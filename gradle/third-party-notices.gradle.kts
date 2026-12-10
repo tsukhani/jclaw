@@ -2,8 +2,8 @@
 // jar the release bundle ships (lib/ and framework/lib/), every JavaScript package the web interface is built
 // from, and every skill that came from another author. playBundle and playDist depend on it, so a zip always
 // carries a copy that matches what it ships. It fails the build on any component with no recorded license and on any
-// bundled component whose only licenses are GPL-family, a commercial one JClaw is not recorded as holding aside
-// (JF-593). It also lists, apart, what an install puts in place outside the bundle, from the inventory
+// bundled component whose only licenses are GPL-family, whatever commercial alternative it offers (JF-593, JF-661).
+// It also lists, apart, what an install puts in place outside the bundle, from the inventory
 // bin/third-party-outside-bundle.mjs writes: a copyleft-only one there needs a recorded reason, any one a license, and
 // the inventory must have resolved what the sidecars declare now (JF-594).
 // What a POM, a package or a skill cannot say is recorded by hand in gradle/third-party-licenses.json.

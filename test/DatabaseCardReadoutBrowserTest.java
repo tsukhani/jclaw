@@ -28,7 +28,7 @@ import java.util.Objects;
 /**
  * The database card's parts readout keeps one height in a narrow window, so the bar and the table stay under a
  * pointer resting on them (JF-526). Layout, so jsdom cannot show it: Chromium drives the built SPA against this
- * autotest server (JF-527).
+ * test server (JF-527).
  *
  * <p>Live-browser, so it runs only under {@code JCLAW_PLAYWRIGHT_TEST}, which {@code ./jclaw.sh test} sets where
  * Chromium is installed. It needs {@code public/spa} built from the card as it is now: {@code /release-check} builds it

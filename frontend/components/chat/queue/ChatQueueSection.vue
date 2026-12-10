@@ -53,14 +53,20 @@ const props = withDefaults(defineProps<{
   limit: number
   /** The zone Settings shows times in; null, the browser's. */
   timezone?: string | null
-  /** Bumped each time a request joins the line, for the section's unseen dot. */
+  /**
+   * Bumped each time a request joins the line or a side conversation this tab did not start appears, for the
+   * section's unseen dot.
+   */
   arrivals?: number
   /** Newest first, as the server lists them. */
   answered?: AnsweredRequestView[]
   interrupted?: InterruptedRequestView[]
   /** The composer's Interrupts chip was pressed: expand the section and put focus on Always interrupt. */
   revealInterrupt?: boolean
-  /** The side conversation this tab just started: the section expands, so its Side subpanel shows it; focus stays put. */
+  /**
+   * Bumped on each outcome of a /side this tab sent, a refusal included: the section expands, so its Side subpanel
+   * shows it; focus stays put.
+   */
   revealSide?: number | null
 }>(), { arrivals: 0, timezone: null, answered: () => [], interrupted: () => [], revealInterrupt: false, revealSide: null })
 const emit = defineEmits<{ revealed: [] }>()
@@ -468,7 +474,7 @@ const draggedRank = computed(() => {
       />
       <ChatQueueIconButton
         label="Clear all"
-        tip="Clear all waiting (asks first)"
+        tip="Clear all waiting (asks first when two or more wait)"
         tone="danger"
         :icon="TrashIcon"
         data-testid="queue-clear-all"

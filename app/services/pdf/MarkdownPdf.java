@@ -76,7 +76,7 @@ public final class MarkdownPdf {
     private static final float CODE_PAD_Y = 6f;
     private static final float CELL_PAD_X = 6f;
     private static final float CELL_PAD_Y = 3f;
-    /** CSS pixels to points: an image is drawn at 96 dpi, as a browser would, unless it is wider than the page. */
+    /** CSS pixels to points: an image is drawn at 96 dpi, as a browser would, unless it does not fit the page. */
     private static final float PX_TO_PT = 0.75f;
 
     private static final Color LINK = new Color(0x05, 0x63, 0xC1);

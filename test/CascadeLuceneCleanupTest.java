@@ -293,8 +293,8 @@ class CascadeLuceneCleanupTest extends UnitTest {
                 repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, keptToken, 20).size());
 
         // Through a committed transaction, like the agent- and conversation-delete cases above
-        // and like production: TaskExecutor:99 calls this "in its own transaction (the run
-        // above is already committed)", and the eviction is ordered after that commit
+        // and like production: TaskExecutor.runTask calls this once the run has committed,
+        // and the eviction is ordered after that commit
         // (JCLAW-1042) rather than fired mid-cascade.
         Tx.run(() -> {
             TaskExecutor.pruneRunHistory(taskId);

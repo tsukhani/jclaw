@@ -179,7 +179,10 @@ export interface UseChatStreamDeps {
   quote?: Ref<ChatQuote | null>
   refreshConversations: () => Promise<void> | void
   refreshAgents: () => Promise<void> | void
-  /** JCLAW-1569: the list the turn in flight last set; cleared when a turn starts, when the stored row takes over. */
+  /**
+   * JCLAW-1569: the list the turn in flight last set, or a `checklist` cue carried after it ended; cleared when a turn
+   * starts, when the stored row takes over.
+   */
   liveChecklist?: Ref<ChecklistItem[] | null>
   /**
    * Takes a `/btw` side question (useChatBtw) or a `/side` conversation (useChatSides), which the rail shows apart from

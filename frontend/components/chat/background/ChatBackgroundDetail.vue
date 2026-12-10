@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A running row's expansion (M1-57): the latest steps of a coding run, or the latest lines of a subagent's
-// transcript, read through the same feeds its monitor and its transcript panel use. The full run opens as the child
-// conversation, which holds every step and message.
+// transcript, read through the steps feed its monitor uses (useCodingRunSteps), or through useSubagentTranscript. The
+// full run opens as the child conversation, which holds every step and message.
 import { computed, nextTick, ref, watch } from 'vue'
 import { codingStepKind, useCodingRunSteps, type CodingStep } from '~/composables/useCodingRunSteps'
 import { useScrollRegion } from '~/composables/useScrollRegion'

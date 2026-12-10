@@ -19,8 +19,7 @@ import java.util.UUID;
 
 /**
  * JCLAW-315: cover the attachment lifecycle helpers — staging → finalize,
- * base64/data-URL encode, and the image/audio detection used by the model
- * capability gates.
+ * base64/data-URL encode, and discarding a dropped request's staged files.
  *
  * <p>Note on AC drift: the JCLAW-315 ticket mentions {@code persistFromUrl}
  * and SSRF protection, but the current {@link AttachmentService} surface

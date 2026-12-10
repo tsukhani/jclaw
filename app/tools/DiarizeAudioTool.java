@@ -526,7 +526,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         }
     }
 
-    /** Stored reference clips as name -> base64 MP3, oldest first, capped. */
+    /** Stored reference clips as name -> base64 MP3, in file-name order, capped. */
     private static Map<String, String> loadReferences() {
         var out = new LinkedHashMap<String, String>();
         var dir = voiceRefsDir();

@@ -390,7 +390,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         SkillLoader.clearCache();
 
         // No main agent + no skillsPromotion.provider config → sanitizeWithLlm
-        // returns the inputs unchanged (lines 588-592 of SkillPromotionService).
+        // returns the inputs unchanged (SkillSanitizer.sanitize).
         var workspaceSkillDir = AgentService.workspacePath(agent.name)
                 .resolve("skills").resolve("widget");
         writeSkillMd(workspaceSkillDir, "widget", "1.0.0", "echo", "ls");
@@ -582,7 +582,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     /**
      * End-to-end happy path but with a main agent present whose
      * {@code modelProvider} isn't registered (no API key). Covers the
-     * second {@code sanitizeWithLlm} skip branch (lines 597-599) where
+     * second {@code SkillSanitizer.sanitize} skip branch where
      * {@code provider == null} after the main-agent fallback. The downstream
      * writeToGlobalRegistry still runs, so the promotion succeeds.
      */

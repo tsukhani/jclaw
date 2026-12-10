@@ -715,8 +715,8 @@ public class ApiMetricsController extends Controller {
      * anyway.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = CostResponse.class)))
-    @Operation(summary = "List per-turn cost rows since a timestamp for client-side aggregation; an agent other "
-            + "than main reads only its own turns")
+    @Operation(summary = "List per-turn and /btw side-answer cost rows since a timestamp for client-side aggregation; "
+            + "an agent other than main reads only its own turns")
     @AgentAccess(OWN_ONLY)
     public static void cost() {
         Instant since = parseSinceParam(params.get(KEY_SINCE));

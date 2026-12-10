@@ -36,9 +36,8 @@ import java.util.List;
  * <p>Tests use the same Proxy stub pattern as
  * {@code TaskSchedulingServiceTest} — the live db-scheduler isn't
  * needed to verify the service's call shape, and avoiding it
- * sidesteps the autotest-mode classloader quirk that makes
- * {@code DbSchedulerBootstrapJob.scheduler()} unreliable at
- * test-method time.
+ * sidesteps {@code DbSchedulerBootstrapJob}, which starts no
+ * scheduler in test mode.
  */
 class TaskIntervalAndPausedTest extends TransactionalUnitTest {
 

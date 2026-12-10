@@ -77,7 +77,7 @@ async function openWide(sections: Record<string, string> = {}) {
   localStorage.setItem(RAIL_SECTIONS_STORAGE_KEY, JSON.stringify(sections))
   const component = await mountSuspended(Chat, { attachTo: document.body })
   await flushPromises()
-  // jsdom lays nothing out: the frame is given the size a 1200 px window measures, where the rail docks.
+  // jsdom lays nothing out: the frame is given the size a 1440 px window measures, where the rail docks.
   const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
   shell.width.value = 1200
   shell.hostHeight.value = 600

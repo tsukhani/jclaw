@@ -282,7 +282,7 @@ const plot = computed(() => {
       ])
     : ''
 
-  // As many x-axis labels as sit about 90px apart, the outer two anchored inward so neither runs off the chart.
+  // Two to four x-axis labels, at least about 90px apart, the outer two anchored inward so neither runs off the chart.
   const tickCount = Math.min(4, Math.max(2, Math.floor(plotW / 90) + 1))
   const ticks = Array.from({ length: tickCount }, (_, i) => {
     const log = minLog + xSpan * (i / (tickCount - 1))

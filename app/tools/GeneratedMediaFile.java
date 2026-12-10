@@ -40,8 +40,9 @@ public final class GeneratedMediaFile {
      * workspace.
      *
      * @return the absolute path written, for the model to reference
-     * @throws IllegalArgumentException when the path escapes the workspace or the write
-     *                                  fails; the caller surfaces the message as tool text
+     * @throws IllegalArgumentException when the path escapes the workspace, holds a program a
+     *                                  loosened MCP server starts, or the write fails; the
+     *                                  caller surfaces the message as tool text
      */
     static String write(Agent agent, String relativePath, byte[] bytes) {
         return write(agent.name, relativePath, bytes);

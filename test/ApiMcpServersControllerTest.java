@@ -2234,9 +2234,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     /** Spin until {@code cond}, evaluated in a fresh committed Tx, holds — up to
-     *  ~2s — then return; fail with {@code msg} if it never does. Defends against
-     *  the rare cross-connection commit-visibility lag (a fresh-VT commit not yet
-     *  visible to a later request's connection). Normally returns on the first read with no sleep. */
+     *  10s — then return; fail with {@code msg} if it never does. Defends against
+     *  the rare cross-connection commit-visibility lag (a commit not yet visible
+     *  to another connection). Normally returns on the first read with no sleep. */
     private static void awaitCommitted(java.util.concurrent.Callable<Boolean> cond, String msg) {
         awaitCommitted(cond, () -> msg);
     }

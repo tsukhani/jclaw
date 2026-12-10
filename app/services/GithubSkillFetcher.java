@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit;
  * directory — no skills.sh / mastra-ai involvement (the catalog only points at
  * the repo; delivery is pure GitHub). Resolves the default branch, walks the
  * repo tree to locate the directory holding the skill's {@code SKILL.md}, and
- * downloads every file under it via {@code raw.githubusercontent.com}.
+ * downloads every file under it but the clutter {@link SkillVaultConverter}
+ * leaves out, via {@code raw.githubusercontent.com}.
  *
  * <h2>Trust boundary</h2>
  * The {@code owner/repo/skillId} come from untrusted catalog rows, so the host

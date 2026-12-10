@@ -1631,8 +1631,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     /**
-     * {@code text} masked as a tool's result is, on a thread with no transaction of its own yet: the test body's
-     * transaction keeps the rows it read, the stored key's old value among them.
+     * {@code text} masked as a tool's result is, in a transaction of its own.
      */
     private static String maskedOnAToolThread(String text) {
         return Tx.run(() -> CredentialMask.mask(text));

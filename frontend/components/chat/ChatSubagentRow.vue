@@ -8,8 +8,9 @@ import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import type { Message } from '~/types/api'
 
-// JCLAW-291: the subagent_announce completion card — the SYSTEM-role row that
-// closes an async subagent spawn. Shows the child's label, a status badge, the
+// JCLAW-291: the subagent_announce completion card — the row (SYSTEM-role, or
+// USER-role when it wakes the parent) that closes an async subagent spawn.
+// Shows the child's label, a status badge, the
 // child's reply rendered through the shared markdown path, a "View full →" link
 // to the child conversation, and a truncation marker when the reply hit
 // max_tokens. The v-if (messageKind) and collapse v-show stay in the parent,

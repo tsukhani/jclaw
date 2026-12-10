@@ -36,7 +36,7 @@ public final class InboundRecoverySweep {
     public static final String INTERRUPT_NOTE =
             "This response was interrupted — please send your message again.";
 
-    /** What the conversation that asked for the restart gets in place of {@link #INTERRUPT_NOTE}. */
+    /** How the notice the conversation that asked for the restart gets in place of {@link #INTERRUPT_NOTE} begins. */
     public static final String RESTART_BACK_NOTE = "JClaw is back after the restart you asked for.";
 
     /**

@@ -17,7 +17,7 @@ import play.jobs.Every;
  * (same rationale as {@link ChannelRunnerJob}).
  *
  * <p>Skipped in test mode — the probe dials {@code api.telegram.org} through
- * getMe, which contributes zero signal under autotest and is a path for
+ * getMe, which contributes zero signal under test and is a path for
  * external-state flakiness (same rationale as {@link LmStudioProbeJob} /
  * {@link OllamaLocalProbeJob}). The probe's own logic is exercised directly via
  * {@code TelegramPollingRunnerTestHooks.runTokenHealthProbe}.

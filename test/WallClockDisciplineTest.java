@@ -33,8 +33,8 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
  * {@code conf/archunit.properties} pins both {@code allowStoreCreation} and
  * {@code allowStoreUpdate} off, so a run can neither mint a baseline nor rewrite one: a new
  * read fails, and a listed read that migrates also fails until its store line is deleted by
- * hand. Regenerate by flipping both switches for a single run — {@code playAutotest} does not
- * forward {@code -D} to the Play JVM, so the properties file is the only lever. The store key
+ * hand. Regenerate by flipping both switches for a single run — {@code ./gradlew test} does not
+ * forward {@code -D} to the test JVMs, so the properties file is the only lever. The store key
  * is the rule's description, so editing the {@code because(...)} text fails the next run
  * loudly rather than silently re-freezing.
  */

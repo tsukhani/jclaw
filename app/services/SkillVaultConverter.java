@@ -148,8 +148,8 @@ public final class SkillVaultConverter {
 
         /**
          * Whether the skill is in the old format, which the Skills page marks: converting it would do more than leave
-         * out clutter, because it keeps a {@code credentials/} folder, a file holding a key, or a file outside SKILL.md,
-         * tools/ and references/.
+         * out clutter, because it keeps a {@code credentials/} folder, a file holding a key, or a file where the
+         * format does not put it.
          */
         public boolean oldFormat() {
             return !valueFiles.isEmpty() || !moved.isEmpty();
@@ -296,7 +296,8 @@ public final class SkillVaultConverter {
     private static final Pattern LOCALE = Pattern.compile("([A-Za-z]{2})(?:[-_](?:[A-Za-z]{4}|[A-Za-z]{2}|\\d{3})){0,2}");
     /**
      * Names a file of values or keys goes by: one of these JClaw cannot read as text is dropped with its check line,
-     * never copied unread, but for a {@code .key} that is a zip, which is a Keynote presentation.
+     * but for a {@code .key} that is a zip, which is a Keynote presentation, and a text one larger than JClaw reads,
+     * which is kept with a check.
      */
     private static final Set<String> KEY_FILE_EXTENSIONS = Set.of(".env", ".json", ".yaml", ".yml", ".properties",
             ".ini", ".toml", ".cfg", ".conf", ".cnf", ".pem", ".p12", ".pfx", ".pkcs12", ".jks", ".keystore", ".bks",
@@ -506,7 +507,7 @@ public final class SkillVaultConverter {
         return Arrays.copyOf(buffer.array(), buffer.position());
     }
 
-    /** A name a file of values or keys goes by, or its backup's, a template's aside. */
+    /** A name a file of values or keys goes by, or its backup's, a {@code .env} template's aside. */
     static boolean isKeyFileName(String path) {
         var name = SkillValueFiles.original(path).toLowerCase(Locale.ROOT);
         if (name.equals(".env") || name.startsWith(".env.") && !isTemplate(path)) return true;
@@ -1087,8 +1088,8 @@ public final class SkillVaultConverter {
 
         /**
          * A tool: real code, or a file with no extension and the executable bit, as a shell script with no shebang is.
-         * A values or key file is never one, whatever its mode or first bytes: conformance marks the programs it finds
-         * executable, and an older import marked every binary in tools/.
+         * A values or key file named by its extension is never one, whatever its mode or first bytes: conformance
+         * marks the programs it finds executable, and an older import marked every binary in tools/.
          */
         private boolean isTool(String path) throws IOException {
             if (isRealCode(path)) return true;

@@ -14,8 +14,8 @@ import services.EventLogger;
  * job bounds that staleness to ~30s.
  *
  * <p>Skipped in test mode: a background drain here would race a test
- * mid-populating the same process-global queue (see EventLoggerTest's
- * JCLAW-334 note). Tests call {@code EventLogger.flush()} explicitly anyway.
+ * mid-populating the same process-global queue. Tests call
+ * {@code EventLogger.flush()} explicitly anyway.
  */
 @Every("30s")
 public class EventLogFlushJob extends PeriodicJob {

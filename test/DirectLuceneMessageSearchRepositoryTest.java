@@ -535,7 +535,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN,
                 "removableruntoken", 10).size());
 
-        // Delete each row in its own VT-tx so the @PostRemove hook fires
+        // Delete each row in its own tx so the @PostRemove hook fires
         // a commit visible to the next maybeRefresh on the searcher.
         Tx.run(() -> {
             Message.<Message>findById(msgId).delete();

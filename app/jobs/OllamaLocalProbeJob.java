@@ -27,7 +27,7 @@ public class OllamaLocalProbeJob extends Job<Void> {
         // Skip in test mode. The probe contributes zero signal there —
         // tests use 127.0.0.1 mock servers, not the developer's real
         // Ollama instance on :11434 — but the real HTTP call still
-        // costs boot latency on every autotest run and creates a path
+        // costs boot latency on every test JVM's start and creates a path
         // for external-state flakiness (Ollama busy/slow → slow boot).
         // Mirrors the test-mode skip in DbSchedulerBootstrapJob.
         if (Play.runningInTestMode()) return;

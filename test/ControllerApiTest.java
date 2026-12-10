@@ -468,7 +468,7 @@ class ControllerApiTest extends FunctionalTest {
     @Test
     void toolsMetaReturnsRichShape() throws Exception {
         // Publish a known tool set so this test is independent of whatever
-        // the DefaultConfigJob did (or didn't) register in the test JVM.
+        // the ToolRegistrationJob did (or didn't) register in the test JVM.
         // JCLAW-894: publish through the helper and let it restore —
         // the old idiom snapshotted listTools() (the MERGED map) and republished it
         // as natives, promoting any MCP tool into a slot nothing unpublishes.

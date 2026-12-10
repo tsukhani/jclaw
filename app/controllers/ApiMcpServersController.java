@@ -482,8 +482,8 @@ public class ApiMcpServersController extends Controller {
     }
 
     /**
-     * A STDIO server is a command this JVM spawns, unconfined — {@code McpStdioTransport} builds
-     * a bare {@code ProcessBuilder}, outside {@code HarnessSandbox} and outside the shell
+     * A STDIO server is a command this JVM spawns, behind the Main Agent's fence unless the
+     * operator runs it without it ({@code McpServerFence}), and outside the shell
      * allowlist. That is the operator's authority to delegate, and {@code main} holds it;
      * a custom agent gets HTTP transports only (JCLAW-1270).
      */

@@ -13,8 +13,8 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // capture() persists via the store (→ Memory @PostPersist Lucene upsert)
-        // and dedups via Memory.findByAgent; force the index closed and serialize
-        // against the other Lucene tests, mirroring MemoryStoreTest.
+        // and dedups via Memory.findByAgent; force the index closed, mirroring
+        // MemoryStoreTest.
         LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();

@@ -332,7 +332,7 @@ public class BootConsistencyCheck extends Job<Void> {
     /**
      * Test hook: re-run the sweep against the live scheduler.
      * Production callers should not use this — it's the same
-     * {@code @OnApplicationStart} entry point under a different name so
+     * {@code doJob} entry point under a different name so
      * tests can re-trigger without restarting the JVM.
      */
     public static void runForTest() {

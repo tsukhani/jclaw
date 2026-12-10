@@ -134,8 +134,9 @@ export function useSubagentTranscript(
   }
 
   const running = () => toValue(status) === 'RUNNING'
-  // The tab's bus, not a stream of the child conversation: a panel holding a stream for as long as its run lasts takes
-  // one of the six connections a browser opens to a host over HTTP/1.1, which a few panels and a chat tab use up.
+  // The tab's bus, not a stream of the child conversation: a Background row holding a stream for as long as its run
+  // lasts takes one of the six connections a browser opens to a host over HTTP/1.1, which a few rows and a chat tab
+  // use up.
   const bus = useEventBus()
   bus.onEvent('subagentrun.rows', (data) => {
     if ((data as { childConversationId?: unknown } | null)?.childConversationId === childConversationId) void read(false)

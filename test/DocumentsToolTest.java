@@ -19,7 +19,7 @@ import java.nio.file.Path;
 /**
  * Covers the collision-avoidance helpers used by {@link DocumentsTool#writeDocument}.
  * Exercises the pure path logic against a real tmp dir — no Agent, workspace, or
- * DocumentWriter plumbing needed. Rendering paths are validated in manual UAT.
+ * DocumentWriter plumbing needed. Rendering is covered in DocumentWriterTest.
  */
 class DocumentsToolTest extends TransactionalUnitTest {
 

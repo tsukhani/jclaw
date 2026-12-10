@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-290: a custom agent's {@code exec} can neither attach to a JVM outside its sandbox nor signal one into
  * starting its attach listener, while {@code main}'s unconfined {@code exec} does both against the same JVM.
- * Every JVM attached to here is a throwaway the test starts and stops.
+ * Every JVM attached to here, JClaw's own aside, is a throwaway the test starts and stops.
  */
 class SandboxJvmAttachTest extends TransactionalUnitTest {
 

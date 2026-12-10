@@ -29,7 +29,7 @@ final class ProbeJobs {
      * Read {@code baseUrlConfigKey} in its own short tx (releasing the JPA
      * carrier before the network round-trip), probe it, and log the outcome.
      * A blank/absent base URL is a no-op. Caller is responsible for the
-     * test-mode skip — the probe contributes zero signal under autotest.
+     * test-mode skip — the probe contributes zero signal under test.
      *
      * @param label          provider label used in every log line (e.g. {@code "lm-studio"})
      * @param baseUrlConfigKey Config key holding the provider base URL

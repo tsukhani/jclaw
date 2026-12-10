@@ -54,7 +54,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
     /**
      * Seed an attachment with backing on-disk bytes. Returns the attachment's
-     * UUID; the file lives at {@code workspace-test/{agentName}/attachments/{convId}/{uuid}.{ext}}.
+     * UUID; the file lives at {@code workspace-test/<jvm>/{agentName}/attachments/{convId}/{uuid}.{ext}}.
      */
     private String seedAttachment(String agentName, String uuid, String originalFilename,
                                    String mimeType, String kind, byte[] bytes,

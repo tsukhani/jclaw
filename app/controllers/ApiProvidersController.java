@@ -457,7 +457,8 @@ public class ApiProvidersController extends Controller {
 
     private static void requireStored(ProviderModelLists.Written<?> written) {
         var rejection = written.rejection();
-        // A 400, as PUT /api/router/models answers, so main tells a request to correct from a write it may not make.
+        // A 400, as PUT /api/router/models/{taskClass} answers, so main tells a request to correct from a write it
+        // may not make.
         if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
     }
 
@@ -638,9 +639,9 @@ public class ApiProvidersController extends Controller {
     }
 
     /**
-     * Write each model field {@code body} names onto {@code entry} as the Settings form's {@code modelFormToSaved}
-     * writes it, leaving every other key of the entry as it is. A price left unset (null, negative or not a number)
-     * is removed rather than stored, so it never reaches the cost-computation fallbacks.
+     * Write each model field {@code body} names onto {@code entry}, leaving every other key of the entry as it is. A
+     * price left unset (null, negative or not a number) is removed rather than stored, so it never reaches the
+     * cost-computation fallbacks.
      */
     private static void applyModelFields(JsonObject entry, JsonObject body) {
         if (body.has(KEY_NAME)) {
