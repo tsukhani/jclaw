@@ -26,9 +26,6 @@ export default defineVitestConfig({
     // jsdom lacks a few DOM APIs the app calls (matchMedia, scrollIntoView,
     // DataTransfer); test/setup.ts polyfills them globally.
     setupFiles: ['./test/setup.ts'],
-    // Jenkins runs this suite under coverage beside 12 backend test JVMs, about six times slower
-    // than a dev machine, where the heaviest page tests reach vitest's default of 5 s (JF-984).
-    testTimeout: 15_000,
     // Playwright E2E specs live under tests/e2e/ and use @playwright/test, not
     // Vitest. Exclude them so `pnpm test` only runs the Vitest unit suite.
     exclude: ['**/node_modules/**', '**/dist/**', '**/.{idea,git,cache,output,temp}/**', 'tests/e2e/**'],
