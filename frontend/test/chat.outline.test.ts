@@ -19,6 +19,9 @@ enableAutoUnmount(afterEach)
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
 })
+// Jenkins runs this file under coverage beside 12 backend test JVMs, about six times slower than a dev machine,
+// and a test here ran out of vitest's default 5 s there (JF-984).
+vi.setConfig({ testTimeout: 15_000 })
 
 const ID = 5
 /** A short conversation: two exchanges, an outline of two prompts. */
