@@ -129,6 +129,21 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aMessageArrivingAsTheStreamedReplyCompletesLeavesItsCloseOutAskedFor() throws Exception {
+        var convo = turnScriptedAs(listThenAnswer(OPEN_LIST, "stop"));
+        var convoId = convo.id;
+
+        // The completion releases the conversation, so the operator's next message, or one the queue drains, can be
+        // stored before anything the turn does after it.
+        var turn = runStreamed(convo, () -> SeparateTx.run(() -> {
+            ConversationService.appendUserMessage(ConversationService.findById(convoId), "And the third site?");
+        }));
+
+        assertEquals(ANSWER, turn.completed.get());
+        assertCloseOutAskedFor(convo);
+    }
+
+    @Test
     void aReplyAfterAnAllCompletedListAsksForNoCloseOut() throws Exception {
         var convo = turnScriptedAs(listThenAnswer(DONE_LIST, "stop"));
 
@@ -146,12 +161,7 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
         assertNull(ChecklistCloseout.requestedForTest(convo.id));
     }
 
-    private void assertCloseOutAskedFor(Conversation convo) throws InterruptedException {
-        // The streamed runner completes the turn's future before its post-reply hooks run.
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (ChecklistCloseout.requestedForTest(convo.id) == null && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
+    private void assertCloseOutAskedFor(Conversation convo) {
         var request = ChecklistCloseout.requestedForTest(convo.id);
         assertNotNull(request, "the turn asked for no close-out");
         assertEquals(ANSWER, request.reply());
@@ -347,10 +357,15 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
     }
 
     private static StreamedTurn runStreamed(Conversation convo) throws InterruptedException {
+        return runStreamed(convo, () -> {});
+    }
+
+    /** Runs {@code atCompletion} on the turn's thread as the reply completes, before the test is told. */
+    private static StreamedTurn runStreamed(Conversation convo, Runnable atCompletion) throws InterruptedException {
         var turn = new StreamedTurn();
         var cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {},
-                content -> { turn.completed.set(content); turn.ended.countDown(); },
+                content -> { atCompletion.run(); turn.completed.set(content); turn.ended.countDown(); },
                 e -> { turn.error.set(e); turn.ended.countDown(); },
                 turn.ended::countDown);
         AgentRunner.runStreaming(convo.agent, convo.id, convo.channelType, convo.peerId, QUESTION,

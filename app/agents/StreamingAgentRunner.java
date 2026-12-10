@@ -1198,7 +1198,6 @@ final class StreamingAgentRunner {
         // never blocks delivery; the YIELDED_RESPONSE path above already returned.
         // A reply the fence dropped belongs to a stopped turn, whose exchange is not captured.
         if (committed) MemoryAutoCapture.captureAsync(agent, conversation.id, userMessage, post.content());
-        if (committed) ChecklistCloseout.afterReply(agent, conversation.id, post.content(), post.replyTruncated());
     }
 
     /**
@@ -1401,9 +1400,11 @@ final class StreamingAgentRunner {
         boolean committed = sink.commitReply(() ->
             sink.appendAssistantMessage(finalContent, null, usageJson, finalReasoning, finalTruncated));
         trace.recordPersist((System.nanoTime() - persistStartNs) / 1_000_000L);
-        // Ahead of the completion, so a turn sent on it finds the compaction this reply starts already running.
+        // Ahead of the completion, which releases the conversation: a turn sent on it finds the compaction this reply
+        // starts already running, and the close-out reads the list before that turn's message is stored.
         if (committed) {
             CompactionGate.afterReply(agent, conversation, primary, turnUsage);
+            ChecklistCloseout.afterReply(agent, conversation.id, content, replyTruncated);
         }
         UsageMetricsBuilder.emitUsageAndComplete(agent, channelType, content, turnUsage, streamStartMs, usageJson, cb);
         return committed;
