@@ -180,7 +180,11 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     if (convoId && request.id && includedOf(request)) {
       const sent = await attempt(() => $fetch(`/api/conversations/${convoId}/messages/${request.id}/requeue`, { method: 'POST' }))
       if (!sent) {
-        actionError.value = saveError.value!.message
+        const refused = saveError.value!
+        // M1-69's wording: only the operator can make room in a full line.
+        actionError.value = refused.code === 'queue_full'
+          ? `${refused.message.replace(/\.$/, '')}. Cancel or run one first.`
+          : refused.message
         return
       }
       messages.value = messages.value.slice(0, userIdx)

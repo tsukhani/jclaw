@@ -447,7 +447,7 @@ describe('useChatMessageActions — an included side answer', () => {
     expect(api.actionError.value).toBeNull()
   })
 
-  it('regenerateMessage the server refuses deletes nothing, keeps focus on Regenerate and says why', async () => {
+  it('regenerateMessage refused at the limit deletes nothing, keeps focus on Regenerate and says how to make room', async () => {
     requeue((event) => {
       setResponseStatus(event, 409)
       return { type: 'error', code: 'queue_full', message: '20 messages are waiting.' }
@@ -463,7 +463,7 @@ describe('useChatMessageActions — an included side answer', () => {
     expect(messages.value.map(m => m.id)).toEqual([7, 20, 21, 22])
     expect(document.activeElement).toBe(regenerate)
     expect(sendMessage).not.toHaveBeenCalled()
-    expect(api.actionError.value).toBe('20 messages are waiting.')
+    expect(api.actionError.value).toBe('20 messages are waiting. Cancel or run one first.')
   })
 
   it('regenerateMessage whose rows the server could not take out leaves the transcript whole and says why', async () => {

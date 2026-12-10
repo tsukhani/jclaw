@@ -28,8 +28,8 @@ onUpdated(() => {
 </script>
 
 <template>
-  <!-- An inline-block grows to its content's narrowest width, so a long code line or a wide table pushed it out of the
-       transcript, which clips sideways (WCAG 1.4.10); align-top keeps a scroll box's baseline from adding a gap under it. -->
+  <!-- max-w-full keeps a wide code line or table inside the column, and overflow-x-auto scrolls it there (WCAG 1.4.10);
+       align-top keeps a scroll box's baseline from adding a gap under it. -->
   <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
   <div
     ref="box"

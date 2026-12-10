@@ -123,8 +123,8 @@ export function subjectOf(request: { text: string | null, attachmentNames: strin
 }
 
 /**
- * An included request's line cut to its first `n` words, null for any other request. The line quotes its side's title,
- * and a cut left that quote open inside the one around the subject, so the title goes in single quote marks, closed.
+ * An included request's line cut to its first `n` words, null for any other request. The side's title goes in closed
+ * single quote marks, so a cut never leaves a quote open inside the subject's own.
  */
 export function includedSubject(text: string, kind: RequestKind = {}, n = 6): string | null {
   const title = includedTitle(text, kind)

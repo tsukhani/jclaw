@@ -12,6 +12,7 @@ import models.Message;
 import models.MessageAttachment;
 import models.PendingInbound;
 import org.h2.api.Trigger;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -250,18 +251,13 @@ class ApiSideIncludeTest extends FunctionalTest {
         busyWith(parent, 20);
         var outcome = new AtomicReference<SideConversations.Include>();
         Thread include = null;
-        var gate = RowGate.arm();
-        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
-                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        var gate = holdRow(side.id());
         try {
             include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
             for (int i = 0; i < 600 && include.isAlive() && gate[0].getCount() == 1; i++) Thread.sleep(50);
             assertEquals(1, gate[0].getCount(), "a full line refused the Include before it wrote the side's row");
         } finally {
-            gate[1].countDown();
-            RowGate.disarm();
-            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
-            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+            releaseRow(gate, include);
         }
 
         assertEquals(SideConversations.Include.FULL, outcome.get());
@@ -278,9 +274,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         var heard = new CopyOnWriteArrayList<Object>();
         Runnable unsubscribe = () -> {};
         Thread include = null;
-        var gate = RowGate.arm();
-        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
-                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        var gate = holdRow(side.id());
         try {
             include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
             assertTrue(gate[0].await(30, TimeUnit.SECONDS), "test precondition: the Include found room and marks");
@@ -290,10 +284,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
             });
         } finally {
-            gate[1].countDown();
-            RowGate.disarm();
-            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
-            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+            releaseRow(gate, include);
             unsubscribe.run();
         }
 
@@ -405,9 +396,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         var outcome = new AtomicReference<SideConversations.Include>();
         Thread include = null;
         // The side's row held while its mark waits, as the side's own turn holds it while it builds a prompt.
-        var gate = RowGate.arm();
-        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
-                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        var gate = holdRow(side.id());
         try {
             include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
             assertTrue(gate[0].await(30, TimeUnit.SECONDS), "test precondition: the Include reached the side's row");
@@ -416,10 +405,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     .stream().map(w -> w.message().text()).toList());
             assertEquals(List.of("Msg 1"), line.get(5, TimeUnit.SECONDS), "the parent's line answers meanwhile");
         } finally {
-            gate[1].countDown();
-            RowGate.disarm();
-            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
-            if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+            releaseRow(gate, include);
         }
 
         assertEquals(SideConversations.Include.QUEUED, outcome.get());
@@ -1034,19 +1020,45 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertFalse(ConversationQueue.isBusy(parent.id), "test precondition: no turn runs");
     }
 
+    /** Holds the next update of {@code conversationId}'s row, from whichever thread makes it, through {@link RowGate}. */
+    private static CountDownLatch[] holdRow(long conversationId) {
+        var gate = RowGate.arm(conversationId);
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf692_row_gate BEFORE UPDATE ON conversation FOR EACH ROW"
+                + " CALL '" + RowGate.class.getName() + "'").executeUpdate());
+        return gate;
+    }
+
     /**
-     * An H2 trigger that holds the first conversation row updated once {@link #arm armed} until its release latch counts
-     * down, as a turn's open transaction holds its conversation's row; the test database runs {@code LOCK_MODE=0}, so
-     * no row lock would. H2 loads the class by name, and its copy's static fields are not this test's (a gate kept in
-     * them never fired), so the gate's state lives in the system properties, as JDK objects both copies see.
+     * Lets the held update go, and drops the trigger only once {@code include} has ended: H2 iterates the table's
+     * trigger list around each row it fires on, so a DROP TRIGGER while the update is still inside it throws a
+     * {@code ConcurrentModificationException} into that update, which the Include reports as NOT_MARKED.
+     */
+    private static void releaseRow(CountDownLatch[] gate, @Nullable Thread include) throws InterruptedException {
+        gate[1].countDown();
+        if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+        RowGate.disarm();
+        Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
+    }
+
+    /**
+     * An H2 trigger that holds the first update of one conversation's row once {@link #arm armed} until its release
+     * latch counts down, as a turn's open transaction holds its conversation's row; the test database runs
+     * {@code LOCK_MODE=0}, so no row lock would. Any other row's update passes, so another thread's write can neither
+     * trip the gate nor use it up. H2 loads the class by name, and its copy's static fields are not this test's (a gate
+     * kept in them never fired), so the gate's state lives in the system properties, as JDK objects both copies see.
      */
     public static final class RowGate implements Trigger {
         private static final String GATE = "jf692.rowGate";
+        private int idColumn = -1;
 
-        /** Arms the gate; returns the latch the held update counts down, and the one that lets it go. */
-        static CountDownLatch[] arm() {
+        /**
+         * Arms the gate on {@code conversationId}'s row; returns the latch the held update counts down, and the one that
+         * lets it go.
+         */
+        static CountDownLatch[] arm(long conversationId) {
             var latches = new CountDownLatch[] {new CountDownLatch(1), new CountDownLatch(1)};
-            System.getProperties().put(GATE, new Object[] {new AtomicBoolean(true), latches[0], latches[1]});
+            System.getProperties().put(GATE, new Object[] {new AtomicBoolean(true), latches[0], latches[1],
+                    conversationId});
             return latches;
         }
 
@@ -1055,8 +1067,18 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
 
         @Override
+        public void init(Connection conn, String schemaName, String triggerName, String tableName, boolean before,
+                         int type) throws SQLException {
+            try (var columns = conn.getMetaData().getColumns(null, schemaName, tableName, "ID")) {
+                if (!columns.next()) throw new SQLException("RowGate found no ID column on " + tableName);
+                idColumn = columns.getInt("ORDINAL_POSITION") - 1;
+            }
+        }
+
+        @Override
         public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
             if (!(System.getProperties().get(GATE) instanceof Object[] gate)
+                    || !(newRow[idColumn] instanceof Number id) || id.longValue() != (long) gate[3]
                     || !((AtomicBoolean) gate[0]).compareAndSet(true, false)) {
                 return;
             }
