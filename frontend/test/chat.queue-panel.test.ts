@@ -373,6 +373,22 @@ describe('Chat page — the Queue section', () => {
     expect(page.find('[data-testid="chat-interrupts-chip"]').exists()).toBe(false)
   })
 
+  it('says under a stop marker that it stopped for an included answer by its side\'s first words, quote marks closed (JF-692)', async () => {
+    serveQueue(5, { interrupted: [{ id: 91, text: 'Rewrite the note', attachmentNames: [],
+      interruptedFor: 'From side conversation “Find which certbot hook reloads nginx”:\n\nOnly the deploy hook reloads nginx.',
+      interruptedAt: '2026-12-05T07:38:50Z', markerMessageId: 2 }] })
+
+    const page = await openConversation(5, 1440, { rows: [
+      { id: 1, role: 'user', content: 'Rewrite the note', createdAt: '2026-12-05T07:38:00Z' },
+      { id: 2, role: 'assistant', content: 'Half a note\n\n(Stopped by the user before finishing this reply.)',
+        messageKind: 'stop_marker', createdAt: '2026-12-05T07:38:50Z' },
+    ] })
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="chat-interrupted-marker"]')).toHaveLength(1), { timeout: 3000 })
+    expect(page.find('[data-testid="chat-interrupted-marker"]').text())
+      .toBe('Stopped to answer “From side conversation ‘Find which certbot…’” first. It’s in Queue › Interrupted.')
+  })
+
   it('says under a stop marker where its request went while it is listed under Interrupted', async () => {
     const stoppedRow = { id: 2, role: 'assistant', content: 'Half a note\n\n(Stopped by the user before finishing this reply.)',
       messageKind: 'stop_marker', createdAt: '2026-12-05T07:38:50Z' }

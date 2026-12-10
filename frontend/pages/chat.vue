@@ -82,7 +82,7 @@ import ChatSideStartDivider from '~/components/chat/ChatSideStartDivider.vue'
 import { useChatSides } from '~/composables/useChatSides'
 import ChatQueueChannelSection from '~/components/chat/queue/ChatQueueChannelSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import { displayWords, firstWords, queuedStatus, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
+import { displayWords, firstWords, includedSubject, queuedStatus, runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
 import { isChannelQueue, ownQueuedLabel } from '~/utils/channel-queue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
@@ -664,7 +664,7 @@ function interruptedLine(markerId: number | undefined): string | null {
   if (!entry) return null
   if (entry.interruptedFor == null) return 'Stopped. It’s in Queue › Interrupted.'
   const forWords = displayWords({ text: entry.interruptedFor, attachmentNames: [] }) || entry.interruptedFor
-  return `Stopped to answer “${firstWords(forWords)}” first. It’s in Queue › Interrupted.`
+  return `Stopped to answer “${includedSubject(entry.interruptedFor) ?? firstWords(forWords)}” first. It’s in Queue › Interrupted.`
 }
 
 const { pending: mcpElicitations, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)

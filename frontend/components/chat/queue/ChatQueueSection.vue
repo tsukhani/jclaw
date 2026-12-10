@@ -29,6 +29,7 @@ import type { AnsweredRequestView, InterruptedRequestView, RunningRequestView } 
 import {
   displayWords,
   firstWords,
+  includedSubject,
   requestWords,
   runPlaces,
   startedByLine,
@@ -176,13 +177,14 @@ function expandForSide(id: number | null) {
 onMounted(() => expandForSide(props.revealSide))
 watch(() => props.revealSide, expandForSide, { flush: 'post' })
 
+const forWords = (text: string) => includedSubject(text, {}, 5) ?? firstWords(requestWords(text).words || text, 5)
 const answeredTimes = computed(() => new Map(props.answered.map(a => [a.id, compactTime(a.answeredAt, today.value, props.timezone)])))
 const interruptedRows = computed(() => props.interrupted.map(entry => ({
   entry,
   words: displayWords(entry),
   subject: subjectOf(entry),
   reason: entry.interruptedFor != null
-    ? `Interrupted for “${firstWords(requestWords(entry.interruptedFor).words || entry.interruptedFor, 5)}”`
+    ? `Interrupted for “${forWords(entry.interruptedFor)}”`
     : 'Stopped',
   at: compactTime(entry.interruptedAt, today.value, props.timezone),
 })))

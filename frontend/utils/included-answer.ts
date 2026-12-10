@@ -14,7 +14,7 @@ export interface IncludedAnswer {
 export const INCLUDED_KIND = 'side_answer'
 
 /** SideConversations.INCLUDED_FRAME's line above the answer, a blank line between them; a title may run over lines. */
-const FRAME_LINE = /^(From side conversation “[\s\S]*?”):\n\n/
+const FRAME_LINE = /^From side conversation “([\s\S]*?)”:\n\n/
 
 /** A request's kind as a queue view sends it: a waiting request's, null for a plain one; absent from the other views. */
 export interface RequestKind {
@@ -28,10 +28,13 @@ export interface RequestKind {
  * views carry none, so theirs is read from the text.
  */
 export function includedLine(text: string, kind: RequestKind = {}): string | null {
-  if (kind.messageKind !== undefined) {
-    const included = includedOf({ ...kind, content: text })
-    return included ? `From side conversation “${included.title}”` : null
-  }
+  const title = includedTitle(text, kind)
+  return title == null ? null : `From side conversation “${title}”`
+}
+
+/** The title of the side an included request came from, read as {@link includedLine} reads its line; null for any other. */
+export function includedTitle(text: string, kind: RequestKind = {}): string | null {
+  if (kind.messageKind !== undefined) return includedOf({ ...kind, content: text })?.title ?? null
   return FRAME_LINE.exec(text)?.[1] ?? null
 }
 

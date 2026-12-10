@@ -12,7 +12,7 @@ import type {
 } from '~/composables/useChatQueue'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
-import { includedLine, type RequestKind } from '~/utils/included-answer'
+import { includedLine, includedTitle, type RequestKind } from '~/utils/included-answer'
 
 /** A request in the Queue panel's line: one the server listed, so its writes can name it. */
 export type QueueLineItem = QueuedMessageView & { id: number }
@@ -119,7 +119,16 @@ export function displayWords(request: { text: string | null, attachmentNames: st
 
 /** The words a request's controls are named by and its outcomes quote. */
 export function subjectOf(request: { text: string | null, attachmentNames: string[] } & RequestKind): string {
-  return firstWords(displayWords(request))
+  return includedSubject(request.text ?? '', request) ?? firstWords(displayWords(request))
+}
+
+/**
+ * An included request's line cut to its first `n` words, null for any other request. The line quotes its side's title,
+ * and a cut left that quote open inside the one around the subject, so the title goes in single quote marks, closed.
+ */
+export function includedSubject(text: string, kind: RequestKind = {}, n = 6): string | null {
+  const title = includedTitle(text, kind)
+  return title == null ? null : `From side conversation ‘${firstWords(title, Math.max(1, n - 3))}’`
 }
 
 /**

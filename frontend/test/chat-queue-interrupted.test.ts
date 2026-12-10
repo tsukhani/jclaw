@@ -322,7 +322,15 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     expect(listed(w)).toEqual(['From side conversation “Find which certbot hook reloads nginx” | Stopped'])
-    expect(button(w, 'Queue again: From side conversation “Find which certbot…').exists()).toBe(true)
+    expect(button(w, 'Queue again: From side conversation ‘Find which certbot…’').exists()).toBe(true)
+  })
+
+  it('says a request was interrupted for an included answer by its side\'s first words, in closed quote marks (JF-692)', async () => {
+    interrupted = [stopped(62, 'Rewrite the note',
+      'From side conversation “Find which certbot hook reloads nginx”:\n\nOnly the deploy hook reloads nginx.')]
+    const w = await mountQueue()
+
+    expect(listed(w)).toEqual(['Rewrite the note | Interrupted for “From side conversation ‘Find which…’”'])
   })
 
   it('shows no Interrupted subpanel while none is listed', async () => {

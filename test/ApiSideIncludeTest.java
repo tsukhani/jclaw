@@ -435,19 +435,20 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertBody("{\"result\":\"started\"}", include(parent, side));
             awaitIdle(parent.id);
             var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
-            var reply = savedRow(parent.id, HeldModel.REPLY).get("id").getAsLong();
+            var before = rowIds(parent.id);
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
             awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
-            assertTrue(savedRow(parent.id, HeldModel.REPLY).get("id").getAsLong() > reply,
-                    "the reply it had was taken out with it, and its turn saved a new one");
+            var after = rowIds(parent.id);
+            assertEquals(before.subList(0, 2), after.subList(0, 2), "the rows above the answer stay as they were");
+            assertEquals(List.of(), after.subList(2, 4).stream().filter(before::contains).toList(),
+                    "the answer and its reply were taken out, and its turn saved both again");
             var again = savedRow(parent.id, FRAMED);
             assertEquals(List.of("side_answer", metadata(side, ANSWER).toString()),
                     List.of(again.get("messageKind").getAsString(), again.get("metadata").toString()));
-            assertTrue(again.get("id").getAsLong() > included, "the request was saved again, as its turn saves one");
             assertEquals(List.of("included"), states(parent), "the side still shows its answer included");
         }
     }
@@ -1200,6 +1201,13 @@ class ApiSideIncludeTest extends FunctionalTest {
     private static void awaitIdle(long conversationId) throws InterruptedException {
         for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
         assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
+    }
+
+    private static List<Long> rowIds(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return rows.stream().map(m -> m.id).toList();
+        });
     }
 
     private static List<String> transcript(long conversationId) {

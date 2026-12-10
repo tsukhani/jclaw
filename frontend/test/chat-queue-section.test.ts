@@ -263,7 +263,7 @@ describe('ChatQueueSection: what it shows', () => {
       'From side conversation “Hooks”: and the rest on one line',
       'From side conversation “Hooks”:\nno blank line after it',
     ])
-    expect(button(w, 'Cancel: From side conversation “Find which certbot…').exists()).toBe(true)
+    expect(button(w, 'Cancel: From side conversation ‘Find which certbot…’').exists()).toBe(true)
   })
 
   // A side's title is its /side prompt, which may run over lines; the server's queue views send a waiting request's kind,

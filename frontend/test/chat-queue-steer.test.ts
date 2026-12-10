@@ -181,6 +181,27 @@ describe('Steer: the menu and its two forms', () => {
     expect(announced).toEqual([`Asked “${SUBJECT}” during the reply`])
   })
 
+  // The line holds the side's title in quote marks, which a cut to the first words left open inside the subject's own.
+  it('names and announces an included answer by its side\'s first words in closed quote marks (JF-692)', async () => {
+    const title = 'Find which certbot hook reloads nginx'
+    line = [item(44, `From side conversation “${title}”:\n\nOnly the deploy hook reloads nginx.`,
+      { messageKind: 'side_answer', metadata: { sideId: 9306, title, text: 'Only the deploy hook reloads nginx.' } })]
+    const w = await mountQueue()
+    expect(steerButton(w, 44).attributes('aria-label')).toBe('Steer: From side conversation ‘Find which certbot…’')
+
+    await steer(w, 44, 'redirect')
+
+    expect(announced).toEqual(['Redirected the reply with “From side conversation ‘Find which certbot…’”'])
+  })
+
+  it('names an included answer whose side\'s title is three words or fewer by the whole title', async () => {
+    line = [item(44, 'From side conversation “Hooks”:\n\nOnly the deploy hook.',
+      { messageKind: 'side_answer', metadata: { sideId: 9306, title: 'Hooks', text: 'Only the deploy hook.' } })]
+    const w = await mountQueue()
+
+    expect(steerButton(w, 44).attributes('aria-label')).toBe('Steer: From side conversation ‘Hooks’')
+  })
+
   it('is hidden while no reply runs, since there is nothing to join', async () => {
     running = null
     const w = await mountQueue()

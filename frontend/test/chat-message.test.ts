@@ -97,9 +97,10 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect([link.attributes('href'), link.attributes('target'), link.attributes('rel')])
       .toEqual(['/chat?conversation=9306', '_blank', 'noopener'])
     expect(link.find('.sr-only').text()).toBe('(opens in a new tab)')
-    expect(link.classes()).toEqual(expect.arrayContaining(['inline-block', 'py-1', '-my-1', 'text-xs', 'text-fg-muted',
-      'hover:text-fg-strong', 'hover:underline']))
-    expect(c.find('[data-testid="included-text"]').html()).toContain(`<p>${INCLUDED_ANSWER}</p>`)
+    expect([...link.classes()].sort()).toEqual(['inline-block', 'py-1', '-my-1', 'rounded-sm', 'text-xs', 'text-right',
+      'text-fg-muted', 'hover:text-fg-strong', 'underline-offset-2', 'hover:underline', 'focus-visible:outline-2',
+      'focus-visible:outline-offset-1', 'focus-visible:outline-fg-strong'].sort())
+    expect(c.find('[data-testid="included-text"]').element.innerHTML).toBe(`<p>${INCLUDED_ANSWER}</p>\n`)
     expect(c.find('[data-testid="included-text"]').text()).toBe(INCLUDED_ANSWER)
     expect(c.text()).not.toContain('From side conversation')
   })
@@ -127,7 +128,7 @@ describe('ChatMessage (JCLAW-690)', () => {
     ])
     expect(labels.map(p => p.classes())).toEqual([['flex', 'justify-end', 'mb-1'], ['flex', 'justify-end', 'mb-1']])
     expect(c.find('[data-testid="included-label"] a').attributes('href')).toBe('/chat?conversation=9306')
-    expect(c.find('[data-testid="included-text"]').html()).toContain(`<p>${INCLUDED_ANSWER}</p>`)
+    expect(c.find('[data-testid="included-text"]').element.innerHTML).toBe(`<p>${INCLUDED_ANSWER}</p>\n`)
     expect(c.find('[data-testid="included-text"]').text()).toBe(INCLUDED_ANSWER)
     expect(c.find('[data-testid="steered-text"]').exists()).toBe(false)
     expect(c.text()).not.toContain('From side conversation “')
