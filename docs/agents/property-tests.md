@@ -18,8 +18,8 @@ complements — `FileSystemToolsPatchTest`, `TelegramOutboundPlannerTest` and `U
 own the named cases and the error messages; the properties cover the arithmetic between them.
 
 - **Pin the iteration count and write its cost next to the call.** The suite's critical path is what
-  everyone pays, and an unpinned count silently grows it. The current 14 cost about 1.1 s of method
-  time together, spread over parallel classes.
+  everyone pays, and an unpinned count silently grows it. The current 15 are spread over parallel
+  classes.
 - **Keep the count well under the number of distinct inputs.** jetCheck never repeats an input, and
   throws `CannotSatisfyCondition` when it cannot find a new one, so 40 draws from 24 photo counts
   fails. Check a domain of a few dozen values with a plain loop over all of it, as

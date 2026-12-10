@@ -32,7 +32,7 @@ JVM  ──HTTP/127.0.0.1──►  serve.py            (stdlib only, deps = [])
 
 Why it is built this way:
 
-- **Env isolation.** Workers pin mutually incompatible dependency sets. The MERaLiON ASR worker requires `transformers==4.50.1`; the diarize worker needs `numpy>=2`, which the ASR env pins against. Separate PEP 723 envs mean they never have to agree.
+- **Env isolation.** Workers pin mutually incompatible dependency sets. The MERaLiON ASR worker requires `transformers==4.50.1`. Separate PEP 723 envs mean they never have to agree.
 - **Model load paid once.** The worker is persistent and held across requests, so a ~20 s pyannote pipeline load is amortized until the daemon self-evicts on idle.
 - **A cheap supervisor.** Because `serve.py` carries no ML deps, starting it is fast and its env never conflicts with anything.
 

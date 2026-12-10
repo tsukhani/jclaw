@@ -6,7 +6,7 @@ constructor or factory annotated `com.google.errorprone.annotations.@MustBeClose
 called from a try-with-resources resource variable, or returned from another `@MustBeClosed`
 method. Anything else fails the build.
 
-**What carries the annotation.** Every concrete `AutoCloseable` in `app/`: `McpClient`,
+**What carries the annotation.** Every concrete `AutoCloseable` in `app/`, among them: `McpClient`,
 `McpStdioTransport`, `McpStreamableHttpTransport`, `DirectLuceneMessageSearchRepository`'s
 `LeasedSearcher`, `VoiceVad`, `VoiceSession`, `TaskScope`, `BrowserScreenProxy`, `SecretGrant`,
 `LatencyTrace.bind`, `TurnCancellation.register`, `SubagentRegistry.waitingOn`, the three
@@ -20,8 +20,8 @@ class assignable to `AutoCloseable` (so `implements McpTransport` counts) and fa
 in `app/` with no `@MustBeClosed` outside a comment in its file, or if either compile task drops
 the check below `ERROR`.
 
-`HttpFactories` is deliberately untouched: its methods hand back six shared `OkHttpClient`
-singletons (the three tiers and their SSRF-guarded variants), not per-call resources. The
+`HttpFactories` is deliberately untouched: its methods hand back five shared `OkHttpClient`
+singletons (the two plain tiers and the three SSRF-guarded ones), not per-call resources. The
 resource on that path is the `Response`, which belongs to whoever executes the call —
 `OkHttpLlmHttpDriver.send` already closes its own in try-with-resources, and `streamSse` blocks
 to completion rather than returning a live stream handle, so neither returns anything a caller
@@ -40,7 +40,7 @@ acquire whose `release()` is not in an `@AfterEach`/`@AfterAll` hook or a `final
 release at the end of a test body never runs once an assertion above it fails. **Prefer the
 lease** for any new Lucene test whose window fits in one method.
 
-**Suppressions.** `@SuppressWarnings("MustBeClosed")` with a short reason, and rare — thirteen
+**Suppressions.** `@SuppressWarnings("MustBeClosed")` with a short reason, and rare — fifteen
 sites today. `McpConnectionManager.newClient` and `McpServerService.testClient` build a
 transport that a longer-lived owner closes, and
 `PlaywrightBrowserTool.launchSession` is the same shape with the owner written down: the

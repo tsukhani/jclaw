@@ -101,7 +101,7 @@ On first boot the entrypoint generates a 64-char `PLAY_SECRET` (persisted to `./
 
 ## Dockerfile stages
 
-1. **bundle stage** (`azul/zulu-openjdk:25`) — Node 26 (NodeSource) + standalone pnpm + Gradle 9; downloads the `tsukhani/play1` release pinned in `.play-version`, runs `pnpm install` + `nuxi generate` (SPA → `public/spa/`), `play precompile`, and `gradle playBundle` to produce the self-contained bundle. (Exact base-image tag and Gradle version are pinned in the `Dockerfile`.)
+1. **bundle stage** (`azul/zulu-openjdk:25`) — Node 26 (NodeSource) + standalone pnpm + Gradle 9; downloads the `tsukhani/play1` release pinned in `.play-version`, runs `./gradlew playBundle`, which does `pnpm install` + `nuxi generate` (SPA → `public/spa/`) and the precompile, to produce the self-contained bundle. (The exact base-image tag is pinned in the `Dockerfile`, the Gradle version by the repo's wrapper.)
 2. **runtime** (`ubuntu:26.04` + Zulu 25 JRE) — copies the unpacked bundle and installs Chromium's shared libs (Chromium itself downloads on first browser use into `PLAYWRIGHT_BROWSERS_PATH=/app/data/pw-browsers`); `EXPOSE 9000 9443/tcp 9443/udp`; entrypoint auto-provisions `PLAY_SECRET` + certs, then `./play run --%prod --https.port=9443`.
 
 ## Production configuration

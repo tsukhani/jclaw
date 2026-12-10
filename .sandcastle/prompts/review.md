@@ -27,7 +27,7 @@ Review branch `{{SOURCE_BRANCH}}`, which implements ticket {{KEY}}: {{SUMMARY}}.
 # REVIEW
 
 1. Check every acceptance criterion against the diff, not against the commit message.
-2. Check AGENTS.md's conventions on the changed lines: comment discipline (Comments Carry Reasoning), nullness annotations, American spelling, test base classes and locks.
+2. Check AGENTS.md's conventions on the changed lines: comment discipline (Comments Carry Reasoning), nullness annotations, American spelling, test base classes and fixtures.
    Then read each guide in AGENTS.md's Topic guides whose trigger names something the diff touches, and check the changed lines against it. A guide holds rules AGENTS.md does not, and the security rules live in one.
 3. For each defect you find, first settle whether the branch introduced it.
    - A defect in lines the branch did not change (`git diff main...HEAD -- <path>` shows no change there) predates the branch: leave it, and keep its `path:line` and what is wrong for the brief, which lists it as pre-existing. Fixing it here grows a story that did not cause it.

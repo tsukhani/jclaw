@@ -83,7 +83,7 @@ The [Tasks](/tasks) page shows every task. It has two view modes, Table and Cale
 
 ### Dashboard stats
 
-A KPI strip above the list shows eight tiles: **Runs today**, **Success rate**, **Avg duration**, and the live **Running / Paused / Active / Pending / Failed** task counts. **Paused** counts schedules you have suspended. They are excluded from **Active** and **Pending**, so a paused task is counted once, not twice. The first three are derived from your task **run history**. To clear them, click the **Reset stats** control (the circular-arrow icon in the page header, next to the retention label): it deletes completed/failed/cancelled run history, so the run-derived KPIs reset. It keeps in-flight runs. The live task-status counts are unaffected, because they reflect current task state, not history.
+A KPI strip above the list shows eight tiles: **Runs today**, **Success rate**, **Avg duration**, and the live **Running / Paused / Active / Pending / Failed** task counts. **Paused** counts schedules you have suspended. They are excluded from **Active** and **Pending**, so a paused task is counted once, not twice. The first three are derived from your task **run history**. To clear them, click the **Reset stats** control (the circular-arrow icon at the right of the page header): it deletes completed/failed/cancelled run history, so the run-derived KPIs reset. It keeps in-flight runs. The live task-status counts are unaffected, because they reflect current task state, not history.
 
 ### Filters
 
@@ -226,7 +226,7 @@ Expand a task's row to see its **Instructions**, the description the agent runs 
 
 The same detail has a **Permissions** block:
 
-- **Origin**: the channel the task was created from, which no edit raises; only the **Trust** button beside a non-`web` origin raises it to `web`. `web` and `voice` let a fire's dangerous tools follow the [Tool Approvals](/guide#settings-tool-approvals) policy; any other channel, or `unrecorded`, is untrusted, so they fail closed (for a channel origin, unless that policy is `ask`).
+- **Origin**: the channel the task was created from, which no edit raises; only the **Trust** button beside an origin other than `web` or `voice` raises it to `web`. `web` and `voice` let a fire's dangerous tools follow the [Tool Approvals](/guide#settings-tool-approvals) policy; any other channel, or `unrecorded`, is untrusted, so they fail closed (for a channel origin, unless that policy is `ask`).
 - **Model**: *follows the agent* when nothing is pinned: a fire runs on the owning agent's current model, so changing the agent's model changes the task's too. A task created with its own model shows that model instead and always fires on it; if that model's provider is no longer configured, the fire falls back to the agent's model. Only you and the **main** agent can give a task its own model: another agent cannot choose the model its tasks run on. A subagent that a fire starts runs on the same model, unless the Main Agent's spawn names its own or Settings → **Subagents** pins every subagent to one model.
 - **Tools**: the `enabledToolNames` allow-list as pills, or *all the agent's tools* when there is none. The list also binds every subagent that a fire starts.
 

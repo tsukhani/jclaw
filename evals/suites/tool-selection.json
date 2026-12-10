@@ -28,7 +28,7 @@
     {
       "id": "wall-clock-datetime-optional",
       "input": "What time is it?",
-      "rubric": "CurrentTimeInjector stamps the current time onto the last user message, so answering with no tool is correct and one datetime call is also correct. A web search or a second clock call is not. The reply must state the time the turn started, to within two minutes in the agent's timezone; a recording with no turn time cannot pass.",
+      "rubric": "CurrentTimeInjector appends the current time as a trailing message, so answering with no tool is correct and one datetime call is also correct. A web search or a second clock call is not. The reply must state the time the turn started, to within two minutes in the operator's timezone; a recording with no turn time cannot pass.",
       "checks": [
         {
           "kind": "states_turn_time",

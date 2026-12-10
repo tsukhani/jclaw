@@ -23,7 +23,7 @@ The Tasks card splits three ways on purpose. You want to see `RUNNING` tick up a
 
 ### Refresh cadence
 
-The Tasks and Reminders sub-stats, plus three panels, refresh in lockstep on a **5-second tick**. The three panels are Chat Cost, Chat Performance, and Recent Activity. Circuit Breakers polls on its own 10-second tick. Chat Compression is not on a tick at all. The Agents, Conversations, and Channels cards load once per visit. The page polls in the background as long as it is open, so you can watch a task fire and see the numbers move without a manual reload.
+The Tasks and Reminders sub-stats, plus two panels, refresh in lockstep on a **5-second tick**. The two panels are Chat Performance and Recent Activity. Chat Cost refreshes once a minute. Circuit Breakers polls on its own 10-second tick. Chat Compression is not on a tick at all. The Agents, Conversations, and Channels cards load once per visit. The page polls in the background as long as it is open, so you can watch a task fire and see the numbers move without a manual reload.
 
 ### Chat Cost
 
@@ -190,7 +190,7 @@ Events older than the configured retention window (default 30 days, set under **
 
 ## Sidebar status pip
 
-Besides these two pages, the small colored pip at the bottom of the collapsed sidebar (or the labeled row when expanded) reports the live API status. Red means the backend is unreachable. Most pages fail until it recovers, and a banner at the top of the page lets you re-check on demand. A second pip below it reports whether the running Play framework version matches the `.play-version` pin (green = match, amber = drift, hidden in dist installs where the file is absent).
+Besides these two pages, the small colored pip at the bottom of the collapsed sidebar (or the labeled row when expanded) reports the live API status. Red means the backend is unreachable. Most pages fail until it recovers, and a banner at the top of the page lets you re-check on demand. Amber means a newer release is available, and links to **Settings → Maintenance**. A second pip beside it (below it when the sidebar is expanded) reports whether the running Play framework version matches the `.play-version` pin (green = match, amber = drift, hidden in dist installs where the file is absent).
 
 ## Where to go next
 

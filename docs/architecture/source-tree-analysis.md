@@ -5,12 +5,12 @@ Annotated directory tree of the jclaw repository. Paths that generate output (lo
 ```
 jclaw/
 ├── app/                          # Play 1.x backend (entry point: conf/routes)
-│   ├── controllers/              # HTTP endpoints. Static-method Play controllers (~68).
+│   ├── controllers/              # HTTP endpoints. Static-method Play controllers (~77).
 │   │   ├── Api*Controller.java   # JSON API (all under /api/*). Guarded by @With(AuthCheck.class).
 │   │   ├── Webhook*Controller.java  # Inbound webhooks — exempted from auth, verified per-channel.
 │   │   ├── AuthCheck.java        # Play @Before interceptor — session cookie + Bearer ApiToken.
 │   │   └── Application.java      # SPA fallback (serves public/spa/index.html for unknown routes).
-│   ├── models/                   # JPA entities extending play.db.jpa.Model (~44 entities).
+│   ├── models/                   # JPA entities extending play.db.jpa.Model (~48 entities).
 │   │   ├── Agent, AgentBinding   # Agent config + channel→agent routing bindings.
 │   │   ├── Conversation, Message, MessageAttachment, SessionCompaction  # Chat history + media + summaries.
 │   │   ├── Task, TaskRun, TaskRunMessage  # Scheduling + run history + transcripts.
@@ -21,7 +21,7 @@ jclaw/
 │   │   ├── Notification, SubagentRun, VideoGenerationJob, ToolApprovalGrant  # Reminders, subagents, async jobs, grants.
 │   │   ├── EventLog, LatencyMetric, CompressionMetric  # Audit log + metrics.
 │   │   └── MessageRole, ChannelType, …  # String-backed enums.
-│   ├── agents/                   # Agent orchestration layer (~51 classes).
+│   ├── agents/                   # Agent orchestration layer (~62 classes).
 │   │   ├── AgentRouter.java      # 3-tier routing: peer → channel → main.
 │   │   ├── AgentRunner.java      # Prompt assembly + LLM call + tool loop (cap via chat.maxToolRounds).
 │   │   ├── SystemPromptAssembler.java  # Builds the final system prompt.
@@ -49,7 +49,7 @@ jclaw/
 │   │   ├── PlaywrightBrowserTool, DocumentsTool (Tika), GenerateImageTool, GenerateVideoTool
 │   │   ├── TaskTool, SubagentSpawnTool, SubagentYieldTool, MessageTool, ConversationHistoryTool
 │   │   └── JClawApiTool, CheckListTool, DateTimeTool, LoadTestSleepTool
-│   ├── jobs/                     # Play @Every / @OnApplicationStart jobs (~63).
+│   ├── jobs/                     # Play @Every / @OnApplicationStart jobs (~70).
 │   │   ├── DbSchedulerBootstrapJob, DbSchedulerSchemaInitJob  # db-scheduler wiring (task execution).
 │   │   ├── FullTextSearchInitJob # Opens Lucene indices at boot.
 │   │   ├── DefaultConfigJob, ToolRegistrationJob, McpStartupJob, TokenizerCalibrationJob
@@ -80,7 +80,7 @@ jclaw/
 │
 ├── conf/                         # Play configuration.
 │   ├── application.conf          # The only config file. %prod. / %test. prefixes; secrets via ${VARNAME}.
-│   ├── routes                    # URL table — ~340 /api/* endpoints + SPA catch-all.
+│   ├── routes                    # URL table — ~370 /api/* endpoints + SPA catch-all.
 │   ├── log4j2.xml / log4j2-prod.xml / log4j2-test.xml  # Logging per mode.
 │   └── messages                  # i18n (default locale).
 │
@@ -90,13 +90,13 @@ jclaw/
 │   ├── pages/                    # File-routed pages (26, incl. conversations/ + channels/).
 │   ├── components/
 │   │   ├── ui/                   # 74 shadcn-nuxt / Reka UI primitives.
-│   │   └── *.vue, guide/         # 36 feature components (DataTable, ChatContextMeter, GuideRenderer, …).
-│   ├── composables/              # ~55 (useAuth, useEventBus, useApiParsed, useApiMutation, useTheme, …).
+│   │   └── *.vue, guide/         # 44 feature components (DataTable, ChatContextMeter, GuideRenderer, …).
+│   ├── composables/              # ~71 (useAuth, useEventBus, useApiParsed, useApiMutation, useTheme, …).
 │   ├── plugins/                  # theme.client.ts (pre-paint theme), axe.client.ts (dev a11y).
 │   ├── middleware/auth.global.ts # Routes to /login or /setup-password based on auth state.
 │   ├── types/                    # api.ts (wire types) + schemas.ts (Zod) + ambient .d.ts.
 │   ├── utils/                    # Pure helpers (format, usage-cost, tool-calls, schedule, …).
-│   ├── test/                     # Vitest unit tests (~246 files).
+│   ├── test/                     # Vitest unit tests (~292 files).
 │   ├── tests/e2e/, playwright.config.ts  # Playwright E2E harness.
 │   ├── vitest.config.ts          # jsdom env.
 │   ├── nuxt.config.ts, components.json, eslint.config.mjs, stylelint.config.mjs

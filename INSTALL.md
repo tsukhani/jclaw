@@ -536,7 +536,7 @@ When JClaw starts, it checks for Ollama:
 
 - If Ollama answers, JClaw logs an INFO line with the number of models.
 - If Ollama answers but does not work, JClaw logs a WARN line with an install hint.
-- If Ollama is not running, JClaw logs nothing.
+- If Ollama is not running, JClaw logs only a DEBUG line.
 
 ```bash
 # Linux

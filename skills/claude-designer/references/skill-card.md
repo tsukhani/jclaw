@@ -38,14 +38,14 @@ Mitigation: Use browser-side AI helpers only when users understand what text may
 
 - [ClawHub skill page](https://clawhub.ai/cced3000/skills/claude-designer)
 - [README](README.md)
-- [Slide Decks](references/decks.md)
-- [Interactive Prototypes](references/prototypes.md)
-- [Animated Video](references/animated-video.md)
-- [Design Canvas](references/design-canvas.md)
-- [Frontend Design](references/frontend-design.md)
-- [React + Babel Setup](references/react-setup.md)
-- [Question Banks](references/questions.md)
-- [Tweaks](references/tweaks.md)
+- [Slide Decks](decks.md)
+- [Interactive Prototypes](prototypes.md)
+- [Animated Video](animated-video.md)
+- [Design Canvas](design-canvas.md)
+- [Frontend Design](frontend-design.md)
+- [React + Babel Setup](react-setup.md)
+- [Question Banks](questions.md)
+- [Tweaks](tweaks.md)
 
 ## Skill Output:
 

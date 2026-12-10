@@ -274,7 +274,7 @@ Each request leaves a record in the conversation, which says what came of it:
 
 ## Recursion limits
 
-To stop a subagent from spawning grandchildren that spawn great-grandchildren, JClaw enforces two caps. Both are runtime-configurable in the **Subagents** section of the [Settings](/settings) page, and both fail closed. A spawn that would breach the cap is refused with a clear error before anything is created.
+To stop a subagent from spawning grandchildren that spawn great-grandchildren, JClaw enforces three caps. All are runtime-configurable in the **Subagents** section of the [Settings](/settings) page, and all fail closed. A spawn that would breach the cap is refused with a clear error before anything is created.
 
 | Setting key                     | Default | Meaning                                                          |
 |---------------------------------|---------|------------------------------------------------------------------|
@@ -294,7 +294,7 @@ Five surfaces exist, each with its own audience. A coding run has one more, its 
 
 ### 1. The announce card (in [Chat](/chat))
 
-This lands in your conversation when an `async` subagent terminates. For a run the parent ended its turn to wait for with `subagent_yield`, or any `async` run while **wakeOnCompletion** is on, the card is the parent's next input. A run nobody waited on also shows its outcome in the chat's **Background** section (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, or `TIMEOUT`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
+This lands in your conversation when an `async` subagent terminates. For a run the parent ended its turn to wait for with `subagent_yield`, or any `async` run while **wakeOnCompletion** is on, the card is the parent's next input. A run nobody waited on also shows its outcome in the chat's **Background** section (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, `TIMEOUT`, or `KILLED` for a run the parent waited on with `subagent_yield`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
 
 If the child's reply was cut off by the model's output budget, the announce card shows a small amber *"Reply was truncated by the model"* marker. That marker tells you the summary is not complete.
 
@@ -336,7 +336,7 @@ The parent agent itself uses this to recall what a previous child did. Given the
 
 ### 5. The Background section (in [Chat](/chat))
 
-The **Background** section of the chat's activity panel lists the runs the current conversation spawned, beside its coding runs, scrapes and task runs. Each row shows the run's label, its status and how long it has been running, with **Stop** to kill it. A run that ends moves under **Just ended** with its outcome and reason, and leaves once it has been in view for 10 seconds. Expand a row to read the latest lines of its transcript, and click **Open full run** for the whole conversation. **View all** opens this conversation's runs on the [Subagents](/subagents) page. See [Background work](/guide#chat-background-work).
+The **Background** section of the chat's activity panel lists the runs the current conversation spawned, beside its coding runs, scrapes and task runs. Each row shows the run's label, its status and how long it has been running, with **Stop** to kill it. A run that ends moves under **Just ended** with its outcome and reason, and leaves once it has been in view for 10 seconds. Expand a row to read the latest lines of its transcript, and click **Open full run** for the whole conversation. The **Subagents** link after **View all:** opens this conversation's runs on the [Subagents](/subagents) page. See [Background work](/guide#chat-background-work).
 
 ## Quick reference
 
@@ -349,6 +349,7 @@ subagent_spawn
   context           string   "fresh" (default) | "inherit"
   runtime           string   "native" (default) | "acp"
   folder            string   acp only: the folder the harness works in; an existing name continues there, a new name creates it
+  editJclaw         bool     acp only: run in JClaw's own folder once you approve it in the web chat (single task only)
   modelProvider     string   main only: override child's provider (acp: points the harness at that endpoint — claude/codex only)
   modelId           string   main only: override child's model (acp: replaces the harness's own default model)
   async             bool     return run id immediately (session mode only)
@@ -423,7 +424,7 @@ The default parent, `workspace/<agent>/coding/`, is inside the folder JClaw runs
 
 By default, a coding harness runs with the operator's own account permissions. It is scoped only by its `coding/<slug>/` working directory (which organizes output but confines nothing) and by the harness's permission flags. For a real OS boundary, set `subagent.acp.sandbox` with the **acp.sandbox** control in [Settings → Coding](/guide#settings-coding). It takes three values: `false` (the default; never confine), `true` (confine every run), or `untrusted` (confine only runs whose origin channel is not your own web chat or voice mode, which means an inbound channel, the prompt-injection surface; your own runs from web chat and voice mode stay unconfined):
 
-* **macOS** wraps the harness in `sandbox-exec`. Writes are confined to the session directory, the system temp directories, `/dev`, and the harness's declared state paths (its own config, for example `~/.claude`). Reads of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube`, and `~/.netrc` are denied. JClaw's own `data`, `certs`, `conf` and `logs` folders, its backup folder and the folder where skill updates keep your files (`data/skill-kept` unless `jclaw.skills.keptPath` moves it, and hidden wherever it is) can be neither read nor written. Everything else stays readable.
+* **macOS** wraps the harness in `sandbox-exec`. Writes are confined to the session directory, the system temp directories, `/dev`, and the harness's declared state paths (its own config, for example `~/.claude`). Reads of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube`, and `~/.netrc` are denied. JClaw's own `data`, `certs`, `conf` and `logs` folders, its backup folder, the folder where skill updates keep your files (`data/skill-kept` unless `jclaw.skills.keptPath` moves it, and hidden wherever it is), and the workspace's `.skill-staging` and `.mcp-runner-files` folders can be neither read nor written. Everything else stays readable.
 * **Linux** wraps it in `bwrap`. The visible filesystem is built from nothing, so secrets are absent rather than merely denied. Only the session directory is writable, and only the harness's declared state paths (its own config, for example `~/.claude`) are bound back. JClaw's own folders are hidden too, even when JClaw is installed outside your home folder.
 * **Windows** is supported through **WSL2** (it uses the Linux path). Native Windows and WSL1 have no sandbox.
 

@@ -63,7 +63,7 @@ without the toolchain checks. Both emit one JSON document: an array of records.
 The command parses, it does not add builds. It runs `./gradlew compileTestJava` — with
 `--tests`, `./gradlew test --rerun` as well, on the fork's JUnit Platform runner — and
 reads javac's output plus the JUnit XML reports Gradle writes to
-`build/test-results/test/`. Parsing ~900 reports costs a few milliseconds against a
+`build/test-results/test/`. Parsing ~1,000 reports costs a few milliseconds against a
 compile measured in seconds and a suite measured in minutes.
 
 ### Record schema
@@ -135,7 +135,7 @@ output is echoed to stderr so the cause is visible.
 ```bash
 node bin/select-tests.mjs                          # origin/main...HEAD, the class list on stdout
 node bin/select-tests.mjs --base main --json       # the selection with a reason for each class
-JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test   # run them
+JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test   # run a class list (ALL and NONE map to all and none, as .githooks/pre-push does)
 ```
 
 It needs compiled classes (`./gradlew compileJava compileTestJava`): it reads the class graph with `jdeps`, which
@@ -168,7 +168,7 @@ Exit 0 printed a selection; exit 2 means there were no compiled classes, or git 
 ## playwright-chromium.mjs
 
 ```bash
-node bin/playwright-chromium.mjs   # Playwright 1.65.1's Chromium 1255 is installed in ~/Library/Caches/ms-playwright
+node bin/playwright-chromium.mjs   # Playwright 1.65.2's Chromium 1255 is installed in ~/Library/Caches/ms-playwright
 ```
 
 `./jclaw.sh test` turns the live-browser tests on only when this exits 0 (JF-452). The pinned revisions come from

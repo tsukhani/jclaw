@@ -398,7 +398,7 @@ A **Pricing** subsection at the top of LLM Providers, with one opt-in toggle: **
 
 The most important section. Each row is a model provider JClaw can talk to:
 
-- **OpenAI**: the first-party API. Paste in your API key and toggle **Enabled**.
+- **OpenAI**: the first-party API. Paste in your API key.
 - **Ollama (local or cloud)**: runs models on your hardware or on Ollama's cloud. Set the base URL; no API key needed for local.
 - **LM Studio, vLLM, llama.cpp**: other self-hosted, OpenAI-compatible servers running on your own hardware. Set the base URL (vLLM defaults to `http://localhost:8000/v1`, llama.cpp to `http://localhost:8080/v1`); no API key needed. With Ollama Local these make up the **Local** group of the provider list.
 - **OpenRouter, TogetherAI**: aggregators serving many vendors' models. Same shape: base URL + API key.
@@ -649,7 +649,7 @@ An **Active:** status line at the top names the selected engine and its state: f
 Two engines:
 
 - **Sidecar**: quality-first; runs a local Python process (needs `uv` on PATH), and weights download from Hugging Face on first use. Models: **Qwen3-TTS 0.6B** (plus a 4-bit variant), **Kokoro-82M**, and **Chatterbox** (a PyTorch model on Apple Silicon MPS or NVIDIA CUDA; it is the most natural voice, but noticeably slower than the others). Its radio carries a **quality** badge, which turns to an amber **needs uv** when `uv` is not found; the radio stays selectable.
-- **JVM-native**: runs in-process via sherpa-onnx, no Python or sidecar. Models: **Piper Amy** (tiny, fast, English) and **Kokoro-82M multilingual**; the chosen voice downloads once (a button in the panel) then synthesizes on CPU.
+- **JVM-native**: runs in-process via sherpa-onnx, no Python or sidecar. Models: **Piper Amy** (tiny, fast, English) and **Kokoro-82M (multilingual)**; the chosen voice downloads once (a button in the panel) then synthesizes on CPU.
 
 **Voice**: models with preset speakers show a voice dropdown under the model. The sidecar **Kokoro** offers American and British, male and female voices; **Qwen3-TTS** offers **Voice 1** to **Voice 4**. **Chatterbox** has no preset voices, and both it and **Qwen3-TTS** can take their voice from a reference clip: **Record** a few seconds of clean speech in the panel or **Upload** one (WAV, MP3, FLAC, M4A or OGG, under 10 MB), and **Clear** it to return to the model default. Models with neither (Piper and the JVM-native Kokoro) hide the control, and **Default** keeps the model's own voice. JClaw remembers your choice per engine.
 

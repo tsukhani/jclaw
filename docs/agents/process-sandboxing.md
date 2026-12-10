@@ -560,14 +560,15 @@ be renamed nor its folder moved; one standing in for GNU screen's in `/private/t
 path, a case variant, through `/tmp` or through `/System/Volumes/Data` (measured on 27.2.1; only Apple's screen is
 installed here, and which folder Homebrew's screen uses was not checked). The command's own tmux gets `TMUX_TMPDIR`, set
 through `/usr/bin/env` after `sandbox-exec`, naming a folder in JClaw's temp folder with its links resolved, as Seatbelt
-matches it (`fenceTmuxFolder`): `jclaw-fence-<JClaw's pid>`, and for a fence that may read more, a STDIO server's with
-listed files, that name with the first 8 hex digits of the SHA-256 of those files' paths after a dash (`fenceTmuxName`),
-no longer since a socket path holds at most 103 bytes and tmux's `tmux-<uid>/default` under such a folder in the user's
-temp folder takes 100. `env -u TMUX` goes with it: in a JClaw started in a tmux pane, `TMUX` names the pane's server, and
-a fenced `tmux new-session` given neither `-L` nor `-S` then failed with `error creating /private/tmp/tmux-<uid>/default
-(Operation not permitted)` (measured with tmux 3.8). The folder is private, and made at a wrap that finds no folder
-there, after removing whatever else stands at its name so that the command's own tmux has a folder to use. That
-guarantees nothing, since a command can put a link back at any time: what keeps the refused folders out of reach is the
+matches it (`fenceTmuxFolder`): `jclaw-fence-<JClaw's pid>`, and for a fence that may do more, a STDIO server's with
+listed files or `mayOpenApps`, that name with the first 8 hex digits of the SHA-256 of those files' paths and `lsopen`
+after a dash (`fenceTmuxName`), no longer since a socket path holds at most 103 bytes and tmux's `tmux-<uid>/default`
+under such a folder in the user's temp folder takes 100. `env -u TMUX` goes with it: in a JClaw started in a tmux
+pane, `TMUX` names the pane's server, and a fenced `tmux new-session` given neither `-L` nor `-S` then failed with
+`error creating /private/tmp/tmux-<uid>/default (Operation not permitted)` (measured with tmux 3.8). The folder is
+private, and made at a wrap that finds no folder there, after removing whatever else stands at its name so that the
+command's own tmux has a folder to use. That guarantees nothing, since a command can put a link back at any time:
+what keeps the refused folders out of reach is the
 deny rules, which hold wherever a link leads (the symbolic link above). Where the folder cannot be made the command
 still runs and only its tmux fails, and where `java.io.tmpdir` is not an absolute path the command gets
 `env -u TMUX_TMPDIR`, so its tmux meets the refused default folder: the fence's rules hold either way, so neither refuses
@@ -737,7 +738,7 @@ the diff in either mode. The test runner starts JClaw in DEV, so a test that ask
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
-connection manager and the Test probe, build its argv through `mcp.McpServerFence.argv`, which calls
+connection manager and the Test probe, build its start through `mcp.McpServerFence.start`, which calls
 `HarnessSandbox.wrapMcpServer`: the `MainFence` above, plus the files the operator lists in the server's
 `fenceReadable`, opened read-only after their folder is hidden (a Seatbelt `subpath` that names the file, a bwrap
 `--ro-bind` over the tmpfs). A listed path must lie in one of the hidden folders and never be `certs/.env`, which holds
@@ -782,7 +783,7 @@ a bind over their tmpfs), so no other process behind the fence fills it with a p
 from it, and `startFor` removes a link at either name before making it; two loosened
 servers sharing one uv project cannot move it, so a fenced one cannot sync the other's `.venv`. Locked, as the
 server's `PATH` finds them (for one run unfenced, JClaw's own `PATH` too, which the JDK searches for the command): the
-command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`interpreter(byte[], boolean)`,
+command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`shebang(byte[], boolean)`,
 measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs and starts no script whose first 512
 bytes hold no newline; Linux passes the rest of the line to the interpreter as one argument, so `env` runs a program
 only when that argument is one word (`env python3 -u` names `python3 -u`, which env then looks up whole), and a line
@@ -1211,8 +1212,8 @@ A run either key confines follows the operator's ruling instead, which gives it 
   that outlives a change of DNS servers keeps reading the file it started with, and a host that looks up
   names or accounts through a daemon socket under `/run` (nscd, nslcd) loses that lookup inside the
   sandbox (both inferences, not measured). A socket file anywhere else on the root stays reachable, under
-  `network=deny` as well: see the table. The Linux run tests skip where bwrap cannot start, the build
-  host included, so `HarnessSandboxTest` pins the argv on every host and the argv itself was run in
+  `network=deny` as well: see the table. The Linux run tests skip where bwrap cannot start, though the build
+  host runs them, and `HarnessSandboxTest` pins the argv on every host and the argv itself was run in
   throwaway containers.
 
 The other local-service channels, each measured from inside a custom agent's sandbox with the same
@@ -1462,8 +1463,8 @@ behaves rather than confinement calls `resetUnconfined()` instead before each te
 so a custom agent's run is not refused on a host without a working sandbox;
 `CustomAgentOverride.unavailable(reason)` stands in for a failed readiness probe, and `reset()`
 puts it back to `CustomAgentOverride.NONE`. The override is read only by
-`wrapCustomAgentShell`, `wrapMainFence` and `wrapScript` (after its folder check), never by a run `shell.sandbox`
-confines or a coding harness's. A test that starts a script resets them the same way. A real confined run needs
+`wrapCustomAgentShell`, `wrapMainFence`, `wrapMcpServer`, `wrapJclawEdit` and `wrapScript` (after its folder check),
+never by a run either key confines. A test that starts a script resets them the same way. A real confined run needs
 `@EnabledOnOs(OS.MAC)`, or Linux with `assumeTrue(HarnessSandbox.availability().available())`, and
 must target a genuinely-denied path under `$HOME` — **not** the temp tree, which the profile grants
 for `TMPDIR`. Tests that need `main` use an unsaved `Agent` named `main`, never a seeded row.

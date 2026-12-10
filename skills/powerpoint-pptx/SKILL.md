@@ -1,7 +1,7 @@
 ---
 name: powerpoint-pptx
 description: Create, inspect, and edit Microsoft PowerPoint presentations and PPTX decks with reliable layouts, templates, placeholders, notes, charts, and visual QA.
-version: 1.0.1
+version: 1.0.2
 author: clawhub.ai/ivangdavila/powerpoint-pptx
 tools: [documents, filesystem, exec]
 commands: []
@@ -88,12 +88,6 @@ Use when the main artifact is a Microsoft PowerPoint presentation or `.pptx` dec
 - Aspect-ratio mismatches like `16:9` versus `4:3` can shift every placement decision even when each slide looks locally reasonable.
 
 ## Related Skills
-Install with `clawhub install <slug>` if user confirms:
 - `documents` — Document workflows that often feed presentation content.
 - `design` — Visual direction and layout decisions.
 - `brief` — Concise business messaging for slide narratives.
-
-## Feedback
-
-- If useful: `clawhub star powerpoint-pptx`
-- Stay updated: `clawhub sync`

@@ -3,7 +3,7 @@ name: skill-creator
 description: >-
   Create new skills or refactor existing skills to follow the standard directory structure.
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
   author: Tarun Sukhani
   jclaw-icon: "🛠️"
   jclaw-tools: filesystem
@@ -20,8 +20,8 @@ Every skill MUST follow this layout:
 {skill-name}/                  # kebab-case name (required)
 ├── SKILL.md                   # Skill definition with YAML frontmatter (required)
 ├── references/                # Detailed material SKILL.md points to (optional)
-│   └── *.md                   # Catalogs, templates, examples — TEXT FILES ONLY
-└── tools/                     # Binary tools and their docs (optional)
+│   └── *.md                   # Catalogs, examples — MARKDOWN ONLY
+└── tools/                     # Scripts, binaries, their docs, and files used as they are: data, templates, images, fonts (optional)
     ├── {binary}               # Executable/binary files
     └── *.md or *.txt          # Usage documentation for the tools
 ```
@@ -30,7 +30,7 @@ Every skill MUST follow this layout:
 
 - **Binaries are ONLY allowed in the `tools/` folder.** No binaries in the root folder.
 - A skill folder holds no settings or credentials file. Everything a skill needs to reach a service is declared in its `## Secrets` section (see Secrets); a key, token or password NEVER goes in any file. A `credentials/` folder is only something an older skill may still read: refactor it into the Secrets section, never create one.
-- The `references/` folder may ONLY contain text files, one level deep: a reference file never points to another reference file.
+- The `references/` folder may ONLY contain Markdown files, one level deep: a reference file never points to another reference file.
 - The skill root folder may ONLY contain `SKILL.md` and the two subfolders.
 - Skill names must be kebab-case (e.g., `web-scraper`, `slack-notifier`), at most 64 characters, and the same as the folder name.
 

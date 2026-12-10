@@ -1,7 +1,7 @@
 ---
 name: git
 description: Git commits, branches, rebases, merges, conflict resolution, history recovery, team workflows, and safe day-to-day version control.
-version: 1.0.1
+version: 1.0.2
 author: clawhub.ai/git
 tools: [exec]
 commands: []
@@ -130,12 +130,6 @@ git stash list                    # pending stashes
 ```
 
 ## Related Skills
-Install with `clawhub install <slug>` if user confirms:
 - `gitlab` — GitLab CI/CD and merge requests
 - `docker` — Containerization workflows
 - `code` — Code quality and best practices
-
-## Feedback
-
-- If useful: `clawhub star git`
-- Stay updated: `clawhub sync`
