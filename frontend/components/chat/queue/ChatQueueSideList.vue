@@ -12,7 +12,7 @@ import ChatQueueSideInclude from '~/components/chat/queue/ChatQueueSideInclude.v
 import ChatQueueSideMark from '~/components/chat/queue/ChatQueueSideMark.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
-import { firstWords, type MoveWhere } from '~/composables/useChatQueueActions'
+import { firstWords, target, type MoveWhere } from '~/composables/useChatQueueActions'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime, isoWithOffset } from '~/utils/outline-time'
@@ -83,6 +83,12 @@ watch(() => props.sides, () => {
   })
 })
 function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
+  const order = props.sides.map(s => s.id)
+  const from = order.indexOf(side.id)
+  const to = target(order, from, where)
+  // A move that changes nothing is never sent, so its refocus would wait for the next unrelated read and take the focus
+  // from wherever it is then: the composer, mid-sentence.
+  if (from < 0 || to < 0 || to >= order.length || to === from) return
   refocus = { id: side.id, el: keep }
   emit('move', side, where)
 }

@@ -274,6 +274,21 @@ describe('ChatQueueSideList', () => {
     expect(w.emitted('move')).toEqual([[ANSWERED, 'down'], [FAILED, 'up']])
   })
 
+  it('sends nothing for Alt+Up on the top side or Alt+Down on the bottom one, and leaves the focus where the next read finds it', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    const composer = document.createElement('textarea')
+    document.body.append(composer)
+    onTestFinished(() => composer.remove())
+
+    await item(w, 9311).find('[data-testid="queue-side-link"]').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await item(w, 9299).find('[data-testid="queue-side-link"]').trigger('keydown', { key: 'ArrowDown', altKey: true })
+    composer.focus()
+    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }, { ...FAILED }] })
+    await flushPromises()
+
+    expect([w.emitted('move'), document.activeElement]).toEqual([undefined, composer])
+  })
+
   it('drags a side to the place the line marks, and back where it was on Escape', async () => {
     const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
     w.findAll('[data-side-id]').forEach((row, i) => {
