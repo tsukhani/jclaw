@@ -122,11 +122,14 @@ If that prints anything, stop and list it. The usual sources are an AFK factory 
 
 The tag waits for the release commit's own push build: a version whose build fails for a cause in the commit is never tagged, and a RELEASE build cannot run for it.
 
-9. **Find the release commit's build.** The push to `origin` starts the `JClaw` job (a Bitbucket webhook on `main`). Its build is the newest one whose checked-out commit is `<REL>`: `mcp__jenkins__getBuild` with `jobFullName: "JClaw"` and `tree: "number,building,result,actions[lastBuiltRevision[SHA1]]"` returns it as `lastBuiltRevision.SHA1`. Its Setup names the candidate build that tested this commit and skips Test and Sonar, so it takes about five minutes: start a background `sleep 300`, check when it fires, and then every two minutes until `building` is false. A release made without a candidate runs Test and Sonar and takes 20–25 minutes, so wait `sleep 1320` first. If the Jenkins tools are unavailable, stop here and report the tag as pending, with the command from step 10.
-10. **On `SUCCESS`, tag `<REL>` and push the tag to both remotes.** The lowercase `-s` makes the tag annotated and signed; the message stays short because the notes live in the commit body:
+9. **Find the release commit's build.** The push to `origin` starts the `JClaw` job (a Bitbucket webhook on `main`). Its build is the newest one whose checked-out commit is `<REL>`: `mcp__jenkins__getBuild` with `jobFullName: "JClaw"` and `tree: "number,building,result,actions[lastBuiltRevision[SHA1]]"` returns it as `lastBuiltRevision.SHA1`. Its Setup names the candidate build that tested this commit and skips Test and Sonar, so it takes under a minute (47.7–50.7 s for v1.1.4 to v1.1.7): start a background `sleep 60`, check when it fires, and then every 30 seconds until `building` is false. A release made without a candidate runs Test and Sonar and takes 20–25 minutes, so wait `sleep 1320` first. If the Jenkins tools are unavailable, stop here and report the tag as pending, with the command from step 10.
+10. **On `SUCCESS`, tag `<REL>` and push the tag to both remotes.** The lowercase `-s` makes the tag annotated and signed; the message stays short because the notes live in the commit body. Make the tag in one command and push it in a later one: the policy guard reads the tag before a command runs, so a tag the same command creates does not exist yet and its push is refused.
     ```bash
     /usr/bin/git tag -s "v<NEW_VERSION>" -m "Release v<NEW_VERSION>" "<REL>"
     /usr/bin/git tag -v "v<NEW_VERSION>"        # must print Good "git" signature
+    ```
+    Then, once that printed the good signature:
+    ```bash
     /usr/bin/git push origin "refs/tags/v<NEW_VERSION>"
     /usr/bin/git push github "refs/tags/v<NEW_VERSION>"
     ```
