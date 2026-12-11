@@ -88,6 +88,7 @@ evals/local/
 !.claude/workflows/code-audit.js
 !.claude/workflows/resilience-audit.js
 !.claude/workflows/audit-backlog.js
+!.claude/workflows/test-audit.js
 !.claude/audit/
 !.claude/audit/**
 
