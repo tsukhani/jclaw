@@ -168,7 +168,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         var streamed = lastAssistantUsage(streamedConvo);
         var sync = lastAssistantUsage(syncConvo);
         // Timings differ run to run, and only a stream has a body to time.
-        for (var timing : List.of("durationMs", "reasoningDurationMs", "streamBodyMs")) {
+        for (var timing : List.of("durationMs", "reasoningDurationMs", "streamBodyMs", "lastWriteMs")) {
             streamed.remove(timing);
             sync.remove(timing);
         }
