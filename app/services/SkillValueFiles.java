@@ -64,6 +64,9 @@ final class SkillValueFiles {
      */
     private static final Pattern BARE_OPTION = Pattern.compile("(?:\\w|" + HOST_RANGE + ")(?:[\\w.-]|" + HOST_RANGE
             + "){0,127}+(?::\\d{1,5}+)?+");
+    private static final String DOUBLE_QUOTED_TEXT = "(?:[^\"\\\\]|\\\\.)*+";
+    private static final String SINGLE_QUOTED_TEXT = "[^']*+";
+    private static final String WORD_END = "(?=\\s|$)";
     /**
      * A variable an inventory's host line sets, as {@code ansible_port=2222} or {@code ansible_password="a b c"}:
      * Ansible splits the line as a shell would, so a value is one word or the whole text of its quotes, a backslash
@@ -71,8 +74,8 @@ final class SkillValueFiles {
      * {@code pa"ss wo"rd}, is one word, quotes and all.
      */
     private static final Pattern HOST_VARIABLE = Pattern.compile("([A-Za-z_]\\w{0,127}+)=(?:"
-            + "\"((?:[^\"\\\\]|\\\\.)*+)\"(?=\\s|$)|'([^']*+)'(?=\\s|$)"
-            + "|((?:[^\\s\"'\\\\]|\\\\.|\"(?:[^\"\\\\]|\\\\.)*+\"|'[^']*+')*+))");
+            + "\"(" + DOUBLE_QUOTED_TEXT + ")\"" + WORD_END + "|'(" + SINGLE_QUOTED_TEXT + ")'" + WORD_END
+            + "|((?:[^\\s\"'\\\\]|\\\\.|\"" + DOUBLE_QUOTED_TEXT + "\"|'" + SINGLE_QUOTED_TEXT + "')*+))");
     /** A host with variables set on its line, and the comment Ansible allows after them. */
     private static final Pattern HOST_LINE = Pattern.compile(
             BARE_OPTION.pattern() + "((?:\\s++" + HOST_VARIABLE.pattern() + ")++)\\s*+(?:#.*+)?+");
@@ -422,10 +425,7 @@ final class SkillValueFiles {
      */
     private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, String path) {
         boolean ini = isSectioned(path);
-        // MySQL strips the space before an option, as Ansible does each line of an inventory, which a host line
-        // setting variables marks; configparser reads an indented line as the value above it.
-        boolean indentedFlags = lowerOriginal(path).endsWith(".cnf")
-                || ini && text.lines().anyMatch(l -> hostVariables(l.strip()) != null);
+        boolean indentedFlags = indentedFlags(text, path, ini);
         var found = new ArrayList<Assignment>();
         boolean flags = false;
         String section = null;
@@ -446,10 +446,8 @@ final class SkillValueFiles {
             }
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) {
-                var hostVariables = ini && section != null ? hostVariables(trimmed) : null;
-                if (hostVariables == null) return null;
+                if (!addHostVariables(found, ini, section, trimmed)) return null;
                 flags = true;
-                for (var v : hostVariables) found.add(new Assignment(section, v.name(), v.value()));
                 continue;
             }
             boolean colon = m.group(2).equals(":");
@@ -458,6 +456,28 @@ final class SkillValueFiles {
         }
         if (found.isEmpty()) return null;
         return new Parsed(named(found), flags);
+    }
+
+    /**
+     * Whether an option a section names alone may be indented: MySQL strips the space before an option, as Ansible
+     * does each line of an inventory, which a host line setting variables marks; configparser reads an indented line
+     * as the value above it.
+     */
+    private static boolean indentedFlags(String text, String path, boolean ini) {
+        return lowerOriginal(path).endsWith(".cnf")
+                || ini && text.lines().anyMatch(l -> hostVariables(l.strip()) != null);
+    }
+
+    /**
+     * Adds to {@code found} each variable {@code line} sets as a host line of an INI-family file's {@code section};
+     * false when it is no such line.
+     */
+    private static boolean addHostVariables(List<Assignment> found, boolean ini, @Nullable String section,
+                                            String line) {
+        var variables = ini && section != null ? hostVariables(line) : null;
+        if (variables == null) return false;
+        for (var v : variables) found.add(new Assignment(section, v.name(), v.value()));
+        return true;
     }
 
     /** A variable a host line sets: its name, and its value, which runs from {@code start} to {@code end} of the line. */
@@ -474,7 +494,9 @@ final class SkillValueFiles {
         var out = new ArrayList<HostVariable>();
         var v = HOST_VARIABLE.matcher(line).region(host.start(1), host.end(1));
         while (v.find()) {
-            int group = v.start(2) >= 0 ? 2 : v.start(3) >= 0 ? 3 : 4;
+            int group = 4;
+            if (v.start(2) >= 0) group = 2;
+            else if (v.start(3) >= 0) group = 3;
             out.add(new HostVariable(v.group(1), v.group(group), v.start(group), v.end(group)));
         }
         return out;

@@ -104,14 +104,14 @@ final class SkillKeyFinder {
      */
     private static final Pattern PATH = Pattern.compile("(?:" + SHELL_VARIABLE + "|" + OPENSSL_VARIABLE + "|"
             + WINDOWS_VARIABLE + "|" + DRIVE + ")?" + FOLDERS_AND_FILE);
+    private static final String KEY_EXTENSION = "\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$";
+    private static final String SSH_KEY_PATH = "(?:^|[/\\\\])(?:\\.ssh[/\\\\]|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?+$)";
     /**
      * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension, the
      * {@code .ssh} folder or an SSH key's own name, as {@code ~/.ssh/id_ed25519} gives it, tells such a path from a
      * password holding a slash, as {@code $Xk9/aB3q7Zp} is.
      */
-    private static final Pattern KEY_FILE = Pattern.compile(
-            "(?i)\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$"
-            + "|(?:^|[/\\\\])(?:\\.ssh[/\\\\]|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?+$)");
+    private static final Pattern KEY_FILE = Pattern.compile("(?i)" + KEY_EXTENSION + "|" + SSH_KEY_PATH);
     private static final String COMMENT_START = "<!--";
     private static final String COMMENT_END = "-->";
     private static final String INSTRUCTION_START = "<?";
