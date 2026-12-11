@@ -53,7 +53,7 @@ class RestartProgressScriptTest extends UnitTest {
             "narrator_reap_stale", "restart_narrate", "do_restart_prod", "do_stop_prod", "do_start_prod",
             "sha256_file", "upgrade_current_version", "is_developer_clone", "is_container", "release_path_is_yours",
             "listed_sha", "retire_unlisted_release_files");
-    private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES");
+    private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES", "H2_BIND_LOOPBACK");
 
     /** What the stubs leave out of a real start; wait_for_backend_ready stays real where a test asks for it. */
     private static final String STUBBED = """
@@ -102,6 +102,7 @@ class RestartProgressScriptTest extends UnitTest {
     private static final String PLAY = """
             #!/bin/bash
             echo "play $1" >> "$STUB_CALLS"
+            printf '%s\\n' "$@" > "$STUB_CALLS.$1"
             case "$1" in
                 stop)
                     # A real stop takes seconds: time for the narrator's JVM to load its classes and write its pid
@@ -367,6 +368,20 @@ class RestartProgressScriptTest extends UnitTest {
         var run = start();
         assertTrue(run.out().lines().toList().contains("==> Generating static SPA (" + reason + ")..."), run.out());
         assertEquals(List.of("npx nuxi generate"), calls().stream().filter(c -> c.startsWith("npx ")).toList());
+    }
+
+    @Test
+    void theProductionStartGivesTheDatabaseServerFlagToTheCacheTrainingRunAndTheServer() throws Exception {
+        distInstall();
+        Files.delete(home.resolve("server.pid"));
+        var run = harness(Map.of("STUB_FAKE_NARRATOR", "1"), false, "do_start_prod");
+        assertEquals(0, run.exit(), run.out());
+
+        var withFlag = new LinkedHashMap<String, Boolean>();
+        for (var command : List.of("aot-gen", "start")) {
+            withFlag.put(command, Files.readAllLines(tmp.resolve("calls.log." + command)).contains("-Dh2.bindAddress=127.0.0.1"));
+        }
+        assertEquals(Map.of("aot-gen", true, "start", true), withFlag, "each JVM's database server listens on loopback only");
     }
 
     /** One start, with no calls left over from an earlier one. */

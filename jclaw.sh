@@ -2514,9 +2514,8 @@ prompt_reset_confirmation() {
 # 1. Docker mode — when the dist's docker-compose stack has a running
 #    `jclaw` service, delegate via `docker compose exec`. The container's
 #    H2 holds the database file lock and registers an AUTO_SERVER socket
-#    on the container's internal IP (e.g. 172.18.0.2), which Docker
-#    Desktop on macOS does not route from host → container; a host-side
-#    H2 Shell would time out on connect. The host-side prompt runs first,
+#    on the container's loopback, which nothing on the host can reach, so
+#    a host-side H2 Shell would fail to connect. The host-side prompt runs first,
 #    then JCLAW_RESET_YES=1 propagates into the exec environment so the
 #    in-container call doesn't re-prompt.
 #
@@ -2605,7 +2604,7 @@ do_reset() {
 
     echo "==> Clearing auth.admin.passwordHash..."
     local shell_out
-    if ! shell_out=$(cd "$SCRIPT_DIR" && java -cp "$(native_path "$h2_jar")" \
+    if ! shell_out=$(cd "$SCRIPT_DIR" && java "$H2_BIND_LOOPBACK" -cp "$(native_path "$h2_jar")" \
             org.h2.tools.Shell -url "$jdbc_url" -sql "$sql" 2>&1); then
         echo "$shell_out" >&2
         echo "Error: could not open $data_file. Inspect the output above." >&2
@@ -3086,6 +3085,11 @@ do_bundle() {
 }
 
 # ─── Production start/stop ───
+
+# db.url's AUTO_SERVER makes the first JVM to open the database an H2 server, which H2 starts with -tcpAllowOthers:
+# without a bind address it listens on every interface, the lock file's key its only gate. Every JVM this script
+# starts on the database takes this flag, and the Dockerfile's CMD carries its own copy (JF-992).
+H2_BIND_LOOPBACK="-Dh2.bindAddress=127.0.0.1"
 
 # Probe whether host:port accepts a TCP connection within ~2s. Returns 0
 # when reachable, non-zero otherwise. Bash /dev/tcp + a watchdog kill is
@@ -4157,6 +4161,7 @@ do_start_prod() {
         "-XX:ErrorFile=logs/hs_err-${started}-%p.log"
         "-XX:MaxDirectMemorySize=256m"
         "-Dio.netty.leakDetection.level=DISABLED"
+        "$H2_BIND_LOOPBACK"
         "-Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M"
     )
 
@@ -4417,10 +4422,10 @@ do_start_dev() {
     echo "==> Starting Play backend on port $BACKEND_PORT (dev)..."
     if certs_valid; then
         echo "    HTTPS: enabled on 9443 (certs valid)"
-        nohup play run --http.port="$BACKEND_PORT" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     else
         echo "    HTTPS: disabled — run '$0 https' to enable HTTPS/h2/h3"
-        nohup play run --http.port="$BACKEND_PORT" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     fi
     local play_pid=$!
     # play run doesn't create server.pid — store the wrapper pid ourselves
