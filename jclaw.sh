@@ -3787,13 +3787,18 @@ narrator_reap_stale() {
         echo "==> Stopping the restart progress server a failed restart left running (pid: $pid)"
         if [[ "$IS_WINDOWS" == 1 ]]; then
             taskkill //PID "$pid" //F >/dev/null 2>&1 || true
+            while narrator_is "$pid" && (( waited < 50 )); do
+                sleep 0.1
+                waited=$((waited + 1))
+            done
         else
             kill "$pid" 2>/dev/null || true
+            # By its pid, not narrator_is: Linux reads an exiting process's command line as empty before it has gone.
+            while kill -0 "$pid" 2>/dev/null && (( waited < 50 )); do
+                sleep 0.1
+                waited=$((waited + 1))
+            done
         fi
-        while narrator_is "$pid" && (( waited < 50 )); do
-            sleep 0.1
-            waited=$((waited + 1))
-        done
     fi
     rm -f "$NARRATOR_PID_FILE"
 }

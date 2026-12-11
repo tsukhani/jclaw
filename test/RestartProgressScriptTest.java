@@ -11,8 +11,10 @@ import play.mvc.CookieDataCodec;
 import play.test.UnitTest;
 import utils.RestartNarrator;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -518,6 +520,27 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(0, run.exit(), run.out());
         assertTrue(run.out().contains("==> Stopping the restart progress server a failed restart left running (pid: " + lingering + ")"), run.out());
         assertFalse(ProcessHandle.of(lingering).map(ProcessHandle::isAlive).orElse(false));
+        assertFalse(Files.exists(pidFile));
+    }
+
+    @Test
+    void theReapWaitsForTheNarratorToExitNotForItsCommandLineToGo() throws Exception {
+        // Linux reads an exiting process's command line as empty before the process has gone. This narrator stands
+        // in for that window: on TERM it drops the command line that names it and lives on for 2 s under its pid.
+        var narrator = spare(new ProcessBuilder("/bin/bash", "-c",
+                "trap 'kill $!; exec sleep 2' TERM; echo ready; sleep 60 & wait", "utils.RestartNarrator"));
+        try (var out = new BufferedReader(new InputStreamReader(narrator.getInputStream(), StandardCharsets.UTF_8))) {
+            assertEquals("ready", out.readLine());
+        }
+        var pidFile = home.resolve("logs/restart-narrator.pid");
+        Files.writeString(pidFile, narrator.pid() + "\nbound\n");
+
+        var run = harness(Map.of(), false, "narrator_reap_stale");
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("==> Stopping the restart progress server a failed restart left running (pid: " + narrator.pid() + ")\n",
+                run.out());
+        assertFalse(ProcessHandle.of(narrator.pid()).map(ProcessHandle::isAlive).orElse(false),
+                "the reap returned while the narrator was still exiting");
         assertFalse(Files.exists(pidFile));
     }
 
