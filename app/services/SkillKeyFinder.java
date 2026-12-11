@@ -104,14 +104,11 @@ final class SkillKeyFinder {
      */
     private static final Pattern PATH = Pattern.compile("(?:" + SHELL_VARIABLE + "|" + OPENSSL_VARIABLE + "|"
             + WINDOWS_VARIABLE + "|" + DRIVE + ")?" + FOLDERS_AND_FILE);
-    private static final String KEY_EXTENSION = "\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$";
-    private static final String SSH_KEY_PATH = "(?:^|[/\\\\])(?:\\.ssh[/\\\\]|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?+$)";
-    /**
-     * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension, the
-     * {@code .ssh} folder or an SSH key's own name, as {@code ~/.ssh/id_ed25519} gives it, tells such a path from a
-     * password holding a slash, as {@code $Xk9/aB3q7Zp} is.
-     */
-    private static final Pattern KEY_FILE = Pattern.compile("(?i)" + KEY_EXTENSION + "|" + SSH_KEY_PATH);
+    private static final Pattern KEY_EXTENSION =
+            Pattern.compile("(?i)\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$");
+    private static final Pattern SSH_FOLDER = Pattern.compile("(?i)(?:^|[/\\\\])\\.ssh[/\\\\]");
+    private static final Pattern SSH_KEY_NAME =
+            Pattern.compile("(?i)(?:^|[/\\\\])id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?+$");
     private static final String COMMENT_START = "<!--";
     private static final String COMMENT_END = "-->";
     private static final String INSTRUCTION_START = "<?";
@@ -722,8 +719,17 @@ final class SkillKeyFinder {
      */
     private static boolean holdsNothing(String v, boolean bounded) {
         var placeholder = bounded ? PLACEHOLDER_IN_ELEMENT : PLACEHOLDER;
-        return v.isEmpty() || REFERENCE.matcher(v).matches() || KEY_FILE.matcher(v).find() && PATH.matcher(v).matches()
+        return v.isEmpty() || REFERENCE.matcher(v).matches() || namesKeyFile(v) && PATH.matcher(v).matches()
                 || placeholder.matcher(v).find() || v.chars().distinct().count() <= 2;
+    }
+
+    /**
+     * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension, the
+     * {@code .ssh} folder or an SSH key's own name, as {@code ~/.ssh/id_ed25519} gives it, tells such a path from a
+     * password holding a slash, as {@code $Xk9/aB3q7Zp} is.
+     */
+    private static boolean namesKeyFile(String v) {
+        return KEY_EXTENSION.matcher(v).find() || SSH_FOLDER.matcher(v).find() || SSH_KEY_NAME.matcher(v).find();
     }
 
     /**
