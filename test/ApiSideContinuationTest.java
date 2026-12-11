@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * JF-693 over HTTP: {@code POST /api/conversations/{id}/btw/{exchangeId}/side} continues a {@code /btw} exchange as a
@@ -390,9 +391,14 @@ class ApiSideContinuationTest extends FunctionalTest {
         return seeded;
     }
 
-    /** A moment past every row seeded so far, in whole milliseconds, as the database keeps it. */
+    /**
+     * A moment past every row seeded so far, in whole milliseconds as the database keeps it, and already past when
+     * returned, as a question's time always is: a row written after it is dated after it.
+     */
     private static Instant soon() {
-        return AppClock.now().plusMillis(5).truncatedTo(ChronoUnit.MILLIS);
+        var soon = AppClock.now().plusMillis(5).truncatedTo(ChronoUnit.MILLIS);
+        while (!AppClock.now().isAfter(soon)) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        return soon;
     }
 
     private static SideThreads.Exchange ask(long conversationId, String question, String answer, Instant askedAt) {
