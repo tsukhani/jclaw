@@ -283,6 +283,12 @@ function clearBubble(m: StreamingMessage) {
   delete m._contextTokens
 }
 
+function handleStreamErrorEvent(m: StreamingMessage, event: { content?: unknown }) {
+  m.content = typeof event.content === 'string' ? event.content : ''
+  // A failed turn saves no reply row, so nothing pairs with it and it keeps its place.
+  m._local = true
+}
+
 export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   const {
     messages, selectedConvoId, subagentTranscript, selectedAgentId,
@@ -838,12 +844,6 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // Collapsing thinking + swapping in final content shifts layout height.
     // Re-pin to the bottom so the next thing the user sees is fully in view.
     followToBottom()
-  }
-
-  function handleStreamErrorEvent(m: StreamingMessage, event: { content?: unknown }) {
-    m.content = typeof event.content === 'string' ? event.content : ''
-    // A failed turn saves no reply row, so nothing pairs with it and it keeps its place.
-    m._local = true
   }
 
   function handleStreamStoppedEvent(m: StreamingMessage) {
