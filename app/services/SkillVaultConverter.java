@@ -755,7 +755,7 @@ public final class SkillVaultConverter {
             var kind = kind(path);
             if (kind == Kind.CODE) return Source.CODE;
             if (kind != Kind.AS_IS || SkillValueFiles.isDocument(path)) return Source.DOCUMENT;
-            return SkillValueFiles.isSectioned(path) ? Source.OPTIONS : Source.DATA;
+            return SkillValueFiles.isSectioned(path, text) ? Source.OPTIONS : Source.DATA;
         }
 
         /**
@@ -1048,8 +1048,9 @@ public final class SkillVaultConverter {
 
         /**
          * Code is what {@link #isTool} says. A document is prose in another format than Markdown, or a text file with
-         * no extension such as a README; anything else that is not Markdown or a license is used as it is, and so is
-         * any file in a templates folder but a PDF or a word processor's document.
+         * no extension such as a README, but for one of {@code [section]}s, as an inventory named {@code hosts} is;
+         * anything else that is not Markdown or a license is used as it is, and so is any file in a templates folder
+         * but a PDF or a word processor's document.
          */
         private Kind classify(String path) throws IOException {
             if (isTool(path)) return Kind.CODE;
@@ -1059,7 +1060,10 @@ public final class SkillVaultConverter {
             if (endsWithAny(lower, MARKDOWN_EXTENSIONS)) return Kind.MARKDOWN;
             if (inTemplatesFolder(path) && !endsWithAny(lower, OFFICE_DOCUMENTS)) return Kind.AS_IS;
             if (endsWithAny(lower, TEXT_DOCUMENTS) || endsWithAny(lower, RICH_DOCUMENTS)) return Kind.DOCUMENT;
-            if (name.indexOf('.') < 0 && text(path) != null) return Kind.DOCUMENT;
+            if (name.indexOf('.') < 0 && text(path) instanceof String text
+                    && !SkillValueFiles.isSectioned(path, text)) {
+                return Kind.DOCUMENT;
+            }
             return Kind.AS_IS;
         }
 

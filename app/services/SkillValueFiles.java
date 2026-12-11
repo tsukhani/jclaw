@@ -174,7 +174,7 @@ final class SkillValueFiles {
             if (mapping != null) return objectValues(path, stem, mapping, stripped);
         }
         // A credentials file of sections, as AWS writes one, splits as an INI file does.
-        var parsed = assignments(text, Colons.ANY, true, path);
+        var parsed = assignments(text, Colons.ANY, true, isSectioned(path, text), path);
         if (parsed != null && !parsed.flags()
                 && parsed.values().stream().noneMatch(v -> keyHoldsAValue(Objects.requireNonNull(v.key())))) {
             return parsed.values();
@@ -220,7 +220,8 @@ final class SkillValueFiles {
     private static @Nullable Parsed lines(String path, String text) {
         var lower = lowerOriginal(path);
         boolean colons = COLON_EXTENSIONS.stream().anyMatch(lower::endsWith);
-        return assignments(text, colons ? Colons.VALUED : Colons.NONE, isSectioned(path), path);
+        boolean sectioned = isSectioned(path, text);
+        return assignments(text, colons ? Colons.VALUED : Colons.NONE, sectioned, sectioned, path);
     }
 
     /**
@@ -310,8 +311,24 @@ final class SkillValueFiles {
         return !SecretRedactor.redactShapes(key).equals(key) || SkillKeyFinder.holdsAKeyRun(key) || UUID.matcher(key).find();
     }
 
-    /** Whether {@code path} names a file of {@code [section]}s: an INI file, an option file, an inventory or TOML. */
-    static boolean isSectioned(String path) {
+    /**
+     * Whether {@code text}, the file at {@code path}, is a file of {@code [section]}s: an INI file, an option file, an
+     * inventory or TOML by its extension, or, with none, as Ansible's inventories often are ({@code hosts},
+     * {@code production}), one that opens with a section's header, as configparser requires, and reads as an INI file
+     * setting a variable. A README's prose reads as no INI line, even below a {@code [link]} line, and headers over
+     * bare words could as well be a README's contents as an inventory's hosts, setting nothing for the vault: both
+     * stay documents.
+     */
+    static boolean isSectioned(String path, String text) {
+        if (isSectioned(path)) return true;
+        if (original(path).indexOf('.') >= 0) return false;
+        return text.lines().map(String::strip)
+                .filter(l -> !l.isEmpty() && !l.startsWith("#") && !l.startsWith(";") && !l.startsWith("!")).findFirst()
+                .filter(l -> SECTION.matcher(l).matches()).isPresent()
+                && assignments(text, Colons.NONE, true, true, path) != null;
+    }
+
+    private static boolean isSectioned(String path) {
         var lower = lowerOriginal(path);
         return SECTIONED_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
@@ -418,13 +435,13 @@ final class SkillValueFiles {
 
     /**
      * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
-     * {@code sections}, a section header, is no such line. In an INI-family file at {@code path}, a {@code ;} starts
-     * a comment too and an option a section names alone is a flag, as is a host an inventory's section names with
-     * variables set on its line, each of them a value, indented or not. A key two sections share is named with its
-     * section in front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
+     * {@code sections}, a section header, is no such line. Where {@code ini}, as in an INI-family file, a {@code ;}
+     * starts a comment too and an option a section names alone is a flag, as is a host an inventory's section names
+     * with variables set on its line, each of them a value, indented or not. A key two sections share is named with
+     * its section in front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
      */
-    private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, String path) {
-        boolean ini = isSectioned(path);
+    private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, boolean ini,
+                                                String path) {
         boolean indentedFlags = indentedFlags(text, path, ini);
         var found = new ArrayList<Assignment>();
         boolean flags = false;

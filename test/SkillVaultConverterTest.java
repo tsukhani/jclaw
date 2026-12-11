@@ -2245,6 +2245,58 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * An inventory with no extension, as Ansible's are often named {@code hosts} or {@code inventory}, is read as the
+     * same file named {@code inventory.ini} is: its password replaced in place where JClaw can replace it, the whole
+     * file taken to the vault where it cannot, as a password of several words unquoted is.
+     */
+    @Test
+    void anInventoryWithNoExtensionIsReadAsTheSameFileNamedInventoryIniIs() throws Exception {
+        var hosts = "[web]\nweb1.example.com ansible_password=\"correct horse battery\"\n\n"
+                + "[all:vars]\nansible_become_password=correct horse staple\n";
+        var inventory = "[all:vars]\nansible_user=deploy\nansible_password=%s\n\n[web]\nweb1.example.com\n"
+                + "web2.example.com ansible_port=2222\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts", hosts,
+                "tools/inventory", inventory.formatted("Tr0ub4dor3ans"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts (the whole file)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/inventory", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts (the whole file)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/inventory (line 3)\n```\n",
+                "tools/inventory", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A file with no extension is one of {@code [group]}s, an inventory used as it is from tools/, only when it opens
+     * with a group's header and reads as such a file setting a variable. A README's prose reads as none, even below a
+     * {@code [link]} line; headers over bare words could as well be a README's contents as an inventory's hosts; and
+     * {@code NAME=value} lines before the first header are no INI file's: each stays a document, in references/.
+     */
+    @Test
+    void aFileWithNoExtensionIsAnInventoryOnlyWhenItOpensWithAGroupAndSetsAVariable() throws Exception {
+        var hosts = "# staging\n[web]\nweb1.example.com\nweb2.example.com ansible_port=2222\n\n[db:children]\nweb\n";
+        var readme = "[link]\nSee the playbook for what each host runs.\n";
+        var contents = "[Contents]\nInstallation\nUsage\n";
+        var defaults = "level=2\n\n[extra]\nmode=fast\n";
+        var dir = skill("SKILL.md", HEAD, "hosts", hosts, "README", readme, "contents", contents, "defaults", defaults);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("README", "references/README.md", 1, false, null),
+                new Moved("contents", "references/contents.md", 1, false, null),
+                new Moved("defaults", "references/defaults.md", 1, false, null),
+                new Moved("hosts", "tools/hosts", 1, false, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/hosts", hosts, "references/README.md", readme,
+                "references/contents.md", contents, "references/defaults.md", defaults), written(converted));
+    }
+
+    /**
      * A host written as a range, as {@code web[01:03]}, {@code db-[a:f]} or {@code app[01:10:2]} is, and a host line
      * written indented, since Ansible strips each line it reads, are host lines as a plain name is: a quoted password
      * of several words on one is replaced in place, and one of one word takes the inventory to the vault whole.
