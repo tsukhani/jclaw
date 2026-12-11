@@ -64,6 +64,9 @@ public final class SecretRedactor {
             // X-Api-Key: ..., MEDIA_API_KEY=..., "client_secret": "...", "password": "..."
             new Named(Pattern.compile("(?i)(?:api[-_ ]?key|access[-_]?key|private[-_]?key|subscription[-_]?key|secret|password|passwd"
                     + "|passphrase)" + NAME_TAIL + SEPARATOR), Bare.WORD, true),
+            // Ansible's other names for a password, ansible_become_pass, ansible_ssh_pass, ansible_sudo_pass: no word
+            // above is in them, and a bare _pass would take bypass or compass
+            new Named(Pattern.compile("(?i)\\bansible_(?:[a-z]{1,16}+_){0,2}+pass" + SEPARATOR), Bare.WORD, true),
             // X-Functions-Key: ...
             new Named(Pattern.compile("(?i)\\bx-[\\w-]{0,40}?key" + SEPARATOR), Bare.WORD, true),
             // SERVICE_KEY=...

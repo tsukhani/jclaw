@@ -68,6 +68,39 @@ class SecretRedactorTest extends UnitTest {
     }
 
     @Test
+    void masksAPasswordSetUnderAnsiblesPassNamesAsUnderAnsiblePassword() {
+        var mask = SecretRedactor.MASK;
+        assertEquals("web1 ansible_become_pass=" + mask + " ansible_ssh_pass=" + mask + " ansible_sudo_pass=" + mask,
+                SecretRedactor.redact("web1 ansible_become_pass=Tr0ub4dor3x ansible_ssh_pass=Tr0ub4dor3y"
+                        + " ansible_sudo_pass=Tr0ub4dor3z"));
+        assertEquals("exec: ansible-playbook site.yml -e ansible_become_pass=" + mask + " -i hosts",
+                SecretRedactor.redact("exec: ansible-playbook site.yml -e ansible_become_pass=Tr0ub4dor3x -i hosts"));
+        assertEquals("{\"ansible_password\":\"" + mask + "\",\"ansible_ssh_pass\":\"" + mask + "\"}",
+                SecretRedactor.redact("{\"ansible_password\":\"Tr0ub4dor3a\",\"ansible_ssh_pass\":\"Tr0ub4dor3y\"}"));
+        // Inside a logged argument's quoted string an unquoted value runs to the string's end, for either name.
+        for (var name : List.of("ansible_password", "ansible_become_pass")) {
+            assertEquals("args: {\\\"command\\\":\\\"ansible-playbook -e " + name + "=" + mask + "\\\"}",
+                    SecretRedactor.redact("args: {\\\"command\\\":\\\"ansible-playbook -e " + name + "=Tr0ub4dor3x"
+                            + " site.yml\\\"}"));
+        }
+    }
+
+    @Test
+    void leavesBypassAsItIs() {
+        assertEquals("exec: route add bypass=true", SecretRedactor.redact("exec: route add bypass=true"));
+    }
+
+    @Test
+    void leavesPassthroughAsItIs() {
+        assertEquals("exec: mount passthrough=1", SecretRedactor.redact("exec: mount passthrough=1"));
+    }
+
+    @Test
+    void leavesCompassAsItIs() {
+        assertEquals("heading compass=north", SecretRedactor.redact("heading compass=north"));
+    }
+
+    @Test
     void masksTheValueOfAConfigWriteThatNamesACredential() {
         assertMasked("Executing tool 'jclaw_api' (args: {\"method\":\"POST\",\"path\":\"/api/config\",\"body\":"
                 + "{\"key\":\"provider.acme.apiKey\",\"value\":\"plain-credential-42\"}})", "plain-credential-42", "provider.acme.apiKey");

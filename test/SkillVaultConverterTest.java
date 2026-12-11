@@ -2212,6 +2212,39 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * Ansible's older names for a password, {@code ansible_become_pass}, {@code ansible_ssh_pass} and
+     * {@code ansible_sudo_pass}, are a password's as {@code ansible_password} is, on a host line or under a group's
+     * vars: replaced in place where JClaw can replace it, the inventory taken to the vault whole where it cannot.
+     */
+    @Test
+    void anInventorysPasswordUnderAnsiblesPassNamesGoesToTheVaultAsAnsiblePasswordsDoes() throws Exception {
+        var inventory = "[web]\nweb1.example.com ansible_become_pass=%s ansible_port=2222\n"
+                + "web2.example.com ansible_sudo_pass=\"%s\"\n\n[all:vars]\nansible_ssh_pass=%s\n";
+        var hosts = "[web]\nweb1.example.com ansible_become_pass=hunter\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts,
+                "tools/inventory.ini", inventory.formatted("Tr0ub4dor3x", "correct horse battery", "Tr0ub4dor3y"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts.ini (the whole file)"),
+                new Declared("ANSIBLE_BECOME_PASS", SECRET, "tools/inventory.ini (line 2)"),
+                new Declared("ANSIBLE_SUDO_PASS", SECRET, "tools/inventory.ini (line 3)"),
+                new Declared("ANSIBLE_SSH_PASS", SECRET, "tools/inventory.ini (line 6)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts.ini", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/inventory.ini", "keys-replaced",
+                        List.of("ANSIBLE_BECOME_PASS", "ANSIBLE_SUDO_PASS", "ANSIBLE_SSH_PASS"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
+                + "ANSIBLE_BECOME_PASS=   # From tools/inventory.ini (line 2)\n"
+                + "ANSIBLE_SUDO_PASS=   # From tools/inventory.ini (line 3)\n"
+                + "ANSIBLE_SSH_PASS=   # From tools/inventory.ini (line 6)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_BECOME_PASS", "$ANSIBLE_SUDO_PASS", "$ANSIBLE_SSH_PASS")),
+                written(converted));
+    }
+
+    /**
      * A host written as a range, as {@code web[01:03]}, {@code db-[a:f]} or {@code app[01:10:2]} is, and a host line
      * written indented, since Ansible strips each line it reads, are host lines as a plain name is: a quoted password
      * of several words on one is replaced in place, and one of one word takes the inventory to the vault whole.
