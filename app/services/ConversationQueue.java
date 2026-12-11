@@ -1009,9 +1009,10 @@ public class ConversationQueue {
         } else if (release.handed().isEmpty()) {
             announceBusy(conversationId, false);
         } else {
-            QueueDrainOrchestrator.runOwned(conversationId, release.handedGeneration(), release.handed());
-            // The message left the queue: every tab open on the conversation reads it again.
+            // The message left the queue: every tab open on the conversation reads it again. Ahead of the run, as
+            // afterChange does, so the run's own release, announced on its thread, comes last.
             announceBusy(conversationId, true);
+            QueueDrainOrchestrator.runOwned(conversationId, release.handedGeneration(), release.handed());
         }
         return OperatorStop.STOPPED;
     }

@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -492,6 +493,39 @@ class ConversationQueueLineTest extends UnitTest {
         long d = id(stopped, "C");
         var heardStopped = heard(stopped, () -> ConversationQueue.runNow(stopped, "web", d, turn));
         assertEquals(BusyAnnouncements.busy(stopped, true), heardStopped.getFirst(), "C took over: " + heardStopped);
+    }
+
+    @Test
+    void runNowThatStopsATurnSaysBusyBeforeTheRequestItHandsOnCanSayIdle() throws InterruptedException {
+        long convId = conversation(22850L);
+        var flag = busyWith(convId, "A", "B", "C");
+        var turn = ConversationQueue.ownerTurnOf(convId, flag);
+        long c = id(convId, "C");
+        var stopper = Thread.currentThread();
+        var handedReleased = new CountDownLatch(1);
+        var heard = new CopyOnWriteArrayList<Map<String, Object>>();
+        // The stopping thread is held up as it announces, as on a loaded host, for up to the second the request it
+        // handed on takes to end on a thread of its own and say so.
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (!NotificationBus.BUS_CONVERSATION_BUSY.equals(type) || !Long.valueOf(convId).equals(data.get("conversationId"))) return;
+            if (Thread.currentThread() == stopper) {
+                try {
+                    handedReleased.await(1, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            heard.add(data);
+            if (Thread.currentThread() != stopper) handedReleased.countDown();
+        });
+        try {
+            assertEquals(RunNow.STOPPED, ConversationQueue.runNow(convId, "web", c, turn));
+            awaitReleased(convId);
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of(BusyAnnouncements.busy(convId, true), BusyAnnouncements.busy(convId, false)), heard);
     }
 
     @Test
