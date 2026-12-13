@@ -1152,7 +1152,9 @@ public class AgentRunner {
         // JCLAW-39: async memory auto-capture for the completed turn. Runs on
         // its own virtual thread after the reply is persisted, so it never
         // blocks the response. No-op in test mode / when disabled.
-        if (committed) MemoryAutoCapture.captureAsync(agent, conversationId, userMessage, response);
+        if (committed) {
+            MemoryAutoCapture.captureAsync(agent, conversationId, sink.savedRequestId(), userMessage, response);
+        }
         if (committed) ChecklistCloseout.afterReply(agent, conversationId, response, truncated);
 
         var updatedConversation = Tx.run(() -> ConversationService.findById(conversationId));

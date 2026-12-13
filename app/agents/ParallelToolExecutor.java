@@ -77,8 +77,10 @@ public final class ParallelToolExecutor {
      * effects on shared state (message lists, image collector, DB). Safe
      * to call from multiple virtual threads concurrently.
      */
+    @SuppressWarnings("java:S107") // the run's scope ids, its stop signals and where its status goes
     static ToolRegistry.ToolResult runToolCall(ToolCall toolCall, Agent agent,
                                                @Nullable Long conversationId,
+                                               @Nullable Long requestId,
                                                @Nullable Long taskRunId,
                                                BooleanSupplier cancelled,
                                                @Nullable AtomicBoolean turnCancel,
@@ -126,8 +128,8 @@ public final class ParallelToolExecutor {
         // JCLAW-462: expose the run scope (conversation id for chat, task-run
         // id for task fires) to tools that need it (ccr_retrieve) via
         // ToolContext, set on this tool's own VT.
-        var result = ToolContext.withScope(conversationId, taskRunId, cancelled, turnCancel, toolCall.id(),
-                () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
+        var scope = new ToolContext.Scope(conversationId, requestId, taskRunId, cancelled, turnCancel, toolCall.id());
+        var result = ToolContext.withScope(scope, () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
         logResult(agent, displayName, result.text());
         return result;
     }
@@ -229,6 +231,8 @@ public final class ParallelToolExecutor {
         // TaskRunSink. Surface the task-run id so ccr_retrieve can scan that
         // schema. null for the chat path (ConversationSink).
         Long taskRunId = (sink instanceof TaskRunSink trs) ? trs.taskRunId() : null;
+        // From this sink, not the newest USER row: an inline child saves its own task in the same conversation.
+        var requestId = sink.savedRequestId();
         // A subagent's stop flag is bound to the child's own thread, which the work-unit threads below do not inherit.
         var subagentRun = SubagentRegistry.currentRun();
         // An inline subagent's loop and a task fire's pass no turn flag; the run's stop flag or the fire's cancel
@@ -248,12 +252,12 @@ public final class ParallelToolExecutor {
         try (var _ = forwardKill(subagentRun, isCancelled)) {
             if (n == 1) {
                 if (turnCancel == null || !turnCancel.get()) {
-                    results[0] = runToolCall(toolCalls.getFirst(), agent, conversationId, taskRunId, cancelled,
-                            turnCancel, onStatus, offeredTools);
+                    results[0] = runToolCall(toolCalls.getFirst(), agent, conversationId, requestId, taskRunId,
+                            cancelled, turnCancel, onStatus, offeredTools);
                 }
             } else {
-                dispatchMultiToolCalls(toolCalls, agent, conversationId, taskRunId, results, onStatus, turnCancel,
-                        cancelled, offeredTools);
+                dispatchMultiToolCalls(toolCalls, agent, conversationId, requestId, taskRunId, results, onStatus,
+                        turnCancel, cancelled, offeredTools);
             }
         }
         if (conversationId != null) {
@@ -303,6 +307,7 @@ public final class ParallelToolExecutor {
     @SuppressWarnings("java:S107") // scheduling state; collapses into DispatchContext once the latch is known
     private static void dispatchMultiToolCalls(List<ToolCall> toolCalls, Agent agent,
                                                @Nullable Long conversationId,
+                                               @Nullable Long requestId,
                                                @Nullable Long taskRunId,
                                                ToolRegistry.ToolResult[] results,
                                                @Nullable Consumer<String> onStatus,
@@ -323,8 +328,8 @@ public final class ParallelToolExecutor {
 
         int workUnits = safeCalls.size() + unsafeGroups.size();
         var latch = new CountDownLatch(workUnits);
-        var ctx = new DispatchContext(
-                toolCalls, agent, conversationId, taskRunId, onStatus, isCancelled, cancelled, latch, offeredTools);
+        var ctx = new DispatchContext(toolCalls, agent, conversationId, requestId, taskRunId, onStatus, isCancelled,
+                cancelled, latch, offeredTools);
         // JCLAW-882: the work-unit threads below inherit nothing, so an LLM call
         // a tool makes on its own (a subagent's bootstrap summary, a memory
         // rerank) would dispatch unbound and go uncounted. Hand each unit the
@@ -369,7 +374,7 @@ public final class ParallelToolExecutor {
      * index or group) are passed separately.
      */
     private record DispatchContext(List<ToolCall> toolCalls, Agent agent,
-                                   @Nullable Long conversationId,
+                                   @Nullable Long conversationId, @Nullable Long requestId,
                                    @Nullable Long taskRunId, @Nullable Consumer<String> onStatus,
                                    @Nullable AtomicBoolean isCancelled, BooleanSupplier cancelled,
                                    CountDownLatch latch, @Nullable Set<String> offeredTools) {}
@@ -379,8 +384,8 @@ public final class ParallelToolExecutor {
         try {
             if (ctx.isCancelled() instanceof AtomicBoolean stop && stop.get()) return;
             results[i] = runToolCallSafely(
-                    ctx.toolCalls().get(i), ctx.agent(), ctx.conversationId(), ctx.taskRunId(), ctx.cancelled(),
-                    ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
+                    ctx.toolCalls().get(i), ctx.agent(), ctx.conversationId(), ctx.requestId(), ctx.taskRunId(),
+                    ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
         } finally {
             ctx.latch().countDown();
         }
@@ -420,8 +425,8 @@ public final class ParallelToolExecutor {
     private static void runInGroup(DispatchContext ctx, ToolRegistry.ToolResult[] results, int idx) {
         if (ctx.isCancelled() instanceof AtomicBoolean stop && stop.get()) return;
         results[idx] = runToolCallSafely(
-                ctx.toolCalls().get(idx), ctx.agent(), ctx.conversationId(), ctx.taskRunId(), ctx.cancelled(),
-                ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
+                ctx.toolCalls().get(idx), ctx.agent(), ctx.conversationId(), ctx.requestId(), ctx.taskRunId(),
+                ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
     }
 
     /** One virtual thread per read, carrying the group thread's turn and subagent bindings as each call's own does. */
@@ -443,15 +448,18 @@ public final class ParallelToolExecutor {
      * Dispatch one call and convert anything it throws, an Error included, into an
      * {@code Error executing tool} {@link ToolRegistry.ToolResult}.
      */
+    @SuppressWarnings("java:S107") // runToolCall's call surface
     private static ToolRegistry.ToolResult runToolCallSafely(ToolCall tc, Agent agent,
                                                              @Nullable Long conversationId,
+                                                             @Nullable Long requestId,
                                                              @Nullable Long taskRunId,
                                                              BooleanSupplier cancelled,
                                                              @Nullable AtomicBoolean turnCancel,
                                                              @Nullable Consumer<String> onStatus,
                                                              @Nullable Set<String> offeredTools) {
         try {
-            return runToolCall(tc, agent, conversationId, taskRunId, cancelled, turnCancel, onStatus, offeredTools);
+            return runToolCall(tc, agent, conversationId, requestId, taskRunId, cancelled, turnCancel, onStatus,
+                    offeredTools);
         } catch (Exception e) {
             EventLogger.error("tool", agent.name, null,
                     "Tool '%s' threw: %s"

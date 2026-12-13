@@ -156,12 +156,42 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(conv, "First answer", null);
         var latest = ConversationService.appendUserMessage(conv, "Second question");
 
-        var p = MemoryAutoCapture.chatTurnSource(conv.id).apply("m1");
+        var p = MemoryAutoCapture.chatTurnSource(conv.id, null).apply("m1");
 
         assertEquals(conv.id, p.sourceConversationId());
         assertEquals(latest.id, p.sourceMessageId());
         assertEquals("extractor/m1", p.actor());
         assertEquals(MemoryAuthorType.HUMAN_TURN, p.authorType());
+    }
+
+    @Test
+    void theChatPathNamesTheRowItsTurnSavedThoughANewerRequestFollowsIt() {
+        var conv = ConversationService.create(agent, "web", "u-provenance-saved");
+        var request = ConversationService.appendUserMessage(conv, "I moved to Porto last month.");
+        ConversationService.appendAssistantMessage(conv, "Noted.", null);
+        var queued = ConversationService.appendUserMessage(conv, "What is the weather there?");
+
+        assertEquals(List.of(request.id, queued.id), java.util.Arrays.asList(
+                MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1").sourceMessageId(),
+                MemoryAutoCapture.chatTurnSource(conv.id, null).apply("m1").sourceMessageId()));
+    }
+
+    @Test
+    void theChatPathJudgesAnIncludedAnswerOnTheRowItsTurnSavedNotOnANewerOne() {
+        var conv = ConversationService.create(agent, "web", "u-provenance-saved-side");
+        var request = ConversationService.appendUserMessage(conv, "Is the hook fixed?");
+        var included = ConversationService.appendUserMessage(conv,
+                "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.", null, null,
+                new models.Message.Kind("side_answer",
+                        "{\"sideId\":7,\"title\":\"Find the hook\",\"text\":\"The deploy hook.\"}"));
+
+        assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1").sourceMessageId());
+        assertNull(MemoryAutoCapture.chatTurnSource(conv.id, included.id));
+        assertEquals(List.of(request.id, "process:side/7"),
+                java.util.Arrays.asList(MemoryAutoCapture.turnRequest(conv.id, request.id).messageId(),
+                        MemoryAutoCapture.turnRequest(conv.id, included.id).sideActor()));
+        assertNull(MemoryAutoCapture.turnRequest(conv.id, request.id).sideActor(),
+                "a later request's included answer is no part of this turn's");
     }
 
     @Test
@@ -180,7 +210,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendAssistantMessage(conv, "Staging is fine.", null);
 
         assertEquals(request.id, MemoryAutoCapture.latestUserMessageId(conv.id));
-        assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id).apply("m1").sourceMessageId());
+        assertEquals(request.id, MemoryAutoCapture.chatTurnSource(conv.id, null).apply("m1").sourceMessageId());
     }
 
     private static final String SIDE_SKIP = "Auto-capture skipped: conversation %d's turn answered a side"
@@ -191,12 +221,14 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var conv = ConversationService.create(a, "web", "u-provenance-side-" + a.id);
         ConversationService.appendUserMessage(conv, "Is the hook fixed?");
         ConversationService.appendAssistantMessage(conv, "Not yet.", null);
-        ConversationService.appendUserMessage(conv, "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.",
-                null, null, new models.Message.Kind("side_answer",
+        var request = ConversationService.appendUserMessage(conv,
+                "From side conversation \u201cFind the hook\u201d:\n\nThe deploy hook.", null, null,
+                new models.Message.Kind("side_answer",
                         "{\"sideId\":7,\"title\":\"Find the hook\",\"text\":\"The deploy hook.\"}"));
-        var events = services.EventLogger.captureForTest(
-                () -> MemoryAutoCapture.captureAsync(a, conv.id, "From side conversation", "So the deploy hook."));
-        assertNull(MemoryAutoCapture.chatTurnSource(conv.id), "test precondition: the turn answers the side's words");
+        var events = services.EventLogger.captureForTest(() -> MemoryAutoCapture.captureAsync(a, conv.id, request.id,
+                "From side conversation", "So the deploy hook."));
+        assertNull(MemoryAutoCapture.chatTurnSource(conv.id, request.id),
+                "test precondition: the turn answers the side's words");
         assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
         return events.stream().map(services.EventLogger.Captured::message)
                 .filter(m -> m.startsWith("Auto-capture skipped:")).map(m -> m.replace(String.valueOf(conv.id), "#"))
@@ -219,7 +251,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var latest = ConversationService.appendUserMessage(conv, "I'm a group member");
 
         var p = agents.DangerousActionGate.withOwnerInitiated(false,
-                () -> MemoryAutoCapture.chatTurnSource(conv.id)).apply("m1");
+                () -> MemoryAutoCapture.chatTurnSource(conv.id, latest.id)).apply("m1");
 
         assertEquals(conv.id, p.sourceConversationId());
         assertEquals(latest.id, p.sourceMessageId());
@@ -234,7 +266,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         ConversationService.appendUserMessage(conv, "I'm the owner");
 
         var p = agents.DangerousActionGate.withOwnerInitiated(true,
-                () -> MemoryAutoCapture.chatTurnSource(conv.id)).apply("m1");
+                () -> MemoryAutoCapture.chatTurnSource(conv.id, null)).apply("m1");
 
         assertEquals(MemoryAuthorType.HUMAN_TURN, p.authorType());
         assertTrue(p.mayCorroborate());
@@ -242,9 +274,9 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
 
     private MemoryProvenance chatTurnOn(String channel, Boolean ownerInitiated) {
         var conv = ConversationService.create(agent, channel, "u-provenance-" + channel + "-" + ownerInitiated);
-        ConversationService.appendUserMessage(conv, "Something worth remembering");
+        var request = ConversationService.appendUserMessage(conv, "Something worth remembering");
         java.util.function.Supplier<MemoryProvenance> body =
-                () -> MemoryAutoCapture.chatTurnSource(conv.id).apply("m1");
+                () -> MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1");
         return ownerInitiated == null ? body.get() : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, body);
     }
 

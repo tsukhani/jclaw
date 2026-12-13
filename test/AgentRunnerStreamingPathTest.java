@@ -522,6 +522,110 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         }
     }
 
+    // ─── JF-76: the capture cites the turn's own request ───
+
+    /**
+     * Streams {@code request} into {@code convo}, whose onComplete first saves {@code queued} as a USER row, as the drain
+     * of a message waiting behind the turn does once the turn releases the conversation.
+     */
+    private Harness startWithAMessageQueuedBehind(Agent agent, Conversation convo, String request, String queued) {
+        var h = new Harness();
+        var cb = new AgentRunner.StreamingCallbacks(h.initConvo::set, h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
+                content -> {
+                    services.Tx.run(() -> ConversationService.appendUserMessage(
+                            ConversationService.findById(convo.id), queued));
+                    h.completed.set(content);
+                    h.terminated.countDown();
+                },
+                error -> { h.error.set(error); h.terminated.countDown(); },
+                () -> { h.cancelled.set(true); h.terminated.countDown(); });
+        AgentRunner.runStreaming(agent, convo.id, convo.channelType, convo.peerId, request, new AtomicBoolean(false),
+                cb, null);
+        return h;
+    }
+
+    /** Waits for {@code h}'s turn to end and request its capture, which runs on the stream thread after onComplete. */
+    private static void awaitCapture(Harness h, Conversation convo, String request, String queued)
+            throws InterruptedException {
+        assertTrue(h.terminated.await(60, TimeUnit.SECONDS), "the turn reaches its terminal callback");
+        assertEquals("Noted.", h.completed.get());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!memory.MemoryAutoCapture.captureRequestedForTest(convo.id) && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertEquals(List.of(request, queued), messages(convo.id).stream()
+                        .filter(m -> MessageRole.USER.value.equals(m.role)).map(m -> m.content).toList(),
+                "test precondition: the queued message is saved after the turn's own request");
+    }
+
+    private static Long userRowId(Long conversationId, String content) {
+        return messages(conversationId).stream()
+                .filter(m -> MessageRole.USER.value.equals(m.role) && content.equals(m.content))
+                .findFirst().orElseThrow().id;
+    }
+
+    @Test
+    void aMessageQueuedBehindTheTurnIsNotCitedAsTheCaptureSource() throws Exception {
+        startSseServer(contentSse("Noted."));
+        var provider = "jf76-queued-" + UUID.randomUUID();
+        configureProvider(provider);
+        var agent = persistAgent("jf76-queued-" + UUID.randomUUID(), provider, "test-model");
+        var convo = persistConversation(agent, "web", "u-jf76-queued");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        try {
+            var request = "I moved to Porto last month.";
+            var queued = "What is the weather there?";
+            awaitCapture(startWithAMessageQueuedBehind(agent, convo, request, queued), convo, request, queued);
+
+            var source = memory.MemoryAutoCapture.captureSourceForTest(convo.id);
+            assertNotNull(source, "the turn requested a capture");
+            var provenance = source.apply("m1");
+            assertEquals(convo.id, provenance.sourceConversationId());
+            assertEquals(userRowId(convo.id, request), provenance.sourceMessageId());
+            assertEquals(models.MemoryAuthorType.HUMAN_TURN, provenance.authorType());
+        } finally {
+            services.ConversationQueue.releaseOwnership(convo.id);
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        }
+    }
+
+    @Test
+    void aGuestTurnsCaptureIsTheGuestsAndAnOwnersIsTheOperators() throws Exception {
+        startSseServer(contentSse("Noted."));
+        var provider = "jf76-guest-" + UUID.randomUUID();
+        configureProvider(provider);
+        var agent = persistAgent("jf76-guest-" + UUID.randomUUID(), provider, "test-model");
+        var guestChat = persistConversation(agent, "telegram", "-100761");
+        var ownerChat = persistConversation(agent, "telegram", "761");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        try {
+            var guestTurn = agents.DangerousActionGate.withOwnerInitiated(false, () -> startWithAMessageQueuedBehind(
+                    agent, guestChat, "I keep a kayak by the lake.", "And a canoe."));
+            awaitCapture(guestTurn, guestChat, "I keep a kayak by the lake.", "And a canoe.");
+            var ownerTurn = agents.DangerousActionGate.withOwnerInitiated(true, () -> startWithAMessageQueuedBehind(
+                    agent, ownerChat, "I keep the NAS in the basement.", "And the router?"));
+            awaitCapture(ownerTurn, ownerChat, "I keep the NAS in the basement.", "And the router?");
+
+            var guest = java.util.Objects.requireNonNull(
+                    memory.MemoryAutoCapture.captureSourceForTest(guestChat.id)).apply("m1");
+            var owner = java.util.Objects.requireNonNull(
+                    memory.MemoryAutoCapture.captureSourceForTest(ownerChat.id)).apply("m1");
+            assertEquals(List.of(models.MemoryAuthorType.GUEST_TURN, userRowId(guestChat.id, "I keep a kayak by the lake.")),
+                    List.of(guest.authorType(), guest.sourceMessageId()));
+            assertEquals(List.of(models.MemoryAuthorType.HUMAN_TURN,
+                            userRowId(ownerChat.id, "I keep the NAS in the basement.")),
+                    List.of(owner.authorType(), owner.sourceMessageId()));
+        } finally {
+            services.ConversationQueue.releaseOwnership(guestChat.id);
+            services.ConversationQueue.releaseOwnership(ownerChat.id);
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        }
+    }
+
     // ─── JCLAW-1388: a stopped turn leaves a stop marker under its request ───
 
     private static final String STOP_MARKER = ConversationService.MESSAGE_KIND_STOP_MARKER;

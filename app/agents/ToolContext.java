@@ -32,13 +32,15 @@ public final class ToolContext {
     private ToolContext() {}
 
     /**
-     * The scope ids visible to a tool during its dispatch; at most one id is set. {@code cancel}
-     * reads the turn's stop signals (Stop in chat, a subagent kill), or is null when it has none;
-     * {@code turnCancel} is the turn's own cancel flag, which {@link #onCancel} registers against;
-     * {@code toolCallId} is the model's id for the call being dispatched.
+     * The scope ids visible to a tool during its dispatch; at most one of {@code conversationId} and
+     * {@code taskRunId} is set. {@code requestId} is the USER row the dispatching turn saved in that
+     * conversation, null when it saved none; {@code cancel} reads the turn's stop signals (Stop in chat, a subagent
+     * kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag, which {@link #onCancel}
+     * registers against; {@code toolCallId} is the model's id for the call being dispatched.
      */
-    public record Scope(@Nullable Long conversationId, @Nullable Long taskRunId, @Nullable BooleanSupplier cancel,
-                        @Nullable AtomicBoolean turnCancel, @Nullable String toolCallId) {}
+    public record Scope(@Nullable Long conversationId, @Nullable Long requestId, @Nullable Long taskRunId,
+                        @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
+                        @Nullable String toolCallId) {}
 
     private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
 
@@ -65,8 +67,13 @@ public final class ToolContext {
     public static <T> T withScope(@Nullable Long conversationId, @Nullable Long taskRunId,
                                   @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
                                   @Nullable String toolCallId, Supplier<T> body) {
+        return withScope(new Scope(conversationId, null, taskRunId, cancel, turnCancel, toolCallId), body);
+    }
+
+    /** Run {@code body} with {@code scope} visible to the accessors below. */
+    public static <T> T withScope(Scope scope, Supplier<T> body) {
         var prev = SCOPE.get();
-        SCOPE.set(new Scope(conversationId, taskRunId, cancel, turnCancel, toolCallId));
+        SCOPE.set(scope);
         try {
             return body.get();
         } finally {
@@ -95,6 +102,15 @@ public final class ToolContext {
     public static boolean noParentChat() {
         var s = SCOPE.get();
         return s != null && s.conversationId() == null;
+    }
+
+    /**
+     * The USER row the dispatching turn saved, or {@code null} outside a dispatch or for a turn that saved none, such
+     * as a yield's resume, which answers a row saved before it.
+     */
+    public static @Nullable Long requestId() {
+        var s = SCOPE.get();
+        return s == null ? null : s.requestId();
     }
 
     /** The active task-run id (task-fire path), or {@code null} outside a task tool dispatch. */

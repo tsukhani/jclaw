@@ -1213,7 +1213,9 @@ final class StreamingAgentRunner {
         // Placed after finalize (response persisted + terminal emitted) so it
         // never blocks delivery; the YIELDED_RESPONSE path above already returned.
         // A reply the fence dropped belongs to a stopped turn, whose exchange is not captured.
-        if (committed) MemoryAutoCapture.captureAsync(agent, conversation.id, userMessage, post.content());
+        if (committed) {
+            MemoryAutoCapture.captureAsync(agent, conversation.id, sink.savedRequestId(), userMessage, post.content());
+        }
     }
 
     /**

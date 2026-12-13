@@ -176,12 +176,21 @@ public final class MemoryAutoCapture {
     /** One lock per agent id (JCLAW-965). Bounded by the agent count, so never reaped. */
     private static final ConcurrentMap<String, ReentrantLock> CAPTURE_LOCKS = new ConcurrentHashMap<>();
 
-    // Test mode never captures, so this records which conversations a turn asked to capture.
-    private static final Set<Long> CAPTURE_REQUESTS_FOR_TEST = ConcurrentHashMap.newKeySet();
+    // Test mode never captures, so this records, per conversation, the source its latest turn's capture would cite.
+    private static final ConcurrentMap<Long, Function<String, MemoryProvenance>> CAPTURE_SOURCES_FOR_TEST =
+            new ConcurrentHashMap<>();
 
     /** Whether a turn in {@code conversationId} reached {@link #captureAsync} with a capturable exchange. */
     public static boolean captureRequestedForTest(Long conversationId) {
-        return CAPTURE_REQUESTS_FOR_TEST.contains(conversationId);
+        return CAPTURE_SOURCES_FOR_TEST.containsKey(conversationId);
+    }
+
+    /**
+     * The provenance, keyed by the capture model, that the latest capture requested in {@code conversationId} would
+     * store; null when no turn requested one.
+     */
+    public static @Nullable Function<String, MemoryProvenance> captureSourceForTest(Long conversationId) {
+        return CAPTURE_SOURCES_FOR_TEST.get(conversationId);
     }
 
     /** The lock capture holds for an agent's whole run; anything else rewriting that agent's memories takes it too. */
@@ -271,8 +280,11 @@ public final class MemoryAutoCapture {
      * so the reply is never blocked, resolves the provider/model, and runs the
      * pipeline. No-op in test mode, when disabled, or when the turn has no
      * usable content or answers no words of the operator's ({@link #chatTurnSource}).
+     *
+     * @param requestId the USER row the turn saved ({@link #chatTurnSource})
      */
-    public static void captureAsync(Agent agent, Long conversationId, String userMessage, String assistantResponse) {
+    public static void captureAsync(Agent agent, Long conversationId, @Nullable Long requestId, String userMessage,
+                                    String assistantResponse) {
         if (agent == null || conversationId == null) return;
         if (userMessage == null || userMessage.isBlank()
                 || assistantResponse == null || assistantResponse.isBlank()) return;
@@ -281,10 +293,9 @@ public final class MemoryAutoCapture {
         // unit-testable without the async / test-mode plumbing below. First, so
         // a turn that would capture nothing reads no conversation.
         if (!captureEligible(agent)) return;
-        // Read before forking: the turn still holds the conversation queue here, so the
-        // latest USER message is this turn's and not one queued behind it, and the sender
-        // trust is a thread-local the memory-capture thread must not be trusted to inherit.
-        final var turnSource = Tx.run(() -> chatTurnSource(conversationId));
+        // Read before forking: the sender trust is a thread-local the memory-capture thread must not be trusted to
+        // inherit.
+        final var turnSource = Tx.run(() -> chatTurnSource(conversationId, requestId));
         if (turnSource == null) {
             EventLogger.info(EVENT_CATEGORY, agent.name, null, ("Auto-capture skipped: conversation %d's turn answered"
                     + " a side conversation's included answer, whose words are the side's, not the operator's")
@@ -292,7 +303,7 @@ public final class MemoryAutoCapture {
             return;
         }
         if (Play.runningInTestMode()) {
-            CAPTURE_REQUESTS_FOR_TEST.add(conversationId);
+            CAPTURE_SOURCES_FOR_TEST.put(conversationId, turnSource);
             return;
         }
 
@@ -377,10 +388,15 @@ public final class MemoryAutoCapture {
      * side conversation's answer the operator included (JF-692): its words are the side's agent's, tool and web output
      * included, which stored as the user's turn would be held as what the operator asserted, and which
      * JCLAW-1056's assistant-side filter would drop whole, as no candidate from them touches a user turn.
-     * Call on the turn's thread, in a Tx: it reads the latest USER message and the sender trust now.
+     * Call on the turn's thread, in a Tx: it reads the sender trust now.
+     *
+     * @param requestId the USER row the turn saved; null for a turn that saved none, such as a yield's resume, whose
+     *                  request is then the newest ({@link #latestUserMessageId}), which is the turn's own only while
+     *                  the turn holds the conversation
      */
-    public static @Nullable Function<String, MemoryProvenance> chatTurnSource(Long conversationId) {
-        var request = latestUserMessage(conversationId);
+    public static @Nullable Function<String, MemoryProvenance> chatTurnSource(Long conversationId,
+                                                                             @Nullable Long requestId) {
+        var request = requestRow(conversationId, requestId);
         if (request != null && ConversationService.holdsSideAnswer(request.messageKind, request.metadata)) return null;
         var messageId = request == null ? null : request.id;
         var authorType = DangerousActionGate.operatorTurn(conversationId)
@@ -400,7 +416,7 @@ public final class MemoryAutoCapture {
     }
 
     /**
-     * The turn's request in a conversation, as {@link #latestUserMessageId} finds it.
+     * The turn's request in a conversation.
      *
      * @param sideActor the {@link MemoryProvenance#side} actor of a side conversation's answer the operator included that
      *                  the turn reads (JF-692): its request's, else the newest steered into it since; null when it reads
@@ -411,9 +427,11 @@ public final class MemoryAutoCapture {
     /**
      * {@code conversationId}'s {@link TurnRequest}. A request steered into the turn counts here, though never as the
      * turn's own: whatever the model stores after reading a side's answer may rest on it. Must run inside a transaction.
+     *
+     * @param requestId the USER row the turn saved, as {@link #chatTurnSource} takes it
      */
-    public static TurnRequest turnRequest(Long conversationId) {
-        var request = latestUserMessage(conversationId);
+    public static TurnRequest turnRequest(Long conversationId, @Nullable Long requestId) {
+        var request = requestRow(conversationId, requestId);
         if (request == null) return new TurnRequest(null, null);
         if (ConversationService.holdsSideAnswer(request.messageKind, request.metadata)) {
             return new TurnRequest(request.id, sideActor(request));
@@ -431,6 +449,16 @@ public final class MemoryAutoCapture {
     private static String sideActor(Message row) {
         var included = ConversationService.includedAnswer(row.messageKind, row.metadata);
         return MemoryProvenance.side(included == null ? null : included.sideId());
+    }
+
+    /**
+     * The row {@code requestId} names, or the newest when it is null. A turn that saved its request reads that row
+     * because the newest can be another's: an inline subagent saves its task in its parent's conversation mid-turn,
+     * and the streaming engine captures after releasing the conversation, when a message queued behind the turn may
+     * already be saved (JF-76).
+     */
+    private static @Nullable Message requestRow(Long conversationId, @Nullable Long requestId) {
+        return requestId == null ? latestUserMessage(conversationId) : Message.findById(requestId);
     }
 
     /** The row {@link #latestUserMessageId} names. */
