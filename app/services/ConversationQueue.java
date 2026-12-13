@@ -805,16 +805,22 @@ public class ConversationQueue {
      * Whether the turn that holds {@code conversationId} at {@code generation}, ending without saving its request,
      * deletes the files staged for it: not when a stop listed the request ({@link #stopListedRequest}). Otherwise, while
      * that turn still owns the conversation, it no longer answers the request, so no stop before its release lists it
-     * with files about to go (JF-951). The answer and that change share the stop's lock.
+     * with files about to go (JF-951). The answer and that change share the stop's lock. The request then leaves the
+     * conversation unrun, so the side whose included answer it was is rechecked (JF-955).
      */
     public static boolean dropUnsavedRequest(Long conversationId, long generation) {
         var state = queues.get(conversationId);
         if (state == null) return true;
+        Message.@Nullable Kind dropped = null;
         synchronized (state) {
             if (state.listedStops.contains(generation)) return false;
-            if (state.processing && state.generation == generation) state.ownerMessage = null;
-            return true;
+            if (state.processing && state.generation == generation) {
+                dropped = unsavedRequestKind(state);
+                state.ownerMessage = null;
+            }
         }
+        if (dropped != null) SideConversations.takenOut(conversationId, List.of(dropped));
+        return true;
     }
 
     /**
@@ -1504,8 +1510,9 @@ public class ConversationQueue {
     }
 
     /**
-     * Under the state lock, as an unstopped turn ends: the kind of its request when the turn never saved it, its save
-     * having failed or the turn having ended first, so it left the conversation without running; else null.
+     * Under the state lock: the kind of the owner's request while it is unsaved; else null. Read as its turn gives it up
+     * ({@link #dropUnsavedRequest}), or ends unstopped still holding it, as one that failed before it ran does: either
+     * way it leaves the conversation without running.
      */
     private static Message.@Nullable Kind unsavedRequestKind(QueueState state) {
         var owner = state.ownerMessage;
