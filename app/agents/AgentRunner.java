@@ -709,7 +709,19 @@ public class AgentRunner {
      */
     public static ToolCallLoopRunner.LoopOutcome runForTask(Agent agent, String userPrompt,
                                                             AgentExecutionSink sink) {
-        return runForTask(agent, userPrompt, sink, null, null, null, null);
+        return runForTask(agent, userPrompt, sink, null, null, null, null, null);
+    }
+
+    /**
+     * {@link #runForTask(Agent, String, AgentExecutionSink)} whose model boundaries take the requests steered in
+     * {@code steer}'s conversation (JF-205), while its tools still see no conversation: the turn an eval capture steers
+     * a request into (JF-912).
+     *
+     * @param steer the conversation whose steered requests join the turn, owned on its flag; null for none
+     */
+    public static ToolCallLoopRunner.LoopOutcome runForTask(Agent agent, String userPrompt, AgentExecutionSink sink,
+                                                            SteerJoin.@Nullable Source steer) {
+        return runForTask(agent, userPrompt, sink, null, null, null, null, steer);
     }
 
     /**
@@ -730,6 +742,17 @@ public class AgentRunner {
                                                             @Nullable String taskName,
                                                             @Nullable String pinnedProvider,
                                                             @Nullable String pinnedModelId) {
+        return runForTask(agent, userPrompt, sink, allowedTools, taskName, pinnedProvider, pinnedModelId, null);
+    }
+
+    @SuppressWarnings("java:S107") // the task's overrides, plus the conversation a capture steers in
+    private static ToolCallLoopRunner.LoopOutcome runForTask(Agent agent, String userPrompt,
+                                                             AgentExecutionSink sink,
+                                                             @Nullable Set<String> allowedTools,
+                                                             @Nullable String taskName,
+                                                             @Nullable String pinnedProvider,
+                                                             @Nullable String pinnedModelId,
+                                                             SteerJoin.@Nullable Source steer) {
         Objects.requireNonNull(agent, EVT_CATEGORY_AGENT);
         Objects.requireNonNull(userPrompt, "userPrompt");
         Objects.requireNonNull(sink, "sink");
@@ -752,10 +775,10 @@ public class AgentRunner {
         }
         if (route == null) {
             return FallbackTurn.run(agent, stubConv,
-                    () -> runTaskTurn(agent, userPrompt, sink, ownRunTools, taskName, stubConv));
+                    () -> runTaskTurn(agent, userPrompt, sink, ownRunTools, taskName, stubConv, steer));
         }
         return RoutedTurn.callWith(route, stubConv,
-                () -> runTaskTurn(agent, userPrompt, sink, ownRunTools, taskName, stubConv));
+                () -> runTaskTurn(agent, userPrompt, sink, ownRunTools, taskName, stubConv, steer));
     }
 
     /**
@@ -802,20 +825,23 @@ public class AgentRunner {
      */
     private static ToolCallLoopRunner.LoopOutcome runTaskTurn(Agent agent, String userPrompt, AgentExecutionSink sink,
                                                               @Nullable Set<String> allowedTools,
-                                                              @Nullable String taskName, Conversation stubConv) {
+                                                              @Nullable String taskName, Conversation stubConv,
+                                                              SteerJoin.@Nullable Source steer) {
         // JCLAW-414: a task fire is the one path that can be operator-canceled
         // mid-run; hand the TaskRun id to the loop so its checkpoints can poll
         // the cancel flag. null for any non-task sink (no-op checkpoint).
         Long taskRunId = (sink instanceof TaskRunSink trs) ? trs.taskRunId() : null;
         return DangerousActionGate.withFireOrigin(taskFireOrigin(taskRunId), () ->
-                runTaskTurnInFire(agent, userPrompt, sink, allowedTools, taskName, stubConv, taskRunId));
+                runTaskTurnInFire(agent, userPrompt, sink, allowedTools, taskName, stubConv, taskRunId, steer));
     }
 
+    @SuppressWarnings("java:S107") // runTaskTurn's inputs, plus the fire's TaskRun
     private static ToolCallLoopRunner.LoopOutcome runTaskTurnInFire(Agent agent, String userPrompt,
                                                                     AgentExecutionSink sink,
                                                                     @Nullable Set<String> allowedTools,
                                                                     @Nullable String taskName, Conversation stubConv,
-                                                                    @Nullable Long taskRunId) {
+                                                                    @Nullable Long taskRunId,
+                                                                    SteerJoin.@Nullable Source steer) {
         // The fire path runs on db-scheduler's virtual-thread carrier with
         // no inherited JPA Tx — the chat path inherits one from the
         // [agent-stream] thread's request-scoped context, but Tasks have no
@@ -864,7 +890,9 @@ public class AgentRunner {
         var loopMessages = messages;
         var outcome = LlmProvider.callCountingRounds(turnUsage, () -> ToolCallLoopRunner.callWithToolLoop(
                 agent, stubConv, null, loopMessages, tools, primary, fallback,
-                new ArrayList<>(), new ArrayList<>(), sink, taskRunId)); // fires carry no attachments
+                new ArrayList<>(), new ArrayList<>(), // fires carry no attachments
+                sink, taskRunId, maxToolRounds(), null,
+                steer == null ? null : steer.turnFlag(), steer == null ? null : steer.conversationId()));
 
         final var response = outcome.content();
         final var truncated = outcome.truncated();

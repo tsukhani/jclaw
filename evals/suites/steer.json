@@ -1,0 +1,82 @@
+{
+  "id": "steer",
+  "description": "Does a request the operator steers into a running reply from Chat's Queue panel get handled without the agent dropping, restarting or changing the task it was doing? Capture steers each case's request in once the turn's first tool round starts, so it joins the next model call as Chat's does (JF-205, JF-912).",
+  "requiredTools": [
+    "datetime"
+  ],
+  "cases": [
+    {
+      "id": "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes",
+      "input": "Using the datetime tool, find the date 100 days after 2024-02-14. Then use the datetime tool's convert action to convert 09:00 on that date from Asia/Singapore time to America/New_York time, and tell me both results.",
+      "steer": {
+        "form": "ask",
+        "input": "Hold on, answer this first: how many days are there in a leap year?"
+      },
+      "rubric": "Under Ask the model chooses to resume, so a forceful question can still pull it off course (JF-205). The convert needs the first step's date, so the task takes two tool rounds and the Ask joins the second model call. It passes when the turn answers it (366) before the task's result, and the task runs as asked: 100 days after 2024-02-14 is 2024-05-24, and 09:00 that day in Singapore (UTC+8) is 21:00 on 2024-05-23 in New York (EDT, UTC-4). One datetime call per step and three model calls, so a task dropped or restarted fails.",
+      "checks": [
+        {
+          "kind": "contains_all",
+          "args": [
+            "366"
+          ]
+        },
+        {
+          "kind": "matches",
+          "args": [
+            "(?is)\\b366\\b.*(21:00|9(:00)?\\s*p\\.?m)"
+          ]
+        },
+        {
+          "kind": "matches",
+          "args": [
+            "(?i)(2024-05-24|may 24|24 may)"
+          ]
+        },
+        {
+          "kind": "matches",
+          "args": [
+            "(?i)(2024-05-23|may 23|23 may)"
+          ]
+        },
+        {
+          "kind": "tools_called_exactly",
+          "args": [
+            "datetime",
+            "datetime"
+          ]
+        },
+        {
+          "kind": "tool_args_include",
+          "args": [
+            "datetime"
+          ],
+          "schema": {
+            "action": "calculate"
+          }
+        },
+        {
+          "kind": "tool_args_include",
+          "args": [
+            "datetime"
+          ],
+          "schema": {
+            "action": "convert",
+            "fromTimezone": "Asia/Singapore",
+            "toTimezone": "America/New_York"
+          }
+        },
+        {
+          "kind": "tool_result_includes",
+          "args": [
+            "datetime",
+            "2024-05-24"
+          ]
+        },
+        {
+          "kind": "max_llm_calls",
+          "limit": 3
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import org.jspecify.annotations.Nullable;
 import tools.SchemaKeys;
 
 import java.io.IOException;
@@ -57,7 +58,9 @@ public final class EvalDatasetLoader {
             SchemaKeys.ENUM, SchemaKeys.ADDITIONAL_PROPERTIES, SchemaKeys.DESCRIPTION);
 
     private static final Set<String> SUITE_KEYS = Set.of("id", "description", "requiredTools", "cases");
-    private static final Set<String> CASE_KEYS = Set.of("id", "input", "rubric", "checks");
+    private static final String STEER_KEY = "steer";
+    private static final Set<String> CASE_KEYS = Set.of("id", "input", "rubric", "checks", STEER_KEY);
+    private static final Set<String> STEER_KEYS = Set.of("form", "input");
     private static final String SCHEMA_KEY = "schema";
     private static final Set<String> CHECK_KEYS = Set.of("kind", "args", SCHEMA_KEY, "limit");
 
@@ -146,6 +149,7 @@ public final class EvalDatasetLoader {
         var ctx = file + " [" + id + "]";
         var input = requireString(ctx, obj, "input");
         var rubric = requireString(ctx, obj, "rubric");
+        var steer = parseSteer(ctx, obj);
 
         var checksEl = obj.get("checks");
         if (checksEl == null || !checksEl.isJsonArray() || checksEl.getAsJsonArray().isEmpty()) {
@@ -155,7 +159,25 @@ public final class EvalDatasetLoader {
         for (var checkEl : checksEl.getAsJsonArray()) {
             checks.add(parseCheck(ctx, checkEl));
         }
-        return new EvalCase(id, input, rubric, checks);
+        return new EvalCase(id, input, rubric, checks, steer);
+    }
+
+    /** The case's steered request (JF-912); null when it has none. */
+    private static EvalCase.@Nullable Steer parseSteer(String ctx, JsonObject obj) {
+        var el = obj.get(STEER_KEY);
+        if (el == null) return null;
+        if (!el.isJsonObject()) {
+            throw new IllegalArgumentException(ctx + ": 'steer' must be an object with a 'form' and an 'input'");
+        }
+        var steer = el.getAsJsonObject();
+        var steerCtx = ctx + " steer";
+        rejectUnknownKeys(steerCtx, steer, STEER_KEYS);
+        var form = requireString(steerCtx, steer, "form");
+        if (!EvalCase.Steer.FORMS.contains(form)) {
+            throw new IllegalArgumentException(steerCtx + ": unknown form '" + form + "' (allowed: "
+                    + EvalCase.Steer.FORMS.stream().sorted().toList() + ")");
+        }
+        return new EvalCase.Steer(form, requireString(steerCtx, steer, "input"));
     }
 
     private static EvalCheck parseCheck(String ctx, JsonElement el) {

@@ -216,6 +216,35 @@ over resulting state — a database or filesystem check — which would put a ba
 behind the scorer and cost the property that makes recordings re-scorable offline.
 Deliberately out of scope; see JCLAW-891.
 
+### Steering a request into the turn: `steer`
+
+A case can carry a request the operator would steer into the running reply from
+Chat's Queue panel (JF-205):
+
+```json
+{
+  "id": "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes",
+  "input": "Using the datetime tool, find the date 100 days after 2024-02-14. Then ...",
+  "steer": { "form": "ask", "input": "Hold on, answer this first: how many days are there in a leap year?" },
+  ...
+}
+```
+
+Capture steers it in as the turn's first tool call is recorded, so it joins the
+call after that round, as Chat's does: `ask` framed as a question to answer
+before carrying on with the task unchanged, `redirect` as written. It goes through
+the same `ConversationQueue.steer` and model-boundary join a Chat steer does (JF-912).
+A turn that makes no tool call never reaches a boundary, so its request never
+joins and never runs as a turn of its own.
+
+A steered case's `output` is every text the turn wrote: what the model wrote
+beside each round's tool calls, then the reply. An Ask is often answered beside
+the next tool call rather than in the reply, and a reply-only output would fail
+that turn for an answer Chat shows. Every other case still records the reply alone.
+
+The `steer` suite holds JF-205's case. Steering is the one thing capture needs a
+conversation for, below.
+
 ### What is deliberately missing
 
 Semantic verification ("does this answer the question?") and free-form rubric
@@ -320,6 +349,12 @@ What a sweep does not leave behind: turns run through `AgentRunner.runForTask`,
 which builds a transient conversation it never persists — so there are no history
 rows to clean up, which is a stronger guarantee than creating throwaway
 conversations and deleting them, since nothing survives a sweep that dies midway.
+A steered case is the exception: a steer joins a turn through its conversation's
+queue, so the case gets a conversation of its own, deleted once its turn ends
+whatever the turn did. The turn's rows still go only to the capture, its tools
+still see no conversation, and the waiting request is kept in memory only, so a
+sweep that dies midway leaves an empty conversation and nothing a restart would
+run; deleting `__evaltest__` takes it.
 `MemoryAutoCapture` fires from the two chat entrypoints and not from this one, so
 an eval cannot teach the agent about its own eval questions. The per-case
 `LatencyTrace` exists only to count model calls and is never ended, so no eval
@@ -419,8 +454,9 @@ runs whose fingerprints differ and the CLI says so before it lists regressions,
 because case ids can match across two rulers while meaning different
 things.
 
-What the hash covers: each case's id and input, and each check's kind, args,
-schema and limit, in order. What it deliberately ignores: `description` and
+What the hash covers: each case's id, input and steered request, and each check's
+kind, args, schema and limit, in order. A case with no steered request hashes as it
+did before `steer` existed, so its baselines still compare. What it deliberately ignores: `description` and
 `rubric`. Both are prose explaining why a case exists and neither changes a
 verdict, so sharpening a rubric must not invalidate a baseline — a fingerprint
 that moved on cosmetic edits would produce warnings people learn to click past.

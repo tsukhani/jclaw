@@ -2,14 +2,19 @@ package services.evals;
 
 import agents.AgentExecutionSink;
 import agents.AgentRunner;
+import agents.GeneratedAttachment;
+import agents.SteerJoin;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import mcp.McpGrants;
 import models.Agent;
 import models.AgentToolConfig;
+import models.MessageAttachment;
 import models.Task;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
+import services.ConversationQueue;
+import services.ConversationService;
 import services.EventLogger;
 import services.TaskWriteService;
 import services.TimezoneResolver;
@@ -23,7 +28,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -42,7 +49,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *       which manufactures a transient stub {@link models.Conversation} that is
  *       never persisted. There is no history row to clean up afterwards, which is
  *       a stronger guarantee than creating a throwaway conversation and deleting
- *       it — nothing exists to leak if the sweep dies midway.</li>
+ *       it — nothing exists to leak if the sweep dies midway. A case that steers a
+ *       request into its turn is the exception, and why is on {@code runSteered}.</li>
  *   <li><b>No memory writes.</b> {@code MemoryAutoCapture.captureAsync} fires from
  *       the two chat entrypoints, not from {@code runForTask}, so an eval sweep
  *       cannot teach the agent anything about its own eval questions.</li>
@@ -168,7 +176,12 @@ public final class EvalCapture {
      */
     @FunctionalInterface
     public interface TurnRunner {
-        String run(Agent agent, String prompt, AgentExecutionSink sink) throws Exception;
+        /**
+         * @param steer the conversation whose steered requests the turn takes at its model boundaries, for a case
+         *              that steers one in; null for any other case
+         */
+        String run(Agent agent, String prompt, AgentExecutionSink sink, SteerJoin.@Nullable Source steer)
+                throws Exception;
     }
 
     /**
@@ -183,7 +196,7 @@ public final class EvalCapture {
     public static Capture run(EvalSuite suite, Agent agent, int maxConcurrency) {
         calibrate(suite, agent);
         return run(suite, agent, maxConcurrency,
-                (a, prompt, sink) -> AgentRunner.runForTask(a, prompt, sink).content());
+                (a, prompt, sink, steer) -> AgentRunner.runForTask(a, prompt, sink, steer).content());
     }
 
     /**
@@ -332,13 +345,67 @@ public final class EvalCapture {
             // so states_turn_time can check the time the reply states.
             var startedAt = clock.instant().toString();
             var zone = TimezoneResolver.appZone().getId();
-            var content = turns.run(agent, testCase.input(), sink);
+            var steer = testCase.steer();
+            var content = steer == null
+                    ? turns.run(agent, testCase.input(), sink, null)
+                    : sink.withRoundTexts(runSteered(testCase.input(), steer, agent, turns, sink));
             return new EvalScorer.Response(content, sink.toolsCalled(), sink.toolsAttempted(),
                     sink.toolArgs(), sink.toolResults(), trace.llmCallCount(), null, startedAt, zone);
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY,
                     "Eval case '%s' errored: %s".formatted(testCase.id(), e));
             return EvalScorer.Response.failed(e.toString());
+        }
+    }
+
+    /** The channel of a steered case's conversation: one whose waiting requests the queue keeps no row for. */
+    private static final String STEER_CHANNEL = "eval";
+    private static final String STEER_PEER = "eval-capture";
+
+    /**
+     * The turn of a case that steers a request in once its first tool round starts (JF-912), as the operator steers one
+     * from Chat's Queue panel (JF-205), so it joins at the turn's next model call. A steer reaches a turn through its
+     * conversation's queue, and a capture turn runs in none, so the case gets a conversation of its own for the queue
+     * to key on: the turn owns it, the request waits in it, and it is deleted once the turn ends, whatever the turn did.
+     * The turn's tools still see no conversation, as every other case's do, and its rows still go only to the sink.
+     *
+     * <p>Steered from the sink as the round's first call is recorded, on the turn's thread, so the request is marked
+     * before the boundary after that round rather than racing it. The conversation's channel is one the queue stores no
+     * row for, so a sweep that dies midway leaves the request nowhere a restart would run it as a turn of its own: only
+     * the empty conversation is left, and deleting the agent takes it.
+     *
+     * @throws IllegalStateException when the queue refused the steer, so the case reads as unmeasured
+     */
+    private static String runSteered(String input, EvalCase.Steer steer, Agent agent, TurnRunner turns,
+                                     CaptureSink sink) throws Exception {
+        var form = Objects.requireNonNull(ConversationQueue.SteerForm.of(steer.form()),
+                "EvalDatasetLoader admits only the queue's steer forms");
+        Long conversationId = Tx.run(() -> ConversationService.create(agent, STEER_CHANNEL, STEER_PEER).id);
+        try {
+            var turnFlag = new AtomicBoolean(false);
+            long generation = ConversationQueue.tryAcquireOwnership(conversationId,
+                    new ConversationQueue.QueuedMessage(input, STEER_CHANNEL, STEER_PEER, agent), turnFlag);
+            try {
+                ConversationQueue.tryAcquire(conversationId,
+                        new ConversationQueue.QueuedMessage(steer.input(), STEER_CHANNEL, STEER_PEER, agent));
+                var line = ConversationQueue.snapshot(conversationId, STEER_CHANNEL);
+                long item = line.pending().getFirst().id();
+                long turn = Objects.requireNonNull(line.running(), "the case's turn owns the conversation").turn();
+                var steered = new AtomicReference<ConversationQueue.@Nullable SteerResult>();
+                sink.onFirstToolCall(() -> steered.set(ConversationQueue.steer(conversationId, item, form, turn)));
+                var content = turns.run(agent, input, sink, new SteerJoin.Source(conversationId, turnFlag));
+                var result = steered.get();
+                if (result != null && result != ConversationQueue.SteerResult.MARKED) {
+                    throw new IllegalStateException("The queue did not steer the %s into the turn: %s"
+                            .formatted(steer.form(), result));
+                }
+                return content;
+            } finally {
+                // Released, not drained: a request the turn never took must not run as a turn of its own.
+                ConversationQueue.releaseOwnership(conversationId, generation);
+            }
+        } finally {
+            Tx.run(() -> ConversationService.deleteByIds(List.of(conversationId)));
         }
     }
 
@@ -380,6 +447,24 @@ public final class EvalCapture {
         private final Map<String, String> resultByCallId = new ConcurrentHashMap<>();
         private final Map<String, List<String>> resultsByTool = new ConcurrentHashMap<>();
 
+        private final List<String> roundTexts = Collections.synchronizedList(new ArrayList<>());
+        private final AtomicReference<@Nullable Runnable> onFirstToolCall = new AtomicReference<>();
+
+        /** Runs {@code hook} once, as the turn's first tool call is recorded: in its first tool round. */
+        void onFirstToolCall(Runnable hook) {
+            onFirstToolCall.set(hook);
+        }
+
+        /**
+         * What the model wrote beside its tool calls, round by round, then {@code reply}: all the text the turn
+         * showed, where the reply alone is only its last part.
+         */
+        String withRoundTexts(String reply) {
+            var texts = new ArrayList<>(roundTexts);
+            if (!reply.isBlank()) texts.add(reply);
+            return String.join("\n\n", texts);
+        }
+
         @Override
         public void appendUserMessage(String content, @Nullable List<AttachmentService.Input> attachments) {
             // The eval question is the input we already hold; nothing to record.
@@ -389,7 +474,28 @@ public final class EvalCapture {
         public void appendAssistantMessage(@Nullable String content, @Nullable String toolCalls,
                                            @Nullable String usageJson, @Nullable String reasoning,
                                            boolean truncated) {
-            if (toolCalls != null) recordToolName(toolCalls);
+            if (toolCalls == null) return;
+            recordToolName(toolCalls);
+            var hook = onFirstToolCall.getAndSet(null);
+            if (hook != null) hook.run();
+        }
+
+        @Override
+        public List<MessageAttachment> appendAssistantMessage(@Nullable String content, @Nullable String toolCalls,
+                                                              List<GeneratedAttachment> attachments,
+                                                              @Nullable String roundText) {
+            if (roundText != null) roundTexts.add(roundText);
+            appendAssistantMessage(content, toolCalls);
+            return List.of();
+        }
+
+        @Override
+        public @Nullable MessageAttachment appendVideoPlaceholder(@Nullable String content, @Nullable String toolCalls,
+                                                                  ToolRegistry.VideoJobRef videoJob,
+                                                                  @Nullable String roundText) {
+            if (roundText != null) roundTexts.add(roundText);
+            appendAssistantMessage(content, toolCalls);
+            return null;
         }
 
         @Override

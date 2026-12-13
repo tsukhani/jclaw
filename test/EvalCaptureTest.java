@@ -1,7 +1,10 @@
+import agents.SteerJoin;
 import agents.ToolRegistry;
 import models.Agent;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConversationQueue;
 import services.TimezoneResolver;
 import services.evals.EvalCapture;
 import services.evals.EvalCase;
@@ -14,7 +17,11 @@ import utils.LatencyTrace;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Live-capture behavior (JCLAW-883): what a captured record carries, and that it
@@ -55,7 +62,7 @@ class EvalCaptureTest extends UnitTest {
                 EvalCheck.of(EvalCheck.Kind.CONTAINS_ALL, List.of("11:04")));
 
         var capture = EvalCapture.run(suite, evalAgent(), 1,
-                (agent, prompt, sink) -> "It is 11:04.");
+                (agent, prompt, sink, _) -> "It is 11:04.");
 
         assertEquals("capture-fixture", capture.suite());
         assertEquals(suite.fingerprint(), capture.fingerprint(), "the recording names which suite content produced it");
@@ -70,7 +77,7 @@ class EvalCaptureTest extends UnitTest {
         var clock = Clock.fixed(Instant.parse("2026-11-11T09:53:20Z"), ZoneOffset.UTC);
 
         var capture = AppClock.callWith(clock, () -> EvalCapture.run(suiteAsking("clock"), evalAgent(), 1,
-                (agent, prompt, sink) -> "It's 17:53."));
+                (agent, prompt, sink, _) -> "It's 17:53."));
 
         var recorded = capture.responses().get("clock");
         assertEquals("2026-11-11T09:53:20Z", recorded.turnStartedAt());
@@ -83,7 +90,7 @@ class EvalCaptureTest extends UnitTest {
         // reported three "calls" to httpFetch/http_fetch/webSearch on a turn that
         // executed nothing. The checks score toolsCalled, so that read as the agent
         // having used tools it never reached.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
             sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
             sink.appendAssistantMessage(null, SEARCH_CALL, null, null, false);
@@ -102,7 +109,7 @@ class EvalCaptureTest extends UnitTest {
         // Arguments ride in the same serialized ToolCall the executor already commits,
         // so this needs no extra plumbing — only keeping them. Without it a check can
         // see that datetime was called but not which action it was asked for.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
             sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
             return "It is 11:04.";
@@ -115,7 +122,7 @@ class EvalCaptureTest extends UnitTest {
     void capturedRecordCarriesTheResultOfDispatchedCalls() {
         // JCLAW-891: arguments say what the agent asked for; only the result says what
         // happened. appendToolResult was already being called and discarded.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
             sink.appendToolResult("call_1", "Difference: 108 days", null);
             sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
@@ -130,7 +137,7 @@ class EvalCaptureTest extends UnitTest {
     void aRefusedCallContributesNoResult() {
         // Same rule as names and arguments: a call that reached no tool produced no
         // result, so there is nothing to assert against.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, SEARCH_CALL, null, null, false);
             sink.appendToolResult("call_2", "Error: Tool 'web_search' is not enabled for this agent.", null);
             sink.noteToolOutcome("call_2", ToolRegistry.ToolResult.Outcome.NOT_ENABLED);
@@ -144,7 +151,7 @@ class EvalCaptureTest extends UnitTest {
     void aRefusedCallContributesNoArguments() {
         // Symmetric with toolsCalled: a call that reached no tool carried its
         // arguments nowhere, so asserting on them would be asserting on an intent.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, SEARCH_CALL, null, null, false);
             sink.noteToolOutcome("call_2", ToolRegistry.ToolResult.Outcome.NOT_ENABLED);
             return "no search tool";
@@ -155,7 +162,7 @@ class EvalCaptureTest extends UnitTest {
 
     @Test
     void anInventedToolNameCountsAsAttemptedOnly() {
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, SEARCH_CALL, null, null, false);
             sink.noteToolOutcome("call_2", ToolRegistry.ToolResult.Outcome.UNKNOWN_TOOL);
             return "I have no search tool.";
@@ -170,7 +177,7 @@ class EvalCaptureTest extends UnitTest {
     void capturedRecordCarriesToolNamesInCallOrder() {
         // ParallelToolExecutor commits one serialized ToolCall per call, in order;
         // the tools_called_* checks score against exactly this list.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
             sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
             sink.appendAssistantMessage(null, SEARCH_CALL, null, null, false);
@@ -185,7 +192,7 @@ class EvalCaptureTest extends UnitTest {
     void capturedRecordCarriesTheTurnsLlmCallCount() {
         // The turn counts through the thread binding exactly as LlmProvider does at
         // its dispatch point, so max_llm_calls asserts against a real number.
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             LatencyTrace.countLlmCall();
             LatencyTrace.countLlmCall();
             return "It is 11:04.";
@@ -196,7 +203,7 @@ class EvalCaptureTest extends UnitTest {
 
     @Test
     void theTurnRunsInsideTheTraceBinding() {
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             assertNotNull(LatencyTrace.current(),
                     "capture must bind the trace before the turn, or the call count is silently zero");
             return "ok";
@@ -207,7 +214,7 @@ class EvalCaptureTest extends UnitTest {
 
     @Test
     void anUnparseableToolCallCostsItsNameNotTheAnswer() {
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             sink.appendAssistantMessage(null, "{not json", null, null, false);
             return "It is 11:04.";
         });
@@ -218,11 +225,34 @@ class EvalCaptureTest extends UnitTest {
         assertNull(recorded.error());
     }
 
+    @Test
+    void anUnsteeredCaseRecordsTheReplyAloneAndHandsItsTurnNoSteer() {
+        // A steered case records the text its rounds wrote too (JF-912); every other case keeps the reply alone, so a
+        // baseline recorded before steering existed scores the same output today.
+        var steers = new ArrayList<SteerJoin.@Nullable Source>();
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, steer) -> {
+            steers.add(steer);
+            sink.appendAssistantMessage(null, DATETIME_CALL, List.of(), "Checking the clock first.");
+            sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
+            return "It is 11:04.";
+        });
+
+        assertEquals("It is 11:04.", capture.responses().get("clock").output());
+        assertEquals(Collections.singletonList(null), steers);
+    }
+
+    @Test
+    void theSteerFormsASuiteMayNameAreTheQueuesForms() {
+        // The loader runs offline and cannot read ConversationQueue, so it keeps the forms by name.
+        assertEquals(Arrays.stream(ConversationQueue.SteerForm.values()).map(f -> f.wire).collect(Collectors.toSet()),
+                EvalCase.Steer.FORMS);
+    }
+
     // ==================== Errors stay distinct from wrong answers ====================
 
     @Test
     void aTurnThatThrowsIsRecordedWithItsReason() {
-        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suiteAsking("clock"), evalAgent(), 1, (agent, prompt, sink, _) -> {
             throw new IllegalStateException("provider unreachable");
         });
 
@@ -242,7 +272,7 @@ class EvalCaptureTest extends UnitTest {
                 EvalCheck.of(EvalCheck.Kind.CONTAINS_ALL, List.of("11:04")),
                 EvalCheck.of(EvalCheck.Kind.TOOLS_CALLED_EXACTLY, List.of("datetime")));
 
-        var capture = EvalCapture.run(suite, evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suite, evalAgent(), 1, (agent, prompt, sink, _) -> {
             LatencyTrace.countLlmCall();
             sink.appendAssistantMessage(null, DATETIME_CALL, null, null, false);
             sink.noteToolOutcome("call_1", ToolRegistry.ToolResult.Outcome.DISPATCHED);
@@ -261,7 +291,7 @@ class EvalCaptureTest extends UnitTest {
         var suite = suiteAsking("clock",
                 EvalCheck.of(EvalCheck.Kind.CONTAINS_ALL, List.of("11:04")));
 
-        var capture = EvalCapture.run(suite, evalAgent(), 1, (agent, prompt, sink) -> {
+        var capture = EvalCapture.run(suite, evalAgent(), 1, (agent, prompt, sink, _) -> {
             throw new IllegalStateException("provider unreachable");
         });
         var report = EvalRunner.run(suite, testCase -> capture.responses().get(testCase.id()));

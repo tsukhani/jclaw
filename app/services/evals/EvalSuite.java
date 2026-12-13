@@ -43,8 +43,8 @@ public record EvalSuite(String id, String description, List<String> requiredTool
 
     /**
      * Short content hash over everything that decides how this suite scores a run:
-     * each case's id and input, and each check's kind, args, schema and limit, in
-     * order.
+     * each case's id, input and steered request, and each check's kind, args, schema
+     * and limit, in order.
      *
      * <p>Deliberately excludes {@link #description} and {@link EvalCase#rubric()}.
      * Both are prose explaining why a case exists, and neither changes a verdict —
@@ -64,6 +64,13 @@ public record EvalSuite(String id, String description, List<String> requiredTool
         for (var testCase : cases) {
             canonical.append(FIELD_SEP).append(testCase.id())
                     .append(FIELD_SEP).append(testCase.input());
+            // Only when present, so a case with no steer keeps the fingerprint its baselines were recorded under.
+            var steer = testCase.steer();
+            if (steer != null) {
+                canonical.append(FIELD_SEP).append("steer")
+                        .append(FIELD_SEP).append(steer.form())
+                        .append(FIELD_SEP).append(steer.input());
+            }
             for (var check : testCase.checks()) {
                 canonical.append(FIELD_SEP).append(check.kind().wire())
                         .append(FIELD_SEP).append(check.args())

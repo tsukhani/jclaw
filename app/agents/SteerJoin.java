@@ -28,6 +28,13 @@ public final class SteerJoin {
 
     private SteerJoin() {}
 
+    /**
+     * Where the requests steered into a turn wait: {@code conversationId}'s queue, which the turn owns on
+     * {@code turnFlag}. A chat turn's is its own conversation; an eval capture's turn runs in none, so its harness hands
+     * the turn the one it steers in (JF-912).
+     */
+    public record Source(Long conversationId, AtomicBoolean turnFlag) {}
+
     /** A user message steered into the running turn, which {@link #isSteered} knows. */
     static ChatMessage userMessage(String content) {
         var message = ChatMessage.user(content);

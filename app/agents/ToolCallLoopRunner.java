@@ -197,7 +197,7 @@ public final class ToolCallLoopRunner {
      * {@link #callWithToolLoop} that also hands each round's tool frames to {@code frames}, when there are any, and
      * {@code turnCancel}, the turn's own flag when it took its conversation, to its checkpoints and its tools (JF-197).
      */
-    @SuppressWarnings({"java:S107", "java:S127"}) // S107: internal tool-loop dispatcher; S127: round-- in body is the single-use audio-format (JCLAW-165) / image-format (JCLAW-216) retry and the single cut-off resend
+    @SuppressWarnings("java:S107") // internal tool-loop dispatcher
     static LoopOutcome callWithToolLoop(Agent agent, Conversation conversation,
                                          @Nullable Long conversationId,
                                          List<ChatMessage> messages, List<ToolDef> tools,
@@ -206,6 +206,25 @@ public final class ToolCallLoopRunner {
                                          List<VisionAudioAssembler.ImageBearer> imageBearers,
                                          AgentExecutionSink sink, @Nullable Long taskRunId, int maxRounds,
                                          @Nullable RoundFrames frames, @Nullable AtomicBoolean turnCancel) {
+        return callWithToolLoop(agent, conversation, conversationId, messages, tools, primary, fallback, audioBearers,
+                imageBearers, sink, taskRunId, maxRounds, frames, turnCancel, conversationId);
+    }
+
+    /**
+     * {@link #callWithToolLoop} whose model boundaries take the requests steered in {@code steerInto}'s queue on
+     * {@code turnCancel} (JF-205): a chat turn's own conversation, or, for an eval capture's turn, whose tools see no
+     * conversation as a task fire's do, the one its harness steers in (JF-912).
+     */
+    @SuppressWarnings({"java:S107", "java:S127"}) // S107: internal tool-loop dispatcher; S127: round-- in body is the single-use audio-format (JCLAW-165) / image-format (JCLAW-216) retry and the single cut-off resend
+    static LoopOutcome callWithToolLoop(Agent agent, Conversation conversation,
+                                         @Nullable Long conversationId,
+                                         List<ChatMessage> messages, List<ToolDef> tools,
+                                         LlmProvider primary, LlmProvider.@Nullable Fallback fallback,
+                                         List<VisionAudioAssembler.AudioBearer> audioBearers,
+                                         List<VisionAudioAssembler.ImageBearer> imageBearers,
+                                         AgentExecutionSink sink, @Nullable Long taskRunId, int maxRounds,
+                                         @Nullable RoundFrames frames, @Nullable AtomicBoolean turnCancel,
+                                         @Nullable Long steerInto) {
         // Sibling helpers accept a null conversation, but this loop dereferences
         // conversation.channelType for the provider call — fail here rather than
         // with an opaque NPE deeper in the stack.
@@ -258,7 +277,7 @@ public final class ToolCallLoopRunner {
                     fallback, currentMessages, tools, sink, round, taskRunId, overflow, frames, turnCancel,
                     toolImages, weave);
             if (roundOutcome != null) return roundOutcome;
-            SteerJoin.join(conversationId, turnCancel, sink, currentMessages, frames == null ? null : frames.onStatus());
+            SteerJoin.join(steerInto, turnCancel, sink, currentMessages, frames == null ? null : frames.onStatus());
         }
 
         return closeAtRoundCap(agent, conversation, primary, fallback, currentMessages, overflow, maxRounds, weave);

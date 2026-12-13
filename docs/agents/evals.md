@@ -24,7 +24,9 @@ backend running and it spends model calls. It POSTs to `/api/evals/capture`
 behind the same loopback + `X-Loadtest-Auth` gate as the loadtest endpoints, and
 `--agent` is required rather than defaulted. Capture turns leave no
 conversation, no history and no memories behind, and are never recorded into the
-Chat Performance histograms — see `evals/README.md` for why each of those holds.
+Chat Performance histograms — see `evals/README.md` for why each of those holds. A
+case with a `steer` gets a conversation for its queue while its turn runs, and
+capture deletes it after (JF-912).
 
 What capture does **not** isolate is tool side effects: tools execute for real,
 so a suite case that provokes a `task_manager` call creates an actual scheduled

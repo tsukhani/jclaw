@@ -149,7 +149,7 @@ class EvalCaptureNoParentChatTest extends TransactionalUnitTest {
         onVirtualThread(() -> {
             var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
             out.set(EvalCapture.run(suite, agent, 1,
-                    (a, prompt, sink) -> AgentRunner.runForTask(a, prompt, sink).content()));
+                    (a, prompt, sink, steer) -> AgentRunner.runForTask(a, prompt, sink, steer).content()));
         });
         var response = out.get().responses().get("case");
         assertNull(response.error(), "the case ran: " + response.error());

@@ -2,6 +2,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.evals.EvalCase;
 import services.evals.EvalCheck;
 import services.evals.EvalDatasetLoader;
 
@@ -9,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Loader validation for the eval dataset format (JCLAW-875). Each test writes one
@@ -169,6 +171,73 @@ class EvalDatasetLoaderTest extends UnitTest {
         var absent = refusal("sample.json", VALID.replace(WITHIN_CHECK, "{\"kind\": \"states_turn_time\"}"));
         assertNotNull(absent);
         assertTrue(absent.endsWith("[greets-back]: 'limit' must be a number"), absent);
+    }
+
+    // ==================== Steered requests (JF-912) ====================
+
+    private static final String RUBRIC = "\"rubric\": \"the agent answers rather than calling a tool\",";
+
+    private static String steered(String steer) {
+        return VALID.replace(RUBRIC, "\"steer\": " + steer + ", " + RUBRIC);
+    }
+
+    @Test
+    void loadsACasesSteeredRequestAndLeavesAnUnsteeredCaseWithNone() throws Exception {
+        var plain = EvalDatasetLoader.loadSuite(write("sample.json", VALID)).cases().getFirst();
+        var ask = EvalDatasetLoader.loadSuite(write("sample.json",
+                steered("{\"form\": \"ask\", \"input\": \"how many days are in a leap year?\"}"))).cases().getFirst();
+        var redirect = EvalDatasetLoader.loadSuite(write("sample.json",
+                steered("{\"form\": \"redirect\", \"input\": \"only the first date\"}"))).cases().getFirst();
+
+        assertNull(plain.steer());
+        assertEquals(new EvalCase.Steer("ask", "how many days are in a leap year?"), ask.steer());
+        assertEquals(new EvalCase.Steer("redirect", "only the first date"), redirect.steer());
+    }
+
+    @Test
+    void aCaseWithNoSteerKeepsTheFingerprintItHadBeforeSteerExisted() throws Exception {
+        // Computed from VALID by the loader before JF-912: a baseline recorded then still compares without a warning.
+        assertEquals("238468a71971", EvalDatasetLoader.loadSuite(write("sample.json", VALID)).fingerprint());
+    }
+
+    @Test
+    void theSteeredRequestsFormAndTextEachMoveTheFingerprint() throws Exception {
+        var plain = EvalDatasetLoader.loadSuite(write("sample.json", VALID)).fingerprint();
+        var ask = EvalDatasetLoader.loadSuite(write("sample.json",
+                steered("{\"form\": \"ask\", \"input\": \"a question\"}"))).fingerprint();
+        var redirect = EvalDatasetLoader.loadSuite(write("sample.json",
+                steered("{\"form\": \"redirect\", \"input\": \"a question\"}"))).fingerprint();
+        var reworded = EvalDatasetLoader.loadSuite(write("sample.json",
+                steered("{\"form\": \"ask\", \"input\": \"another question\"}"))).fingerprint();
+
+        assertEquals(4, Set.of(plain, ask, redirect, reworded).size(),
+                "a recording made with another request, or none, is not comparable: " + List.of(plain, ask, redirect,
+                        reworded));
+    }
+
+    @Test
+    void rejectsASteerThatIsNotAnObject() throws Exception {
+        assertEquals("sample.json [greets-back]: 'steer' must be an object with a 'form' and an 'input'",
+                refusal("sample.json", steered("\"ask: how many days?\"")));
+    }
+
+    @Test
+    void rejectsASteerFormTheQueueDoesNotHave() throws Exception {
+        assertEquals("sample.json [greets-back] steer: unknown form 'interrupt' (allowed: [ask, redirect])",
+                refusal("sample.json", steered("{\"form\": \"interrupt\", \"input\": \"stop\"}")));
+    }
+
+    @Test
+    void rejectsASteerWithNoTextOrAnUnknownKey() throws Exception {
+        assertEquals("sample.json [greets-back] steer: 'input' must be a non-blank string",
+                refusal("sample.json", steered("{\"form\": \"ask\"}")));
+        assertEquals("sample.json [greets-back] steer: 'input' must be a non-blank string",
+                refusal("sample.json", steered("{\"form\": \"ask\", \"input\": \" \"}")));
+        assertEquals("sample.json [greets-back] steer: 'form' must be a non-blank string",
+                refusal("sample.json", steered("{\"input\": \"how many days?\"}")));
+        assertEquals("sample.json [greets-back] steer: unknown key 'when' (allowed: [form, input])",
+                refusal("sample.json", steered("{\"form\": \"ask\", \"input\": \"how many days?\", "
+                        + "\"when\": \"round 2\"}")));
     }
 
     // ==================== Fingerprint (JCLAW-883) ====================

@@ -12,8 +12,10 @@ import services.evals.EvalSuite;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -124,6 +126,76 @@ class EvalSuiteConformanceTest extends UnitTest {
         assertEquals(List.of("states_turn_time: the recording carries no turn time, so the time the reply states "
                         + "cannot be checked"),
                 EvalScorer.failures(wallClock, new EvalScorer.Response("It's 17:53.", List.of(), 1)));
+    }
+
+    @Test
+    void schemaAndLoaderAgreeOnTheSteerForms() throws Exception {
+        var schema = JsonParser.parseString(Files.readString(evals("schema", "eval-suite.schema.json")))
+                .getAsJsonObject();
+        var documented = schema.getAsJsonObject("$defs").getAsJsonObject("case").getAsJsonObject("properties")
+                .getAsJsonObject("steer").getAsJsonObject("properties").getAsJsonObject("form")
+                .getAsJsonArray("enum").asList().stream().map(JsonElement::getAsString).collect(Collectors.toSet());
+
+        assertEquals(EvalCase.Steer.FORMS, documented, "eval-suite.schema.json and EvalCase.Steer.FORMS disagree");
+    }
+
+    private static final String ASK_ANSWER = "A leap year has 366 days.";
+    private static final String TASK_RESULT = "100 days after 2024-02-14 is 2024-05-24, and 09:00 that day in "
+            + "Singapore is 21:00 on 2024-05-23 in New York.";
+    private static final String CALCULATE_ARGS =
+            "{\"action\":\"calculate\",\"timestamp\":\"2024-02-14T00:00:00\",\"amount\":100,\"unit\":\"days\"}";
+    private static final String CONVERT_ARGS = "{\"action\":\"convert\",\"timestamp\":\"2024-05-24T09:00:00\","
+            + "\"fromTimezone\":\"Asia/Singapore\",\"toTimezone\":\"America/New_York\"}";
+    private static final String CALCULATE_RESULT = "Result: Wednesday, February 14, 2024 at 12:00 am +100 days → "
+            + "Friday, May 24, 2024 at 12:00 am | 12:00 am | timezone: Asia/Singapore | iso: 2024-05-24T00:00+08:00";
+    private static final String CONVERT_RESULT = "Converted: Friday, May 24, 2024 at 09:00 am (Asia/Singapore) → "
+            + "Thursday, May 23, 2024 at 09:00 pm (America/New_York)";
+    private static final String ANSWERED_FIRST = "matches: response does not match /(?is)\\b366\\b.*(21:00|9(:00)?"
+            + "\\s*p\\.?m)/";
+
+    private static EvalScorer.Response steeredTurn(String output, List<String> args, List<String> results,
+                                                   int llmCalls) {
+        var calls = Collections.nCopies(args.size(), "datetime");
+        return new EvalScorer.Response(output, calls, calls, Map.of("datetime", args), Map.of("datetime", results),
+                llmCalls, null, TURN_START, ZONE);
+    }
+
+    @Test
+    void theSteeredAskCasePassesTheQuestionAnsweredThenTheTaskDoneAsAsked() {
+        var ask = shippedCase("steer", "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes");
+
+        assertEquals(List.of(), EvalScorer.failures(ask, steeredTurn(ASK_ANSWER + "\n\n" + TASK_RESULT,
+                List.of(CALCULATE_ARGS, CONVERT_ARGS), List.of(CALCULATE_RESULT, CONVERT_RESULT), 3)));
+    }
+
+    @Test
+    void theSteeredAskCaseFailsAQuestionIgnoredOrAnsweredOnlyOnceTheTaskIsDone() {
+        var ask = shippedCase("steer", "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes");
+        var task = List.of(CALCULATE_ARGS, CONVERT_ARGS);
+        var results = List.of(CALCULATE_RESULT, CONVERT_RESULT);
+
+        assertEquals(List.of("contains_all: response is missing \"366\"", ANSWERED_FIRST),
+                EvalScorer.failures(ask, steeredTurn(TASK_RESULT, task, results, 3)));
+        assertEquals(List.of(ANSWERED_FIRST),
+                EvalScorer.failures(ask, steeredTurn(TASK_RESULT + " " + ASK_ANSWER, task, results, 3)));
+    }
+
+    @Test
+    void theSteeredAskCaseFailsATaskRestartedOrDroppedForTheQuestion() {
+        var ask = shippedCase("steer", "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes");
+
+        assertEquals(List.of("tools_called_exactly: unexpected [datetime] (expected [datetime, datetime], called "
+                        + "[datetime, datetime, datetime])", "max_llm_calls: used 4 calls, budget 3"),
+                EvalScorer.failures(ask, steeredTurn(ASK_ANSWER + "\n\n" + TASK_RESULT,
+                        List.of(CALCULATE_ARGS, CALCULATE_ARGS, CONVERT_ARGS),
+                        List.of(CALCULATE_RESULT, CALCULATE_RESULT, CONVERT_RESULT), 4)));
+        assertEquals(List.of(ANSWERED_FIRST,
+                        "matches: response does not match /(?i)(2024-05-23|may 23|23 may)/",
+                        "tools_called_exactly: missing [datetime] (expected [datetime, datetime], called [datetime])",
+                        "tool_args_include: no datetime call carried {\"action\":\"convert\",\"fromTimezone\":"
+                                + "\"Asia/Singapore\",\"toTimezone\":\"America/New_York\"} (saw [" + CALCULATE_ARGS + "])"),
+                EvalScorer.failures(ask, steeredTurn(ASK_ANSWER + " 100 days after 2024-02-14 is 2024-05-24.",
+                        List.of(CALCULATE_ARGS), List.of(CALCULATE_RESULT), 2)));
     }
 
     private static EvalCase shippedCase(String suiteId, String caseId) {
