@@ -97,7 +97,7 @@ const V118_TIMES = {
     ReleaseSignatureTest: 3.618, ResourceLeakGateConformanceTest: 5.451, RestartNarratorTest: 13.04, UpgradeServiceTest: 4.207,
     WallClockDisciplineTest: 6.37 }),
 };
-const READERS = { name: "ArchitectureTest.APP_CLASSES", members: [...V118_TIMES[87].keys()].filter((name) => name !== "WallClockDisciplineTest") };
+const READERS = { name: "ArchitectureTest.APP_CLASSES", members: [...V118_TIMES[87].keys()].filter((name) => name !== "WallClockDisciplineTest"), allowance: 6 };
 
 test("v1.1.8's import moving between the classes sharing it flags none of them once they are compared together", () => {
   const baselines = [V118_TIMES[84], V118_TIMES[86]];
@@ -129,6 +129,30 @@ const withTestDir = async (files, body) => {
 const OWN_IMPORT = "class WallClockDisciplineTest { private static final JavaClasses APP_CLASSES = importAppClasses(); }";
 const READ_IT = "class X { void t() { var c = ArchitectureTest.APP_CLASSES; } }";
 
+test("one class sharing the import is flagged alone when it rises past what the import could add, which the group's sum hides", () => {
+  const now = new Map(V118_TIMES[87]);
+  now.set("RestartNarratorTest", 2 * V118_TIMES[87].get("RestartNarratorTest"));
+  const result = compare(now, [V118_TIMES[84], V118_TIMES[86]], THRESHOLDS, [READERS]);
+  deepStrictEqual(result.slower.map((c) => [c.name, c.members, c.before.toFixed(3), c.now.toFixed(3)]),
+    [["RestartNarratorTest", undefined, "13.152", "26.080"]]);
+  deepStrictEqual(result.together.map((g) => [g.now.toFixed(3), g.before.toFixed(3)]), [["65.056", "46.815"]]);
+  const lines = reportLines(T, { builds: [B(80, 9)], result }, null);
+  deepStrictEqual([...lines.slice(1, 3), lines.at(-1)], [
+    "Slower than the recent median by 1.5x and 5 s or more: 1",
+    "  RestartNarratorTest: 13.2 s -> 26.1 s (2.0x)",
+    "To see where their time goes: /test-profile RestartNarratorTest",
+  ]);
+});
+
+test("a class sharing a fixture is flagged alone from 1.5x and 5 s plus the fixture's allowance, and not short of either", () => {
+  const shared = { name: "Shared.FIXTURE", members: ["A", "B", "C"], allowance: 6 };
+  const before = [times({ A: 2, B: 20, C: 30 }), times({ A: 2, B: 20, C: 30 })];
+  const past = compare(times({ A: 2, B: 31, C: 41 }), before, THRESHOLDS, [shared]);
+  deepStrictEqual(past.slower, [{ name: "B", before: 20, now: 31 }]);
+  deepStrictEqual(past.both, { classes: 3, now: 74, before: 52 });
+  deepStrictEqual(compare(times({ A: 2, B: 30.5, C: 30 }), before, THRESHOLDS, [shared]).slower, []);
+});
+
 test("a test class joins the import's group by reading ArchitectureTest.APP_CLASSES, and leaves when it stops", async () => {
   await withTestDir({
     "ArchitectureTest.java": "class ArchitectureTest { static final JavaClasses APP_CLASSES = importAppClasses(); }",
@@ -139,17 +163,17 @@ test("a test class joins the import's group by reading ArchitectureTest.APP_CLAS
     "Other.java": "class Other {}",
     "notes.txt": "ArchitectureTest.APP_CLASSES",
   }, (dir) => {
-    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Reader"] }]);
+    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Reader"], allowance: 6 }]);
     writeFileSync(join(dir, "Later.java"), READ_IT);
     writeFileSync(join(dir, "Reader.java"), "class Reader {}");
-    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Later"] }]);
+    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Later"], allowance: 6 }]);
   });
   await withTestDir({ "Other.java": "class Other {}" }, (dir) => deepStrictEqual(fixtureGroups(dir), []));
   deepStrictEqual(fixtureGroups(join(tmpdir(), "no-such-test-dir-jf1000")), []);
 });
 
-const SHARED = { name: "Shared.FIXTURE", members: ["A", "B", "Gone"] };
-const UNRUN = { name: "Unrun.FIXTURE", members: ["X"] };
+const SHARED = { name: "Shared.FIXTURE", members: ["A", "B", "Gone"], allowance: 6 };
+const UNRUN = { name: "Unrun.FIXTURE", members: ["X"], allowance: 6 };
 const SHARED_BEFORE = [times({ A: 6, B: 1, C: 2, Gone: 1 }), times({ A: 6, B: 1, C: 2 })];
 
 test("a cost moving from one class sharing a fixture to another flags neither", () => {
@@ -179,7 +203,7 @@ test("the classes sharing a fixture are flagged together when their sum rises, a
 
 test("classes sharing a fixture that no earlier candidate ran are flagged together from 15 s, as a new class is", () => {
   const before = [times({ C: 1 })];
-  const shared = { name: "Shared.FIXTURE", members: ["A", "B"] };
+  const shared = { name: "Shared.FIXTURE", members: ["A", "B"], allowance: 6 };
   deepStrictEqual(compare(times({ A: 8, B: 6.9, C: 1 }), before, THRESHOLDS, [shared]).added, []);
   const result = compare(times({ A: 8, B: 7, C: 1 }), before, THRESHOLDS, [shared]);
   deepStrictEqual(result.added, [{ name: "Shared.FIXTURE", members: ["A", "B"], now: 15 }]);

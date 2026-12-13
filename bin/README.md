@@ -347,7 +347,10 @@ looked 16 times slower in v1.1.8's candidate. The group is read from `test/` whe
 whose static initializer builds the field, and every class whose code, comments aside, names
 `ArchitectureTest.APP_CLASSES`. A class that imports `app/` itself, as `WallClockDisciplineTest` does, pays every time
 it runs and is compared alone. The report gives each group's sum against each median, and a flagged group names all
-its classes in the `/test-profile` line.
+its classes in the `/test-profile` line. The sum, about 50 s, would hide one reader's own slowdown, such as
+`RestartNarratorTest` doubling from 13 s, so each reader is also judged alone, needing 6 s more than a class: the import
+raised one reader at most 5.27 s over its lowest time on the six green candidates Jenkins kept, #68 to #87. A reader's
+rise of 5 to 11 s is flagged only once it moves the group's sum.
 
 Exit 0 printed a report that flags nothing, and 1 one that flags something, ending with the `/test-profile` line to
 run. Exit 2 means it could not compare: a malformed argument, a config without the jenkins server, a Jenkins that

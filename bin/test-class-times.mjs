@@ -32,9 +32,11 @@ export const THRESHOLDS = { ratio: 1.5, seconds: 5, newSeconds: 15, totalShare: 
  * Fixtures each test JVM builds once, for whichever of the classes reading them it runs first, so their cost moves
  * between those classes from build to build and no one class's median holds it. {@code owner}'s static initializer
  * builds {@code field}, so the owner pays too. ArchUnit's import of app/ cost 3 to 5 s a JVM on v1.1.8's candidates,
- * and flagged whichever reader carried it at 16 times its median (JF-1000).
+ * and flagged whichever reader carried it at 16 times its median (JF-1000). Each reader is still judged alone with
+ * {@code allowance} seconds added to the floor, since the group's sum hides one class's own slowdown: the import
+ * raised one class at most 5.27 s over its lowest time on the six green candidates Jenkins kept, #68 to #87.
  */
-export const SHARED_FIXTURES = [{ owner: "ArchitectureTest", field: "APP_CLASSES" }];
+export const SHARED_FIXTURES = [{ owner: "ArchitectureTest", field: "APP_CLASSES", allowance: 6 }];
 
 const withoutComments = (source) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 
@@ -47,11 +49,11 @@ export function fixtureGroups(testDir, fixtures = SHARED_FIXTURES) {
   } catch {
     return [];
   }
-  return fixtures.map(({ owner, field }) => {
+  return fixtures.map(({ owner, field, allowance }) => {
     const read = new RegExp(`\\b${owner}\\.${field}\\b`);
     const built = new RegExp(`\\b${field}\\b`);
     const members = sources.filter(([name, source]) => (name === owner ? built : read).test(source)).map(([name]) => name).sort();
-    return { name: `${owner}.${field}`, members };
+    return { name: `${owner}.${field}`, members, allowance };
   }).filter((group) => group.members.length > 0);
 }
 
@@ -90,7 +92,8 @@ function median(values) {
 /**
  * Each class of {@code target} against its median over the {@code baselines} it appears in: the slower ones, the new
  * ones already slow, and the total of the classes both sides ran. The classes of each of {@code groups} that
- * {@code target} ran are judged as one, by the sum of their times, and listed in {@code together} as well.
+ * {@code target} ran are judged as one, by the sum of their times, and listed in {@code together} as well, and each
+ * alone with the group's {@code allowance} added to the seconds a class must rise by.
  */
 export function compare(target, baselines, thresholds = THRESHOLDS, groups = []) {
   const grouped = new Set(groups.flatMap((g) => g.members));
@@ -98,9 +101,11 @@ export function compare(target, baselines, thresholds = THRESHOLDS, groups = [])
   for (const [name, now] of target) {
     if (!grouped.has(name)) subjects.push({ name, now, earlier: baselines.map((times) => times.get(name)).filter((t) => t !== undefined) });
   }
-  for (const { name, members } of groups) {
+  const alone = [];
+  for (const { name, members, allowance } of groups) {
     const ran = members.filter((m) => target.has(m));
     if (ran.length === 0) continue;
+    for (const m of ran) alone.push({ name: m, now: target.get(m), allowance, earlier: baselines.map((times) => times.get(m)).filter((t) => t !== undefined) });
     const sum = (times) => members.reduce((total, m) => total + (times.get(m) ?? 0), 0);
     subjects.push({ name, members: ran, now: sum(target), earlier: baselines.filter((times) => members.some((m) => times.has(m))).map(sum) });
   }
@@ -120,6 +125,11 @@ export function compare(target, baselines, thresholds = THRESHOLDS, groups = [])
     both.before += before;
     if (members) together.push({ name, members, before, now });
     if (now >= thresholds.ratio * before && now - before >= thresholds.seconds) slower.push({ name, ...group, before, now });
+  }
+  for (const { name, now, allowance, earlier } of alone) {
+    if (earlier.length === 0) continue;
+    const before = median(earlier);
+    if (now >= thresholds.ratio * before && now - before >= thresholds.seconds + allowance) slower.push({ name, before, now });
   }
   slower.sort((a, b) => (b.now - b.before) - (a.now - a.before) || a.name.localeCompare(b.name));
   added.sort((a, b) => b.now - a.now || a.name.localeCompare(b.name));
