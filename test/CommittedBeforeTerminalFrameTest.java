@@ -245,9 +245,9 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
     }
 
     /**
-     * A web turn whose flag is set with no operator stop, as its stream's close sets it, after its first token, and whose
-     * next chunk, {@code next}, arrives while the runner still waits on the stream: that chunk's frame ends the
-     * watchers' turn, ahead of the runner's own checkpoint.
+     * A web turn whose flag is set with no stop's cancel actions, after its first token, and whose next chunk,
+     * {@code next}, arrives while the runner still waits on the stream: that chunk's frame ends the watchers' turn,
+     * ahead of the runner's own checkpoint.
      */
     private void assertAChunkAfterTheCancelEndsTheWatchersTurnOnTheCommittedMarker(String next) throws Exception {
         var rest = new CountDownLatch(1);
