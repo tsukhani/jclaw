@@ -52,10 +52,10 @@ class IntegrationTest extends TransactionalUnitTest {
         cleanupTestAgents();
     }
 
-    // --- Full pipeline: webhook → routing → agent → conversation ---
+    // --- Parsed message → AgentRouter → conversation (inbound handlers route by the bot's own binding) ---
 
     @Test
-    void telegramWebhookParsesAndRoutes() {
+    void telegramUpdateRoutesThroughAChannelWideAgentBinding() {
         // Setup: agent + binding
         var agent = AgentService.create("telegram-bot", "openrouter", "gpt-4.1");
         agent.enabled = true; agent.save();
@@ -103,7 +103,7 @@ class IntegrationTest extends TransactionalUnitTest {
     }
 
     @Test
-    void slackWebhookVerifiesAndRoutes() {
+    void slackEventParsesAndRoutesToAChannelBinding() {
         var agent = AgentService.create("slack-bot", "openrouter", "gpt-4.1");
         agent.enabled = true; agent.save();
         var binding = new AgentBinding();
@@ -138,7 +138,7 @@ class IntegrationTest extends TransactionalUnitTest {
     }
 
     @Test
-    void whatsappWebhookParsesAndRoutes() {
+    void whatsappCloudMessageRoutesThroughAChannelWideAgentBinding() {
         var agent = AgentService.create("wa-bot", "ollama-cloud", "qwen3.5");
         agent.enabled = true; agent.save();
         var binding = new AgentBinding();
@@ -279,7 +279,7 @@ class IntegrationTest extends TransactionalUnitTest {
     // --- Multi-agent routing ---
 
     @Test
-    void multiAgentRoutingFullPipeline() {
+    void aPeerAgentBindingTakesItsPeerAndOtherPeersFallToMain() {
         var mainAgent = AgentService.create("main", "openrouter", "gpt-4.1");
         mainAgent.enabled = true; mainAgent.save();
         var supportAgent = AgentService.create("test-support", "ollama-cloud", "qwen3.5");

@@ -1,5 +1,6 @@
 import channels.Channel;
 import channels.WhatsAppChannel;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.WhatsAppBinding;
@@ -329,6 +330,44 @@ class WhatsAppChannelOutboundTest extends UnitTest {
     }
 
     @Test
+    void sendDocumentUploadsTheFileThenSendsADocumentMessageCarryingItsMediaId() throws IOException {
+        var file = tempPdf();
+        try {
+            var sent = new CopyOnWriteArrayList<Request>();
+            var result = HttpFactories.callWith(graph(sent),
+                    () -> channelFor(PHONE_NUMBER_ID).sendDocument(PEER, file, "a chart"));
+
+            assertEquals(Channel.SendResult.sent(List.of("wamid.M")), result);
+            assertEquals(List.of("POST https://graph.facebook.com/v21.0/106540352242922/media",
+                    "POST https://graph.facebook.com/v21.0/106540352242922/messages"), lines(sent));
+            assertEquals(JsonParser.parseString("""
+                    {"messaging_product":"whatsapp","to":"447900000001","type":"document",
+                     "document":{"id":"9001","caption":"a chart"}}"""), jsonBody(sent.get(1)));
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test
+    void sendPhotoUploadsTheFileThenSendsAnImageMessageCarryingItsMediaId() throws IOException {
+        var file = tempImage();
+        try {
+            var sent = new CopyOnWriteArrayList<Request>();
+            var result = HttpFactories.callWith(graph(sent),
+                    () -> channelFor(PHONE_NUMBER_ID).sendPhoto(PEER, file, "a chart"));
+
+            assertEquals(Channel.SendResult.sent(List.of("wamid.M")), result);
+            assertEquals(List.of("POST https://graph.facebook.com/v21.0/106540352242922/media",
+                    "POST https://graph.facebook.com/v21.0/106540352242922/messages"), lines(sent));
+            assertEquals(JsonParser.parseString("""
+                    {"messaging_product":"whatsapp","to":"447900000001","type":"image",
+                     "image":{"id":"9001","caption":"a chart"}}"""), jsonBody(sent.get(1)));
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test
     void aPhoneNumberIdThatIsNotDigitsSendsNothingFromAnySink() throws IOException {
         var file = tempImage();
         try {
@@ -384,9 +423,21 @@ class WhatsAppChannelOutboundTest extends UnitTest {
         return sent.stream().map(r -> r.method() + " " + r.url()).toList();
     }
 
+    private static JsonElement jsonBody(Request request) throws IOException {
+        var buf = new Buffer();
+        request.body().writeTo(buf);
+        return JsonParser.parseString(buf.readUtf8());
+    }
+
     private static File tempImage() throws IOException {
         var path = Files.createTempFile("wa-graph-id", ".png");
         Files.write(path, new byte[] {(byte) 0x89, 'P', 'N', 'G'});
+        return path.toFile();
+    }
+
+    private static File tempPdf() throws IOException {
+        var path = Files.createTempFile("wa-graph-id", ".pdf");
+        Files.writeString(path, "%PDF-1.4");
         return path.toFile();
     }
 }

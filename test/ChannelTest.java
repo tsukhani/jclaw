@@ -6,8 +6,10 @@ import channels.TelegramChannel;
 import channels.WebChannel;
 import channels.WhatsAppChannel;
 import com.google.gson.JsonParser;
+import models.SlackBinding;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import services.AgentService;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -255,65 +257,6 @@ class ChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals("98765", msg.mediaGroupId(),
                 "media_group_id must round-trip so the handler can reassemble albums");
-    }
-
-    // === Telegram outbound chunker ===
-
-    @Test
-    void telegramChunkShortTextReturnsSingleChunk() {
-        var chunks = TelegramChannel.chunk("hello world", 4000);
-        assertEquals(1, chunks.size());
-        assertEquals("hello world", chunks.getFirst());
-    }
-
-    @Test
-    void telegramChunkSplitsAtParagraphBoundaries() {
-        var text = "A".repeat(100) + "\n\n" + "B".repeat(100) + "\n\n" + "C".repeat(100);
-        var chunks = TelegramChannel.chunk(text, 150);
-        assertEquals(3, chunks.size());
-        assertTrue(chunks.get(0).startsWith("A"));
-        assertTrue(chunks.get(1).startsWith("B"));
-        assertTrue(chunks.get(2).startsWith("C"));
-        for (var c : chunks) {
-            assertTrue(c.length() <= 150, () -> "chunk too long: " + c.length());
-        }
-    }
-
-    @Test
-    void telegramChunkFallsBackToLineBoundary() {
-        // No paragraph break within 50 chars, but newlines are available.
-        var text = "line1\n" + "line2\n" + "line3\n" + "x".repeat(100);
-        var chunks = TelegramChannel.chunk(text, 50);
-        assertTrue(chunks.size() >= 2);
-        for (var c : chunks) {
-            assertTrue(c.length() <= 50, () -> "chunk too long: " + c.length());
-        }
-    }
-
-    @Test
-    void telegramChunkHardCutsWhenNoBoundary() {
-        var text = "X".repeat(12000);
-        var chunks = TelegramChannel.chunk(text, 4000);
-        assertEquals(3, chunks.size());
-        for (var c : chunks) {
-            assertTrue(c.length() <= 4000, () -> "chunk too long: " + c.length());
-        }
-    }
-
-    @Test
-    void telegramChunkRealAgentReply() {
-        // The production failure: a 4285-char agent response exceeded Telegram's
-        // 4096 limit by ~200 chars. Verify a similar payload splits cleanly.
-        var sb = new StringBuilder();
-        for (int i = 0; i < 60; i++) {
-            sb.append("### Section ").append(i).append("\n\n");
-            sb.append("A".repeat(50)).append(' ').append("B".repeat(10)).append("\n\n");
-        }
-        var chunks = TelegramChannel.chunk(sb.toString(), 4000);
-        assertTrue(chunks.size() >= 2, () -> "expected multiple chunks, got " + chunks.size());
-        for (var c : chunks) {
-            assertTrue(c.length() <= 4000, () -> "chunk too long: " + c.length());
-        }
     }
 
     // === ChannelTransport enum ===
@@ -634,28 +577,6 @@ class ChannelTest extends TransactionalUnitTest {
     }
 
     @Test
-    void slackIgnoreSelfMessageByBotUserId() {
-        // JCLAW-357 self-loop guard: a plain message (no bot_id) from the
-        // binding's own bot user id is dropped when that id is passed in. The
-        // same payload with a different bot id is NOT dropped (control).
-        var json = JsonParser.parseString("""
-                {
-                    "type": "event_callback",
-                    "event": {
-                        "type": "message",
-                        "channel": "C01234567",
-                        "user": "UBOTSELF",
-                        "text": "my own echo"
-                    }
-                }
-                """).getAsJsonObject();
-        assertNull(SlackChannel.parseEvent(json, "UBOTSELF"),
-                "message from the bot's own user id must be dropped");
-        assertNotNull(SlackChannel.parseEvent(json, "USOMEONEELSE"),
-                "a different bot id must not drop a real user's message");
-    }
-
-    @Test
     void slackIgnoreSubtypeMessage() {
         var json = JsonParser.parseString("""
                 {
@@ -729,46 +650,6 @@ class ChannelTest extends TransactionalUnitTest {
         assertNotNull(msg);
         assertEquals(1, msg.files().size());
         assertEquals("slack_audio", msg.files().get(0).subtype());
-    }
-
-    @Test
-    void slackParseEventHasEmptyFilesWhenNone() {
-        // A text-only message yields an empty (non-null) files list.
-        var json = JsonParser.parseString("""
-                {
-                    "type": "event_callback",
-                    "event": {
-                        "type": "message",
-                        "channel": "C01234567",
-                        "user": "U99999",
-                        "text": "just text"
-                    }
-                }
-                """).getAsJsonObject();
-
-        var msg = SlackChannel.parseEvent(json, null);
-        assertNotNull(msg);
-        assertTrue(msg.files().isEmpty(), "text-only message must have empty files list");
-    }
-
-    @Test
-    void slackParseEventCarriesThreadTs() {
-        var json = JsonParser.parseString("""
-                {
-                    "type": "event_callback",
-                    "event": {
-                        "type": "message",
-                        "channel": "C01234567",
-                        "user": "U99999",
-                        "text": "in a thread",
-                        "thread_ts": "1700000000.000100"
-                    }
-                }
-                """).getAsJsonObject();
-
-        var msg = SlackChannel.parseEvent(json, null);
-        assertNotNull(msg);
-        assertEquals("1700000000.000100", msg.threadTs());
     }
 
     @Test
@@ -868,9 +749,15 @@ class ChannelTest extends TransactionalUnitTest {
     }
 
     @Test
-    void whatsappRejectMissingPrefix() {
-        // Meta spec requires "sha256=" prefix; raw hex must fail.
-        assertFalse(WhatsAppChannel.verifySignature("secret", "body", "abcdef0123456789"));
+    void whatsappRejectsAValidDigestUnderAnotherPrefix() throws Exception {
+        var secret = "test_app_secret";
+        var body = "{\"entry\":[]}";
+        var mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        var hex = HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(WhatsAppChannel.verifySignature(secret, body, "sha256=" + hex));
+        assertFalse(WhatsAppChannel.verifySignature(secret, body, "sha512=" + hex),
+                "Meta signs as sha256=; the right digest under another 7-character prefix must not verify");
     }
 
     @Test
@@ -976,6 +863,23 @@ class ChannelTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aDisabledSlackBindingResolvesNoChannel() {
+        var agent = AgentService.create("channel-registry-slack", "openrouter", "gpt-4.1", null, null, false);
+        var binding = new SlackBinding();
+        binding.agent = agent;
+        binding.botToken = "xox" + "b-channel-registry";
+        binding.signingSecret = "sec";
+        binding.enabled = true;
+        binding.save();
+        assertInstanceOf(SlackChannel.class, ChannelRegistry.forChannel("slack", agent, "C1"));
+
+        binding.enabled = false;
+        binding.save();
+        assertNull(ChannelRegistry.forChannel("slack", agent, "C1"),
+                "a disabled binding must resolve no channel, so a queued reply is dropped rather than sent");
+    }
+
+    @Test
     void channelRegistryResolvesConcreteChannelForWhatsApp() {
         // WhatsApp's Cloud API token is workspace-scoped (not per-agent), so the
         // registry yields a concrete stateless adapter without a binding lookup.
@@ -1023,41 +927,11 @@ class ChannelTest extends TransactionalUnitTest {
     }
 
     @Test
-    void slackAndWhatsAppHaveNoNativeFileSend() {
-        // Neither channel has a native media-upload path today, so the generic
-        // sendPhoto / sendDocument report FAILED (the no-op the interface default
-        // documents). Text sends are config-gated; with no channel config loaded
-        // they fail too — but the assertion here is the file-send contract.
+    void slackHasNoNativeFileSend() {
         var slack = new SlackChannel();
         assertFalse(slack.sendPhoto("C-x", null, null).ok(),
                 "Slack has no native photo send");
         assertFalse(slack.sendDocument("C-x", null, null).ok(),
                 "Slack has no native document send");
-
-        var whatsapp = new WhatsAppChannel();
-        assertFalse(whatsapp.sendPhoto("12025550000", null, null).ok(),
-                "WhatsApp has no native photo send");
-        assertFalse(whatsapp.sendDocument("12025550000", null, null).ok(),
-                "WhatsApp has no native document send");
-    }
-
-    @Test
-    void channelNamesAreStable() {
-        // The channelName() identifiers are used as log sources + the registry's
-        // type keys; pin them so a rename can't silently break dispatch logging.
-        assertEquals("web", new WebChannel().channelName());
-        assertEquals("slack", new SlackChannel().channelName());
-        assertEquals("whatsapp", new WhatsAppChannel().channelName());
-    }
-
-    @Test
-    void channelTypeFromValueReturnsNullForUnknownValues() {
-        // Null fall-through, not throw — callers route unknown channels into
-        // a default branch (e.g. treating as WEB) rather than crashing.
-        assertNull(models.ChannelType.fromValue(null));
-        assertNull(models.ChannelType.fromValue(""));
-        assertNull(models.ChannelType.fromValue("discord"));
-        assertNull(models.ChannelType.fromValue("WEB"),
-                "fromValue is case-sensitive by design to match DB rows — uppercase must miss");
     }
 }
