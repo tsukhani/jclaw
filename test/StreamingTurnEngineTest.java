@@ -368,6 +368,57 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aTurnWhoseConversationIsDeletedBeforeItsRequestIsSavedEndsNotFoundWithoutCallingTheModel() {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        var tab = new Tab();
+
+        var outcome = deletingBeforeTheSave(convo, () -> runOnCallerThread(convo, "Hi", acquire(), tab, false));
+
+        assertFailed(outcome, convo.id, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
+    }
+
+    @Test
+    void anOwnedTurnWhoseConversationIsDeletedBeforeItsRequestIsSavedEndsNotFoundAndHandsTheQueueOn() {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Queued earlier", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var tab = new Tab();
+
+        var outcome = deletingBeforeTheSave(convo, () -> runOnCallerThread(convo, "Queued earlier",
+                new TurnOwnership.Owned(generation, false, List.of(), null), tab, false));
+
+        assertFailed(outcome, convo.id, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
+    }
+
+    @Test
+    void anInlineTurnWhoseConversationIsDeletedBeforeItsRequestIsSavedEndsNotFoundAndLeavesTheOwnersHold() {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var tab = new Tab();
+
+        var outcome = deletingBeforeTheSave(convo,
+                () -> runOnCallerThread(convo, "Child task", new TurnOwnership.Inline(), tab, false));
+
+        assertFailed(outcome, convo.id, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertTrue(ConversationQueue.isBusy(convo.id), "the owner still holds the conversation");
+        assertEquals(generation, ConversationQueue.currentGeneration(convo.id));
+    }
+
+    @Test
     void anAcquiringTurnThatSkipsTheUserAppendAnswersTheRowAlreadySaved() {
         script.add(json(reply("Picked it up.")));
         var convo = seedConversation("web");
@@ -1753,6 +1804,27 @@ class StreamingTurnEngineTest extends UnitTest {
 
     private static TurnOwnership acquire() {
         return new TurnOwnership.Acquire(new AtomicBoolean(), false);
+    }
+
+    /**
+     * {@code turn}'s outcome with {@code convo} deleted, as the operator deletes one, once the turn has found it and
+     * holds its queue, just before the turn saves its request.
+     */
+    private static TurnOutcome deletingBeforeTheSave(Conversation convo, Supplier<TurnOutcome> turn) {
+        var deleted = new AtomicBoolean();
+        var remove = AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(convo.id) && deleted.compareAndSet(false, true)) {
+                Tx.run(() -> ConversationService.deleteByIds(List.of(id)));
+            }
+        });
+        TurnOutcome outcome;
+        try {
+            outcome = turn.get();
+        } finally {
+            remove.run();
+        }
+        assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        return outcome;
     }
 
     /** {@code outcome} is the failure the turn reported, with every other field as given. */

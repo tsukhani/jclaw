@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import agents.QueueDrainOrchestrator;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -20,6 +21,7 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
+import services.ConversationService;
 import services.EventLogger;
 import services.InterruptedRequests;
 import services.Tx;
@@ -52,6 +54,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     private final List<Long> conversations = new ArrayList<>();
     private final List<String> agents = new ArrayList<>();
     private final List<Path> uploads = new ArrayList<>();
+    private final List<Runnable> observers = new ArrayList<>();
 
     /** A file staged for a request, under the name the folder holds it by. */
     private record Staged(AttachmentService.Input input, JsonObject sent) {
@@ -76,6 +79,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     @AfterEach
     void tearDown() {
+        observers.forEach(Runnable::run);
         conversations.forEach(ConversationQueue::forgetForTest);
         agents.forEach(name -> deleteTree(AgentService.workspacePath(name)));
         uploads.forEach(UnqueuedChatUploadsTest::deleteTree);
@@ -166,6 +170,63 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on an error.
         assertStatus("/api/chat/stream".equals(route) ? 200 : 404, response);
         assertEquals(busy.leaves(), staged(busy.convo()));
+    }
+
+    // ── A conversation deleted once its turn found it ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
+    void aMessageWhoseConversationIsDeletedBeforeItsTurnSavesItEndsNotFoundAndDeletesItsUploads(String route) {
+        var agent = agent();
+        var busy = busy(agent);
+        var doomed = conversation(agent);
+        var first = upload(doomed, "first.txt");
+        var second = upload(doomed, "second.txt");
+        var body = send(doomed, "hello", first, second);
+        var deleted = deletedBeforeItsRequestIsSaved(doomed);
+
+        switch (route) {
+            case "/api/chat/turn" -> assertStatus(404, POST(route, "application/json", body));
+            // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on an error.
+            case "/api/chat/stream" -> assertEquals(List.of(notFoundFrame()),
+                    frames(getContent(POST(route, "application/json", body))));
+            // The sync send lets the turn's failure propagate, which a test request receives rather than a 500.
+            default -> assertEquals("Conversation not found",
+                    assertThrows(RuntimeException.class, () -> POST(route, "application/json", body)).getMessage());
+        }
+        assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
+        awaitIdle(doomed);
+    }
+
+    @Test
+    void aDrainedRequestWhoseConversationIsDeletedBeforeItsTurnSavesItDeletesItsUploads() {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var drained = upload(convo, "drained.txt");
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running.input()),
+                new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", agent, false,
+                List.of(drained.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { },
+                ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        var deleted = deletedBeforeItsRequestIsSaved(convo);
+
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "ERROR".equals(e.level()) && agent.name.equals(e.agentId()), _ -> {
+                    QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+                    awaitQuietly(ended);
+                });
+
+        assertEquals(0, ended.getCount(), "B's sender learns its turn ended");
+        assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(List.of(new EventLogger.Captured("ERROR", "queue", agent.name, "web",
+                "Failed to process queued message: Conversation not found", null)), errors);
+        assertEquals(leaves(running), staged(convo));
+        awaitIdle(convo);
     }
 
     // ── Picks refused before the message is sent on ──
@@ -428,6 +489,52 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     private static List<EventLogger.Captured> warningsFor(Conversation convo, Runnable body) {
         return EventLogger.captureMatchingForTest(
                 e -> "WARN".equals(e.level()) && convo.agent.name.equals(e.agentId()), _ -> body.run());
+    }
+
+    /**
+     * Whether {@code convo} was deleted, as the operator deletes one, by the first of its turns to come to save its
+     * request, once that turn has found it and holds its queue.
+     */
+    private AtomicBoolean deletedBeforeItsRequestIsSaved(Conversation convo) {
+        var deleted = new AtomicBoolean();
+        observers.add(AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(convo.id) && deleted.compareAndSet(false, true)) {
+                Tx.run(() -> ConversationService.deleteByIds(List.of(id)));
+            }
+        }));
+        return deleted;
+    }
+
+    /** The frame a chat stream ends on when its turn finds its conversation gone. */
+    private static JsonElement notFoundFrame() {
+        var frame = new JsonObject();
+        frame.addProperty("type", "error");
+        frame.addProperty("content", """
+                **What broke** — The reply could not be produced.
+
+                **What to check** — Nothing on your side — the failure was inside JClaw, and the log entry for this \
+                turn carries what actually broke.
+
+                **How to retry** — Send the message again. If it fails the same way twice, the log is the thing to \
+                read.""");
+        return frame;
+    }
+
+    /** Each {@code data:} frame of a chat stream's body, parsed. */
+    private static List<JsonElement> frames(String body) {
+        var frames = new ArrayList<JsonElement>();
+        for (var event : body.split("\n\n")) {
+            if (!event.isBlank()) frames.add(JsonParser.parseString(event.substring("data: ".length())));
+        }
+        return frames;
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static QueuedMessage message(Conversation convo, String text, AttachmentService.Input... files) {

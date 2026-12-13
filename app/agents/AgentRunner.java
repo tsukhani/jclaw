@@ -1259,6 +1259,16 @@ public class AgentRunner {
     }
 
     /**
+     * Test-only: call {@code observer} with the conversation's id on a streamed turn's thread each time the turn is about
+     * to save its request's USER row, once it has found the conversation and holds its queue, so a test can delete the
+     * conversation in between (JF-952). Process-global: it hears every turn, so it must keep to the caller's own. Returns
+     * the handle that removes it.
+     */
+    public static Runnable observeRequestSavesForTest(Consumer<Long> observer) {
+        return StreamingAgentRunner.observeRequestSaves(observer);
+    }
+
+    /**
      * Agent id as a string for latency-metric tagging (JCLAW-515); null for a null/transient agent.
      * Package-private so the extracted {@link AgentPromptPreparer} / {@link StreamingAgentRunner} (JCLAW-678) share it.
      */

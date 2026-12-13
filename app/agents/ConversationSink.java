@@ -72,6 +72,7 @@ public class ConversationSink implements AgentExecutionSink {
      * made.
      */
     private volatile boolean discarding;
+    private volatile boolean requestSkipped;
     private volatile @Nullable Long savedRequestId;
     private final AtomicInteger droppedRows = new AtomicInteger();
 
@@ -174,6 +175,11 @@ public class ConversationSink implements AgentExecutionSink {
         return discarding;
     }
 
+    /** Whether its request's USER row found the conversation deleted, so the request has no conversation to run in. */
+    boolean requestSkipped() {
+        return requestSkipped;
+    }
+
     /** Rows this turn would have written after it lost the conversation. */
     public int droppedRows() {
         return droppedRows.get();
@@ -214,6 +220,7 @@ public class ConversationSink implements AgentExecutionSink {
         }
         var managed = ConversationService.findById(conversation.id);
         if (managed == null) {
+            requestSkipped = true;
             warnSkipped("user");
             return;
         }

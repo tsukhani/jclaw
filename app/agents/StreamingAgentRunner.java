@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,7 +48,15 @@ import java.util.function.Supplier;
  */
 final class StreamingAgentRunner {
 
+    /** What {@link AgentRunner#observeRequestSavesForTest} registered; empty outside a test. */
+    private static final List<Consumer<Long>> REQUEST_SAVE_OBSERVERS = new CopyOnWriteArrayList<>();
+
     private StreamingAgentRunner() {}
+
+    static Runnable observeRequestSaves(Consumer<Long> observer) {
+        REQUEST_SAVE_OBSERVERS.add(observer);
+        return () -> REQUEST_SAVE_OBSERVERS.remove(observer);
+    }
 
     /**
      * Run the agent with streaming. Resolves the conversation inside the virtual thread
@@ -692,11 +701,8 @@ final class StreamingAgentRunner {
         }
 
         if (conversation == null) {
-            // Before the caller hears: it may answer at once, and a request that names a gone conversation never runs.
             discardStaged(turn);
-            if (admission != null) admission.complete(AgentRunner.TurnStart.NOT_FOUND);
-            cb.onError().accept(new RuntimeException("Conversation not found"));
-            return Optional.empty();
+            return conversationGone(admission, cb);
         }
         terminal.conversation(conversation.id);
 
@@ -738,7 +744,9 @@ final class StreamingAgentRunner {
 
         var sink = sinkFor(turn, conversation, generation, isCancelled);
         sinkRef[0] = sink;
-        if (!skipsUserAppend(turn.ownership())) saveRequest(turn, conversation.id, generation, sink);
+        if (!skipsUserAppend(turn.ownership()) && !saveRequest(turn, conversation.id, generation, sink)) {
+            return conversationGone(admission, cb);
+        }
 
         broadcast.requestSaved(sink.savedRequestId());
         cb.onInit().accept(conversation);
@@ -755,18 +763,35 @@ final class StreamingAgentRunner {
     }
 
     /**
+     * The end of a turn whose conversation is gone, once its request's files are deleted: the caller may answer at once,
+     * and the request never runs.
+     */
+    private static Optional<Conversation> conversationGone(@Nullable CompletableFuture<AgentRunner.TurnStart> admission,
+                                                           AgentRunner.StreamingCallbacks cb) {
+        if (admission != null) admission.complete(AgentRunner.TurnStart.NOT_FOUND);
+        cb.onError().accept(new RuntimeException("Conversation not found"));
+        return Optional.empty();
+    }
+
+    /**
      * Saves the turn's request as its USER row, which moves the files staged for it into the conversation's folder.
      * A request whose row is not saved, because the save threw or the turn was canceled first, never runs, so its files
      * are deleted (JF-891); not once a stop has moved the conversation past {@code generation}, since that stop listed
-     * the request as interrupted and Queue again sends it with those files (JF-689).
+     * the request as interrupted and Queue again sends it with those files (JF-689). A conversation deleted since the
+     * turn found it takes its files whatever the generation: nothing can send the request there again.
+     *
+     * @return false when the conversation was deleted since the turn found it, so no row was saved
      */
-    private static void saveRequest(TurnRequest turn, Long conversationId, long generation, ConversationSink sink) {
+    private static boolean saveRequest(TurnRequest turn, Long conversationId, long generation, ConversationSink sink) {
         boolean saved = false;
         try {
+            REQUEST_SAVE_OBSERVERS.forEach(observer -> observer.accept(conversationId));
             saved = sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
         } finally {
-            if (!saved) discardUnsaved(turn, conversationId, generation);
+            if (sink.requestSkipped()) discardStaged(turn);
+            else if (!saved) discardUnsaved(turn, conversationId, generation);
         }
+        return !sink.requestSkipped();
     }
 
     /**

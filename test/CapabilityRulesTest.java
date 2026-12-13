@@ -700,6 +700,7 @@ class CapabilityRulesTest extends UnitTest {
                             "callWithJarFaultsForTest", "openForTest")),
             Map.entry("agents.SkillLoader", Set.of("callWithScanHookForTest")),
             Map.entry("agents.BackgroundCompletion", Set.of("callWithTakeHookForTest")),
+            Map.entry("agents.AgentRunner", Set.of("observeRequestSavesForTest")),
             Map.entry("services.SessionCompactor", Set.of("callWithPlanHookForTest")),
             Map.entry("services.KeptSkillFiles", Set.of("callWithOpenHookForTest")),
             Map.entry("services.AtomicDirSwap", Set.of("callWithMoveHookForTest")),
