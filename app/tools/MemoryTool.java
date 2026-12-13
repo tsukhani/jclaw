@@ -371,7 +371,7 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     /**
      * Inside a conversation the store answers the dispatching turn's "remember that…", the request
-     * that turn saved, not a USER row an inline subagent saved in the conversation since: the operator's
+     * that turn answers, not a USER row an inline subagent saved in the conversation since: the operator's
      * when {@link DangerousActionGate#operatorTurn} says so, a guest's otherwise (JCLAW-1353).
      * A subagent or a task run has no human behind it, and a human actor would make the row
      * firm in the graph tier (JCLAW-1318). Nor does a turn reading a side conversation's answer

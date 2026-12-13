@@ -232,7 +232,7 @@ public final class ParallelToolExecutor {
         // schema. null for the chat path (ConversationSink).
         Long taskRunId = (sink instanceof TaskRunSink trs) ? trs.taskRunId() : null;
         // From this sink, not the newest USER row: an inline child saves its own task in the same conversation.
-        var requestId = sink.savedRequestId();
+        var requestId = sink.requestId();
         // A subagent's stop flag is bound to the child's own thread, which the work-unit threads below do not inherit.
         var subagentRun = SubagentRegistry.currentRun();
         // An inline subagent's loop and a task fire's pass no turn flag; the run's stop flag or the fire's cancel

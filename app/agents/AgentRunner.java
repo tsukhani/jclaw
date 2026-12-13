@@ -1153,7 +1153,7 @@ public class AgentRunner {
         // its own virtual thread after the reply is persisted, so it never
         // blocks the response. No-op in test mode / when disabled.
         if (committed) {
-            MemoryAutoCapture.captureAsync(agent, conversationId, sink.savedRequestId(), userMessage, response);
+            MemoryAutoCapture.captureAsync(agent, conversationId, sink.requestId(), userMessage, response);
         }
         if (committed) ChecklistCloseout.afterReply(agent, conversationId, response, truncated);
 

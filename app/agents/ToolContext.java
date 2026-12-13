@@ -33,10 +33,10 @@ public final class ToolContext {
 
     /**
      * The scope ids visible to a tool during its dispatch; at most one of {@code conversationId} and
-     * {@code taskRunId} is set. {@code requestId} is the USER row the dispatching turn saved in that
-     * conversation, null when it saved none; {@code cancel} reads the turn's stop signals (Stop in chat, a subagent
-     * kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag, which {@link #onCancel}
-     * registers against; {@code toolCallId} is the model's id for the call being dispatched.
+     * {@code taskRunId} is set. {@code requestId} is the USER row the dispatching turn answers in that conversation
+     * ({@link AgentExecutionSink#requestId}), null when it names none; {@code cancel} reads the turn's stop signals
+     * (Stop in chat, a subagent kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag,
+     * which {@link #onCancel} registers against; {@code toolCallId} is the model's id for the call being dispatched.
      */
     public record Scope(@Nullable Long conversationId, @Nullable Long requestId, @Nullable Long taskRunId,
                         @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
@@ -105,8 +105,8 @@ public final class ToolContext {
     }
 
     /**
-     * The USER row the dispatching turn saved, or {@code null} outside a dispatch or for a turn that saved none, such
-     * as a yield's resume, which answers a row saved before it.
+     * The USER row the dispatching turn answers ({@link AgentExecutionSink#requestId}), or {@code null} outside a
+     * dispatch or when the turn names none.
      */
     public static @Nullable Long requestId() {
         var s = SCOPE.get();

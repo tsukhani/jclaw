@@ -735,7 +735,9 @@ final class StreamingAgentRunner {
 
         var sink = sinkFor(turn, conversation, generation, isCancelled);
         sinkRef[0] = sink;
-        if (!skipsUserAppend(turn.ownership()) && !saveRequest(turn, conversation.id, generation, sink)) {
+        if (skipsUserAppend(turn.ownership())) {
+            sink.answers(answeredRow(turn.ownership(), conversation.id));
+        } else if (!saveRequest(turn, conversation.id, generation, sink)) {
             return conversationGone(admission, cb);
         }
 
@@ -817,6 +819,15 @@ final class StreamingAgentRunner {
             case TurnOwnership.Owned owned -> owned.notice();
             case TurnOwnership.Inline _ -> null;
         };
+    }
+
+    /**
+     * The saved row a turn that saves none answers: its notice, else the newest USER row. Read before the turn's first
+     * tool runs, since an inline child it calls saves its task in this conversation (JF-76).
+     */
+    private static @Nullable Long answeredRow(TurnOwnership ownership, Long conversationId) {
+        var notice = noticeOf(ownership);
+        return notice != null ? notice : Tx.run(() -> MemoryAutoCapture.latestUserMessageId(conversationId));
     }
 
     private static boolean skipsUserAppend(TurnOwnership ownership) {
@@ -1214,7 +1225,7 @@ final class StreamingAgentRunner {
         // never blocks delivery; the YIELDED_RESPONSE path above already returned.
         // A reply the fence dropped belongs to a stopped turn, whose exchange is not captured.
         if (committed) {
-            MemoryAutoCapture.captureAsync(agent, conversation.id, sink.savedRequestId(), userMessage, post.content());
+            MemoryAutoCapture.captureAsync(agent, conversation.id, sink.requestId(), userMessage, post.content());
         }
     }
 

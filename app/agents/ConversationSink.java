@@ -74,6 +74,7 @@ public class ConversationSink implements AgentExecutionSink {
     private volatile boolean discarding;
     private volatile boolean requestSkipped;
     private volatile @Nullable Long savedRequestId;
+    private volatile @Nullable Long answeredRequestId;
     private final AtomicInteger droppedRows = new AtomicInteger();
 
     public ConversationSink(Conversation conversation) {
@@ -232,6 +233,17 @@ public class ConversationSink implements AgentExecutionSink {
     @Override
     public @Nullable Long savedRequestId() {
         return savedRequestId;
+    }
+
+    /** For a turn that saves no request, such as a woken turn reading its notice: the row it answers. */
+    public void answers(@Nullable Long requestId) {
+        answeredRequestId = requestId;
+    }
+
+    @Override
+    public @Nullable Long requestId() {
+        var saved = savedRequestId;
+        return saved != null ? saved : answeredRequestId;
     }
 
     @Override

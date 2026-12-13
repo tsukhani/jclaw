@@ -89,6 +89,14 @@ public interface AgentExecutionSink {
     }
 
     /**
+     * The USER row the turn answers, which its memories cite: the one it saved, else, for a turn that saves none, the
+     * one it was started to answer. Null when it has neither.
+     */
+    default @Nullable Long requestId() {
+        return savedRequestId();
+    }
+
+    /**
      * Persist a request the operator steered into this turn (JF-205). The default saves what the model is sent as a
      * plain user message; {@link ConversationSink} also records its form and the operator's own words.
      */

@@ -281,7 +281,7 @@ public final class MemoryAutoCapture {
      * pipeline. No-op in test mode, when disabled, or when the turn has no
      * usable content or answers no words of the operator's ({@link #chatTurnSource}).
      *
-     * @param requestId the USER row the turn saved ({@link #chatTurnSource})
+     * @param requestId the USER row the turn answers ({@link #chatTurnSource})
      */
     public static void captureAsync(Agent agent, Long conversationId, @Nullable Long requestId, String userMessage,
                                     String assistantResponse) {
@@ -390,9 +390,10 @@ public final class MemoryAutoCapture {
      * JCLAW-1056's assistant-side filter would drop whole, as no candidate from them touches a user turn.
      * Call on the turn's thread, in a Tx: it reads the sender trust now.
      *
-     * @param requestId the USER row the turn saved; null for a turn that saved none, such as a yield's resume, whose
-     *                  request is then the newest ({@link #latestUserMessageId}), which is the turn's own only while
-     *                  the turn holds the conversation
+     * @param requestId the USER row the turn answers: the one it saved, else, for a turn that saves none, such as a
+     *                  woken turn, the one it read at its start ({@link agents.AgentExecutionSink#requestId}). Null
+     *                  when the caller names none: the newest row ({@link #latestUserMessageId}) then stands in, which
+     *                  a row saved since, such as an inline child's task, makes another's
      */
     public static @Nullable Function<String, MemoryProvenance> chatTurnSource(Long conversationId,
                                                                              @Nullable Long requestId) {
@@ -428,7 +429,7 @@ public final class MemoryAutoCapture {
      * {@code conversationId}'s {@link TurnRequest}. A request steered into the turn counts here, though never as the
      * turn's own: whatever the model stores after reading a side's answer may rest on it. Must run inside a transaction.
      *
-     * @param requestId the USER row the turn saved, as {@link #chatTurnSource} takes it
+     * @param requestId the USER row the turn answers, as {@link #chatTurnSource} takes it
      */
     public static TurnRequest turnRequest(Long conversationId, @Nullable Long requestId) {
         var request = requestRow(conversationId, requestId);
@@ -452,8 +453,8 @@ public final class MemoryAutoCapture {
     }
 
     /**
-     * The row {@code requestId} names, or the newest when it is null. A turn that saved its request reads that row
-     * because the newest can be another's: an inline subagent saves its task in its parent's conversation mid-turn,
+     * The row {@code requestId} names, or the newest when it is null. A turn reads the row it names because the newest
+     * can be another's: an inline subagent saves its task in its parent's conversation mid-turn,
      * and the streaming engine captures after releasing the conversation, when a message queued behind the turn may
      * already be saved (JF-76).
      */

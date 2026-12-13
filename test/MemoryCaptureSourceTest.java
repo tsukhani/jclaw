@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.sun.net.httpserver.HttpServer;
@@ -23,6 +24,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
 import tools.MemoryTool;
+import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -45,6 +47,10 @@ class MemoryCaptureSourceTest extends UnitTest {
     private static final String CHILD_TASK = "Summarise the three nginx configs.";
     private static final String OPERATOR_FACT = "The user keeps the router upstairs";
     private static final String CHILD_FACT = "The staging nginx config reloads on deploy";
+    private static final String ANNOUNCE = "Subagent completed (router check): the router is upstairs";
+    private static final String ANNOUNCE_METADATA = """
+            {"runId":7,"label":"router check","status":"COMPLETED","reply":"the router is upstairs",\
+            "childConversationId":null,"yielded":true}""";
 
     private final List<String> script = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new CopyOnWriteArrayList<>();
@@ -132,18 +138,49 @@ class MemoryCaptureSourceTest extends UnitTest {
     }
 
     @Test
-    void aYieldResumeCapturesNothingAndAMemoryItStoresCitesTheAnnounceItAnswers() {
+    void aWokenTurnsStoreCitesTheAnnounceItAnswersThoughAnInlineChildSavedARowSince() {
         var parent = agent(null);
-        ToolRegistryFixture.publishForTest(List.of(new MemoryTool()));
-        script.addAll(List.of(store(OPERATOR_FACT), reply("Read it.")));
+        var child = agent(parent);
+        ToolRegistryFixture.publishForTest(List.of(inlineChild(child), new MemoryTool()));
+        script.addAll(List.of(toolCall(INLINE_CHILD, "{}"), reply("Three configs, all fine."), store(OPERATOR_FACT),
+                reply("Read it.")));
         var conv = conversation(parent);
-        var announce = Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(conv.id),
-                "[subagent result] the router is upstairs").id);
+        var announce = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(conv.id), ANNOUNCE,
+                SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, ANNOUNCE_METADATA).id);
+
+        BackgroundCompletion.wake(parent, conv, announce, true);
+
+        assertEquals("Read it.", lastReply(conv.id));
+        assertEquals(List.of(ANNOUNCE, CHILD_TASK), userRows(conv.id).stream().map(m -> m.content).toList(),
+                "test precondition: the child's task is the newest USER row when the parent stores");
+        assertEquals(List.of(OPERATOR_FACT, announce), storedSourceOf(parent));
+        // The woken turn's own text is empty: the announce it answers is the child's words, already saved.
+        assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
+    }
+
+    @Test
+    void aResumeWithNoNoticeCitesTheRowNewestAtItsStartThoughAnInlineChildSavedOneSince() {
+        var parent = agent(null);
+        var child = agent(parent);
+        ToolRegistryFixture.publishForTest(List.of(inlineChild(child), new MemoryTool()));
+        script.addAll(List.of(toolCall(INLINE_CHILD, "{}"), reply("Three configs, all fine."), store(OPERATOR_FACT),
+                reply("Read it.")));
+        var conv = conversation(parent);
+        // Saved and not held, as a notice is once taken, or after a restart drops its wake.
+        var announce = Tx.run(() -> {
+            var row = ConversationService.appendMessage(Conversation.findById(conv.id), MessageRole.USER, ANNOUNCE,
+                    null, null, null);
+            row.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
+            row.metadata = ANNOUNCE_METADATA;
+            row.save();
+            return row.id;
+        });
 
         assertEquals("Read it.", AgentRunner.runYieldResume(parent, conv).response());
 
-        assertEquals(List.of(OPERATOR_FACT, "human:operator", MemoryAuthorType.HUMAN_TURN, announce), memoryOf(parent));
-        // The resume's own text is empty: the announce it answers is the child's words, already saved.
+        assertEquals(List.of(ANNOUNCE, CHILD_TASK), userRows(conv.id).stream().map(m -> m.content).toList(),
+                "test precondition: the child's task is the newest USER row when the parent stores");
+        assertEquals(List.of(OPERATOR_FACT, announce), storedSourceOf(parent));
         assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
     }
 
@@ -193,6 +230,20 @@ class MemoryCaptureSourceTest extends UnitTest {
                 rows.add((Message) o);
             }
             return rows;
+        });
+    }
+
+    /** The one memory {@code agent} holds, as its text and source message. */
+    private static List<Object> storedSourceOf(Agent agent) {
+        var memory = memoryOf(agent);
+        return java.util.Arrays.asList(memory.getFirst(), memory.getLast());
+    }
+
+    private static String lastReply(Long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", conversationId,
+                    MessageRole.ASSISTANT.value).fetch(1);
+            return rows.getFirst().content;
         });
     }
 
