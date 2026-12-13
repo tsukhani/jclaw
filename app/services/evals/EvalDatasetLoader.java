@@ -160,6 +160,10 @@ public final class EvalDatasetLoader {
             checks.add(parseCheck(ctx, checkEl));
         }
         rejectUnreachableCallRange(ctx, checks);
+        if (steer != null && checks.stream().noneMatch(c -> c.kind() == EvalCheck.Kind.MIN_LLM_CALLS)) {
+            throw new IllegalArgumentException(ctx + ": a steered case needs a min_llm_calls check: a turn that does "
+                    + "its task in one round leaves the steered request nothing to interrupt");
+        }
         return new EvalCase(id, input, rubric, checks, steer);
     }
 
@@ -257,8 +261,10 @@ public final class EvalDatasetLoader {
             }
             case MIN_LLM_CALLS -> {
                 var limit = requireInt(ctx, obj, "limit");
-                // Every answered turn spends a call, so a floor of one asserts nothing.
-                if (limit < 2) throw new IllegalArgumentException(ctx + ": min_llm_calls: 'limit' must be >= 2");
+                if (limit < EvalCheck.MIN_LLM_CALLS_FLOOR) {
+                    throw new IllegalArgumentException(ctx + ": min_llm_calls: 'limit' must be >= "
+                            + EvalCheck.MIN_LLM_CALLS_FLOOR);
+                }
                 yield EvalCheck.minLlmCalls(limit);
             }
             case STATES_TURN_TIME -> {

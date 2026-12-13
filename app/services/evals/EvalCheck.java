@@ -22,6 +22,11 @@ import java.util.Optional;
  */
 public record EvalCheck(Kind kind, List<String> args, @Nullable JsonObject schema, int limit) {
 
+    /**
+     * The lowest {@link Kind#MIN_LLM_CALLS} limit: every answered turn spends a call, so a floor of one asserts nothing.
+     */
+    public static final int MIN_LLM_CALLS_FLOOR = 2;
+
     /** Valid for JSON_SCHEMA and TOOL_ARGS_INCLUDE — EvalDatasetLoader rejects either without one. */
     public JsonObject requiredSchema() {
         if (schema == null) throw new IllegalStateException(kind + " check carries no schema");

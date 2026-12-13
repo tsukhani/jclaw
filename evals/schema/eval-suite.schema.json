@@ -46,6 +46,27 @@
         "rubric",
         "checks"
       ],
+      "if": {
+        "required": [
+          "steer"
+        ]
+      },
+      "then": {
+        "properties": {
+          "checks": {
+            "contains": {
+              "properties": {
+                "kind": {
+                  "const": "min_llm_calls"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          }
+        }
+      },
       "properties": {
         "id": {
           "type": "string",
@@ -69,7 +90,7 @@
             "form",
             "input"
           ],
-          "description": "A request capture steers into the turn as round one's tool calls are recorded, as the operator steers one from Chat's Queue panel, so it joins at the turn's next model call (JF-205, JF-912). A steered case's recorded output is every text the turn wrote, its tool rounds' and its reply's, since an Ask may be answered beside the next tool call.",
+          "description": "A request capture steers into the turn as round one's tool calls are recorded, as the operator steers one from Chat's Queue panel, so it joins at the turn's next model call (JF-205, JF-912). A steered case's recorded output is every text the turn wrote, its tool rounds' and its reply's, since an Ask may be answered beside the next tool call. A steered case needs a min_llm_calls check: a turn that does its task in one round leaves the request nothing to interrupt, and the loader refuses the case without one.",
           "properties": {
             "form": {
               "type": "string",
@@ -101,6 +122,23 @@
       "required": [
         "kind"
       ],
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "min_llm_calls"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limit": {
+            "minimum": 2
+          }
+        }
+      },
       "properties": {
         "kind": {
           "type": "string",

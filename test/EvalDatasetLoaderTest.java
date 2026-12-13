@@ -212,8 +212,27 @@ class EvalDatasetLoaderTest extends UnitTest {
 
     private static final String RUBRIC = "\"rubric\": \"the agent answers rather than calling a tool\",";
 
+    /** VALID with the call floor a steered case needs to load. */
+    private static final String FLOORED = withCallFloor(2, "{\"kind\": \"max_llm_calls\", \"limit\": 3}");
+
+    private static String withSteer(String body, String steer) {
+        return body.replace(RUBRIC, "\"steer\": " + steer + ", " + RUBRIC);
+    }
+
     private static String steered(String steer) {
-        return VALID.replace(RUBRIC, "\"steer\": " + steer + ", " + RUBRIC);
+        return withSteer(FLOORED, steer);
+    }
+
+    @Test
+    void aSteeredCaseNeedsACallFloorAndAnUnsteeredCaseDoesNot() throws Exception {
+        var steer = "{\"form\": \"ask\", \"input\": \"how many days are in a leap year?\"}";
+
+        assertEquals("sample.json [greets-back]: a steered case needs a min_llm_calls check: a turn that does its "
+                        + "task in one round leaves the steered request nothing to interrupt",
+                refusal("sample.json", withSteer(VALID, steer)));
+        var floored = EvalDatasetLoader.loadSuite(write("sample.json", withSteer(FLOORED, steer)));
+        assertEquals(new EvalCase.Steer("ask", "how many days are in a leap year?"), floored.cases().getFirst().steer());
+        assertNull(refusal("sample.json", VALID), "a case with no steer needs no floor");
     }
 
     @Test
@@ -237,7 +256,7 @@ class EvalDatasetLoaderTest extends UnitTest {
 
     @Test
     void theSteeredRequestsFormAndTextEachMoveTheFingerprint() throws Exception {
-        var plain = EvalDatasetLoader.loadSuite(write("sample.json", VALID)).fingerprint();
+        var plain = EvalDatasetLoader.loadSuite(write("sample.json", FLOORED)).fingerprint();
         var ask = EvalDatasetLoader.loadSuite(write("sample.json",
                 steered("{\"form\": \"ask\", \"input\": \"a question\"}"))).fingerprint();
         var redirect = EvalDatasetLoader.loadSuite(write("sample.json",

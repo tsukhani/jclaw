@@ -86,7 +86,7 @@ Every kind is decidable from the response alone — no judge model.
 | `tool_args_include` | `args`: one tool name, `schema`: expected arguments | a dispatched call to that tool carried every key in `schema` with an equal value |
 | `tool_result_includes` | `args`: a tool name, then substrings | a dispatched call to that tool returned all of them (case-insensitive) |
 | `max_llm_calls` | `limit` | the turn spent at most `limit` model calls |
-| `min_llm_calls` | `limit` (2 or more) | the turn spent at least `limit` model calls |
+| `min_llm_calls` | `limit` (2 or more) | the turn spent at least `limit` model calls. A case with a `steer` must carry one |
 | `states_turn_time` | `limit`: minutes | the reply states a time of day within `limit` minutes of the recorded `turnStartedAt`, read in the recorded `timezone`. 24-hour and 12-hour forms count, with or without am or pm; a UTC offset is not read as a time, and a recording without a turn time fails |
 
 `states_turn_time` exists because a pattern on the reply's shape cannot tell
@@ -248,8 +248,9 @@ framed as a question to answer before carrying on with the task unchanged,
 model-boundary join a Chat steer does (JF-912).
 A turn that makes no tool call never reaches a boundary, so its request never
 joins and never runs as a turn of its own. A request that joins once the task's
-tool work is all done has nothing to interrupt, so a steered case pins the
-turn's rounds with `min_llm_calls` and `max_llm_calls`.
+tool work is all done has nothing to interrupt, so a steered case must carry a
+`min_llm_calls` check, and the loader refuses one that has none. The `steer`
+suite's case also caps its calls with `max_llm_calls`.
 
 A steered case's `output` is every text the turn wrote: what the model wrote
 beside each round's tool calls, then the reply. An Ask is often answered beside

@@ -139,6 +139,25 @@ class EvalSuiteConformanceTest extends UnitTest {
         assertEquals(EvalCase.Steer.FORMS, documented, "eval-suite.schema.json and EvalCase.Steer.FORMS disagree");
     }
 
+    @Test
+    void schemaAndLoaderAgreeOnTheCallFloorRules() throws Exception {
+        // An editor validating a suite against the schema flags what the loader refuses only if the schema says it.
+        var defs = JsonParser.parseString(Files.readString(evals("schema", "eval-suite.schema.json")))
+                .getAsJsonObject().getAsJsonObject("$defs");
+        var floorKind = "{\"properties\": {\"kind\": {\"const\": \"" + EvalCheck.Kind.MIN_LLM_CALLS.wire() + "\"}}, "
+                + "\"required\": [\"kind\"]}";
+        var check = defs.getAsJsonObject("check");
+        var steeredCase = defs.getAsJsonObject("case");
+
+        assertEquals(JsonParser.parseString(floorKind), check.get("if"));
+        assertEquals(JsonParser.parseString("{\"properties\": {\"limit\": {\"minimum\": "
+                + EvalCheck.MIN_LLM_CALLS_FLOOR + "}}}"), check.get("then"),
+                "the schema's min_llm_calls floor is not the loader's");
+        assertEquals(JsonParser.parseString("{\"required\": [\"steer\"]}"), steeredCase.get("if"));
+        assertEquals(JsonParser.parseString("{\"properties\": {\"checks\": {\"contains\": " + floorKind + "}}}"),
+                steeredCase.get("then"), "the schema lets a steered case load with no min_llm_calls check");
+    }
+
     private static final String ASK_ANSWER = "A leap year has 366 days.";
     private static final String TASK_RESULT = "100 days after 2024-02-14 is 2024-05-24, and 09:00 that day in "
             + "Singapore is 21:00 on 2024-05-23 in New York.";
