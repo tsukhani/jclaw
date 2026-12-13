@@ -11,6 +11,7 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.TimezoneResolver;
 import services.Tx;
@@ -219,9 +220,14 @@ class ConversationSearchToolTest extends UnitTest {
 
     /** The tool's line for {@code m}. */
     private static String line(Message m) {
+        return line(m, m.content);
+    }
+
+    /** The tool's line for {@code m}, quoting {@code text}. */
+    private static String line(Message m, String text) {
         var zone = TimezoneResolver.appZone();
         return "- conversation %d | %s (%s) | user: %s".formatted(m.conversation.id,
-                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(m.createdAt.atZone(zone)), zone.getId(), m.content);
+                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(m.createdAt.atZone(zone)), zone.getId(), text);
     }
 
     private static String matches(String query, Message... rows) {
@@ -348,6 +354,26 @@ class ConversationSearchToolTest extends UnitTest {
 
         assertEquals("No messages matched \"" + token + "\".",
                 searchIn(rows, "{\"query\":\"" + token + "\",\"includeCurrent\":{\"on\":true}}"));
+    }
+
+    @Test
+    void anAskIsQuotedByTheOperatorsWordsItMatchedNotByItsFraming() {
+        var words = "Which runner does it use?";
+        var rows = Tx.run(() -> {
+            var agent = newAgent("cs-ask", null);
+            var convo = ConversationService.create(agent, "web", "c-" + System.nanoTime());
+            var asked = ConversationService.appendSteeredMessage(convo, new ConversationQueue.Steered(
+                    words, ConversationQueue.SteerForm.ASK, Instant.now(), null));
+            asked.createdAt = T0;
+            JPA.em().createQuery("UPDATE Message m SET m.createdAt = :at WHERE m.id = :id")
+                    .setParameter("at", T0).setParameter("id", asked.id).executeUpdate();
+            var expected = "1 match(es) for \"runner\":%n%s".formatted(line(asked, words));
+            return new CurrentRows(agent.id, ConversationService.create(agent, "web", "cur-" + System.nanoTime()).id,
+                    List.of(expected));
+        });
+
+        assertEquals(rows.expected().getFirst(), searchIn(rows, "{\"query\":\"runner\"}"));
+        assertEquals("No messages matched \"operator\".", searchIn(rows, "{\"query\":\"operator\"}"));
     }
 
     @Test

@@ -97,6 +97,11 @@ public final class SideConversations {
     /** What the parent's model reads above an included answer (D22). */
     static final String INCLUDED_FRAME = "From side conversation \u201c%s\u201d:\n\n%s";
 
+    /** The request side {@code title}'s included {@code answer} is sent as: the answer under the line naming its side. */
+    public static String request(String title, String answer) {
+        return INCLUDED_FRAME.formatted(title, answer);
+    }
+
     /** What an Include did (JF-692). */
     public enum Include {
         /** It waits at the end of the parent's line. */

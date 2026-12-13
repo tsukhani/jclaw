@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -9,14 +10,25 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.SteerForm;
 import services.ConversationService;
 import services.Tx;
+import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
+import services.search.MessageSearch;
 import services.search.MessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * JCLAW-328: acceptance coverage for the {@code q:} keyword path on
@@ -209,6 +221,120 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
 
         assertTrue(Tx.run(() -> Conversation.findById(id) != null),
                 "nothing is deleted when the delete's scope cannot be resolved");
+    }
+
+    // ── a request steered into a reply (JF-919) ─────────────────────────
+
+    private static final String ASK_WORDS = "Which runner does it use?";
+
+    private static final LuceneIndexer.Scope MESSAGES = LuceneIndexer.Scope.CONVERSATION_MESSAGE;
+
+    @Test
+    void anAskIsFoundByTheOperatorsWordsAndNotByItsFraming() {
+        long conv = seedSteered("conv-search-ask", steered(ASK_WORDS, SteerForm.ASK))[0];
+
+        assertEquals(List.of(conv), listedFor("runner"));
+        assertEquals(List.of(), listedFor("operator"));
+        assertEquals(List.of(), listedFor("carry on"));
+    }
+
+    @Test
+    void aRebuiltIndexFindsAnAskByTheOperatorsWordsAsTheLiveOneDoes() throws IOException {
+        long conv = seedSteered("conv-search-ask-rebuilt", steered(ASK_WORDS, SteerForm.ASK))[0];
+        LuceneIndexer.clear(MESSAGES);
+        assertEquals(List.of(), listedFor("runner"), "precondition: the index lost the Ask's document");
+
+        MessageSearch.init();
+
+        assertEquals(List.of(conv), listedFor("runner"));
+        assertEquals(List.of(), listedFor("operator"));
+    }
+
+    @Test
+    void aRedirectIsFoundByItsWordsLiveAndRebuilt() throws IOException {
+        long conv = seedSteered("conv-search-redirect", steered(ASK_WORDS, SteerForm.REDIRECT))[0];
+        assertEquals(List.of(conv), listedFor("runner"), "live");
+
+        LuceneIndexer.clear(MESSAGES);
+        MessageSearch.init();
+
+        assertEquals(List.of(conv), listedFor("runner"), "rebuilt");
+    }
+
+    @Test
+    void aSideAnswerSteeredInAsAnAskIsFoundAsTheRequestItFramedLiveAndRebuilt() throws IOException {
+        var included = new Message.Kind("side_answer",
+                "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}");
+        var request = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
+        long conv = seedSteered("conv-search-side-ask",
+                new ConversationQueue.Steered(request, SteerForm.ASK, Instant.now(), null, included))[0];
+        assertEquals(List.of(conv), listedFor("side ferries october"), "live");
+        assertEquals(List.of(), listedFor("operator"), "live");
+
+        LuceneIndexer.clear(MESSAGES);
+        MessageSearch.init();
+
+        assertEquals(List.of(conv), listedFor("side ferries october"), "rebuilt");
+        assertEquals(List.of(), listedFor("operator"), "rebuilt");
+    }
+
+    /**
+     * An install that ran v1.1.2 to v1.1.8 indexed each Ask by its framing, and its index holds a document for every
+     * row, so only a recorded change in what a message indexes can bring the next start to rebuild the scope.
+     */
+    @Test
+    void anAskIndexedByItsFramingBeforeThisReleaseIsReindexedByTheOperatorsWordsAtTheNextStartAlone()
+            throws IOException {
+        var seeded = seedSteered("conv-search-ask-stale", steered(ASK_WORDS, SteerForm.ASK));
+        LuceneIndexer.upsert(MESSAGES, seeded[1], SteerForm.ASK.content(ASK_WORDS));
+        LuceneIndexer.commit(MESSAGES);
+        ConfigService.delete("search.lucene.messageTextGeneration");
+        assertEquals(List.of(seeded[0]), listedFor("operator"), "precondition: the document holds the framing");
+
+        var firstStart = startReadingPages();
+
+        assertEquals(Map.of(MESSAGES, List.of(1)), firstStart,
+                "the start rebuilds the conversation messages alone, which hold the one row");
+        assertEquals(List.of(seeded[0]), listedFor("runner"));
+        assertEquals(List.of(), listedFor("operator"));
+
+        assertEquals(Map.of(), startReadingPages(), "the start after it rebuilds nothing");
+    }
+
+    /** The rows each scope's rebuild read a page at a time, in a start of the search index. */
+    private static Map<LuceneIndexer.Scope, List<Integer>> startReadingPages() throws IOException {
+        var pages = new LinkedHashMap<LuceneIndexer.Scope, List<Integer>>();
+        DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest(100,
+                (scope, rows) -> pages.computeIfAbsent(scope, _ -> new ArrayList<>()).add(rows), () -> {
+                    MessageSearch.init();
+                    return null;
+                });
+        return pages;
+    }
+
+    /** The ids of the conversations {@code GET /api/conversations?q=} lists for {@code q}, in its order. */
+    private List<Long> listedFor(String q) {
+        var resp = GET("/api/conversations?q=" + URLEncoder.encode(q, StandardCharsets.UTF_8));
+        assertIsOk(resp);
+        var ids = new ArrayList<Long>();
+        for (var row : JsonParser.parseString(getContent(resp)).getAsJsonArray()) {
+            ids.add(row.getAsJsonObject().get("id").getAsLong());
+        }
+        return ids;
+    }
+
+    private static ConversationQueue.Steered steered(String text, SteerForm form) {
+        return new ConversationQueue.Steered(text, form, Instant.now(), null);
+    }
+
+    /** A conversation whose one row {@code steered} was steered into a reply: its id, then the row's. */
+    private static long[] seedSteered(String agentName, ConversationQueue.Steered steered) {
+        return Tx.run(() -> {
+            var agent = AgentService.create(agentName, "openrouter", "gpt-4.1");
+            var conv = ConversationService.create(agent, "web", "u-" + agentName);
+            var row = ConversationService.appendSteeredMessage(conv, steered);
+            return new long[]{conv.id, row.id};
+        });
     }
 
     /** A search backend that is present but cannot answer. */

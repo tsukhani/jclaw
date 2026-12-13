@@ -187,7 +187,8 @@ public class Message extends Model {
 
     /**
      * JCLAW-304: mirror this row into the Lucene full-text index under
-     * {@link services.search.LuceneIndexer.Scope#CONVERSATION_MESSAGE}.
+     * {@link services.search.LuceneIndexer.Scope#CONVERSATION_MESSAGE}, as
+     * {@link ConversationService#searchText} reads it.
      * Same no-throw contract as the TaskRunMessage hook — the indexer
      * catches and logs failures internally so a transient FS issue
      * never aborts the parent JPA transaction.
@@ -198,7 +199,7 @@ public class Message extends Model {
         if (id != null) {
             LuceneIndexer.upsert(
                     LuceneIndexer.Scope.CONVERSATION_MESSAGE,
-                    id, content);
+                    id, ConversationService.searchText(content, messageKind, metadata));
         }
     }
 

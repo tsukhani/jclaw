@@ -269,6 +269,49 @@ class ConversationServiceTest extends TransactionalUnitTest {
         assertEquals(line, asked.preview, "an Ask's framing stays out of it, as for a request the operator wrote");
     }
 
+    // ── what search indexes for a row (JF-919) ──────────────────────────
+
+    private static final String FERRIES_METADATA =
+            "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}";
+    private static final String FERRIES_REQUEST = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
+
+    @Test
+    void searchTextOfARowNoOneSteeredIsItsContent() {
+        assertEquals("Plain words.", ConversationService.searchText("Plain words.", null, null));
+        assertNull(ConversationService.searchText(null, null, null));
+        assertEquals(FERRIES_REQUEST, ConversationService.searchText(FERRIES_REQUEST, "side_answer", FERRIES_METADATA));
+    }
+
+    @Test
+    void searchTextOfAnAskIsTheOperatorsWordsNotItsFraming() {
+        var words = "Which runner does it use?";
+        assertEquals(words, ConversationService.searchText(ConversationQueue.SteerForm.ASK.content(words), "steer_ask",
+                "{\"text\":\"Which runner does it use?\"}"));
+    }
+
+    @Test
+    void searchTextOfAnAskWhoseMetadataLostTheWordsIsItsContent() {
+        var framed = ConversationQueue.SteerForm.ASK.content("Which runner does it use?");
+        assertEquals(framed, ConversationService.searchText(framed, "steer_ask", "{}"));
+        assertEquals(framed, ConversationService.searchText(framed, "steer_ask", null));
+    }
+
+    @Test
+    void searchTextOfARedirectIsItsContentAsWritten() {
+        assertEquals("Only staging.", ConversationService.searchText("Only staging.", "steer_redirect",
+                "{\"text\":\"Only staging.\"}"));
+        assertEquals(FERRIES_REQUEST,
+                ConversationService.searchText(FERRIES_REQUEST, "steer_redirect", FERRIES_METADATA));
+    }
+
+    @Test
+    void searchTextOfASideAnswerSteeredInAsAnAskIsTheRequestARedirectOfItSaves() {
+        var framed = ConversationQueue.SteerForm.ASK.content(FERRIES_REQUEST);
+        assertEquals(FERRIES_REQUEST, ConversationService.searchText(framed, "steer_ask", FERRIES_METADATA));
+        assertEquals(framed, ConversationService.searchText(framed, "steer_ask",
+                "{\"sideId\":77,\"title\":\"Ferries\"}"), "an answer its metadata lost leaves the content");
+    }
+
     @Test
     void appendUserMessageSecondTimeDoesNotOverwritePreview() {
         var agent = newAgent("conv-append-no-overwrite");

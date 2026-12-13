@@ -6,6 +6,7 @@ import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Message;
+import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.ConversationService;
 import services.TimezoneResolver;
@@ -253,7 +254,8 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
                 .filter(Objects::nonNull)
                 .limit(limit)
                 .map(m -> "- conversation %d | %s | %s: %s".formatted(
-                        m.conversation.id, stamp(m.createdAt), m.role, snippet(m.content)))
+                        m.conversation.id, stamp(m.createdAt), m.role,
+                        snippet(ConversationService.searchText(m.content, m.messageKind, m.metadata))))
                 .toList();
         return "%d match(es) for \"%s\":%n%s".formatted(out.size(), query, String.join("\n", out));
     }
@@ -269,7 +271,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
         return STAMP_FMT.format(createdAt.atZone(zone)) + " (" + zone.getId() + ")";
     }
 
-    private static String snippet(String content) {
+    private static String snippet(@Nullable String content) {
         if (content == null) return "";
         var flat = content.replace('\n', ' ').strip();
         return flat.length() <= SNIPPET_CHARS ? flat : flat.substring(0, SNIPPET_CHARS) + "…";

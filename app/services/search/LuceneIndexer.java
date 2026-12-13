@@ -85,7 +85,7 @@ public final class LuceneIndexer {
     public enum Scope {
         /** TaskRunMessage.content — per-fire transcript turns. */
         TASK_RUN_MESSAGE("task_run_message"),
-        /** Message.content — every chat / conversation message. */
+        /** Every chat / conversation message, as {@code ConversationService.searchText} reads it. */
         CONVERSATION_MESSAGE("conversation_message"),
         /** Task virtual doc: name + description for the operator-facing
          *  task catalog search. */
@@ -401,7 +401,7 @@ public final class LuceneIndexer {
      * by id, but it matches no full-text queries until content arrives
      * via a later update.
      */
-    public static void upsert(Scope scope, long id, String content) {
+    public static void upsert(Scope scope, long id, @Nullable String content) {
         upsert(scope, id, content, null);
     }
 
@@ -412,7 +412,7 @@ public final class LuceneIndexer {
      * keys this on the agent id). A null {@code agentKey} writes no agent field,
      * matching every other scope.
      */
-    public static void upsert(Scope scope, long id, String content, @Nullable String agentKey) {
+    public static void upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey) {
         upsert(scope, id, content, agentKey, null);
     }
 
@@ -430,7 +430,8 @@ public final class LuceneIndexer {
      * for the vector path too — a bad embedding must never lose the FTS doc or
      * abort the caller.
      */
-    public static void upsert(Scope scope, long id, String content, @Nullable String agentKey, float @Nullable [] vector) {
+    public static void upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey,
+                              float @Nullable [] vector) {
         var writer = writers.get(scope);
         if (writer == null) return;
         try {

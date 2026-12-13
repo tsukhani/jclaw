@@ -458,8 +458,29 @@ public class ConversationService {
      * Ask's content is the framing the model was sent around them; else the row's content.
      */
     public static @Nullable String operatorWords(Message m) {
-        var words = operatorWrote(m.messageKind, m.metadata) ? steeredWords(m.messageKind, m.metadata) : null;
-        return words != null ? words : m.content;
+        return operatorWords(m.content, m.messageKind, m.metadata);
+    }
+
+    /** {@link #operatorWords(Message)} of a row read as its columns. */
+    public static @Nullable String operatorWords(@Nullable String content, @Nullable String messageKind,
+                                                 @Nullable String metadata) {
+        var words = operatorWrote(messageKind, metadata) ? steeredWords(messageKind, metadata) : null;
+        return words != null ? words : content;
+    }
+
+    /**
+     * The text search indexes for a row (JF-919), which the save hook and a rebuild both read: for one steered into a
+     * turn, the request as it waited, without the framing an Ask wrapped it in for the model, so a search matches the
+     * words the transcript shows; else the row's content. A side conversation's answer steered in as an Ask reads as
+     * a Redirect of it saves it, under the line naming its side.
+     */
+    public static @Nullable String searchText(@Nullable String content, @Nullable String messageKind,
+                                              @Nullable String metadata) {
+        var included = includedAnswer(messageKind, metadata);
+        if (included == null) return operatorWords(content, messageKind, metadata);
+        var answer = included.text();
+        return ConversationQueue.SteerForm.ofKind(messageKind) == ConversationQueue.SteerForm.ASK && answer != null
+                ? SideConversations.request(included.title(), answer) : content;
     }
 
     /**

@@ -20,6 +20,7 @@ import org.apache.lucene.util.BytesRef;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 
@@ -70,11 +71,11 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * {@link #backfill(Backfiller)}.
      */
     private record Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
-                              Function<Object[], String> content,
+                              Function<Object[], @Nullable String> content,
                               @Nullable Function<Object[], String> agent) {
         /** Most scopes carry no per-owner filter field. */
         Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
-                   Function<Object[], String> content) {
+                   Function<Object[], @Nullable String> content) {
             this(scope, pageJpql, countJpql, content, null);
         }
     }
@@ -85,9 +86,10 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
                     "SELECT COUNT(m) FROM TaskRunMessage m",
                     row -> (String) row[1]),
             new Backfiller(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
-                    "SELECT m.id, m.content FROM Message m WHERE m.id > :after ORDER BY m.id",
+                    "SELECT m.id, m.content, m.messageKind, m.metadata FROM Message m"
+                            + " WHERE m.id > :after ORDER BY m.id",
                     "SELECT COUNT(m) FROM Message m",
-                    row -> (String) row[1]),
+                    row -> ConversationService.searchText((String) row[1], (String) row[2], (String) row[3])),
             new Backfiller(LuceneIndexer.Scope.TASK,
                     "SELECT t.id, t.name, t.description FROM Task t WHERE t.id > :after ORDER BY t.id",
                     "SELECT COUNT(t) FROM Task t",
@@ -121,6 +123,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         // degrades silently instead of failing.
         boolean analyzerChanged = !LuceneIndexer.ANALYZER_GENERATION
                 .equals(ConfigService.get(ANALYZER_GENERATION_KEY));
+        boolean messageTextChanged = !MESSAGE_TEXT_GENERATION.equals(ConfigService.get(MESSAGE_TEXT_GENERATION_KEY));
         // JCLAW-961: a deficit rebuilds rather than gating on an empty index — a hard kill
         // loses up to one commit interval of writes, and those rows would otherwise sit in
         // the database and on the UI while being permanently invisible to search. Re-running
@@ -135,7 +138,8 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
             // text but not KNN vectors, and an upsert-only pass can never settle a surplus,
             // so including it would drop the vector leg and re-prompt on every boot.
             boolean purgeSurplus = docs > rows && b.scope() != LuceneIndexer.Scope.MEMORY;
-            if (!analyzerChanged && docs >= rows && !purgeSurplus) continue;
+            boolean textChanged = messageTextChanged && b.scope() == LuceneIndexer.Scope.CONVERSATION_MESSAGE;
+            if (!analyzerChanged && !textChanged && docs >= rows && !purgeSurplus) continue;
             if (purgeSurplus) LuceneIndexer.clear(b.scope());
             backfill(b);
             if (b.scope() == LuceneIndexer.Scope.MEMORY) {
@@ -148,10 +152,22 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
                     "Search index rebuilt for analyzer generation %s"
                             .formatted(LuceneIndexer.ANALYZER_GENERATION));
         }
+        if (messageTextChanged) ConfigService.set(MESSAGE_TEXT_GENERATION_KEY, MESSAGE_TEXT_GENERATION);
     }
 
     /** Records which analyzer the on-disk index was written with. */
     private static final String ANALYZER_GENERATION_KEY = "search.lucene.analyzerGeneration";
+
+    /**
+     * Bumped whenever the text {@link LuceneIndexer.Scope#CONVERSATION_MESSAGE} indexes for a row changes. Stored in
+     * config; a mismatch at boot rebuilds that scope alone, which the row-count check cannot see the need for. An
+     * analyzer change rebuilds every scope, MEMORY's vectors lost with it, so a change to one scope's text does not
+     * borrow its generation. {@code operator-words-1}: a steered Ask is indexed by the request it framed, not the
+     * framing (JF-919).
+     */
+    private static final String MESSAGE_TEXT_GENERATION = "operator-words-1";
+
+    private static final String MESSAGE_TEXT_GENERATION_KEY = "search.lucene.messageTextGeneration";
 
     private static long rowCount(Backfiller b) {
         return Tx.run(() -> (Long) JPA.em().createQuery(b.countJpql()).getSingleResult());
