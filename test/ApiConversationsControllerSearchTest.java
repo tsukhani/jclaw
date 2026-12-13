@@ -279,8 +279,8 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
     }
 
     /**
-     * An install that ran v1.1.2 to v1.1.8 indexed each Ask by its framing, and its index holds a document for every
-     * row, so only a recorded change in what a message indexes can bring the next start to rebuild the scope.
+     * An index written before this message text generation holds a document for every row, each Ask under its
+     * framing, so only a recorded change in what a message indexes can bring the next start to rebuild the scope.
      */
     @Test
     void anAskIndexedByItsFramingBeforeThisReleaseIsReindexedByTheOperatorsWordsAtTheNextStartAlone()

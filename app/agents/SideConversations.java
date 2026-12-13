@@ -327,7 +327,7 @@ public final class SideConversations {
         metadata.put(INCLUDED_SIDE_ID, sideId);
         metadata.put("title", answer.title());
         metadata.put("text", answer.text());
-        var request = new ConversationQueue.QueuedMessage(INCLUDED_FRAME.formatted(answer.title(), answer.text()),
+        var request = new ConversationQueue.QueuedMessage(request(answer.title(), answer.text()),
                 ChannelType.WEB.value, answer.peerId(), answer.agent(), false, List.of(), null, false, null, null,
                 null, new Message.Kind(MESSAGE_KIND_INCLUDED, GsonHolder.GSON.toJson(metadata)));
         var still = new AtomicReference<>(Mark.MARKED);
