@@ -29,6 +29,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -353,6 +354,11 @@ public class ConversationQueue {
         @Nullable Instant emptySince;
         /** The {@link InterruptedRequests} row owed the stop marker {@link #markerOwedTo} names; null when none. */
         @Nullable Long markerOwedEntry;
+        /**
+         * The generations whose owner's request a {@link #stop} listed as interrupted ({@link #stopListedRequest}), each
+         * until the turn that stop ended releases it. Guarded by the state's lock.
+         */
+        final Set<Long> listedStops = new HashSet<>();
         /**
          * Wall-clock ms of the last activity that touched this state (tryAcquire / drain /
          * releaseOwnership). Used by {@link #evictIdle} to skip recently-active entries.
@@ -774,6 +780,20 @@ public class ConversationQueue {
     }
 
     /**
+     * Whether a stop listed as interrupted the request of the turn that held {@code conversationId} at
+     * {@code generation}: Queue again then sends it with the files staged for it (JF-689), so that turn keeps them
+     * though it never saves the request (JF-950). Only a web conversation's stop lists one, and none whose listing
+     * failed. Answers until that turn releases the conversation.
+     */
+    public static boolean stopListedRequest(Long conversationId, long generation) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            return state.listedStops.contains(generation);
+        }
+    }
+
+    /**
      * Stop the turn running in {@code conversationId}, whatever the channel (GH-12): set its owner's cancel flag, write
      * the stop marker, hand the conversation to the next pending message or, with none, release it so the next send
      * acquires instead of queueing, and end the turn on the conversation's stream as stopped. A request the turn has
@@ -985,6 +1005,7 @@ public class ConversationQueue {
                     markerFailure != null, markerOwed);
             listed = listing.listed();
             listFailure = listing.failure();
+            if (listing.ownerListed()) state.listedStops.add(stoppedGeneration);
             release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
@@ -1019,8 +1040,12 @@ public class ConversationQueue {
 
     private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
 
-    private record StopListing(boolean listed, @Nullable RuntimeException failure) {
-        static final StopListing NONE = new StopListing(false, null);
+    /**
+     * @param listed      whether any request was listed, the owner's or one steered into its turn
+     * @param ownerListed whether the owner's own request was
+     */
+    private record StopListing(boolean listed, boolean ownerListed, @Nullable RuntimeException failure) {
+        static final StopListing NONE = new StopListing(false, false, null);
     }
 
     /**
@@ -1039,21 +1064,23 @@ public class ConversationQueue {
             return StopListing.NONE;
         }
         // Under the lock, as the marker is, so a reread the hand-over cues finds it listed.
+        boolean ownerListed = false;
         boolean listed = false;
         try {
             var entry = InterruptedRequests.record(conversationId, owner, interrupter,
                     state.ownerRequestPending ? null : marker);
             if (entry != null) {
                 if (markerOwed) state.markerOwedEntry = entry;
+                ownerListed = true;
                 listed = true;
             }
             // Its row is saved, under the turn's own: the marker closes both, and either can run again.
             for (var steered : steeredIntoOwner(state)) {
                 if (InterruptedRequests.record(conversationId, steered, interrupter, null) != null) listed = true;
             }
-            return new StopListing(listed, null);
+            return new StopListing(listed, ownerListed, null);
         } catch (RuntimeException e) {
-            return new StopListing(listed, e);
+            return new StopListing(listed, ownerListed, e);
         }
     }
 
@@ -1397,7 +1424,8 @@ public class ConversationQueue {
      *
      * @param conversationId the conversation being drained
      * @param generation     the generation the caller acquired with; a stale one
-     *                       (the conversation was {@link #stop}ped since) changes nothing
+     *                       (the conversation was {@link #stop}ped since) only ends
+     *                       {@link #stopListedRequest}'s answer for it
      * @return the next message(s) to process, or an empty list when the
      *         queue holds nothing runnable (in which case ownership is released)
      */
@@ -1407,7 +1435,11 @@ public class ConversationQueue {
 
         boolean released;
         synchronized (state) {
-            if (state.generation != generation) return List.of();
+            if (state.generation != generation) {
+                // The stopped turn's end, after which nothing asks whether its stop listed its request.
+                state.listedStops.remove(generation);
+                return List.of();
+            }
             // A fresh flag, not a reset: a stopped channel turn still holds the old one and must stay canceled.
             if (state.cancelled.get()) state.cancelled = new AtomicBoolean(false);
             state.lastActivityMs = System.currentTimeMillis();
@@ -1496,7 +1528,10 @@ public class ConversationQueue {
         if (state == null) return;
         boolean released;
         synchronized (state) {
-            if (state.generation != generation) return;
+            if (state.generation != generation) {
+                state.listedStops.remove(generation);
+                return;
+            }
             state.lastActivityMs = System.currentTimeMillis();
             released = state.finishProcessing();
         }

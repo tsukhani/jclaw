@@ -766,10 +766,10 @@ final class StreamingAgentRunner {
 
     /**
      * Saves the turn's request as its USER row, which moves the files staged for it into the conversation's folder.
-     * A request whose row is not saved, because the save threw or the turn was canceled first, never runs, so its files
-     * are deleted (JF-891); not once a stop has moved the conversation past {@code generation}, since that stop listed
-     * the request as interrupted and Queue again sends it with those files (JF-689). A conversation deleted since the
-     * turn found it takes its files whatever the generation: nothing can send the request there again.
+     * A request whose row is not saved, because the save threw or the turn was canceled or stopped first, never runs, so
+     * its files are deleted (JF-891), whatever channel it came on; not when the stop listed it as interrupted, since
+     * Queue again sends it with those files (JF-689, JF-950). A conversation deleted since the turn found it takes its
+     * files whatever a stop listed: nothing can send the request there again.
      *
      * @return false when the conversation was deleted since the turn found it, so no row was saved
      */
@@ -791,7 +791,7 @@ final class StreamingAgentRunner {
      * @param held the conversation the turn holds at {@code generation}; null while it holds none
      */
     private static void discardUnsaved(TurnRequest turn, @Nullable Long held, long generation) {
-        if (held == null || ConversationQueue.currentGeneration(held) == generation) discardStaged(turn);
+        if (held == null || !ConversationQueue.stopListedRequest(held, generation)) discardStaged(turn);
     }
 
     /** An inline child's turn carries no request of its own. */

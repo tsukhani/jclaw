@@ -47,9 +47,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * JF-891: a Chat message that never reaches the queue, because it is a slash command, its conversation is gone, its
  * picks are refused or its request could not be saved, takes the files the page staged for it out of the agent's
  * {@code attachments/staging} folder; the files of the requests still waiting or running stay where their turn finds
- * them, and a message that runs moves its files as before.
+ * them, and a message that runs moves its files as before. A request stopped before its turn saves it keeps its files
+ * only when the stop listed it as interrupted, whatever channel it came on (JF-950).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
+
+    private static final String PEER = "jf950-peer";
 
     private final List<Long> conversations = new ArrayList<>();
     private final List<String> agents = new ArrayList<>();
@@ -361,6 +364,58 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         awaitIdle(convo);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"telegram", "slack", "whatsapp", "voice"})
+    void aChannelRequestTheOperatorStopsBeforeItsTurnSavesItIsNotListedAndDeletesItsDownloads(String channel)
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent, channel, PEER);
+        var running = downloaded(agent, "running.txt");
+        var b = downloaded(agent, "b.txt");
+
+        stopTheHandedRequestBeforeItsSave(convo, new QueuedMessage("A", channel, PEER, agent, false,
+                List.of(running.input())), channel, PEER, b);
+
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+    }
+
+    @Test
+    void aChatRequestInAChannelConversationStoppedBeforeItsTurnSavesItIsNotListedAndDeletesItsUploads()
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent, "telegram", PEER);
+        var running = downloaded(agent, "running.txt");
+        var b = upload(convo, "b.txt");
+
+        stopTheHandedRequestBeforeItsSave(convo, new QueuedMessage("A", "telegram", PEER, agent, false,
+                List.of(running.input())), "web", "admin", b);
+
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+    }
+
+    // ── What a stop listed ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"drain", "releaseOwnership"})
+    void eachStopsListingLastsUntilTheTurnItStoppedReleasesTheConversation(String release) {
+        var convo = conversation(agent());
+        var first = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A"), new AtomicBoolean());
+        var unstopped = listed(convo, first);
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
+        var second = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "B"), new AtomicBoolean());
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
+        var stopped = listed(convo, first, second);
+
+        if ("drain".equals(release)) assertEquals(List.of(), ConversationQueue.drain(convo.id, first));
+        else ConversationQueue.releaseOwnership(convo.id, first);
+
+        assertEquals(List.of(false), unstopped);
+        assertEquals(List.of(true, true), stopped);
+        assertEquals(List.of(false, true), listed(convo, first, second));
+    }
+
     // ── A message that runs ──
 
     @Test
@@ -401,16 +456,59 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     private Conversation conversation(Agent agent) {
+        return conversation(agent, "web", "admin");
+    }
+
+    private Conversation conversation(Agent agent, String channelType, String peerId) {
         var convo = Tx.run(() -> {
             var c = new Conversation();
             c.agent = Agent.findById(agent.id);
-            c.channelType = "web";
-            c.peerId = "admin";
+            c.channelType = channelType;
+            c.peerId = peerId;
             c.save();
             return c;
         });
         conversations.add(convo.id);
         return convo;
+    }
+
+    /**
+     * Queues "B", on {@code channelType} from {@code peerId} with {@code file}, behind {@code running}, hands it the
+     * conversation, has the operator's Stop take the conversation from it before its turn starts, then runs that turn,
+     * whose save the stop refuses, to its end.
+     */
+    private void stopTheHandedRequestBeforeItsSave(Conversation convo, QueuedMessage running, String channelType,
+                                                   String peerId, Staged file) throws InterruptedException {
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, running, new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", channelType, peerId, convo.agent,
+                false, List.of(file.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { },
+                ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        var handedGeneration = ConversationQueue.currentGeneration(convo.id);
+        var stopped = new JsonObject();
+        stopped.addProperty("stopped", true);
+        assertBody(stopped, POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
+
+        QueueDrainOrchestrator.runOwned(convo.id, handedGeneration, handed);
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+    }
+
+    /** A file a channel's downloader staged for a message, written straight into the agent's staging folder. */
+    private static Staged downloaded(Agent agent, String filename) {
+        var id = UUID.randomUUID().toString();
+        var contents = "contents of " + filename;
+        try {
+            var dir = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve(id + ".txt"), contents);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new Staged(new AttachmentService.Input(id, filename, "text/plain", contents.length(),
+                MessageAttachment.KIND_FILE), sentOf(id));
     }
 
     /** A conversation of {@code agent}'s that was deleted. */
@@ -591,6 +689,13 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     private static List<String> leaves(Collection<Staged> files) {
         return files.stream().map(Staged::leaf).sorted().toList();
+    }
+
+    /** {@link ConversationQueue#stopListedRequest} for each of {@code generations}, in order. */
+    private static List<Boolean> listed(Conversation convo, long... generations) {
+        var out = new ArrayList<Boolean>();
+        for (var generation : generations) out.add(ConversationQueue.stopListedRequest(convo.id, generation));
+        return out;
     }
 
     private static List<String> waitingTexts(Conversation convo) {
