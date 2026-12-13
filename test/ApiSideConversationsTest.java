@@ -68,6 +68,10 @@ class ApiSideConversationsTest extends FunctionalTest {
     private static final String MAY = "Only the rows from May?";
     private static final String KEPT = "Now move June's rows too.";
     private static final String NEXT = "And step three?";
+    /**
+     * Long enough that the rows {@link #compactedParent} summarizes reach
+     * {@link SessionCompactor#DEFAULT_FORCED_MIN_SUMMARY_TOKENS}, the fewest tokens {@code /compact} makes a summary from.
+     */
     private static final String LONG_REPLY = "Moved them. " + "r".repeat(1_000);
     private static final String INCLUDED_LINE = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
     private static final Message.Kind INCLUDED = new Message.Kind(SideConversations.MESSAGE_KIND_INCLUDED,
@@ -361,8 +365,9 @@ class ApiSideConversationsTest extends FunctionalTest {
             ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, String.valueOf(throughChecked + 1));
             var past = startSide(chat);
             nextTurn(chat);
+            nextTurn(new Seeded(chat.agentId(), past));
 
-            assertEquals(4, turns.size(), "each side's call, each followed by the parent's");
+            assertEquals(5, turns.size(), "each side's call, each followed by the parent's, then the side's second");
             var steered = ConversationQueue.SteerForm.ASK.content(MAY);
             assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n"
                             + quoted(chat, steered, MAY), quote(system(turns.get(1))),
@@ -377,6 +382,8 @@ class ApiSideConversationsTest extends FunctionalTest {
                     "the side cuts it as the parent does");
             assertEquals(List.of("user " + ASKED, "user " + CHECKED, "user " + steered), behindFloor(past),
                     "the side carries the cut request whole");
+            assertEquals(summaryPart(system(turns.get(3))), summaryPart(system(turns.get(4))),
+                    "the side's second turn still quotes and reads what the parent's does");
         }
     }
 
@@ -929,11 +936,12 @@ class ApiSideConversationsTest extends FunctionalTest {
     private record SeededSide(long id, String lastAt) {}
 
     /**
-     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds,
-     * rounding half up, so seeding under it shows on any OS whether a test expects the time the API reads back, and,
-     * past 500 ns, whether code compares a row with a time it held in memory rather than read back (JF-691, JF-956).
+     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds, so
+     * seeding under it shows on any OS whether a test expects the time the API reads back. Under 500 ns H2 rounds the
+     * stored time down, below the one held in memory, so a {@code <} or {@code >=} against an in-memory time, the
+     * floor's and the quote's comparisons, fails here as on Linux; a {@code <=} or {@code >} needs 500 ns or more.
      */
-    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(600));
+    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(284));
 
     /** An agent on {@code model} and its web conversation holding one exchange. */
     private Seeded seed(HeldModel model) {
@@ -1042,10 +1050,10 @@ class ApiSideConversationsTest extends FunctionalTest {
             return seeded;
         });
         ConfigService.set(SessionCompactor.FORCED_KEEP_PERCENT_KEY, "0");
-        var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/compact")));
-        assertTrue(answer.get("content").getAsString().startsWith("> Conversation Compacted"),
-                "test precondition: " + answer);
-        assertEquals(List.of("user " + KEPT, "assistant Moved."), loaded(chat.conversationId()).subList(0, 2),
+        var ack = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/compact"))).get("content")
+                .getAsString();
+        assertTrue(ack.startsWith("> Conversation Compacted"), "test precondition: " + ack);
+        assertEquals(List.of("user " + KEPT, "assistant Moved.", "assistant " + ack), loaded(chat.conversationId()),
                 "test precondition: the summary ends before the latest request");
         return chat;
     }
@@ -1062,7 +1070,7 @@ class ApiSideConversationsTest extends FunctionalTest {
         return started.getFirst();
     }
 
-    /** Sends {@link #NEXT} to {@code chat}'s parent and waits for its turn to end. */
+    /** Sends {@link #NEXT} to {@code chat}'s conversation and waits for its turn to end. */
     private void nextTurn(Seeded chat) throws InterruptedException {
         assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, NEXT)))
                 .get("status").getAsString());
@@ -1071,7 +1079,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     /**
      * A request of {@code chat}'s parent as a quote shows it: the minute its row holding {@code content} was saved at,
-     * read back, then each line of {@code words} behind "> ".
+     * read back, then each line of {@code words} behind "> ", an empty one as ">" alone.
      */
     private static String quoted(Seeded chat, String content, String words) {
         var savedAt = Tx.run(() -> {
@@ -1080,7 +1088,8 @@ class ApiSideConversationsTest extends FunctionalTest {
         });
         var zone = TimezoneResolver.appZone();
         return "[" + DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone).format(savedAt) + ", "
-                + zone.getId() + "]\n" + words.lines().map(line -> "> " + line).collect(Collectors.joining("\n"));
+                + zone.getId() + "]\n"
+                + words.lines().map(line -> line.isEmpty() ? ">" : "> " + line).collect(Collectors.joining("\n"));
     }
 
     /** The quote of the user's summarized words a system prompt carries, up to the summary; empty when none. */
