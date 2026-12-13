@@ -42,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,7 +51,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code attachments/staging} folder; the files of the requests still waiting or running stay where their turn finds
  * them, and a message that runs moves its files as before. A request stopped before its turn saves it keeps its files
  * only when the stop listed it as interrupted, whatever channel it came on (JF-950); a stop that lands once its turn has
- * deleted them, before that turn releases the conversation, lists nothing (JF-951).
+ * deleted them, before that turn releases the conversation, lists nothing, and the request a stop handed the
+ * conversation to stays the one running (JF-951).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
 
@@ -503,6 +505,49 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     @Test
+    void aStoppedTurnDroppingItsUnsavedRequestLeavesTheRequestItWasStoppedForRunningAndListable()
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var a = upload(convo, "a.txt");
+        var b = upload(convo, "b.txt");
+        var placeholder = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "P"), new AtomicBoolean());
+        var aEnded = new CountDownLatch(1);
+        var bEnded = new CountDownLatch(1);
+        // Past peer_id's 255 characters, so the stop's insert of A's row fails: A's stop lists nothing.
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("A", "web", "x".repeat(256), agent, false,
+                List.of(a.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { }, aEnded::countDown))));
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", agent, false,
+                List.of(b.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { }, bEnded::countDown))));
+        var aHold = new Hold();
+        var bHold = new Hold();
+        var saves = new AtomicInteger();
+        observers.add(AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(convo.id)) (saves.getAndIncrement() == 0 ? aHold : bHold).hold();
+        }));
+        var handed = ConversationQueue.drain(convo.id, placeholder);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        aHold.awaitReached();
+        var stopA = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        bHold.awaitReached();
+        aHold.release();
+        assertTrue(aEnded.await(10, TimeUnit.SECONDS), "A's sender learns its turn ended");
+        var running = runningRow(convo);
+        var stopB = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        bHold.release();
+
+        assertBody(stopped(), stopA);
+        assertBody(stopped(), stopB);
+        assertTrue(bEnded.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+        assertEquals(List.of("B", "b.txt"), running);
+        assertEquals(List.of("B"), Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
+                .map(InterruptedRequests.View::text).toList());
+        assertEquals(leaves(b), staged(convo));
+    }
+
+    @Test
     void aStopBetweenTheDisconnectAndTheSaveListsTheRequestAndQueueAgainSendsItWithItsUploads()
             throws InterruptedException {
         var agent = agent();
@@ -606,6 +651,18 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     private static AgentRunner.StreamingCallbacks endingOn(CountDownLatch ended) {
         return new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
                 _ -> ended.countDown(), _ -> ended.countDown(), ended::countDown);
+    }
+
+    /** The text, then the file names, of the request {@code convo}'s Queue panel shows running; empty when none runs. */
+    private List<String> runningRow(Conversation convo) {
+        var response = GET("/api/conversations/" + convo.id + "/queue");
+        assertIsOk(response);
+        var running = JsonParser.parseString(getContent(response)).getAsJsonObject().get("running");
+        if (running == null || running.isJsonNull()) return List.of();
+        var row = new ArrayList<String>();
+        row.add(running.getAsJsonObject().get("text").getAsString());
+        running.getAsJsonObject().getAsJsonArray("attachmentNames").forEach(name -> row.add(name.getAsString()));
+        return row;
     }
 
     private static JsonObject stopped() {

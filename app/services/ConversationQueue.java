@@ -784,9 +784,8 @@ public class ConversationQueue {
 
     /**
      * Whether a stop listed as interrupted the request of the turn that held {@code conversationId} at
-     * {@code generation}: Queue again then sends it with the files staged for it (JF-689), so that turn keeps them
-     * though it never saves the request (JF-950). Only a web conversation's stop lists one, and none whose listing
-     * failed. Answers until that turn releases the conversation.
+     * {@code generation}, so that Queue again can send it with the files staged for it (JF-689, JF-950). Only a web
+     * conversation's stop lists one, and none whose listing failed. Answers until that turn releases the conversation.
      */
     public static boolean stopListedRequest(Long conversationId, long generation) {
         var state = queues.get(conversationId);

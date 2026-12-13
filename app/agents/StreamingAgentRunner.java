@@ -770,9 +770,10 @@ final class StreamingAgentRunner {
      * Saves the turn's request as its USER row, which moves the files staged for it into the conversation's folder.
      * A request whose row is not saved, because the save threw or the turn was canceled or stopped first, never runs, so
      * its files are deleted (JF-891), whatever channel it came on; not when the stop listed it as interrupted, since
-     * Queue again sends it with those files (JF-689, JF-950). Whichever comes first under the queue's lock decides, the
-     * listing or the deletion: a stop after the deletion lists nothing (JF-951). A conversation deleted since the turn
-     * found it takes its files whatever a stop listed: nothing can send the request there again.
+     * Queue again sends it with those files (JF-689, JF-950). The listing and the decision to delete take the queue's
+     * lock, and whichever comes first decides: a stop after the decision lists nothing, though the files go only after
+     * it, outside the lock (JF-951). A conversation deleted since the turn found it takes its files whatever a stop
+     * listed: nothing can send the request there again.
      *
      * @return false when the conversation was deleted since the turn found it, so no row was saved
      */
@@ -789,7 +790,8 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * Deletes the files of a request whose turn ends before saving it, as {@link #saveRequest} does.
+     * Settles a request whose turn ends before saving it, as {@link #saveRequest} says: unless a stop listed it, the turn
+     * answers no request from then on, so a stop before its release lists nothing, and its files are deleted.
      *
      * @param held the conversation the turn holds at {@code generation}; null while it holds none
      */
