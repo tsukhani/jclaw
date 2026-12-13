@@ -120,8 +120,11 @@ public final class InterruptedRequests {
         });
     }
 
-    /** Dismisses the oldest past the last {@link #MAX} of the conversation (D3). */
-    static void dropOverLimit(Long conversationId) {
+    /**
+     * Dismisses the oldest past the last {@link #MAX} of the conversation (D3); returns their kinds, for the stop to
+     * hand {@link SideConversations#takenOut} once it has handed the conversation on.
+     */
+    static List<Message.@Nullable Kind> dropOverLimit(Long conversationId) {
         var claimed = new ArrayList<Long>();
         try {
             List<InterruptedRequest> over = Tx.run(() -> {
@@ -130,7 +133,7 @@ public final class InterruptedRequests {
                 return claimAndDelete(rows.subList(Math.min(MAX, rows.size()), rows.size()), claimed);
             });
             over.forEach(InterruptedRequests::discardStaged);
-            SideConversations.takenOut(conversationId, kindsOf(over));
+            return kindsOf(over);
         } finally {
             claimed.forEach(CLAIMED::remove);
         }

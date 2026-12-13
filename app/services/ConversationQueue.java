@@ -359,6 +359,11 @@ public class ConversationQueue {
         /** The {@link InterruptedRequests} row owed the stop marker {@link #markerOwedTo} names; null when none. */
         @Nullable Long markerOwedEntry;
         /**
+         * The request whose row the turn {@link #markerOwedTo} names is still writing; null when none. Until that write
+         * ends it is a copy of an included answer the conversation holds (JF-955), in neither the line nor the rows.
+         */
+        @Nullable QueuedMessage markerOwedRequest;
+        /**
          * The generations whose owner's request a {@link #stop} listed as interrupted ({@link #stopListedRequest}), each
          * until the turn that stop ended releases it. Guarded by the state's lock.
          */
@@ -982,6 +987,7 @@ public class ConversationQueue {
         @Nullable RuntimeException listFailure = null;
         boolean listed = false;
         boolean markerOwed;
+        Message.@Nullable Kind stoppedKind;
         StopRelease release;
         synchronized (state) {
             // A stop's notice owns it with no turn behind it (decision 6): nothing runs to stop.
@@ -1026,6 +1032,8 @@ public class ConversationQueue {
             listed = listing.listed();
             listFailure = listing.failure();
             if (listed) state.listedStops.add(stoppedGeneration);
+            var stoppedOwner = state.ownerMessage;
+            stoppedKind = stoppedOwner == null ? null : stoppedOwner.kind();
             release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
@@ -1034,11 +1042,14 @@ public class ConversationQueue {
             EventLogger.warn(QUEUE, "Stop marker not written for conversation %d: %s"
                     .formatted(conversationId, markerFailure.getMessage()));
         }
+        var takenOut = new ArrayList<Message.@Nullable Kind>();
         if (listFailure != null) {
             EventLogger.warn(QUEUE, "Stopped request of conversation %d not listed as interrupted: %s"
                     .formatted(conversationId, listFailure.getMessage()));
+            // Unlisted, it never runs again; its side keeps the mark only while its row holds the answer.
+            takenOut.add(stoppedKind);
         }
-        if (listed) InterruptedRequests.dropOverLimit(conversationId);
+        if (listed) takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
         TurnCancellation.cancel(stopped);
         dropWaiters(conversationId, release.dropped());
         if (notice != null) {
@@ -1055,6 +1066,8 @@ public class ConversationQueue {
             announceBusy(conversationId, true);
             QueueDrainOrchestrator.runOwned(conversationId, release.handedGeneration(), release.handed());
         }
+        // Last: the recheck can wait on an Include of any side, which a stop must not keep the next request waiting for.
+        SideConversations.takenOut(conversationId, takenOut);
         return OperatorStop.STOPPED;
     }
 
@@ -1110,7 +1123,10 @@ public class ConversationQueue {
             // meanwhile queues behind them and a second Stop finds nothing to stop. The last done hands it on.
             long handedGeneration = state.generation;
             state.holds = (noticeOwed ? 1 : 0) + (markerOwed ? 1 : 0);
-            if (markerOwed) state.markerOwedTo = stoppedGeneration;
+            if (markerOwed) {
+                state.markerOwedTo = stoppedGeneration;
+                state.markerOwedRequest = state.ownerMessage;
+            }
             state.ownerCancel = null;
             state.ownerTurn = 0;
             state.ownerNotice = null;
@@ -1267,6 +1283,7 @@ public class ConversationQueue {
         if (state == null) return;
         long held;
         @Nullable Long entry;
+        @Nullable QueuedMessage written;
         synchronized (state) {
             if (state.generation == generation) {
                 state.ownerRequestWriting = false;
@@ -1277,15 +1294,22 @@ public class ConversationQueue {
             state.markerOwedTo = 0;
             entry = state.markerOwedEntry;
             state.markerOwedEntry = null;
+            written = state.markerOwedRequest;
+            state.markerOwedRequest = null;
             held = state.generation;
         }
+        var unwritten = committed || written == null ? null : written.kind();
         // A thread of its own: this runs inside the ending transaction's completion, where no write can be made.
         Thread.ofVirtual().inheritInheritableThreadLocals(false).name("stop-marker")
-                .start(Context.current().wrap(() -> markThenHandOn(conversationId, held, committed, entry)));
+                .start(Context.current().wrap(() -> markThenHandOn(conversationId, held, committed, entry, unwritten)));
     }
 
-    /** @param entry the interrupted request the marker is written for, which then points at it; null when none */
-    private static void markThenHandOn(Long conversationId, long generation, boolean committed, @Nullable Long entry) {
+    /**
+     * @param entry     the interrupted request the marker is written for, which then points at it; null when none
+     * @param unwritten the kind of the request whose row did not commit; null when it did, or the request has none
+     */
+    private static void markThenHandOn(Long conversationId, long generation, boolean committed, @Nullable Long entry,
+                                       Message.@Nullable Kind unwritten) {
         try {
             // The stop came before the turn's request committed, so before it streamed any reply to keep.
             var marker = committed
@@ -1301,6 +1325,8 @@ public class ConversationQueue {
         } finally {
             releaseHold(conversationId, generation);
         }
+        // A Dismiss made while the row was written left the side marked for this request, which is now no copy.
+        if (unwritten != null) SideConversations.takenOut(conversationId, List.of(unwritten));
     }
 
     /** Under the state lock: whether the operator's Stop applies to the running turn ({@link #operatorStoppable}). */
@@ -1448,7 +1474,9 @@ public class ConversationQueue {
         var state = queues.get(conversationId);
         if (state == null) return List.of();
 
-        boolean released;
+        boolean released = false;
+        List<QueuedMessage> handed = List.of();
+        Message.@Nullable Kind unsaved;
         synchronized (state) {
             if (state.generation != generation) {
                 // The stopped turn's end, after which nothing asks whether its stop listed its request.
@@ -1461,13 +1489,27 @@ public class ConversationQueue {
             // Its turn ended unstopped (a stop makes the generation stale, and a hold owns no message), but drain also
             // ends a turn that failed: only one that saved its reply, or the error it answered with, was answered.
             if (state.ownerReplySaved) recordAnswered(state);
+            unsaved = unsavedRequestKind(state);
 
-            if (state.hasRunnable()) return handOver(state);
-            // Nothing to do, or only paused requests — release ownership. The next inbound message will re-acquire via tryAcquire.
-            released = state.finishProcessing();
+            if (state.hasRunnable()) {
+                handed = handOver(state);
+            } else {
+                // Nothing to do, or only paused requests — release ownership. The next inbound message will re-acquire via tryAcquire.
+                released = state.finishProcessing();
+            }
         }
         if (released) announceBusy(conversationId, false);
-        return List.of();
+        if (unsaved != null) SideConversations.takenOut(conversationId, List.of(unsaved));
+        return handed;
+    }
+
+    /**
+     * Under the state lock, as an unstopped turn ends: the kind of its request when the turn never saved it, its save
+     * having failed or the turn having ended first, so it left the conversation without running; else null.
+     */
+    private static Message.@Nullable Kind unsavedRequestKind(QueueState state) {
+        var owner = state.ownerMessage;
+        return state.ownerRequestPending && owner != null ? owner.kind() : null;
     }
 
     /**
@@ -1542,15 +1584,18 @@ public class ConversationQueue {
         var state = queues.get(conversationId);
         if (state == null) return;
         boolean released;
+        Message.@Nullable Kind unsaved;
         synchronized (state) {
             if (state.generation != generation) {
                 state.listedStops.remove(generation);
                 return;
             }
             state.lastActivityMs = System.currentTimeMillis();
+            unsaved = unsavedRequestKind(state);
             released = state.finishProcessing();
         }
         if (released) announceBusy(conversationId, false);
+        if (unsaved != null) SideConversations.takenOut(conversationId, List.of(unsaved));
     }
 
     /** Unfenced {@link #drain(Long, long)} against the current generation; tests only. */
@@ -2065,10 +2110,10 @@ public class ConversationQueue {
     }
 
     /**
-     * Whether {@code conversationId}'s line holds a request whose kind {@code copy} matches: waiting, or the running
-     * turn's before its row is saved; else what {@code saved} finds among the rows a request becomes. {@code saved} runs
-     * under the line's lock, so a request on its way from the line to its row is seen in one place or the other. Never
-     * call it holding a line's lock.
+     * Whether {@code conversationId}'s line holds a request whose kind {@code copy} matches: waiting, the running turn's
+     * before its row is saved, or a stopped turn's whose row is still being written; else what {@code saved} finds among
+     * the rows a request becomes. {@code saved} runs under the line's lock, so a request on its way from the line to its
+     * row is seen in one place or the other. Never call it holding a line's lock.
      */
     public static boolean holds(Long conversationId, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
         var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
@@ -2078,6 +2123,8 @@ public class ConversationQueue {
             }
             var owner = state.ownerMessage;
             if (state.ownerRequestPending && owner != null && copy.test(owner.kind())) return true;
+            var writing = state.markerOwedRequest;
+            if (writing != null && copy.test(writing.kind())) return true;
             return saved.getAsBoolean();
         }
     }

@@ -5,6 +5,7 @@ import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import type { SideConversation } from '~/composables/useChatSides'
+import type { InterruptedRequestView } from '~/composables/useChatQueue'
 import type { Conversation } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
@@ -525,6 +526,26 @@ describe('An included side answer taken back out (JF-955)', () => {
 
     await expectOfferedAgain(component)
     expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/queue/interrupted`])
+  })
+
+  it('Run now, whose stop drops the answer as the oldest of 20 under Interrupted, shows its side answered, with '
+    + 'Include offered again', async () => {
+    const newer = Array.from({ length: 19 }, (_, i) => ({ ...stopped, id: 110 - i, text: `Check binding ${19 - i}`,
+      interruptedAt: '2026-12-05T07:45:00Z' }))
+    let pending = [{ ...waiting(62), text: 'Compare these two configs', messageKind: null, metadata: null }]
+    let interrupted: InterruptedRequestView[] = [...newer, stopped]
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith(pending, { interrupted }))
+    takesTheAnswerOut('POST', `/api/conversations/${PARENT}/queue/62/run`, { result: 'stopped' }, () => {
+      pending = []
+      interrupted = [{ ...stopped, id: 111, text: 'Summarize the incident.', interruptedFor: 'Compare these two configs',
+        interruptedAt: '2026-12-05T08:00:00Z' }, ...newer]
+    })
+    const component = await openIncluded()
+
+    await press(component, 'Run now: Compare these two configs')
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`POST /api/conversations/${PARENT}/queue/62/run`])
   })
 
   it('Delete of the answer\'s row shows its side answered, with Include offered again', async () => {

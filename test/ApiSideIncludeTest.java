@@ -18,6 +18,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.DB;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -830,10 +831,15 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertBody("{\"result\":\"queued\"}", include(parent, first));
         assertBody("{\"result\":\"queued\"}", include(parent, second));
 
-        assertBody("{\"changed\":3}", DELETE("/api/conversations/" + parent.id + "/queue"));
+        var heard = sidesHeard(() -> assertBody("{\"changed\":3}", DELETE("/api/conversations/" + parent.id + "/queue")));
 
         assertEquals(List.of(), pendingTexts(parent));
         assertEquals(List.of("answered", "answered"), states(parent));
+        assertEquals(List.of(parent.id), heard, "one event for both sides, as one recheck released them");
+        assertBody("{\"result\":\"queued\"}", include(parent, first));
+        assertBody("{\"result\":\"queued\"}", include(parent, second));
+        assertEquals(List.of("From side conversation \u201cfirst\u201d:\n\nIt is up.",
+                "From side conversation \u201csecond\u201d:\n\nIt is not."), pendingTexts(parent));
     }
 
     @Test
@@ -903,6 +909,34 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertEquals(InterruptedRequests.MAX, interruptedIds(parent).size());
         assertFalse(queue(parent).getAsJsonArray("interrupted").toString().contains(TITLE), "the oldest went");
         assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void aStopWhoseLimitDropsAnIncludeRunsTheNextRequestBeforeItWaitsOnAnotherSidesInclude() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            stoppedBeforeItsRow(parent, side);
+            for (int i = 2; i <= InterruptedRequests.MAX; i++) {
+                busyWith(parent, 0);
+                stop(parent);
+            }
+            busyWith(parent, 1);
+            Thread stopper;
+
+            // As an Include of another side holds it while that side's row is locked.
+            synchronized (markLock()) {
+                stopper = Thread.ofPlatform().start(() -> stop(parent));
+                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the request behind the stopped one never ran");
+                awaitBlockedIn(stopper, SideConversations.class, "releaseUnheld");
+            }
+            stopper.join(TimeUnit.SECONDS.toMillis(30));
+            awaitIdle(parent.id);
+
+            assertFalse(stopper.isAlive(), "the stop never ended");
+            assertEquals(List.of("user Msg 1", "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
+            assertEquals(answered(side), sides(parent));
+        }
     }
 
     @Test
@@ -1035,6 +1069,174 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row.get("id").getAsLong()));
 
         assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void deletingTheRowOfAnIncludeStoppedAfterItWasWrittenLeavesItsSideIncludedWhileItsInterruptedEntryStays() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        var marked = listedIncluded(side);
+        long row = writeIncludedRow(parent, handOverUnrun(parent));
+        stop(parent);
+        assertEquals(1, interruptedIds(parent).size(), "test precondition: the stop listed the answer under Interrupted");
+
+        var heard = sidesHeard(() -> assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row)));
+
+        assertEquals(marked, sides(parent), "Queue again on the entry would send the answer again");
+        assertEquals(List.of(), heard);
+        var dismissed = sidesHeard(() -> assertBody("{\"result\":\"done\"}",
+                DELETE("/api/conversations/" + parent.id + "/queue/interrupted/" + interruptedIds(parent).getFirst())));
+        assertEquals(answered(side), sides(parent));
+        assertEquals(List.of(parent.id), dismissed);
+    }
+
+    @Test
+    void deletingTheRowOfAnIncludeQueuedAgainLeavesItsSideIncludedWhileTheCopyWaits() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var marked = queuedAgainBehindItsRow(parent, side);
+        long row = savedRow(parent.id, FRAMED).get("id").getAsLong();
+
+        var heard = sidesHeard(() -> assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row)));
+
+        assertEquals(marked, sides(parent), "the copy waiting in the line still holds the answer");
+        assertEquals(List.of(), heard);
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+        var canceled = sidesHeard(() -> assertBody("{\"result\":\"done\"}", cancel(parent, pendingId(parent, FRAMED))));
+        assertEquals(answered(side), sides(parent));
+        assertEquals(List.of(parent.id), canceled);
+    }
+
+    @Test
+    void deletingTheRowOfAnIncludeWhoseCopyTheRunningTurnHasNotSavedLeavesItsSideIncludedUntilThatTurnEnds() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var marked = queuedAgainBehindItsRow(parent, side);
+        long row = savedRow(parent.id, FRAMED).get("id").getAsLong();
+        handOverUnrun(parent);
+
+        var heard = sidesHeard(() -> assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row)));
+
+        assertEquals(marked, sides(parent), "the running turn's request still holds the answer");
+        assertEquals(List.of(), heard);
+        // The turn ends without saving its request, as one whose save failed does.
+        var ended = sidesHeard(() -> ConversationQueue.releaseOwnership(parent.id));
+        assertEquals(answered(side), sides(parent));
+        assertEquals(List.of(parent.id), ended);
+    }
+
+    @Test
+    void anIncludeWhoseRowTheDatabaseRefusesLeavesItsSideAnsweredToIncludeAgain() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var heard = new ArrayList<Object>();
+
+            refusing("message", "jf955_no_answer_row", "message_kind IS NULL OR message_kind <> 'side_answer'", () ->
+                    heard.addAll(sidesHeard(() -> {
+                        assertBody("{\"result\":\"started\"}", include(parent, side));
+                        awaitIdleUnchecked(parent.id);
+                    })));
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+            assertEquals(answered(side), sides(parent));
+            assertEquals(List.of(parent.id, parent.id), heard, "marked by the Include, then answered once it failed");
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
+        }
+    }
+
+    @Test
+    void aStopThatCannotListAnIncludeLeavesItsSideAnswered() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        handOverUnrun(parent);
+        var heard = new ArrayList<Object>();
+
+        refusing("interrupted_request", "jf955_unlisted", "message_kind IS NULL", () ->
+                heard.addAll(sidesHeard(() -> stop(parent))));
+
+        assertEquals(List.of(), interruptedIds(parent));
+        assertEquals(answered(side), sides(parent));
+        assertEquals(List.of(parent.id), heard);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+    }
+
+    @Test
+    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideIncludedAndTheRowKeepsItsLabel()
+            throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var writing = stoppedWhileItsRowIsWritten(parent, side);
+        var marked = listedIncluded(side);
+
+        var heard = sidesHeard(() -> assertBody("{\"result\":\"done\"}",
+                DELETE("/api/conversations/" + parent.id + "/queue/interrupted/" + interruptedIds(parent).getFirst())));
+
+        assertEquals(marked, sides(parent), "the row being written holds the answer");
+        assertEquals(List.of(), heard);
+        Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(parent.id), FRAMED, null, null,
+                writing.request().kind()));
+        ConversationQueue.endRequestWrite(parent.id, writing.generation(), true);
+        awaitIdle(parent.id);
+        assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(savedRow(parent.id, FRAMED)));
+        assertEquals(marked, sides(parent));
+    }
+
+    @Test
+    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideAnsweredOnceThatRowRollsBack() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        var writing = stoppedWhileItsRowIsWritten(parent, side);
+        var marked = listedIncluded(side);
+        assertBody("{\"result\":\"done\"}",
+                DELETE("/api/conversations/" + parent.id + "/queue/interrupted/" + interruptedIds(parent).getFirst()));
+        assertEquals(marked, sides(parent), "test precondition: the row being written holds the answer");
+
+        var heard = new CopyOnWriteArrayList<Object>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
+        });
+        try {
+            ConversationQueue.endRequestWrite(parent.id, writing.generation(), false);
+            // The recheck runs on the stop marker's thread, once the line is handed on.
+            for (int i = 0; i < 200 && heard.isEmpty(); i++) Thread.sleep(50);
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of(parent.id), heard);
+        assertEquals(answered(side), sides(parent));
+        assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+    }
+
+    @Test
+    void deletingAnIncludedAnswerTellsAPageOnlyOnceAnotherConnectionReadsItsSideAnswered() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        long row = writeIncludedRow(parent, handOverUnrun(parent));
+        ConversationQueue.releaseOwnership(parent.id);
+        var read = new CopyOnWriteArrayList<List<String>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) read.add(committedMark(side));
+        });
+
+        try {
+            assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row));
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of(List.of("through null", "at null")), read,
+                "a page rereading its Side list on the event reads the side answered");
     }
 
     @Test
@@ -1479,6 +1681,83 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id),
                 "test precondition: no row of the answer was written");
         assertEquals(1, interruptedIds(parent).size(), "test precondition: the stop listed it Interrupted");
+    }
+
+    /**
+     * Includes {@code side}'s answer, writes its row, stops its turn, which lists it Interrupted, and queues it again
+     * from there behind a running turn, so the parent holds the answer as that row and as the copy waiting in the line;
+     * returns the Side list as the Include marked it.
+     */
+    private static JsonArray queuedAgainBehindItsRow(Conversation parent, Side side) {
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        var marked = listedIncluded(side);
+        writeIncludedRow(parent, handOverUnrun(parent));
+        stop(parent);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", POST("/api/conversations/" + parent.id + "/queue/interrupted/"
+                + interruptedIds(parent).getFirst() + "/requeue", "application/json", "{}"));
+        assertEquals(List.of(), interruptedIds(parent), "test precondition: Queue again took the entry");
+        assertEquals(List.of(FRAMED), pendingTexts(parent), "test precondition: the copy waits");
+        return marked;
+    }
+
+    /** The included answer handed over and stopped while its turn writes its row, and the generation writing it. */
+    private record Writing(ConversationQueue.QueuedMessage request, long generation) {}
+
+    /**
+     * Includes {@code side}'s answer and stops its turn while the transaction writing the answer's row is still open,
+     * as a turn's sync prologue holds it, so the stop lists it Interrupted and owes that row its marker.
+     */
+    private static Writing stoppedWhileItsRowIsWritten(Conversation parent, Side side) {
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        var request = handOverUnrun(parent).getFirst();
+        long generation = ConversationQueue.currentGeneration(parent.id);
+        assertTrue(ConversationQueue.startRequestWrite(parent.id, generation), "test precondition: the row is written");
+        stop(parent);
+        assertEquals(1, interruptedIds(parent).size(), "test precondition: the stop listed it Interrupted");
+        return new Writing(request, generation);
+    }
+
+    /** The parent's Side list holding only {@code side}, included at the time its mark holds. */
+    private static JsonArray listedIncluded(Side side) {
+        var listed = new JsonArray();
+        listed.add(sideJson(side, "included", includedAt(side), null));
+        return listed;
+    }
+
+    /**
+     * {@code side}'s Include mark as a connection of its own reads it at READ COMMITTED, outside Hibernate, as a page's
+     * reread on hearing an event does. Never throws: it runs inside the publish, so a failed read is its one entry.
+     */
+    private static List<String> committedMark(Side side) {
+        try (var connection = DB.getDataSource().getConnection()) {
+            connection.setAutoCommit(true);
+            connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED) {
+                return List.of("read at isolation " + connection.getTransactionIsolation());
+            }
+            try (var query = connection.prepareStatement(
+                    "SELECT side_included_through, side_included_at FROM conversation WHERE id = ?")) {
+                query.setLong(1, side.id());
+                try (var result = query.executeQuery()) {
+                    if (!result.next()) return List.of("no row");
+                    return List.of("through " + result.getObject(1), "at " + result.getObject(2));
+                }
+            }
+        } catch (SQLException e) {
+            return List.of("unreadable: " + e.getMessage());
+        }
+    }
+
+    private static void awaitIdleUnchecked(long conversationId) {
+        try {
+            awaitIdle(conversationId);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
     }
 
     /** Runs {@code body} while a waiting request of a kind cannot be stored, as a failed write of its row would leave it. */

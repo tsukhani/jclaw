@@ -609,10 +609,11 @@ public final class SideConversations {
 
     /**
      * Once requests of {@code taken} kinds have left {@code parentId}, canceled or cleared from its line, dismissed or
-     * dropped from its Interrupted list, or deleted from its transcript: a side whose included answer went with them,
-     * and of which the parent holds no other copy, shows that answer answered again, so it can be included again
-     * (JF-955), and a page open on the parent hears of it. A copy is a request or row of the parent naming the side and
-     * holding the answer's text. Takes the parent's line lock: never call it holding one.
+     * dropped from its Interrupted list, deleted from its transcript, dropped by a stop that could not list them, or
+     * ended by a turn that never saved them: a side whose included answer went with them, and of which the parent holds
+     * no other copy, shows that answer answered again, so it can be included again (JF-955), and a page open on the
+     * parent hears of it. A copy is a request or row of the parent naming the side and holding the answer's text. Takes
+     * the parent's line lock: never call it holding one.
      */
     public static void takenOut(long parentId, Collection<Message.@Nullable Kind> taken) {
         var sideIds = new LinkedHashSet<Long>();
