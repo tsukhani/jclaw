@@ -18,6 +18,7 @@ import services.EventLogger;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -306,13 +307,16 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     @Test
-    void aStreamStoppedWhileItsFallbackRequestIsBuiltEndsInThePrimarysErrorAndAsksNoSecondary() throws Exception {
+    void aStreamStoppedWhileItsFallbackRequestIsBuiltEndsAtTheStopInThePrimarysErrorAndAsksNoSecondary()
+            throws Exception {
         var primary = provider("jf838-stopped-primary",
                 new MockResponse.Builder().code(500).body("upstream is unwell").build());
         var secondary = streamingProvider("jf838-stopped-secondary", "from-secondary");
         var reshaping = new CountDownLatch(1);
         var stopped = new CountDownLatch(1);
+        var failingOver = new AtomicReference<Thread>();
         var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            failingOver.set(Thread.currentThread());
             reshaping.countDown();
             awaitOrFail(stopped);
             return messages;
@@ -322,9 +326,13 @@ class LlmStreamFailoverTest extends UnitTest {
                 List.of(ChatMessage.user("hi")), null, _ -> { }, _ -> { }, null, null, null);
         assertTrue(reshaping.await(10, TimeUnit.SECONDS), "the primary failed and the reshape began");
         accumulator.cancel();
-        stopped.countDown();
+        try {
+            assertTrue(accumulator.awaitCompletion(1_000), "the stop ended the call while its fallback's request was built");
+        } finally {
+            stopped.countDown();
+        }
 
-        assertTrue(accumulator.awaitCompletion(10_000));
+        assertTrue(failingOver.get().join(Duration.ofSeconds(10)), "the failover gave up once the reshape returned");
         var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
         assertEquals("HTTP 500: upstream is unwell", error.getMessage());
         assertEquals(0, server(secondary).getRequestCount(), "a turn stopped during the reshape asks nobody else");

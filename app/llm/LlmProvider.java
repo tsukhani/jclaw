@@ -1156,7 +1156,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     onReasoning, maxTokens, thinkingMode, channel);
         }
         var accumulator = new StreamAccumulator();
+        // Both a stop during the fallback's reshape and the failover thread that sees it settle the call.
+        var settledOnce = new AtomicBoolean();
         Consumer<Exception> settle = e -> {
+            if (!settledOnce.compareAndSet(false, true)) return;
             accumulator.error = e;
             accumulator.markComplete();
         };
@@ -1185,6 +1188,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                             primary.config().name(), fallback.describe(), failure.getMessage()));
                     accumulator.forgetUnseenAttempt();
+                    // The primary's own cancel does nothing once its failure settled it, and the reshape can wait a
+                    // minute on a transcript, so until the fallback's stream takes over, a stop settles the call.
+                    accumulator.cancelWith(() -> settle.accept(failure));
                     // Unsettled, the call would hold its turn until the turn is stopped, so every way out settles it.
                     Runnable failOver = () -> {
                         try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {

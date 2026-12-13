@@ -25,6 +25,7 @@ import models.Message;
 import models.MessageAttachment;
 import models.PendingInbound;
 import models.SubagentRun;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1498,7 +1499,7 @@ class StreamingTurnEngineTest extends UnitTest {
                 rowsAfterTheSeededExchange(convo.id));
     }
 
-    // --- a stop during the wait on a model call (JF-894) ---
+    // --- a stop during the wait on a model call ---
 
     @Test
     void aStopEndsAReadTurnsWaitOnItsFirstCallWithinASecond() {
@@ -1686,7 +1687,7 @@ class StreamingTurnEngineTest extends UnitTest {
             assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the call reached the model");
             TurnCancellation.cancel(flag);
 
-            var waited = waitOnTheCall(call, flag, agent, Duration.ofSeconds(1));
+            var waited = waitOnTheCall(call, flag, agent, null, Duration.ofSeconds(1));
 
             assertEquals(new Waited(false, List.of(STREAM_CANCELED)), waited);
             assertEquals("Stream canceled before it was read", Objects.requireNonNull(call.error()).getMessage(),
@@ -1699,17 +1700,62 @@ class StreamingTurnEngineTest extends UnitTest {
     @Test
     void aWaitOnACallThatAnswersWhileTheTurnIsLiveReportsTheAnswerAndLeavesNoStopActionOnTheTurnsFlag()
             throws Exception {
-        script.add(json(reply("Answered.")));
+        var held = new HeldCall(reply("Answered."));
+        script.add(held);
         var agent = seedConversation("web").agent;
         var flag = new AtomicBoolean();
-        var call = readCall();
+        var registeredWhileParked = new AtomicBoolean();
+        try {
+            var call = readCall();
+            assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the call reached the model");
 
-        var waited = waitOnTheCall(call, flag, agent, Duration.ofSeconds(30));
+            var waited = waitOnTheCall(call, flag, agent, () -> {
+                registeredWhileParked.set(turnCancelActions().containsKey(flag));
+                held.release.countDown();
+            }, Duration.ofSeconds(30));
 
-        assertEquals(new Waited(true, List.of()), waited);
-        assertEquals("Answered.", call.content());
-        // A Telegram, Slack or WhatsApp conversation's flag outlives every call of every turn until a stop.
-        assertFalse(turnCancelActions().containsKey(flag), "the wait took its stop action back");
+            assertEquals(new Waited(true, List.of()), waited);
+            assertEquals("Answered.", call.content());
+            assertTrue(registeredWhileParked.get(), "test precondition: the wait put its stop action on the flag");
+            // A Telegram, Slack or WhatsApp conversation's flag outlives every call of every turn until a stop.
+            assertFalse(turnCancelActions().containsKey(flag), "the wait took its stop action back");
+        } finally {
+            held.release.countDown();
+        }
+    }
+
+    @Test
+    void aStopWhileTheFallbacksRequestIsReshapedEndsTheWaitOnTheCallWithinASecondAndAsksNoFallback()
+            throws Exception {
+        script.add(status(500, "down"));
+        var agent = seedConversation("web").agent;
+        var flag = new AtomicBoolean();
+        var reshaping = new CountDownLatch(1);
+        var reshaped = new CountDownLatch(1);
+        var failingOver = new AtomicReference<Thread>();
+        // As a fallback with no audio does, awaiting a voice note's transcript before its request is sent.
+        var fallback = new LlmProvider.Fallback(Objects.requireNonNull(ProviderRegistry.get(fallbackProvider)),
+                FALLBACK_MODEL).sending(messages -> {
+                    failingOver.set(Thread.currentThread());
+                    reshaping.countDown();
+                    awaitWithin(reshaped, Duration.ofSeconds(30));
+                    return messages;
+                });
+        try {
+            var call = readCall(fallback);
+            assertTrue(reshaping.await(30, TimeUnit.SECONDS),
+                    "test precondition: the primary failed and the fallback's request is being built");
+
+            var waited = waitOnTheCall(call, flag, agent, () -> TurnCancellation.cancel(flag), Duration.ofSeconds(1));
+
+            assertEquals(new Waited(false, List.of(STREAM_CANCELED)), waited);
+            assertEquals("HTTP 500: {\"error\":{\"message\":\"down\"}}", Objects.requireNonNull(call.error()).getMessage(),
+                    "the stop ended the call in the primary's failure");
+        } finally {
+            reshaped.countDown();
+        }
+        assertTrue(Objects.requireNonNull(failingOver.get()).join(Duration.ofSeconds(10)), "the failover gave up");
+        assertEquals(List.of(MODEL), models(), "a call stopped while its fallback's request was built asks no fallback");
     }
 
     @Test
@@ -2068,16 +2114,36 @@ class StreamingTurnEngineTest extends UnitTest {
 
     /** A call on {@link #MODEL} as a read turn makes it, with no fallback. */
     private LlmProvider.StreamAccumulator readCall() {
+        return readCall(null);
+    }
+
+    /** A call on {@link #MODEL} as a read turn makes it, failing over to {@code fallback}. */
+    private LlmProvider.StreamAccumulator readCall(LlmProvider.@Nullable Fallback fallback) {
         return LlmProvider.chatStreamAccumulateWithFailover(Objects.requireNonNull(ProviderRegistry.get(provider)),
-                null, MODEL, List.of(ChatMessage.user("Hi")), null, _ -> { }, _ -> { }, null, null, "web");
+                fallback, MODEL, List.of(ChatMessage.user("Hi")), null, _ -> { }, _ -> { }, null, null, "web");
+    }
+
+    private static void awaitWithin(CountDownLatch latch, Duration within) {
+        try {
+            assertTrue(latch.await(within.toMillis(), TimeUnit.MILLISECONDS), "the test let it go on");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /** What a test does once the wait on a call has parked. */
+    private interface WhileParked {
+        void run() throws Exception;
     }
 
     /**
      * {@code CancellationManager.awaitAccumulatorOrCancel}, package-private in agents, waiting on {@code call} on a
-     * virtual thread, which must return within {@code within}.
+     * virtual thread. With {@code whileParked}, that runs once the thread parks on the call with no timeout, and the
+     * wait must end within {@code within} of it; without, the wait must end within {@code within} of its start.
      */
     private static Waited waitOnTheCall(LlmProvider.StreamAccumulator call, AtomicBoolean flag, Agent agent,
-                                        Duration within) throws Exception {
+                                        @Nullable WhileParked whileParked, Duration within) throws Exception {
         var wait = CancellationManager.class.getDeclaredMethod("awaitAccumulatorOrCancel",
                 LlmProvider.StreamAccumulator.class, AtomicBoolean.class, Agent.class, String.class,
                 AgentRunner.StreamingCallbacks.class);
@@ -2089,14 +2155,21 @@ class StreamingTurnEngineTest extends UnitTest {
             var waiting = Thread.ofVirtual().start(() -> {
                 try {
                     live.set((Boolean) wait.invoke(null, call, flag, agent, "web", new Tab().callbacks()));
-                } catch (ReflectiveOperationException e) {
+                } catch (Throwable e) {
                     failure.set(e);
                 }
             });
             try {
+                if (whileParked != null) {
+                    assertEquals(Thread.State.WAITING, parkedOnItsCall(waiting),
+                            "the wait parks on its call with no timeout");
+                    whileParked.run();
+                }
                 assertTrue(waiting.join(within), "the wait ended within " + within);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            } catch (Exception e) {
                 throw new AssertionError(e);
             }
             cancelLines.addAll(messagesStartingWith(log, STREAM_CANCELED));

@@ -271,12 +271,16 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             awaitToken(sink, "Hel");
             // Read as the watchers' terminal goes out: the stop's cancel, which ends the runner's wait at once, comes after.
             var endedWhenHeard = new AtomicLong(-1);
+            var publishedOn = new AtomicReference<Thread>();
             var observing = ConversationTurnStream.observeTerminalFramesForTest((id, _) -> {
-                if (convo.id.equals(id)) endedWhenHeard.compareAndSet(-1, tab.ended.getCount());
+                if (convo.id.equals(id) && publishedOn.compareAndSet(null, Thread.currentThread())) {
+                    endedWhenHeard.set(tab.ended.getCount());
+                }
             });
             var stopped = new AtomicBoolean();
+            Thread stopping;
             try {
-                var stopping = Thread.ofVirtual().start(() -> stopped.set(ConversationQueue.stop(convo.id)));
+                stopping = Thread.ofVirtual().start(() -> stopped.set(ConversationQueue.stop(convo.id)));
                 stopping.join(10_000);
             } finally {
                 observing.run();
@@ -285,6 +289,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
             var heard = ConversationTurnStreamTest.data(sink.awaitData(STOPPED));
             assertEquals(List.of("init", "token", "stopped"), heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
+            assertSame(stopping, publishedOn.get(), "the stop published the watchers' terminal, not the runner");
             assertEquals(1, endedWhenHeard.get(), "the watchers heard before the runner looked at its flag");
             assertNull(ConversationTurnStream.current(convo.id));
         } finally {
