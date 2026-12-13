@@ -423,6 +423,34 @@ class AgentServiceTest extends TransactionalUnitTest {
                 "agent.{name}.* keys must be removed and the cache invalidated");
     }
 
+    @Test
+    void deletingAnAgentLeavesTheConfigOfAnAgentWhoseNameStartsWithItsName() {
+        var deleted = AgentService.create("svc-del-a", "openrouter", "gpt-4.1");
+        AgentService.create("svc-del-a2", "openrouter", "gpt-4.1");
+        ConfigService.set("agent.svc-del-a.shell.allowGlobalPaths", "true");
+        ConfigService.set("agent.svc-del-a2.shell.allowGlobalPaths", "true");
+
+        AgentService.delete(deleted);
+
+        assertNull(ConfigService.get("agent.svc-del-a.shell.allowGlobalPaths"));
+        assertEquals("true", ConfigService.get("agent.svc-del-a2.shell.allowGlobalPaths"),
+                "svc-del-a2's settings are its own");
+    }
+
+    @Test
+    void deletingAnAgentWhoseNameHoldsAnUnderscoreLeavesTheAgentItWouldMatchAsAWildcard() {
+        var deleted = AgentService.create("svc_wild", "openrouter", "gpt-4.1");
+        AgentService.create("svc-wild", "openrouter", "gpt-4.1");
+        ConfigService.set("agent.svc_wild.shell.allowGlobalPaths", "true");
+        ConfigService.set("agent.svc-wild.shell.allowGlobalPaths", "true");
+
+        AgentService.delete(deleted);
+
+        assertNull(ConfigService.get("agent.svc_wild.shell.allowGlobalPaths"));
+        assertEquals("true", ConfigService.get("agent.svc-wild.shell.allowGlobalPaths"),
+                "a LIKE reads the _ in svc_wild as any one character, so svc-wild's settings went with it");
+    }
+
     // =====================
     // isProviderConfigured()
     // =====================

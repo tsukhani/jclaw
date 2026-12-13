@@ -136,8 +136,8 @@ public final class AgentDeletionCascade {
         //     entity attribute `key` unquoted, which H2 rejects as reserved.
         for (var node : subtree) {
             MemoryStoreFactory.get().deleteAll(String.valueOf(node.id));
-            var configDelete = em.createNativeQuery("DELETE FROM config WHERE config_key LIKE ?1")
-                    .setParameter(1, AgentService.AGENT_CONFIG_PREFIX + node.name + ".%");
+            var configDelete = em.createNativeQuery("DELETE FROM config WHERE config_key LIKE ?1 ESCAPE '\\'")
+                    .setParameter(1, AgentService.AGENT_CONFIG_PREFIX + likeLiteral(node.name) + ".%");
             // A native write naming no table makes Hibernate evict every second-level cache region, Agent's included.
             configDelete.unwrap(NativeQuery.class).addSynchronizedEntityClass(Config.class);
             configDelete.executeUpdate();
@@ -324,5 +324,10 @@ public final class AgentDeletionCascade {
             collectSubtreeInto(child, acc);
         }
         acc.add(node);
+    }
+
+    /** The pattern, under {@code ESCAPE '\'}, matching {@code text} alone: an agent name may hold {@code _}. */
+    private static String likeLiteral(String text) {
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }
