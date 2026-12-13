@@ -1041,7 +1041,7 @@ public class ConversationQueue {
 
     private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
 
-    /** @param listed whether the owner's request was listed, with any steered into its turn */
+    /** @param listed whether the owner's request was listed */
     private record StopListing(boolean listed, @Nullable RuntimeException failure) {
         static final StopListing NONE = new StopListing(false, null);
     }
