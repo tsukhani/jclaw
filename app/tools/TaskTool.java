@@ -9,20 +9,16 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import models.Task;
 import org.jspecify.annotations.Nullable;
-import play.db.jpa.JPA;
 import services.DeliveryAdvisor;
 import services.DeliveryDispatcher;
 import services.DeliverySpec;
 import services.EventLogger;
 import services.ScheduleShorthandParser;
-import services.SubagentRegistry;
 import services.TaskRunReports;
 import services.TaskSchedulingService;
 import services.TaskWriteService;
-import services.ToolImageDeletion;
 import services.Tx;
 import services.WebDeliveryScope;
-import services.search.LuceneIndexer;
 import utils.AppClock;
 import utils.ChannelOriginTrust;
 
@@ -888,58 +884,30 @@ public class TaskTool implements ToolRegistry.Tool {
     }
 
     /**
-     * Hard-delete a task and its run history by name. Unlike cancelTask,
-     * which preserves the Task row so runNow can revive it, deleteTask
-     * removes the row, every TaskRun referencing it, and every
-     * TaskRunMessage under those runs. Agent-scoped — one agent cannot
-     * delete another agent's tasks of the same name.
+     * Hard-delete this agent's tasks of a name through {@link TaskWriteService#deleteWithHistory}, as the operator's
+     * delete does, so runNow cannot revive them as it can a canceled task. Agent-scoped — one agent cannot delete
+     * another agent's tasks of the same name.
      */
     private String deleteTask(JsonObject args, Agent agent) {
         if (!hasValue(args, KEY_NAME)) {
             return ERR_NAME_REQUIRED;
         }
         var name = args.get(KEY_NAME).getAsString();
-        var deletedIds = Tx.run(() -> {
+        int deleted = Tx.run(() -> {
             var tasks = findTasks("name = ?1 AND agent = ?2", name, agent);
-            var ids = new ArrayList<Long>(tasks.size());
-            var em = JPA.em();
-            final String taskIdParam = "taskId";
             for (var task : tasks) {
-                var taskId = task.id;
-                TaskWriteService.cancelFiresAfterCommit("r.task.id = :taskId",
-                        q -> q.setParameter(taskIdParam, taskId), ToolContext.taskRunId());
-                ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId",
-                        q -> q.setParameter(taskIdParam, taskId));
-                SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
-                // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
-                @SuppressWarnings("unchecked")
-                List<Long> transcriptIds = em.createQuery(
-                                "SELECT m.id FROM TaskRunMessage m WHERE m.taskRun.task.id = :taskId")
-                        .setParameter(taskIdParam, taskId).getResultList();
-                em.createQuery("DELETE FROM TaskRunMessage m WHERE m.taskRun.task.id = :taskId")
-                        .setParameter(taskIdParam, taskId).executeUpdate();
-                em.createQuery("DELETE FROM TaskRun r WHERE r.task.id = :taskId")
-                        .setParameter(taskIdParam, taskId).executeUpdate();
-                // Re-read: deleting the runs above can clear the persistence context and detach `task`.
-                Task.<Task>findById(taskId).delete();
-                ids.add(taskId);
-                LuceneIndexer.removeAll(LuceneIndexer.Scope.TASK_RUN_MESSAGE, transcriptIds);
+                TaskWriteService.deleteWithHistory(task, ToolContext.taskRunId());
             }
-            return ids;
+            return tasks.size();
         });
-        if (deletedIds.isEmpty()) {
+        if (deleted == 0) {
             return MSG_NO_TASK_FOUND.formatted(name);
-        }
-        // Drop scheduler rows outside the Tx — idempotent and JDBC-only.
-        for (var taskId : deletedIds) {
-            TaskSchedulingService.cancel(taskId);
         }
         EventLogger.info("TASK_MGMT_HARD_DELETE", agent.name, null,
                 "Task '%s' (%d match%s) hard-deleted via tool"
-                        .formatted(name, deletedIds.size(),
-                                deletedIds.size() == 1 ? "" : "es"));
-        return deletedIds.size() == 1
+                        .formatted(name, deleted, deleted == 1 ? "" : "es"));
+        return deleted == 1
                 ? "Task '%s' deleted.".formatted(name)
-                : "%d tasks named '%s' deleted.".formatted(deletedIds.size(), name);
+                : "%d tasks named '%s' deleted.".formatted(deleted, name);
     }
 }

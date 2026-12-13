@@ -239,11 +239,19 @@ public final class TaskWriteService {
      * scheduler row is dropped (idempotent), then the Task row itself.
      */
     public static void deleteWithHistory(Task task) {
+        deleteWithHistory(task, null);
+    }
+
+    /**
+     * {@link #deleteWithHistory(Task)}, sparing {@code callerRunId}, the run of a fire deleting its own task, as
+     * {@link #cancelFiresAfterCommit(String, Consumer, Long)} does.
+     */
+    public static void deleteWithHistory(Task task, @Nullable Long callerRunId) {
         var taskId = task.id;
         final String taskIdParam = "taskId";
 
         var em = JPA.em();
-        cancelFiresAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
+        cancelFiresAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId), callerRunId);
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.

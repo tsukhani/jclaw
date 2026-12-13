@@ -31,7 +31,7 @@ class ToolImageDeletionConformanceTest extends UnitTest {
         assertEquals(List.of(), scan.offenders(), "these files bulk-delete task runs without first calling "
                 + "ToolImageDeletion.deleteForTaskRunsAfterCommit with the same predicate over TaskRun r, so the "
                 + "images their turns saved stay");
-        assertTrue(scan.sites() >= 6, floorMessage(scan.sites()));
+        assertTrue(scan.sites() >= 5, floorMessage(scan.sites()));
     }
 
     private record Scan(List<String> offenders, int sites) {}

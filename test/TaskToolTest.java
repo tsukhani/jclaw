@@ -4,17 +4,22 @@ import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.Notification;
 import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
+import services.DeliveryDispatcher;
 import services.EventLogger;
+import services.ReminderDispatcher;
 import services.TaskRunReports;
 import services.Tx;
 import tools.TaskTool;
+import utils.AppClock;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -1101,6 +1106,41 @@ class TaskToolTest extends TransactionalUnitTest {
 
         assertEquals("No task found with name 'private-del'.", reply);
         assertEquals(agent.id, findTaskByName("private-del").agent.id);
+    }
+
+    @Test
+    void deletingAFiredReminderDeletesTheNotificationsItsFiresWroteAndNoOthers() {
+        execute("""
+                {"action":"createTask","name":"standup","schedule":"@daily",
+                 "payloadType":"reminder","description":"Stand up"}""");
+        execute("""
+                {"action":"createTask","name":"water","schedule":"@daily",
+                 "payloadType":"reminder","description":"Drink water"}""");
+        var standup = findTaskByName("standup");
+        fireToTheWeb(standup);
+        fireToTheWeb(standup);
+        var waterNotification = fireToTheWeb(findTaskByName("water"));
+
+        var reply = tool.execute("""
+                {"action":"deleteTask","name":"standup"}""", agent);
+
+        assertEquals("Task 'standup' deleted.", reply);
+        assertEquals(List.of(waterNotification), Tx.run(() -> Notification.find(
+                "agent = ?1 ORDER BY id", agent).<Notification>fetch().stream().map(n -> n.id).toList()));
+    }
+
+    /** One fire of a web reminder, delivered as the executor delivers it; returns the notification it wrote. */
+    private Long fireToTheWeb(Task reminder) {
+        return Tx.run(() -> {
+            var run = new TaskRun();
+            run.task = reminder;
+            run.startedAt = AppClock.now();
+            run.status = TaskRun.Status.COMPLETED;
+            run.save();
+            assertEquals(DeliveryDispatcher.DispatchResult.delivered(),
+                    ReminderDispatcher.dispatch(reminder, run, "web", reminder.description));
+            return Notification.find("sourceTaskRunId = ?1", run.id).<Notification>first().id;
+        });
     }
 
     private Task findTaskByName(String name) {
