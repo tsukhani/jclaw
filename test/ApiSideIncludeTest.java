@@ -933,7 +933,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var rows = rowIds(parent.id);
             assertEquals(4, rows.size(), "test precondition: the request, its reply, the answer and its reply");
 
-            // Newest first, as Regenerate or Edit of the operator's first message deletes the rows from it down.
+            // Newest first, as Regenerate of the operator's first message deletes the rows from it down.
             var seen = new ArrayList<List<String>>();
             for (var row : rows.reversed()) {
                 assertBody("{\"status\":\"deleted\"}", deleteRow(parent, row));
@@ -946,6 +946,69 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertBody("{\"result\":\"started\"}", include(parent, side));
             awaitIdle(parent.id);
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id));
+        }
+    }
+
+    @Test
+    void sendingAnIncludedAnswerAgainLeavesAnotherSideWhoseIncludedAnswerItsRowsTookOutAnsweredToIncludeAgain()
+            throws Exception {
+        var renewTitle = "Find which timer renews the certificate";
+        var renewAnswer = "certbot.timer renews it twice a day.";
+        var renewFramed = "From side conversation \u201c" + renewTitle + "\u201d:\n\n" + renewAnswer;
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var first = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var second = seedSide(parent, renewTitle, "user What renews it?", "assistant " + renewAnswer);
+            assertBody("{\"result\":\"started\"}", include(parent, first));
+            awaitIdle(parent.id);
+            var firstIncludedAt = includedAt(first);
+            assertBody("{\"result\":\"started\"}", include(parent, second));
+            awaitIdle(parent.id);
+            assertEquals(List.of("included", "included"), states(parent), "test precondition: both answers included");
+            var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
+
+            // Regenerate on the first answer's reply: the rows from that answer down go, the second answer's among them.
+            var heard = sidesHeard(() -> assertBody("{\"result\":\"started\"}", requeue(parent, included)));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            var listed = answered(second);
+            listed.add(sideJson(first, "included", firstIncludedAt, null));
+            assertEquals(listed, sides(parent), "the answer sent again keeps its side included, the one taken out not");
+            assertEquals(List.of(parent.id), heard, "a page open on the parent heard the second side's state change");
+            assertBody("{\"result\":\"started\"}", include(parent, second));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user " + renewFramed, "assistant " + HeldModel.REPLY),
+                    transcript(parent.id).subList(4, 6));
+        }
+    }
+
+    @Test
+    void sendingAnOlderIncludedAnswerAgainLeavesItsSideAnsweredWhenItsRowsTookOutTheNewerOneItMarks()
+            throws Exception {
+        var oldFramed = "From side conversation \u201c" + TITLE + "\u201d:\n\n" + OLD_ANSWER;
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            append(side, "user Check the deploy folder too.", "assistant " + ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            assertEquals(List.of("included"), states(parent), "test precondition: the newer answer is included");
+            var older = savedRow(parent.id, oldFramed).get("id").getAsLong();
+
+            var heard = sidesHeard(() -> assertBody("{\"result\":\"started\"}", requeue(parent, older)));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + oldFramed,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(answered(side), sides(parent), "the newer answer left the parent, so the side is answered");
+            assertEquals(List.of(parent.id), heard);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(4, 6));
         }
     }
 

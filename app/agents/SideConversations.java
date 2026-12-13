@@ -411,6 +411,7 @@ public final class SideConversations {
         var takeFailure = new AtomicReference<RuntimeException>();
         var busy = new AtomicBoolean();
         var taken = new ArrayList<Long>();
+        var answersTaken = new ArrayList<Message.Kind>();
         InterruptedRequests.Requeue queued;
         try {
             queued = ConversationQueue.queueAgain(parentId, request, () -> {
@@ -420,7 +421,9 @@ public final class SideConversations {
                     return false;
                 }
                 try {
-                    taken.addAll(Tx.run(() -> rewindTo(parentId, messageId)));
+                    var rewound = Tx.run(() -> rewindTo(parentId, messageId));
+                    taken.addAll(rewound.ids());
+                    answersTaken.addAll(rewound.answers());
                 } catch (RuntimeException e) {
                     takeFailure.set(e);
                     return false;
@@ -430,6 +433,8 @@ public final class SideConversations {
         } finally {
             // Only once the delete committed, and outside the line's lock: the index commit writes files.
             LuceneIndexer.removeAll(LuceneIndexer.Scope.CONVERSATION_MESSAGE, taken);
+            // The rows after the answer may hold other included answers, which leave the parent with them.
+            takenOut(parentId, answersTaken);
         }
         if (busy.get()) return Again.BUSY;
         if (takeFailure.get() != null) {
@@ -447,22 +452,35 @@ public final class SideConversations {
     }
 
     /**
-     * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them; the ids
-     * it deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs three
-     * statements however many rows follow; a bulk delete leaves the search index to the caller once it commits.
+     * The rows {@link #rewindTo} deleted, and the kind of each among them that can hold a side's included answer.
      */
-    private static List<Long> rewindTo(long parentId, long messageId) {
+    private record Rewound(List<Long> ids, List<Message.Kind> answers) {}
+
+    /**
+     * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them; what it
+     * deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs four
+     * statements however many rows follow; a bulk delete leaves the search index, and the sides whose answers it took
+     * out, to the caller once it commits.
+     */
+    private static Rewound rewindTo(long parentId, long messageId) {
         var em = JPA.em();
         var ids = em.createQuery("SELECT m.id FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from",
                 Long.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList();
-        if (!ids.contains(messageId)) return List.of();
+        if (!ids.contains(messageId)) return new Rewound(List.of(), List.of());
+        var answers = new ArrayList<Message.Kind>();
+        for (var row : em.createQuery("SELECT m.messageKind, m.metadata FROM Message m WHERE m.conversation.id = :parent"
+                        + " AND m.id >= :from AND m.messageKind IN :kinds", Object[].class)
+                .setParameter("parent", parentId).setParameter("from", messageId)
+                .setParameter("kinds", answerKinds()).getResultList()) {
+            answers.add(new Message.Kind((String) row[0], (String) row[1]));
+        }
         // Its own statement, not the database's cascade: a JPQL delete evicts the cached attachments too.
         em.createQuery("DELETE FROM MessageAttachment a WHERE a.message.id IN (SELECT m.id FROM Message m"
                         + " WHERE m.conversation.id = :parent AND m.id >= :from)")
                 .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
         em.createQuery("DELETE FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from")
                 .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
-        return ids;
+        return new Rewound(ids, answers);
     }
 
     private sealed interface ToSend permits Included, NotSent {}
@@ -647,16 +665,21 @@ public final class SideConversations {
      * until its turn ends, which may be long after its Interrupted entry was dismissed.
      */
     private static boolean savedCopy(long parentId, Predicate<Message.@Nullable Kind> copy) {
-        var kinds = new ArrayList<String>();
-        kinds.add(MESSAGE_KIND_INCLUDED);
-        for (var form : ConversationQueue.SteerForm.values()) kinds.add(form.messageKind);
         var rows = new ArrayList<Object[]>(JPA.em().createQuery("SELECT m.messageKind, m.metadata FROM Message m"
                         + " WHERE m.conversation.id = :parent AND m.messageKind IN :kinds", Object[].class)
-                .setParameter("parent", parentId).setParameter("kinds", kinds).getResultList());
+                .setParameter("parent", parentId).setParameter("kinds", answerKinds()).getResultList());
         rows.addAll(JPA.em().createQuery("SELECT r.messageKind, r.metadata FROM InterruptedRequest r"
                         + " WHERE r.conversation.id = :parent AND r.messageKind IS NOT NULL", Object[].class)
                 .setParameter("parent", parentId).getResultList());
         return rows.stream().anyMatch(row -> copy.test(new Message.Kind((String) row[0], (String) row[1])));
+    }
+
+    /** The kinds of a row that can hold a side's included answer: its own, and each steer's (JF-692). */
+    private static List<String> answerKinds() {
+        var kinds = new ArrayList<String>();
+        kinds.add(MESSAGE_KIND_INCLUDED);
+        for (var form : ConversationQueue.SteerForm.values()) kinds.add(form.messageKind);
+        return kinds;
     }
 
     /** {@code parentId}'s sides as {@link #list} orders them; in the caller's transaction. */

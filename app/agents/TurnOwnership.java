@@ -40,10 +40,6 @@ public sealed interface TurnOwnership {
             this.notice = notice;
             this.kind = kind;
         }
-
-        public Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice) {
-            this(generation, skipUserAppend, pendingIds, notice, null);
-        }
     }
 
     /**
