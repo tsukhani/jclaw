@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { anyFlag, classTimes, compare, comparisonBuilds, flagged, reportLines, run, slowest, THRESHOLDS, versionOf } from "./test-class-times.mjs";
+import { anyFlag, classTimes, compare, comparisonBuilds, fixtureGroups, flagged, reportLines, run, slowest, THRESHOLDS, versionOf } from "./test-class-times.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SHA = "a".repeat(40);
@@ -79,6 +79,117 @@ test("a slowdown the recent median absorbed is still flagged against the oldest,
 
 const T = green(90, "v1.2.0-rc.2", SHA);
 const B = (n, v) => green(n, `v1.1.${v}-rc.1`);
+
+// The candidates of v1.1.8 (#87) and of the two builds before it, in seconds: each test JVM built
+// ArchitectureTest.APP_CLASSES once, 3 to 5 s, for whichever of its 12 readers it ran first. WallClockDisciplineTest
+// imports app/ itself, every time it runs.
+const V118_TIMES = {
+  84: times({ ArchitectureTest: 0.112, CapabilityRulesTest: 5.048, CredentialEncryptionConformanceTest: 4.095, EvalRunnerTest: 3.878,
+    GuardedTierCallersTest: 0.141, H2MaintenanceTest: 6.611, PeriodicJobConformanceTest: 4.304, PrintBackendTest: 5.233,
+    ReleaseSignatureTest: 0.085, ResourceLeakGateConformanceTest: 0.333, RestartNarratorTest: 13.227, UpgradeServiceTest: 0.095,
+    WallClockDisciplineTest: 2.598 }),
+  86: times({ ArchitectureTest: 3.703, CapabilityRulesTest: 4.958, CredentialEncryptionConformanceTest: 5.238, EvalRunnerTest: 4.012,
+    GuardedTierCallersTest: 4.091, H2MaintenanceTest: 6.7, PeriodicJobConformanceTest: 3.997, PrintBackendTest: 0.35,
+    ReleaseSignatureTest: 0.05, ResourceLeakGateConformanceTest: 0.321, RestartNarratorTest: 13.077, UpgradeServiceTest: 3.971,
+    WallClockDisciplineTest: 2.552 }),
+  87: times({ ArchitectureTest: 0.09, CapabilityRulesTest: 5.249, CredentialEncryptionConformanceTest: 3.94, EvalRunnerTest: 4.287,
+    GuardedTierCallersTest: 0.121, H2MaintenanceTest: 7.356, PeriodicJobConformanceTest: 0.095, PrintBackendTest: 4.562,
+    ReleaseSignatureTest: 3.618, ResourceLeakGateConformanceTest: 5.451, RestartNarratorTest: 13.04, UpgradeServiceTest: 4.207,
+    WallClockDisciplineTest: 6.37 }),
+};
+const READERS = { name: "ArchitectureTest.APP_CLASSES", members: [...V118_TIMES[87].keys()].filter((name) => name !== "WallClockDisciplineTest") };
+
+test("v1.1.8's import moving between the classes sharing it flags none of them once they are compared together", () => {
+  const baselines = [V118_TIMES[84], V118_TIMES[86]];
+  deepStrictEqual(compare(V118_TIMES[87], baselines).slower.map((c) => c.name), ["ResourceLeakGateConformanceTest"]);
+  const result = compare(V118_TIMES[87], baselines, THRESHOLDS, [READERS]);
+  deepStrictEqual(result.slower, []);
+  deepStrictEqual(result.together.map((g) => [g.name, g.members, g.now.toFixed(3), g.before.toFixed(3)]),
+    [["ArchitectureTest.APP_CLASSES", READERS.members, "52.016", "46.815"]]);
+  deepStrictEqual([result.both.classes, result.both.now.toFixed(3), result.both.before.toFixed(3)], [13, "58.386", "49.390"]);
+  const recent = { builds: [B(80, 9), B(70, 8)], result };
+  deepStrictEqual(reportLines(T, recent, null), [
+    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), #70 (v1.1.8-rc.1).",
+    "No class is slower by 1.5x and 5 s or more, and no new class takes 15 s or more.",
+    "Against the recent median: the 13 classes both ran took 58.4 s against 49.4 s (+18.2%).",
+    "Against the recent median: the 12 classes sharing ArchitectureTest.APP_CLASSES, which each test JVM builds once for whichever runs first, took 52.0 s together against 46.8 s (+11.1%).",
+  ]);
+  strictEqual(anyFlag(recent, null), false);
+});
+
+const withTestDir = async (files, body) => {
+  const dir = mkdtempSync(join(tmpdir(), "test-class-times-src-"));
+  try {
+    for (const [file, source] of Object.entries(files)) writeFileSync(join(dir, file), source);
+    await body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const OWN_IMPORT = "class WallClockDisciplineTest { private static final JavaClasses APP_CLASSES = importAppClasses(); }";
+const READ_IT = "class X { void t() { var c = ArchitectureTest.APP_CLASSES; } }";
+
+test("a test class joins the import's group by reading ArchitectureTest.APP_CLASSES, and leaves when it stops", async () => {
+  await withTestDir({
+    "ArchitectureTest.java": "class ArchitectureTest { static final JavaClasses APP_CLASSES = importAppClasses(); }",
+    "Reader.java": READ_IT,
+    "Commented.java": "// reads ArchitectureTest.APP_CLASSES? no\n/* ArchitectureTest.APP_CLASSES */ class Commented {}",
+    "Linked.java": "/** {@link ArchitectureTest#APP_CLASSES} */ class Linked {}",
+    "WallClockDisciplineTest.java": OWN_IMPORT,
+    "Other.java": "class Other {}",
+    "notes.txt": "ArchitectureTest.APP_CLASSES",
+  }, (dir) => {
+    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Reader"] }]);
+    writeFileSync(join(dir, "Later.java"), READ_IT);
+    writeFileSync(join(dir, "Reader.java"), "class Reader {}");
+    deepStrictEqual(fixtureGroups(dir), [{ name: "ArchitectureTest.APP_CLASSES", members: ["ArchitectureTest", "Later"] }]);
+  });
+  await withTestDir({ "Other.java": "class Other {}" }, (dir) => deepStrictEqual(fixtureGroups(dir), []));
+  deepStrictEqual(fixtureGroups(join(tmpdir(), "no-such-test-dir-jf1000")), []);
+});
+
+const SHARED = { name: "Shared.FIXTURE", members: ["A", "B", "Gone"] };
+const UNRUN = { name: "Unrun.FIXTURE", members: ["X"] };
+const SHARED_BEFORE = [times({ A: 6, B: 1, C: 2, Gone: 1 }), times({ A: 6, B: 1, C: 2 })];
+
+test("a cost moving from one class sharing a fixture to another flags neither", () => {
+  const now = times({ A: 1, B: 6.5, C: 2 });
+  deepStrictEqual(compare(now, SHARED_BEFORE).slower, [{ name: "B", before: 1, now: 6.5 }]);
+  const result = compare(now, SHARED_BEFORE, THRESHOLDS, [SHARED, UNRUN]);
+  deepStrictEqual(result.slower, []);
+  deepStrictEqual(result.together, [{ name: "Shared.FIXTURE", members: ["A", "B"], before: 7.5, now: 7.5 }]);
+});
+
+test("the classes sharing a fixture are flagged together when their sum rises, and a class outside it alone", () => {
+  const result = compare(times({ A: 9, B: 7, C: 9 }), SHARED_BEFORE, THRESHOLDS, [SHARED, UNRUN]);
+  deepStrictEqual(result.slower, [{ name: "Shared.FIXTURE", members: ["A", "B"], before: 7.5, now: 16 }, { name: "C", before: 2, now: 9 }]);
+  deepStrictEqual(result.both, { classes: 3, now: 25, before: 9.5 });
+  const recent = { builds: [B(80, 9)], result };
+  deepStrictEqual(reportLines(T, recent, null), [
+    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1).",
+    "Slower than the recent median by 1.5x and 5 s or more: 2",
+    "  The 2 classes sharing Shared.FIXTURE, together: 7.5 s -> 16.0 s (2.1x)",
+    "  C: 2.0 s -> 9.0 s (4.5x)",
+    "Against the recent median: the 3 classes both ran took 25.0 s against 9.5 s (+163.2%).",
+    "Against the recent median: the 2 classes sharing Shared.FIXTURE, which each test JVM builds once for whichever runs first, took 16.0 s together against 7.5 s (+113.3%).",
+    "To see where their time goes: /test-profile A,B,C",
+  ]);
+  strictEqual(anyFlag(recent, null), true);
+});
+
+test("classes sharing a fixture that no earlier candidate ran are flagged together from 15 s, as a new class is", () => {
+  const before = [times({ C: 1 })];
+  const shared = { name: "Shared.FIXTURE", members: ["A", "B"] };
+  deepStrictEqual(compare(times({ A: 8, B: 6.9, C: 1 }), before, THRESHOLDS, [shared]).added, []);
+  const result = compare(times({ A: 8, B: 7, C: 1 }), before, THRESHOLDS, [shared]);
+  deepStrictEqual(result.added, [{ name: "Shared.FIXTURE", members: ["A", "B"], now: 15 }]);
+  const lines = reportLines(T, { builds: [B(80, 9)], result }, null);
+  deepStrictEqual([...lines.slice(1, 3), lines.at(-1)], [
+    "New classes taking 15 s or more: 1",
+    "  The 2 classes sharing Shared.FIXTURE, together: 15.0 s",
+    "To see where their time goes: /test-profile A,B",
+  ]);
+});
 
 test("the report says so when there is nothing to compare with, and flags nothing", () => {
   const recent = { builds: [], result: compare(times({ A: 100 }), []) };
@@ -181,6 +292,26 @@ test("compare reads the candidate and its baselines from Jenkins, skipping a bui
       "  Slow: 3.0 s -> 30.0 s (10.0x)",
     ]);
     strictEqual(seen.some((url) => url.startsWith(`${report(40)}?`)), true);
+  });
+});
+
+test("compare groups the readers it finds in the test sources, and without them flags the one that carried the import", async () => {
+  const routes = { [LIST]: { builds: [T, B(80, 9), B(70, 8)] } };
+  for (const [n, build] of [[90, 87], [80, 84], [70, 86]]) routes[report(n)] = suites(Object.fromEntries(V118_TIMES[build]));
+  const sources = Object.fromEntries(READERS.members.map((name) => [`${name}.java`,
+    name === "ArchitectureTest" ? "class ArchitectureTest { static final JavaClasses APP_CLASSES = importAppClasses(); }" : READ_IT]));
+  sources["WallClockDisciplineTest.java"] = OWN_IMPORT;
+  await withJenkins(routes, async ({ config }) => {
+    await withTestDir(sources, async (dir) => {
+      const result = await run(["compare", SHA], config, dir);
+      strictEqual(result.code, 0);
+      strictEqual(result.lines.at(-1), "Against the recent median: the 12 classes sharing ArchitectureTest.APP_CLASSES, which each test JVM builds once for whichever runs first, took 52.0 s together against 46.8 s (+11.1%).");
+    });
+    await withTestDir({}, async (dir) => {
+      const result = await run(["compare", SHA], config, dir);
+      strictEqual(result.code, 1);
+      deepStrictEqual(result.lines.slice(1, 3), ["Slower than the recent median by 1.5x and 5 s or more: 1", "  ResourceLeakGateConformanceTest: 0.3 s -> 5.5 s (16.7x)"]);
+    });
   });
 });
 

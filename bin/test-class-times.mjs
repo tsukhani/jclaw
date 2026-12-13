@@ -2,9 +2,9 @@
 // How each backend test class's time in a release's candidate build compares with earlier releases' candidates, for
 // /deploy's report, and the slowest classes, for /test-profile (JF-968). Contract and exit codes: bin/README.md.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { jenkinsFrom, testedCommit, vouchingBuild } from "./candidate-vouch.mjs";
@@ -18,6 +18,7 @@ const CLASS = /^[A-Za-z_$][\w$]*$/;
 const RECENT_BUILDS = 5;
 const OLDEST_BUILDS = 3;
 const DEFAULT_SLOWEST = 9;
+const TEST_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "test");
 
 /**
  * A class is slower when its time is at least {@code ratio} times its baseline and {@code seconds} above it. On the
@@ -26,6 +27,33 @@ const DEFAULT_SLOWEST = 9;
  * 3.7% to 10.5% over the oldest candidates then listed, so {@code totalShare} flags growth beyond that.
  */
 export const THRESHOLDS = { ratio: 1.5, seconds: 5, newSeconds: 15, totalShare: 0.15 };
+
+/**
+ * Fixtures each test JVM builds once, for whichever of the classes reading them it runs first, so their cost moves
+ * between those classes from build to build and no one class's median holds it. {@code owner}'s static initializer
+ * builds {@code field}, so the owner pays too. ArchUnit's import of app/ cost 3 to 5 s a JVM on v1.1.8's candidates,
+ * and flagged whichever reader carried it at 16 times its median (JF-1000).
+ */
+export const SHARED_FIXTURES = [{ owner: "ArchitectureTest", field: "APP_CLASSES" }];
+
+const withoutComments = (source) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+
+/** Each shared fixture's group: the test classes in {@code testDir} that build or read it, by name. */
+export function fixtureGroups(testDir, fixtures = SHARED_FIXTURES) {
+  let sources;
+  try {
+    sources = readdirSync(testDir).filter((file) => file.endsWith(".java"))
+      .map((file) => [file.slice(0, -".java".length), withoutComments(readFileSync(join(testDir, file), "utf8"))]);
+  } catch {
+    return [];
+  }
+  return fixtures.map(({ owner, field }) => {
+    const read = new RegExp(`\\b${owner}\\.${field}\\b`);
+    const built = new RegExp(`\\b${field}\\b`);
+    const members = sources.filter(([name, source]) => (name === owner ? built : read).test(source)).map(([name]) => name).sort();
+    return { name: `${owner}.${field}`, members };
+  }).filter((group) => group.members.length > 0);
+}
 
 /** The version an rc label names, such as v1.1.5 for v1.1.5-rc.3, or null. */
 export function versionOf(label) {
@@ -61,33 +89,48 @@ function median(values) {
 
 /**
  * Each class of {@code target} against its median over the {@code baselines} it appears in: the slower ones, the new
- * ones already slow, and the total of the classes both sides ran.
+ * ones already slow, and the total of the classes both sides ran. The classes of each of {@code groups} that
+ * {@code target} ran are judged as one, by the sum of their times, and listed in {@code together} as well.
  */
-export function compare(target, baselines, thresholds = THRESHOLDS) {
+export function compare(target, baselines, thresholds = THRESHOLDS, groups = []) {
+  const grouped = new Set(groups.flatMap((g) => g.members));
+  const subjects = [];
+  for (const [name, now] of target) {
+    if (!grouped.has(name)) subjects.push({ name, now, earlier: baselines.map((times) => times.get(name)).filter((t) => t !== undefined) });
+  }
+  for (const { name, members } of groups) {
+    const ran = members.filter((m) => target.has(m));
+    if (ran.length === 0) continue;
+    const sum = (times) => members.reduce((total, m) => total + (times.get(m) ?? 0), 0);
+    subjects.push({ name, members: ran, now: sum(target), earlier: baselines.filter((times) => members.some((m) => times.has(m))).map(sum) });
+  }
   const slower = [];
   const added = [];
+  const together = [];
   const both = { classes: 0, now: 0, before: 0 };
-  for (const [name, now] of target) {
-    const earlier = baselines.map((times) => times.get(name)).filter((t) => t !== undefined);
+  for (const { name, members, now, earlier } of subjects) {
+    const group = members ? { members } : {};
     if (earlier.length === 0) {
-      if (now >= thresholds.newSeconds) added.push({ name, now });
+      if (now >= thresholds.newSeconds) added.push({ name, ...group, now });
       continue;
     }
     const before = median(earlier);
-    both.classes++;
+    both.classes += members?.length ?? 1;
     both.now += now;
     both.before += before;
-    if (now >= thresholds.ratio * before && now - before >= thresholds.seconds) slower.push({ name, before, now });
+    if (members) together.push({ name, members, before, now });
+    if (now >= thresholds.ratio * before && now - before >= thresholds.seconds) slower.push({ name, ...group, before, now });
   }
   slower.sort((a, b) => (b.now - b.before) - (a.now - a.before) || a.name.localeCompare(b.name));
   added.sort((a, b) => b.now - a.now || a.name.localeCompare(b.name));
-  return { slower, added, both };
+  return { slower, added, both, together };
 }
 
 const s = (seconds) => `${seconds.toFixed(1)} s`;
 const named = (b) => `#${b.number}${b.displayName ? ` (${b.displayName})` : ""}`;
 const growth = ({ now, before }) => (before > 0 ? (now - before) / before : 0);
 const signed = (share) => `${share >= 0 ? "+" : ""}${(100 * share).toFixed(1)}%`;
+const label = (c) => (c.members ? `The ${c.members.length} classes sharing ${c.name}, together` : c.name);
 
 /**
  * What a comparison flags: the classes slower than the recent median, those slower than the oldest median that the
@@ -111,23 +154,25 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
   const lines = [`Test class times: candidate ${named(target)} against the median of ${recent.builds.map(named).join(", ")}${oldest ? `, and of the oldest candidates Jenkins still lists, ${oldest.builds.map(named).join(", ")}` : ""}.`];
   const list = (title, classes) => {
     lines.push(`${title}: ${classes.length}`);
-    for (const c of classes) lines.push(`  ${c.name}: ${s(c.before)} -> ${s(c.now)} (${(c.now / c.before).toFixed(1)}x)`);
+    for (const c of classes) lines.push(`  ${label(c)}: ${s(c.before)} -> ${s(c.now)} (${(c.now / c.before).toFixed(1)}x)`);
   };
   if (flags.jumped.length) list(`Slower than the recent median by ${rule}`, flags.jumped);
   if (flags.lasting.length) list(`Slower than the oldest median by ${rule}, still unfixed`, flags.lasting);
   if (flags.added.length) {
     lines.push(`New classes taking ${thresholds.newSeconds} s or more: ${flags.added.length}`);
-    for (const c of flags.added) lines.push(`  ${c.name}: ${s(c.now)}`);
+    for (const c of flags.added) lines.push(`  ${label(c)}: ${s(c.now)}`);
   }
   if (!flags.jumped.length && !flags.lasting.length && !flags.added.length) {
     lines.push(`No class is slower by ${rule}, and no new class takes ${thresholds.newSeconds} s or more.`);
   }
   const total = (label, { both }) => `${label}: the ${both.classes} classes both ran took ${s(both.now)} against ${s(both.before)} (${signed(growth(both))})`;
-  lines.push(`${total("Against the recent median", recent.result)}.`);
+  const shared = (title, { together = [] }) => together.map((g) => `${title}: the ${g.members.length} classes sharing ${g.name}, which each test JVM builds once for whichever runs first, took ${s(g.now)} together against ${s(g.before)} (${signed(growth(g))}).`);
+  lines.push(`${total("Against the recent median", recent.result)}.`, ...shared("Against the recent median", recent.result));
   if (oldest) {
     lines.push(`${total("Against the oldest median", oldest.result)}${flags.crept ? `, past the ${Math.round(100 * thresholds.totalShare)}% that flags a creep across the suite` : ""}.`);
+    lines.push(...shared("Against the oldest median", oldest.result));
   }
-  const names = [...new Set([...flags.jumped, ...flags.lasting, ...flags.added].map((c) => c.name))];
+  const names = [...new Set([...flags.jumped, ...flags.lasting, ...flags.added].flatMap((c) => c.members ?? [c.name]))];
   if (names.length) lines.push(`To see where their time goes: /test-profile ${names.join(",")}`);
   else if (flags.crept) lines.push("To see where the suite's time goes: /test-profile");
   return lines;
@@ -167,7 +212,7 @@ async function withReports(jenkins, builds) {
 }
 
 /** 0 and the report with nothing flagged, 1 with something flagged, 2 when nothing could be compared. */
-export async function run(args, configPath) {
+export async function run(args, configPath, testDir = TEST_DIR) {
   const compareMode = args[0] === "compare" && args.length === 2 && SHA.test(args[1]);
   const count = args.length === 2 ? Number(args[1]) : DEFAULT_SLOWEST;
   const slowestMode = args[0] === "slowest" && args.length <= 2 && Number.isInteger(count) && count > 0;
@@ -192,11 +237,12 @@ export async function run(args, configPath) {
     if (!picked) return { code: 2, lines: [`no green ${JOB} build tested ${args[1]}`] };
     const target = classTimes(await jenkinsJson(jenkins, reportPath(picked.target.number)));
     if (target.size === 0) return { code: 2, lines: [`candidate ${named(picked.target)} has no test report`] };
+    const groups = fixtureGroups(testDir);
     const recentKept = await withReports(jenkins, picked.recent);
-    const recent = { builds: recentKept.map((k) => k.build), result: compare(target, recentKept.map((k) => k.times)) };
+    const recent = { builds: recentKept.map((k) => k.build), result: compare(target, recentKept.map((k) => k.times), THRESHOLDS, groups) };
     // With three earlier candidates or fewer, the oldest are the recent ones, and a second comparison says nothing new.
     const oldestKept = picked.recent.length <= OLDEST_BUILDS ? [] : await withReports(jenkins, picked.oldest);
-    const oldest = oldestKept.length ? { builds: oldestKept.map((k) => k.build), result: compare(target, oldestKept.map((k) => k.times)) } : null;
+    const oldest = oldestKept.length ? { builds: oldestKept.map((k) => k.build), result: compare(target, oldestKept.map((k) => k.times), THRESHOLDS, groups) } : null;
     return { code: anyFlag(recent, oldest) ? 1 : 0, lines: reportLines(picked.target, recent, oldest) };
   } catch (error) {
     return { code: 2, lines: [`Jenkins could not be asked: ${error.message}`] };

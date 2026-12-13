@@ -340,6 +340,15 @@ at 1.5 times and 5 s or more over a median, a new class at 15 s, and the suite w
 through noise alone, and 1.5 times and 5 s 0 to 2; the suite grew 3.7% to 10.5% over the oldest medians (2026-12-09).
 Frontend suites, named by file, are left out. It reads Jenkins' URL and header as `candidate-vouch.mjs` does.
 
+Classes that share a fixture each test JVM builds once are judged as one, by the sum of their times, under the same
+thresholds (JF-1000). `ArchitectureTest.APP_CLASSES`, ArchUnit's import of `app/`, costs 3 to 5 s a JVM and lands on
+whichever of its readers the JVM runs first, so each reader's own median misses it and the reader that carried it
+looked 16 times slower in v1.1.8's candidate. The group is read from `test/` when `compare` runs: `ArchitectureTest`,
+whose static initializer builds the field, and every class whose code, comments aside, names
+`ArchitectureTest.APP_CLASSES`. A class that imports `app/` itself, as `WallClockDisciplineTest` does, pays every time
+it runs and is compared alone. The report gives each group's sum against each median, and a flagged group names all
+its classes in the `/test-profile` line.
+
 Exit 0 printed a report that flags nothing, and 1 one that flags something, ending with the `/test-profile` line to
 run. Exit 2 means it could not compare: a malformed argument, a config without the jenkins server, a Jenkins that
 could not be asked, no green candidate that tested the commit, or one whose report is gone. `/deploy` reports its
