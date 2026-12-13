@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Agent, Task, TaskRunView, TaskRunMessageView, TranscriptSearchHit, TaskStats, RecentRunView, SubagentRunView } from '~/types/api'
+import { agentIdForFilter } from '~/utils/agent-filter'
 import {
   ArrowDownIcon,
   ArrowPathIcon,
@@ -68,6 +69,7 @@ const view = computed<View>({
 
 // GET /api/tasks filters by agentId, so the agent: token's name resolves to an id here.
 const { data: agentList } = await useFetch<Agent[]>('/api/agents', { default: () => [] })
+const filterAgentId = computed(() => agentFilter.value ? agentIdForFilter(agentFilter.value, agentList.value) : undefined)
 
 const url = computed(() => {
   const params = new URLSearchParams()
@@ -77,10 +79,7 @@ const url = computed(() => {
   if (qFilter.value) params.set('q', qFilter.value)
   if (statusFilter.value) params.set('status', statusFilter.value)
   if (typeFilter.value) params.set('type', typeFilter.value)
-  if (agentFilter.value) {
-    const agent = agentList.value.find(a => a.name.toLowerCase() === agentFilter.value.toLowerCase())
-    if (agent) params.set('agentId', String(agent.id))
-  }
+  if (filterAgentId.value != null) params.set('agentId', String(filterAgentId.value))
   // Reminders live on their own /reminders page (different mental model:
   // personal nudges vs background automation). Filter them out here so
   // the Tasks list stays focused on automation work.
@@ -89,7 +88,11 @@ const url = computed(() => {
   return `/api/tasks?${params}`
 })
 
-const { data: tasks, refresh, error: tasksError } = await useFetch<Task[]>(url)
+const { data: fetchedTasks, refresh, error: tasksError } = await useFetch<Task[]>(url)
+// An agent: name no agent has lists nothing. Its request still goes out, unfiltered, and useFetch's
+// `enabled` would not do instead: it keeps the stale rows, and clearing the chip leaves the URL as it
+// was, so nothing would refetch them.
+const tasks = computed(() => filterAgentId.value === null ? [] : fetchedTasks.value)
 // JCLAW-22 (slice K): dashboard KPI aggregate. Refetched live on task
 // lifecycle events (see scheduleLiveRefresh) so the counts stay current.
 // Exclude reminders so the KPI strip matches this page's table (which passes

@@ -14,7 +14,7 @@ import PeekPanel from '~/components/PeekPanel.vue'
  * rendering; this spec drives the still-uncovered flows:
  *
  *   - FilterBar commit → load() query params (q / name / channel / peer,
- *     agent-name → agentId resolution, unknown agent dropped).
+ *     agent-name → agentId resolution, an unknown agent listing nothing).
  *   - Pagination: Next/Prev drive offset + page label off x-total-count.
  *   - Selection: header select-all/deselect-all, row checkbox toggle, and
  *     the checkbox's click-stopPropagation (no row navigation).
@@ -152,15 +152,29 @@ describe('Conversations — filter commit drives load() params', () => {
     expect(q.limit).toBe('20')
   })
 
-  it('drops the agent param when the name matches no agent', async () => {
+  it('lists nothing, pinned rows included, and asks the server for none when no agent has the name', async () => {
+    pinnedRows = [convo({ id: 103, preview: 'Pinned one', pinned: true })]
     const component = await mountSuspended(Conversations)
     await flushPromises()
+    expect(component.find('[data-testid="pinned-conversations"]').exists()).toBe(true)
+    const loadsBefore = capturedQueries.length
 
     await commitFilter(component, 'agent:ghost')
 
-    const q = lastListQuery()
-    expect(q.agentId).toBeUndefined()
-    expect(q.offset).toBe('0')
+    expect(capturedQueries.length).toBe(loadsBefore)
+    expect(component.findAll('tbody tr').map(r => r.text())).toEqual(['No matching conversations'])
+    expect(component.find('[data-testid="pinned-conversations"]').exists()).toBe(false)
+  })
+
+  it('offers no Delete all while no agent has the name', async () => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+    expect(component.findAll('button').map(b => b.text())).toContain('Delete all')
+
+    await commitFilter(component, 'agent:ghost')
+
+    expect(component.findAll('button').filter(b => b.text().startsWith('Delete all'))).toEqual([])
+    expect(deleteBody).toBeNull()
   })
 })
 

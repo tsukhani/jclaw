@@ -7,6 +7,7 @@ import type { DataTableColumn } from '~/utils/data-table'
 import { fetchConversationMessages } from '~/utils/conversation-messages'
 import { steeredOf, wordsOf } from '~/utils/steered-message'
 import { includedLabel, includedOf } from '~/utils/included-answer'
+import { agentIdForFilter } from '~/utils/agent-filter'
 import { ChatBubbleLeftRightIcon, PencilSquareIcon, StarIcon as StarOutlineIcon } from '@heroicons/vue/24/outline'
 import { StarIcon as StarSolidIcon } from '@heroicons/vue/24/solid'
 
@@ -66,6 +67,11 @@ function getFilterValue(key: string): string {
   return activeFilters.value.find(f => f.key === key)?.value ?? ''
 }
 
+const filterAgentId = computed(() => {
+  const agent = getFilterValue('agent')
+  return agent ? agentIdForFilter(agent, agentList.value) : undefined
+})
+
 /**
  * Read a boolean filter chip. FilterBar values are always strings, so
  * `starred:false` would otherwise read as truthy and silently narrow to the
@@ -86,7 +92,6 @@ function filterParams(): URLSearchParams {
   const params = new URLSearchParams()
   const name = getFilterValue('name')
   const channel = getFilterValue('channel')
-  const agent = getFilterValue('agent')
   const peer = getFilterValue('peer')
   // JCLAW-304: q is the new FTS keyword key. Backend intersects the
   // matching message conversation ids with the other equality filters.
@@ -94,11 +99,7 @@ function filterParams(): URLSearchParams {
   if (q) params.set('q', q)
   if (name) params.set('name', name)
   if (channel) params.set('channel', channel)
-  if (agent) {
-    // Resolve agent name to ID
-    const a = agentList.value?.find((ag: Agent) => ag.name.toLowerCase() === agent.toLowerCase())
-    if (a) params.set('agentId', String(a.id))
-  }
+  if (filterAgentId.value != null) params.set('agentId', String(filterAgentId.value))
   if (peer) params.set('peer', peer)
   const starred = getFilterFlag('starred')
   if (starred !== undefined) params.set('starred', String(starred))
@@ -114,6 +115,13 @@ function filterParams(): URLSearchParams {
 const listLoads = useLatestRequest()
 async function load() {
   const request = listLoads.begin()
+  if (filterAgentId.value === null) {
+    conversations.value = []
+    total.value = 0
+    listError.value = null
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
     const params = filterParams()
@@ -143,6 +151,10 @@ async function load() {
 const pinnedLoads = useLatestRequest()
 async function loadPinned() {
   const request = pinnedLoads.begin()
+  if (filterAgentId.value === null) {
+    pinnedConversations.value = []
+    return
+  }
   const params = filterParams()
   params.set('pinned', 'true')
   params.set('limit', String(MAX_PINNED))
@@ -278,7 +290,6 @@ function activeFilterPayload(): DeleteFilterPayload {
   const out: DeleteFilterPayload = {}
   const name = getFilterValue('name')
   const channel = getFilterValue('channel')
-  const agent = getFilterValue('agent')
   const peer = getFilterValue('peer')
   // q narrows the count the confirm dialog quotes, so it has to narrow the
   // delete as well — omitting it would destroy every row the other filters
@@ -292,10 +303,7 @@ function activeFilterPayload(): DeleteFilterPayload {
   if (starred !== undefined) out.starred = starred
   const side = getFilterFlag('side')
   if (side !== undefined) out.side = side
-  if (agent) {
-    const a = agentList.value?.find((ag: Agent) => ag.name.toLowerCase() === agent.toLowerCase())
-    if (a) out.agentId = a.id
-  }
+  if (filterAgentId.value != null) out.agentId = filterAgentId.value
   return out
 }
 
