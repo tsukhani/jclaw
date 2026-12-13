@@ -854,7 +854,7 @@ final class StreamingAgentRunner {
             case TurnOwnership.Inline _ -> ConversationSink.insideParentTurn(conversation,
                     ConversationQueue.isBusy(conversation.id), generation, null);
             case TurnOwnership.Owned owned -> new ConversationSink(conversation, generation, isCancelled,
-                    owned.pendingIds());
+                    owned.pendingIds(), owned.kind());
             case TurnOwnership.Acquire _ -> new ConversationSink(conversation, generation, isCancelled);
         };
     }

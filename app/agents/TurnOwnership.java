@@ -1,5 +1,6 @@
 package agents;
 
+import models.Message;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -24,12 +25,24 @@ public sealed interface TurnOwnership {
      * Owns the queue already at {@code generation}, which a drain handed over: the drained messages' stored rows,
      * {@code pendingIds}, go with the user row, the owner's flag at that generation stops the turn, and its end hands
      * the queue to the next message. {@code notice} is the {@link BackgroundCompletion} notice a drained wake's turn
-     * takes before anything else.
+     * takes before anything else. {@code kind} is the one the drained request's user row is saved with, as it waited
+     * in memory, so a request whose stored row was never written keeps it too (JF-955); null for a plain request.
      */
-    record Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice)
-            implements TurnOwnership {
-        public Owned {
-            pendingIds = List.copyOf(pendingIds);
+    record Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice,
+                 Message.@Nullable Kind kind) implements TurnOwnership {
+        // Not compact: javac writes no @Nullable on a compact constructor's Message.Kind parameter to the class file, so
+        // NullAway, compiling a caller against that file alone, read kind as non-null.
+        public Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice,
+                     Message.@Nullable Kind kind) {
+            this.generation = generation;
+            this.skipUserAppend = skipUserAppend;
+            this.pendingIds = List.copyOf(pendingIds);
+            this.notice = notice;
+            this.kind = kind;
+        }
+
+        public Owned(long generation, boolean skipUserAppend, List<Long> pendingIds, @Nullable Long notice) {
+            this(generation, skipUserAppend, pendingIds, notice, null);
         }
     }
 

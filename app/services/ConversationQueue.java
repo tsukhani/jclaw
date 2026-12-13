@@ -4,6 +4,7 @@ import agents.AgentRunner;
 import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
+import agents.SideConversations;
 import agents.TurnCancellation;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
@@ -102,8 +103,8 @@ public class ConversationQueue {
      *                       reply goes to its channel, or nowhere
      * @param notice         JF-206: the {@link BackgroundCompletion} notice a wake's turn reads; null for any other
      *                       message
-     * @param kind           JF-692: the kind its USER row is saved with, kept on its stored row, which the turn reads it
-     *                       from; null for a plain request
+     * @param kind           JF-692: the kind its USER row is saved with, which its stored row keeps for a restart;
+     *                       null for a plain request
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
@@ -2058,6 +2059,27 @@ public class ConversationQueue {
     private static void dropWaiters(Long conversationId, Collection<Waiting> dropped) {
         endUnrun(conversationId, dropped, true);
         dropped.forEach(waiting -> discardStaged(waiting.message));
+        var kinds = new ArrayList<Message.@Nullable Kind>();
+        dropped.forEach(waiting -> kinds.add(waiting.message.kind()));
+        SideConversations.takenOut(conversationId, kinds);
+    }
+
+    /**
+     * Whether {@code conversationId}'s line holds a request whose kind {@code copy} matches: waiting, or the running
+     * turn's before its row is saved; else what {@code saved} finds among the rows a request becomes. {@code saved} runs
+     * under the line's lock, so a request on its way from the line to its row is seen in one place or the other. Never
+     * call it holding a line's lock.
+     */
+    public static boolean holds(Long conversationId, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
+        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
+        synchronized (state) {
+            for (var waiting : state.pending) {
+                if (copy.test(waiting.message.kind())) return true;
+            }
+            var owner = state.ownerMessage;
+            if (state.ownerRequestPending && owner != null && copy.test(owner.kind())) return true;
+            return saved.getAsBoolean();
+        }
     }
 
     /**

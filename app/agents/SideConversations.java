@@ -33,6 +33,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,6 +42,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 /**
  * Side conversations (JF-233): {@code /side} with a prompt starts one from a web conversation, a new conversation of
@@ -189,6 +191,10 @@ public final class SideConversations {
     // change of the parent's line would wait out that hold behind the mark.
     private static final Object MARKING = new Object();
 
+    // By side id, how many Includes have marked the side and not yet queued its answer or put the mark back: a request
+    // taken out of the parent meanwhile must not take back a mark whose copy is about to wait in the line. Under MARKING.
+    private static final Map<Long, Integer> INCLUDING = new HashMap<>();
+
     /**
      * Starts a side of {@code parent} answering {@code prompt}, and returns it once its first turn has started; null
      * when {@code parent} was deleted first. The caller holds no transaction: the turn's thread reads the side.
@@ -309,6 +315,7 @@ public final class SideConversations {
         try {
             synchronized (MARKING) {
                 mark = markIncluded(parentId, sideId, answer.messageId());
+                if (mark == Mark.MARKED) INCLUDING.merge(sideId, 1, Integer::sum);
             }
         } catch (RuntimeException e) {
             EventLogger.warn("queue", answer.agent().name, ChannelType.WEB.value,
@@ -323,6 +330,17 @@ public final class SideConversations {
                 default -> Include.ALREADY_INCLUDED;
             };
         }
+        try {
+            return queueMarked(parentId, sideId, answer);
+        } finally {
+            synchronized (MARKING) {
+                INCLUDING.computeIfPresent(sideId, (_, n) -> n == 1 ? null : n - 1);
+            }
+        }
+    }
+
+    /** Queues {@code answer}, marked included, in the parent's line; puts back its earlier mark when it did not go. */
+    private static @Nullable Include queueMarked(long parentId, long sideId, Answer answer) {
         var metadata = new LinkedHashMap<String, Object>();
         metadata.put(INCLUDED_SIDE_ID, sideId);
         metadata.put("title", answer.title());
@@ -569,6 +587,76 @@ public final class SideConversations {
         } catch (RuntimeException e) {
             return e;
         }
+    }
+
+    /**
+     * Once requests of {@code taken} kinds have left {@code parentId}, canceled or cleared from its line, dismissed or
+     * dropped from its Interrupted list, or deleted from its transcript: a side whose included answer went with them,
+     * and of which the parent holds no other copy, shows that answer answered again, so it can be included again
+     * (JF-955), and a page open on the parent hears of it. A copy is a request or row of the parent naming the side and
+     * holding the answer's text. Takes the parent's line lock: never call it holding one.
+     */
+    public static void takenOut(long parentId, Collection<Message.@Nullable Kind> taken) {
+        var sideIds = new LinkedHashSet<Long>();
+        for (var kind : taken) {
+            var answer = kind == null ? null : ConversationService.includedAnswer(kind.messageKind(), kind.metadata());
+            if (answer != null) sideIds.add(answer.sideId());
+        }
+        boolean released = false;
+        for (long sideId : sideIds) {
+            try {
+                released |= releaseUnheld(parentId, sideId);
+            } catch (RuntimeException e) {
+                EventLogger.warn("queue", "Side conversation %d stays marked included though its answer left conversation %d: %s"
+                        .formatted(sideId, parentId, e.getMessage()));
+            }
+        }
+        if (released) publish(parentId);
+    }
+
+    /** Takes back side {@code sideId}'s mark when the parent holds no copy of the answer it marks; whether it did. */
+    private static boolean releaseUnheld(long parentId, long sideId) {
+        synchronized (MARKING) {
+            if (INCLUDING.containsKey(sideId)) return false;
+            var marked = Tx.run(() -> markedAnswer(parentId, sideId));
+            if (marked == null) return false;
+            Predicate<Message.@Nullable Kind> copy = kind -> {
+                var answer = kind == null ? null : ConversationService.includedAnswer(kind.messageKind(), kind.metadata());
+                return answer != null && answer.sideId() == sideId && marked.text().equals(answer.text());
+            };
+            if (ConversationQueue.holds(parentId, copy, () -> Tx.run(() -> savedCopy(parentId, copy)))) return false;
+            return Tx.run(() -> JPA.em().createQuery("UPDATE Conversation c SET c.sideIncludedThrough = NULL,"
+                            + " c.sideIncludedAt = NULL WHERE c.id = :id AND c.sideIncludedThrough = :answer")
+                    .setParameter("id", sideId).setParameter("answer", marked.id()).executeUpdate()) > 0;
+        }
+    }
+
+    private record Marked(long id, String text) {}
+
+    /** The answer side {@code sideId} of {@code parentId} is marked as having included; null when none is. */
+    private static @Nullable Marked markedAnswer(long parentId, long sideId) {
+        Conversation side = Conversation.findById(sideId);
+        if (side == null || !Long.valueOf(parentId).equals(side.sideOfId) || side.sideIncludedThrough == null) return null;
+        Message answer = Message.findById(side.sideIncludedThrough);
+        return answer == null || answer.content == null ? null : new Marked(answer.id, answer.content);
+    }
+
+    /**
+     * Whether a request of {@code parentId} that {@code copy} matches is saved, as a row of its transcript or an
+     * Interrupted entry. Not a waiting request's stored row: the line holds each of those, and a stopped one's lasts
+     * until its turn ends, which may be long after its Interrupted entry was dismissed.
+     */
+    private static boolean savedCopy(long parentId, Predicate<Message.@Nullable Kind> copy) {
+        var kinds = new ArrayList<String>();
+        kinds.add(MESSAGE_KIND_INCLUDED);
+        for (var form : ConversationQueue.SteerForm.values()) kinds.add(form.messageKind);
+        var rows = new ArrayList<Object[]>(JPA.em().createQuery("SELECT m.messageKind, m.metadata FROM Message m"
+                        + " WHERE m.conversation.id = :parent AND m.messageKind IN :kinds", Object[].class)
+                .setParameter("parent", parentId).setParameter("kinds", kinds).getResultList());
+        rows.addAll(JPA.em().createQuery("SELECT r.messageKind, r.metadata FROM InterruptedRequest r"
+                        + " WHERE r.conversation.id = :parent AND r.messageKind IS NOT NULL", Object[].class)
+                .setParameter("parent", parentId).getResultList());
+        return rows.stream().anyMatch(row -> copy.test(new Message.Kind((String) row[0], (String) row[1])));
     }
 
     /** {@code parentId}'s sides as {@link #list} orders them; in the caller's transaction. */

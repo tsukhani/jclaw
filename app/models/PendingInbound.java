@@ -103,16 +103,6 @@ public class PendingInbound extends Model {
                 .setParameter("id", id).executeUpdate());
     }
 
-    /**
-     * The kind and metadata the one request {@code ids} names is to be saved with; null when it is a plain request, or
-     * the ids name none or several, which a batch of plain channel messages always is.
-     */
-    public static Message.@Nullable Kind kindOf(Collection<Long> ids) {
-        if (ids.size() != 1) return null;
-        PendingInbound row = PendingInbound.findById(ids.iterator().next());
-        return row == null || row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata);
-    }
-
     public static void deleteByIds(Collection<Long> ids) {
         if (ids.isEmpty()) return;
         JPA.em().createQuery("DELETE FROM PendingInbound p WHERE p.id IN :ids")

@@ -1112,16 +1112,20 @@ public class ApiConversationsController extends Controller {
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = StatusResponse.class)))
     @AgentAccess(value = OPERATOR_ONLY, reason = "destructive history deletion")
+    @NoTransaction
     public static void deleteMessage(Long id, Long mid) {
-        requireConversation(id);
-        Message message = ConversationService.findMessageById(mid);
-        if (message == null) {
-            notFound();
-            throw ApiResponses.unreachable();
-        }
-        if (message.conversation == null || !message.conversation.id.equals(id)) {
-            badRequest();
-        }
+        // No request transaction: the delete commits before the side whose included answer it held is read again.
+        Tx.run(() -> {
+            requireConversation(id);
+            Message message = ConversationService.findMessageById(mid);
+            if (message == null) {
+                notFound();
+                throw ApiResponses.unreachable();
+            }
+            if (message.conversation == null || !message.conversation.id.equals(id)) {
+                badRequest();
+            }
+        });
         ConversationService.deleteMessage(mid);
         renderJSON(gson.toJson(new StatusResponse("deleted")));
     }

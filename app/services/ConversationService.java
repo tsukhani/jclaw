@@ -1037,14 +1037,24 @@ public class ConversationService {
      * JCLAW-153: load and delete a single message inside its own transaction.
      * The controller still loads the message (via {@link #findMessageById}) to
      * validate it belongs to the addressed conversation; this method owns the
-     * delete transaction. A no-op when the id no longer resolves.
+     * delete transaction. A no-op when the id no longer resolves. Once it
+     * commits, a side conversation's answer the row held, the parent keeping
+     * no other copy, is offered for Include again (JF-955), so the caller must
+     * hold no transaction, which would commit the delete only after that read.
      */
     public static void deleteMessage(Long messageId) {
-        Tx.run(() -> {
+        var deleted = Tx.run(() -> {
             Message message = Message.findById(messageId);
-            if (message != null) message.delete();
+            if (message == null) return null;
+            var kept = message.conversation == null || message.messageKind == null ? null
+                    : new KindedRow(message.conversation.id, new Message.Kind(message.messageKind, message.metadata));
+            message.delete();
+            return kept;
         });
+        if (deleted != null) SideConversations.takenOut(deleted.conversationId(), List.of(deleted.kind()));
     }
+
+    private record KindedRow(long conversationId, Message.Kind kind) {}
 
     /**
      * Bulk-delete conversations (and their messages) by ID. Both single and

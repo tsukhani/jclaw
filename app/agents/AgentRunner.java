@@ -14,6 +14,7 @@ import memory.MemoryAutoCapture;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
+import models.Message;
 import models.SubagentRun;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
@@ -548,6 +549,8 @@ public class AgentRunner {
      * @param notice         the {@link BackgroundCompletion} notice a drained wake reads, or null
      * @param generation     the queue ownership generation the drain transferred
      * @param pendingIds     the drained messages' stored rows, deleted with the USER-row append (JCLAW-1521)
+     * @param kind           the kind the USER row is saved with, the drained request's own (JF-692); null for a
+     *                       plain request or a batch
      * @param reply          where what the turn ends on ({@link RunResult#sentOnEnd}) goes, or null when it goes nowhere
      * @return the run outcome
      */
@@ -555,10 +558,10 @@ public class AgentRunner {
     static RunResult runWithOwnedQueue(Agent agent, Conversation conversation, String userMessage,
                                        List<AttachmentService.Input> attachments, boolean skipUserAppend,
                                        @Nullable Long notice, long generation, List<Long> pendingIds,
-                                       @Nullable Consumer<String> reply) {
+                                       Message.@Nullable Kind kind, @Nullable Consumer<String> reply) {
         // No stop-notice target: the drain's hand-over registered the drained message's as the owner's.
         return runUnread(agent, conversation, userMessage, attachments,
-                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice), null, reply);
+                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice, kind), null, reply);
     }
 
     /**

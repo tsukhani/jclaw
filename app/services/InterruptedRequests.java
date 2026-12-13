@@ -1,5 +1,6 @@
 package services;
 
+import agents.SideConversations;
 import com.google.gson.reflect.TypeToken;
 import models.Conversation;
 import models.InterruptedRequest;
@@ -129,6 +130,7 @@ public final class InterruptedRequests {
                 return claimAndDelete(rows.subList(Math.min(MAX, rows.size()), rows.size()), claimed);
             });
             over.forEach(InterruptedRequests::discardStaged);
+            SideConversations.takenOut(conversationId, kindsOf(over));
         } finally {
             claimed.forEach(CLAIMED::remove);
         }
@@ -156,6 +158,7 @@ public final class InterruptedRequests {
             });
             if (row == null) return false;
             discardStaged(row);
+            SideConversations.takenOut(conversationId, kindsOf(List.of(row)));
             return true;
         } finally {
             CLAIMED.remove(id);
@@ -169,10 +172,17 @@ public final class InterruptedRequests {
             List<InterruptedRequest> rows = Tx.run(() -> claimAndDelete(
                     InterruptedRequest.find("conversation.id = ?1", conversationId).fetch(), claimed));
             rows.forEach(InterruptedRequests::discardStaged);
+            SideConversations.takenOut(conversationId, kindsOf(rows));
             return rows.size();
         } finally {
             claimed.forEach(CLAIMED::remove);
         }
+    }
+
+    private static List<Message.@Nullable Kind> kindsOf(List<InterruptedRequest> rows) {
+        var kinds = new ArrayList<Message.@Nullable Kind>();
+        rows.forEach(row -> kinds.add(row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata)));
+        return kinds;
     }
 
     /** In the caller's transaction, deletes each of {@code rows} it can claim, adding its id to {@code claimed}. */

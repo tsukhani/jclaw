@@ -341,18 +341,18 @@ describe('Replying to an included side answer (JF-692)', () => {
   })
 })
 
-describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
-  const TITLE = 'Find which certbot hook reloads nginx'
-  const ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
-  const FRAMED = `From side conversation “${TITLE}”:\n\n${ANSWER}`
-  const META = { sideId: 9306, title: TITLE, text: ANSWER }
-  const waiting = (id: number) => ({ id, text: FRAMED, attachmentNames: [], position: 1, paused: false,
-    queuedAt: '2026-12-05T07:41:00Z', batch: null, fromChat: true, steer: null, steerRefusal: null,
-    messageKind: 'side_answer', metadata: META })
-  const busyWith = (pending: object[]) => ({ busy: true, queueSize: pending.length, stoppable: true, stopDropsQueue: false,
-    pending, clears: 0, limit: 20, channel: 'web',
-    running: { turn: 50, text: 'Summarize the incident.', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' } })
+const TITLE = 'Find which certbot hook reloads nginx'
+const ANSWER = 'Only /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh reloads nginx.'
+const FRAMED = `From side conversation “${TITLE}”:\n\n${ANSWER}`
+const META = { sideId: 9306, title: TITLE, text: ANSWER }
+const waiting = (id: number) => ({ id, text: FRAMED, attachmentNames: [], position: 1, paused: false,
+  queuedAt: '2026-12-05T07:41:00Z', batch: null, fromChat: true, steer: null, steerRefusal: null,
+  messageKind: 'side_answer', metadata: META })
+const busyWith = (pending: object[], extra: object = {}) => ({ busy: true, queueSize: pending.length, stoppable: true,
+  stopDropsQueue: false, pending, clears: 0, limit: 20, channel: 'web',
+  running: { turn: 50, text: 'Summarize the incident.', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' }, ...extra })
 
+describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
   it('draws it as its saved row is drawn, the answer alone under a link to its side', async () => {
     registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith([waiting(61)]))
     const component = await openChat(PARENT)
@@ -401,5 +401,170 @@ describe('An included side answer waiting in the line (JF-692, M1-64)', () => {
     expect(component.find('[data-message-id="4"]').exists()).toBe(false)
     expect(bodies).toEqual([])
     expect(transcript(component)).not.toContain('From side conversation')
+  })
+})
+
+// The server takes the side's mark back once no copy of its answer is left, and says so on the bus, which the page
+// follows: no control of the page's own changes the Side list.
+describe('An included side answer taken back out (JF-955)', () => {
+  const INCLUDED: SideConversation = { id: 9306, title: TITLE, state: 'included', at: '2026-12-05T07:41:00Z', reason: null }
+  const ANSWERED: SideConversation = { ...INCLUDED, state: 'answered', at: '2026-12-05T07:34:12Z' }
+  const SUBJECT = 'From side conversation ‘Find which certbot…’'
+  const TRANSCRIPT = [
+    { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+    { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+    { id: 3, role: 'user', content: FRAMED, messageKind: 'side_answer', metadata: META, createdAt: '2026-12-05T07:41:00Z' },
+    { id: 4, role: 'assistant', content: 'So the deploy hook reloads it.', createdAt: '2026-12-05T07:41:05Z' },
+  ]
+  let writes: string[]
+
+  beforeEach(() => {
+    writes = []
+    sides = [INCLUDED]
+  })
+
+  /** Serves a write as the server does when it takes the answer's last copy out: the side is answered again. */
+  function takesTheAnswerOut(method: 'DELETE' | 'POST', path: string, answer: object, then = () => {}) {
+    registerEndpoint(path, {
+      method,
+      handler: () => {
+        writes.push(`${method} ${path}`)
+        then()
+        sides = [ANSWERED]
+        emitBus('conversation.sides', { conversationId: PARENT })
+        return answer
+      },
+    })
+  }
+
+  /** Serves a write that leaves another copy of the answer: the side stays included, and the server says nothing. */
+  function leavesACopy(method: 'DELETE', path: string, answer: object) {
+    registerEndpoint(path, {
+      method,
+      handler: () => {
+        writes.push(`${method} ${path}`)
+        return answer
+      },
+    })
+  }
+
+  const include = (c: VueWrapper) => c.find('[data-testid="queue-side-9306"] [data-testid="queue-side-include"]')
+  const press = async (c: VueWrapper, name: string) => {
+    const found = c.findAll('button').find(b => b.attributes('aria-label') === name || b.text() === name)
+    if (!found) throw new Error(`no button named ${name}`)
+    await found.trigger('click')
+  }
+
+  async function openIncluded(): Promise<VueWrapper> {
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 included']), { timeout: 3000 })
+    expect(include(component).exists()).toBe(false)
+    return component
+  }
+
+  async function expectOfferedAgain(component: VueWrapper) {
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 answered']))
+    expect([include(component).attributes('aria-label'), include(component).attributes('aria-disabled')])
+      .toEqual([`Include the answer of “${TITLE}”`, undefined])
+  }
+
+  it('Cancel of the waiting answer sends the cancel and shows its side answered, with Include offered again', async () => {
+    let pending = [waiting(61)]
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith(pending))
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/queue/61`, { result: 'done' }, () => {
+      pending = []
+    })
+    const component = await openIncluded()
+
+    await press(component, `Cancel: ${SUBJECT}`)
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/queue/61`])
+  })
+
+  it('Clear all of the waiting answer shows its side answered, with Include offered again', async () => {
+    let pending = [waiting(61)]
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith(pending))
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/queue`, { changed: 1 }, () => {
+      pending = []
+    })
+    const component = await openIncluded()
+
+    await press(component, 'Clear all')
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/queue`])
+  })
+
+  const stopped = { id: 91, text: FRAMED, attachmentNames: [], interruptedFor: null,
+    interruptedAt: '2026-12-05T07:41:30Z', markerMessageId: null }
+
+  it('Dismiss of the answer a stop listed as interrupted shows its side answered, with Include offered again', async () => {
+    let interrupted = [stopped]
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith([], { interrupted }))
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/queue/interrupted/91`, { result: 'done' }, () => {
+      interrupted = []
+    })
+    const component = await openIncluded()
+
+    await press(component, `Dismiss: ${SUBJECT}`)
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/queue/interrupted/91`])
+  })
+
+  it('Clear of the Interrupted list holding the answer shows its side answered, with Include offered again', async () => {
+    let interrupted = [stopped]
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => busyWith([], { interrupted }))
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/queue/interrupted`, { changed: 1 }, () => {
+      interrupted = []
+    })
+    const component = await openIncluded()
+
+    await press(component, 'Clear interrupted requests')
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/queue/interrupted`])
+  })
+
+  it('Delete of the answer\'s row shows its side answered, with Include offered again', async () => {
+    serveConversation(PARENT, TRANSCRIPT as never)
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/messages/3`, { status: 'deleted' })
+    const component = await openIncluded()
+
+    await component.find('[data-message-id="3"] button[title="Delete message"]').trigger('click')
+
+    await expectOfferedAgain(component)
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/messages/3`])
+    expect(component.find('[data-message-id="3"]').exists()).toBe(false)
+  })
+
+  it('Delete of its reply leaves the side included, its answer still in the transcript', async () => {
+    serveConversation(PARENT, TRANSCRIPT as never)
+    leavesACopy('DELETE', `/api/conversations/${PARENT}/messages/4`, { status: 'deleted' })
+    const component = await openIncluded()
+
+    await component.find('[data-message-id="4"] button[title="Delete message"]').trigger('click')
+
+    await vi.waitFor(() => expect(component.find('[data-message-id="4"]').exists()).toBe(false))
+    expect(writes).toEqual([`DELETE /api/conversations/${PARENT}/messages/4`])
+    expect(sideItems(component)).toEqual(['9306 included'])
+    expect(include(component).exists()).toBe(false)
+  })
+
+  it('Regenerate of an earlier reply, which rewinds over the answer, shows its side answered and sends the earlier '
+    + 'request again', async () => {
+    serveConversation(PARENT, TRANSCRIPT as never)
+    for (const id of [4, 2, 1]) leavesACopy('DELETE', `/api/conversations/${PARENT}/messages/${id}`, { status: 'deleted' })
+    takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/messages/3`, { status: 'deleted' })
+    const bodies = serveTurnStart(() => ({ status: 'started' }))
+    const component = await openIncluded()
+
+    await component.find('[data-message-id="2"] button[title="Regenerate response"]').trigger('click')
+
+    await expectOfferedAgain(component)
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    expect(writes).toEqual([4, 3, 2, 1].map(id => `DELETE /api/conversations/${PARENT}/messages/${id}`))
+    expect(bodies[0]!.message).toBe('Plan the migration in three steps.')
   })
 })

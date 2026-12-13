@@ -65,6 +65,8 @@ public class ConversationSink implements AgentExecutionSink {
     private final long generation;
     private final @Nullable AtomicBoolean turnCancel;
     private final List<Long> pendingIds;
+    /** The kind its request's USER row is saved with; null for a plain request. */
+    private final Message.@Nullable Kind kind;
     /** Whether its rows are the owning turn's, which hold the text that turn streamed; an inline child's are not. */
     private final boolean ownsTurn;
     /**
@@ -78,7 +80,7 @@ public class ConversationSink implements AgentExecutionSink {
     private final AtomicInteger droppedRows = new AtomicInteger();
 
     public ConversationSink(Conversation conversation) {
-        this(conversation, false, 0, null, List.of(), false);
+        this(conversation, false, 0, null, List.of(), null, false);
     }
 
     /**
@@ -86,16 +88,16 @@ public class ConversationSink implements AgentExecutionSink {
      * {@code generation} and {@code turnCancel} (when non-null) is unset.
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel) {
-        this(conversation, true, generation, turnCancel, List.of(), true);
+        this(conversation, true, generation, turnCancel, List.of(), null, true);
     }
 
     /**
      * A fenced sink whose user-message append also deletes {@code pendingIds}, the stored rows of the
-     * queued messages it carries (JCLAW-1521).
+     * queued messages it carries (JCLAW-1521), and saves the row with {@code kind}, the drained request's (JF-692).
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel,
-                            List<Long> pendingIds) {
-        this(conversation, true, generation, turnCancel, pendingIds, true);
+                            List<Long> pendingIds, Message.@Nullable Kind kind) {
+        this(conversation, true, generation, turnCancel, pendingIds, kind, true);
     }
 
     /**
@@ -106,7 +108,7 @@ public class ConversationSink implements AgentExecutionSink {
      */
     public static ConversationSink owningTurn(Conversation conversation, boolean fenced, long generation,
                                               @Nullable AtomicBoolean turnCancel, List<Long> pendingIds) {
-        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, true);
+        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, null, true);
     }
 
     /**
@@ -115,11 +117,12 @@ public class ConversationSink implements AgentExecutionSink {
      */
     public static ConversationSink insideParentTurn(Conversation conversation, boolean fenced, long generation,
                                                     @Nullable AtomicBoolean turnCancel) {
-        return new ConversationSink(conversation, fenced, generation, turnCancel, List.of(), false);
+        return new ConversationSink(conversation, fenced, generation, turnCancel, List.of(), null, false);
     }
 
     private ConversationSink(Conversation conversation, boolean fenced, long generation,
-                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, boolean ownsTurn) {
+                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, Message.@Nullable Kind kind,
+                             boolean ownsTurn) {
         if (conversation == null) {
             throw new IllegalArgumentException("conversation must not be null");
         }
@@ -128,6 +131,7 @@ public class ConversationSink implements AgentExecutionSink {
         this.generation = generation;
         this.turnCancel = turnCancel;
         this.pendingIds = List.copyOf(pendingIds);
+        this.kind = kind;
         this.ownsTurn = ownsTurn;
     }
 
@@ -226,7 +230,7 @@ public class ConversationSink implements AgentExecutionSink {
             return;
         }
         savedRequestId = ConversationService.appendUserMessage(managed, content, attachments,
-                PendingInbound.earliestArrival(pendingIds), PendingInbound.kindOf(pendingIds)).id;
+                PendingInbound.earliestArrival(pendingIds), kind).id;
         PendingInbound.deleteByIds(pendingIds);
     }
 
