@@ -19,8 +19,10 @@ import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -336,6 +338,54 @@ class LlmStreamFailoverTest extends UnitTest {
         var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
         assertEquals("HTTP 500: upstream is unwell", error.getMessage());
         assertEquals(0, server(secondary).getRequestCount(), "a turn stopped during the reshape asks nobody else");
+    }
+
+    @Test
+    void aStopLandingAfterTheFailoversStopCheckEndsTheCallInThePrimarysErrorWhichTheFallbacksCancelDoesNotReplace()
+            throws Exception {
+        var primary = provider("jf894-late-stop-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf894-late-stop-secondary", "from-secondary");
+        var costing = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var failingOver = new AtomicReference<Thread>();
+        // The fallback's stream costs its request before it registers its own cancel, so a request whose reading
+        // waits holds the failover past its stop check while the call's cancel is still the one the failover set.
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            failingOver.set(Thread.currentThread());
+            return new AbstractList<>() {
+                @Override
+                public Iterator<ChatMessage> iterator() {
+                    costing.countDown();
+                    awaitOrFail(stopped);
+                    return messages.iterator();
+                }
+
+                @Override
+                public ChatMessage get(int index) {
+                    return messages.get(index);
+                }
+
+                @Override
+                public int size() {
+                    return messages.size();
+                }
+            };
+        });
+
+        var accumulator = LlmProvider.chatStreamAccumulateWithFailover(primary, fallback, "x",
+                List.of(ChatMessage.user("hi")), null, _ -> { }, _ -> { }, null, null, null);
+        assertTrue(costing.await(10, TimeUnit.SECONDS), "the failover passed its stop check and began the fallback");
+        accumulator.cancel();
+        try {
+            assertTrue(accumulator.awaitCompletion(1_000), "the stop ended the call before the fallback's stream began");
+        } finally {
+            stopped.countDown();
+        }
+
+        assertTrue(failingOver.get().join(Duration.ofSeconds(10)), "the fallback's stream began, already stopped");
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
     }
 
     @Test

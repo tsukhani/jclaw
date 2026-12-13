@@ -1156,7 +1156,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     onReasoning, maxTokens, thinkingMode, channel);
         }
         var accumulator = new StreamAccumulator();
-        // Both a stop during the fallback's reshape and the failover thread that sees it settle the call.
+        // A stop after the failover's canceled() check, before the fallback's stream registers its cancel, settles the
+        // call in the primary's failure, and that cancel then settles it again in "Stream canceled before it was read".
         var settledOnce = new AtomicBoolean();
         Consumer<Exception> settle = e -> {
             if (!settledOnce.compareAndSet(false, true)) return;
