@@ -236,6 +236,28 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void aSideHoldingOnlyTheRowsItCopiedHasFailedAndItsParentsReplyIsNoAnswerToInclude() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Is the hook fixed?", "assistant Not yet.");
+        // The rows a fork copies, whose turn then saved nothing, once a restart has dropped the failure it recorded.
+        var createdAt = Tx.run(() -> {
+            Conversation row = Conversation.findById(side.id());
+            row.sideInheritedThrough = rowIds(side.id()).getLast();
+            row.save();
+            return row.createdAt.toString();
+        });
+        busyWith(parent, 0);
+
+        var listed = new JsonArray();
+        listed.add(sideJson(side, "failed", createdAt, SideConversations.NO_REPLY));
+        assertEquals(listed, sides(parent));
+        assertError(409, "side_not_answered",
+                "It has no answer to include: it is still running, it failed, or it has not answered yet.",
+                include(parent, side));
+        assertEquals(List.of(), pendingTexts(parent), "the parent's own reply was not sent back to it");
+    }
+
+    @Test
     void anIncludeWithNineteenWaitingQueuesItAndWithTwentyIsRefusedAndChangesNothing() {
         var parent = seedParent("no-such-provider");
         var first = seedSide(parent, "first", "user Is it up?", "assistant It is up.");
@@ -374,6 +396,25 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void anIncludeWhoseQueueingFailsAfterTheMarkPutsTheMarkBackSoTheAnswerCanBeIncludedAgain() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+
+        // FunctionalTest hands the request's exception back rather than rendering the 500 a browser sees.
+        var thrown = new AtomicReference<Throwable>();
+        refusingReadsOnceMarked(side, () -> thrown.set(assertThrows(RuntimeException.class, () -> include(parent, side))));
+
+        var cause = thrown.get();
+        while (cause.getCause() != null) cause = cause.getCause();
+        assertEquals("reads of the message table are refused", cause.getMessage(), "the line's check failed");
+        assertEquals(List.of(), pendingTexts(parent));
+        assertEquals(List.of("answered"), states(parent), "the side shows its answer not included");
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+    }
+
+    @Test
     void twoIncludesOfOneAnswerAtOnceQueueItOnceAndRefuseTheOther() throws Exception {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
@@ -444,6 +485,32 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(List.of("side_answer", metadata(side, ANSWER).toString()),
                     List.of(again.get("messageKind").getAsString(), again.get("metadata").toString()));
             assertEquals(List.of("included"), states(parent), "the side still shows its answer included");
+        }
+    }
+
+    @Test
+    void sendingAnIncludedAnswerAgainTakesOutTheParentsRowsAloneAndNoNewerRowOfAnotherConversation()
+            throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var other = seedParent(model.provider);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
+            // Rows saved after the answer, with higher ids: the side keeps working after its answer went.
+            append(side, "user And the renew hook?", "assistant It only logs.");
+            Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(other.id), "Unrelated words."));
+            var sideRows = rowIds(side.id());
+            var otherRows = rowIds(other.id);
+            var parentAbove = rowIds(parent.id).subList(0, 2);
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of(sideRows, otherRows, parentAbove),
+                    List.of(rowIds(side.id()), rowIds(other.id), rowIds(parent.id).subList(0, 2)),
+                    "the side's rows, the other conversation's and the parent's rows above the answer all stay");
         }
     }
 
@@ -991,6 +1058,30 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
     }
 
+    /**
+     * Runs {@code body} with every read of the message table refused from the moment {@code side}'s Include mark is
+     * written, so the Include's next step, the line's check that the answer is still the side's latest, throws.
+     */
+    private static void refusingReadsOnceMarked(Side side, Runnable body) {
+        ReadsRefusedOnceMarked.arm(side.id());
+        var trigger = "CALL '" + ReadsRefusedOnceMarked.class.getName() + "'";
+        Tx.run(() -> {
+            JPA.em().createNativeQuery("CREATE TRIGGER jf1007_mark AFTER UPDATE ON conversation FOR EACH ROW " + trigger)
+                    .executeUpdate();
+            return JPA.em().createNativeQuery("CREATE TRIGGER jf1007_reads BEFORE SELECT ON message " + trigger)
+                    .executeUpdate();
+        });
+        try {
+            body.run();
+        } finally {
+            ReadsRefusedOnceMarked.disarm();
+            Tx.run(() -> {
+                JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf1007_mark").executeUpdate();
+                return JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf1007_reads").executeUpdate();
+            });
+        }
+    }
+
     /** The lock the parent's line is changed under. */
     private static Object queueState(Conversation parent) throws ReflectiveOperationException {
         var queues = ConversationQueue.class.getDeclaredField("queues");
@@ -1102,6 +1193,54 @@ class ApiSideIncludeTest extends FunctionalTest {
             } catch (InterruptedException e) {
                 // The flag stays clear: this is H2's own thread, inside the statement.
                 throw new SQLException("RowGate's wait was interrupted", e);
+            }
+        }
+    }
+
+    /**
+     * Once {@link #arm armed} on a side, notes the update that writes its Include mark, and from then on refuses every
+     * read of the message table, until {@link #disarm}. Its state lives in the system properties for the reason
+     * {@link RowGate} gives.
+     */
+    public static final class ReadsRefusedOnceMarked implements Trigger {
+        private static final String STATE = "jf1007.readsRefusedOnceMarked";
+        private int idColumn = -1;
+        private int markColumn = -1;
+
+        static void arm(long sideId) {
+            System.getProperties().put(STATE, new Object[] {sideId, new AtomicBoolean()});
+        }
+
+        static void disarm() {
+            System.getProperties().remove(STATE);
+        }
+
+        @Override
+        public void init(Connection conn, String schemaName, String triggerName, String tableName, boolean before,
+                         int type) throws SQLException {
+            if (type != SELECT) {
+                idColumn = column(conn, schemaName, tableName, "ID");
+                markColumn = column(conn, schemaName, tableName, "SIDE_INCLUDED_THROUGH");
+            }
+        }
+
+        @Override
+        public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
+            if (!(System.getProperties().get(STATE) instanceof Object[] state)) return;
+            var refusing = (AtomicBoolean) state[1];
+            if (newRow == null) {
+                if (refusing.get()) throw new SQLException("reads of the message table are refused");
+                return;
+            }
+            if (newRow[idColumn] instanceof Number id && id.longValue() == (long) state[0] && newRow[markColumn] != null) {
+                refusing.set(true);
+            }
+        }
+
+        private static int column(Connection conn, String schema, String table, String name) throws SQLException {
+            try (var columns = conn.getMetaData().getColumns(null, schema, table, name)) {
+                if (!columns.next()) throw new SQLException("no " + name + " column on " + table);
+                return columns.getInt("ORDINAL_POSITION") - 1;
             }
         }
     }

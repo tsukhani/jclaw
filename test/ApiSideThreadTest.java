@@ -18,11 +18,14 @@ import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
 import slash.Commands;
+import utils.AppClock;
 import utils.ErrorRendering;
 import utils.LlmErrorTemplates;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -271,9 +274,12 @@ class ApiSideThreadTest extends FunctionalTest {
     void aSideAnswersCostComesBackUnderItsConversationsAgentAndChannelAndOnlyThere() throws Exception {
         try (var model = HeldModel.answering()) {
             var chat = seed(model);
+            var other = seed(model);
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+            POST("/api/chat/turn", "application/json", turnBody(other, "/btw " + ASK));
 
             var rows = json(GET("/api/metrics/cost?agentId=" + chat.agentId())).getAsJsonArray("rows");
+            var theirs = json(GET("/api/metrics/cost?agentId=" + other.agentId())).getAsJsonArray("rows");
             var onWeb = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&channelType=web"))
                     .getAsJsonArray("rows");
             var onTelegram = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&channelType=telegram"))
@@ -293,6 +299,47 @@ class ApiSideThreadTest extends FunctionalTest {
             assertEquals(rows, onWeb);
             assertEquals(new JsonArray(), onTelegram);
             assertEquals(new JsonArray(), onTasks);
+            assertEquals(1, theirs.size(), "the other agent's side answer is its own: " + theirs);
+            assertEquals(other.agentId(), theirs.get(0).getAsJsonObject().get("agentId").getAsLong());
+        }
+    }
+
+    @Test
+    void aSideAnswerOlderThanTheCostWindowIsLeftOutOfTheCostRows() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            var old = "{\"prompt\":300,\"completion\":9,\"total\":309}";
+            var fresh = "{\"prompt\":120,\"completion\":4,\"total\":124}";
+            AppClock.callWith(Clock.offset(Clock.systemUTC(), Duration.ofDays(-40)),
+                    () -> saveSideAnswerUsage(chat.conversationId(), old));
+            saveSideAnswerUsage(chat.conversationId(), fresh);
+            var dayAhead = AppClock.now().plus(Duration.ofDays(1));
+
+            var inWindow = json(GET("/api/metrics/cost?agentId=" + chat.agentId())).getAsJsonArray("rows");
+            var sinceAhead = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&since=" + dayAhead))
+                    .getAsJsonArray("rows");
+
+            assertEquals(List.of(fresh), usageJsons(inWindow), "the default window is the last 30 days");
+            assertEquals(List.of(), usageJsons(sinceAhead));
+        }
+    }
+
+    @Test
+    void eachConversationsUsageRouteListsItsOwnSideAnswersAndNoneOfAnotherConversationOfTheAgent() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            var second = Tx.run(() -> new Seeded(chat.agentId(),
+                    services.ConversationService.create(Agent.findById(chat.agentId()), "web", "admin").id));
+            conversations.add(second.conversationId());
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+            POST("/api/chat/turn", "application/json", turnBody(second, "/btw When does it run?"));
+
+            var firstUsage = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/btw/usage"));
+            var secondUsage = jsonArray(GET("/api/conversations/" + second.conversationId() + "/btw/usage"));
+
+            assertEquals(List.of(1, 1), List.of(firstUsage.size(), secondUsage.size()));
+            assertEquals(List.of(savedSideAnswerUsage(chat.conversationId()),
+                    savedSideAnswerUsage(second.conversationId())), List.of(firstUsage, secondUsage));
         }
     }
 
@@ -435,6 +482,22 @@ class ApiSideThreadTest extends FunctionalTest {
             rows.forEach(u -> out.add(usageRow(u.id, u.usageJson)));
             return out;
         });
+    }
+
+    private static Void saveSideAnswerUsage(long conversationId, String usageJson) {
+        return Tx.run(() -> {
+            var usage = new SideAnswerUsage();
+            usage.conversation = models.Conversation.findById(conversationId);
+            usage.usageJson = usageJson;
+            usage.save();
+            return null;
+        });
+    }
+
+    private static List<String> usageJsons(JsonArray costRows) {
+        var out = new ArrayList<String>();
+        costRows.forEach(r -> out.add(r.getAsJsonObject().get("usageJson").getAsString()));
+        return out;
     }
 
     private static JsonArray savedReplyUsage(long conversationId) {

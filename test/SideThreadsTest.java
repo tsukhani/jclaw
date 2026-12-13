@@ -281,6 +281,19 @@ class SideThreadsTest extends UnitTest {
     }
 
     @Test
+    void aQuestionAddedADayAfterTheLastWithNoReadBetweenStartsAFreshThread() {
+        var now = new AtomicLong(System.nanoTime());
+        SideThreads.setTickerForTest(now::get);
+        ask(conversation, "Still there?", "Yes.");
+
+        // The day ends while the next question's model call runs, after the read that started it.
+        now.addAndGet(SideThreads.IDLE.toNanos());
+        var second = ask(conversation, "And now?", "Still yes.");
+
+        assertEquals(List.of(second), SideThreads.of(conversation), "the expired exchange did not come back");
+    }
+
+    @Test
     void pastFiveHundredThreadsTheLeastRecentlyUsedIsDropped() {
         var held = LongStream.rangeClosed(1, SideThreads.MAX_THREADS)
                 .mapToObj(i -> ask(other + i, "q" + i, "a" + i)).toList();
@@ -344,6 +357,8 @@ class SideThreadsTest extends UnitTest {
 
     @Test
     void deletingSidesUnmarksEachExchangeContinuedAsOneInEveryThreadAndNoOther() {
+        // Never continued, as most are, and ahead of the marked ones, so the walk meets an exchange with no side first.
+        var plain = ask(conversation, "Who wrote in?", "Fourteen guests.");
         var mine = ask(conversation, "Which file are you editing?", "None yet.");
         var kept = ask(conversation, "How many guests wrote in?", "Fourteen.");
         var theirs = ask(other, "Which bot?", "The bookings bot.");
@@ -353,7 +368,7 @@ class SideThreadsTest extends UnitTest {
 
         var heard = listen(() -> SideThreads.sidesDeleted(List.of(9306L, 9308L, 1L)));
 
-        assertEquals(List.of(mine, withSide(kept, 9307L)), SideThreads.of(conversation));
+        assertEquals(List.of(plain, mine, withSide(kept, 9307L)), SideThreads.of(conversation));
         assertEquals(List.of(theirs), SideThreads.of(other));
         assertEquals(List.of(conversation, other), heard);
     }

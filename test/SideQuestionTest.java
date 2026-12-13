@@ -368,7 +368,9 @@ class SideQuestionTest extends UnitTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "<tool_call>{\"name\": \"lookup\", \"arguments\": {}}</tool_call>",
+            "<tool_use>{\"name\": \"lookup\", \"input\": {}}</tool_use>",
             "<function_calls><invoke name=\"lookup\"></invoke></function_calls>",
+            "<invoke name=\"lookup\"></invoke>",
             "<function=lookup>{}</function>",
             "[TOOL_CALLS][{\"name\": \"lookup\", \"arguments\": {}}]",
             "<|python_tag|>lookup.call(q=\"x\")",
@@ -575,6 +577,41 @@ class SideQuestionTest extends UnitTest {
         assertNull(result.sideAnswer());
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(1, usageRows(convo.id).size(), "the call was made, so its tokens count");
+    }
+
+    @Test
+    void aStreamWithNoChoiceSaysTheModelReturnedNoAnswerAndKeepsOnlyItsTokens() {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        // A stream with no content, no tool call and no finish reason, which the provider reads as no choice at all.
+        answer = _ -> "{\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":0,\"total_tokens\":120}}";
+
+        var result = btw(convo, ASK);
+
+        assertEquals(SideQuestion.EMPTY, result.responseText());
+        assertNull(result.sideAnswer());
+        assertEquals(List.of(), SideThreads.of(convo.id));
+        assertEquals(1, usageRows(convo.id).size(), "the call was made, so its tokens count");
+    }
+
+    @Test
+    void aSideQuestionIsAskedAtTheConversationsThinkingLevelAndWithThinkingOffWhenItHasNone() {
+        var thinking = seedAgentOn(model.provider, HeldModel.THINKING_MODEL, "web", "Plan the migration.",
+                "Step one backs up the database.");
+        thinking.thinkingModeOverride = "high";
+        Tx.run(() -> {
+            Conversation row = Conversation.findById(thinking.id);
+            row.thinkingModeOverride = "high";
+            row.save();
+        });
+        var off = seedAgentOn(model.provider, HeldModel.THINKING_MODEL, "web", "Plan the migration.",
+                "Step one backs up the database.");
+
+        btw(thinking, ASK);
+        btw(off, ASK);
+
+        assertEquals(List.of("high", "none"),
+                requests.stream().map(r -> r.get("reasoning_effort").getAsString()).toList(),
+                "the level /think chose, then the explicit off a thinking model needs");
     }
 
     // --- telling open pages, which re-read the thread and what the side answers cost ---

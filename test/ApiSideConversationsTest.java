@@ -2,6 +2,7 @@ import agents.SideConversations;
 import agents.ToolContext;
 import agents.ToolImages;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 /**
@@ -57,6 +59,9 @@ class ApiSideConversationsTest extends FunctionalTest {
     private static final String SIDE_REPLY = "The archive table.";
     private static final String TOOL_RESULT = "3 tables";
     private static final String ROUND_REPLY = "Step two moved the rows.";
+    /** One call per row, as a turn saves each call it runs. */
+    private static final String TOOL_CALL =
+            "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}";
     private final List<Long> sides = new ArrayList<>();
     private final List<String> toolImageAgents = new ArrayList<>();
 
@@ -269,33 +274,18 @@ class ApiSideConversationsTest extends FunctionalTest {
                     "the side's prompt carries the parent's quote and summary as the parent's next turn does");
             var parentWire = wire(parentRequest);
             var sideWire = wire(sideRequest);
+            var parentHistory = parentWire.indexOf("user " + next);
             assertEquals(List.of("user " + SessionCompactor.LEADING_USER_NOTE, "assistant ", "tool " + TOOL_RESULT,
-                    "assistant " + ROUND_REPLY), parentWire.subList(1, parentWire.indexOf("user " + next)));
-            assertEquals(parentWire.subList(1, parentWire.indexOf("user " + next)),
-                    sideWire.subList(1, sideWire.indexOf("user " + PROMPT)),
-                    "the side's history is the parent's next turn's");
-        }
-    }
-
-    @Test
-    void aSideOfAParentCompactedAtAToolRoundOpensItsHistoryWithTheLeadingUserNote() throws Exception {
-        var requests = new CopyOnWriteArrayList<JsonObject>();
-        try (var model = HeldModel.replying(request -> {
-            requests.add(request);
-            return completion(SIDE_REPLY);
-        })) {
-            var chat = seed(model);
-            seedCompactedAtToolRound(chat);
-
-            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
-            var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
-
-            assertEquals(1, requests.size());
-            var sent = wire(requests.getFirst());
-            assertEquals(List.of("user " + SessionCompactor.LEADING_USER_NOTE, "assistant ", "tool " + TOOL_RESULT,
-                    "assistant " + ROUND_REPLY, "user " + PROMPT), sent.subList(1, sent.indexOf("user " + PROMPT) + 1),
-                    "a request never opens on a tool call: the side's turn says first where the earlier messages went");
+                    "assistant " + ROUND_REPLY), parentWire.subList(1, parentHistory),
+                    "a request never opens on a tool call: the turn says first where the earlier messages went");
+            var parentMessages = parentRequest.getAsJsonArray("messages");
+            assertEquals(JsonParser.parseString(TOOL_CALL), parentMessages.get(2).getAsJsonObject()
+                    .getAsJsonArray("tool_calls").get(0), "the parent's next turn sends the round's call");
+            assertEquals("call_1", parentMessages.get(3).getAsJsonObject().get("tool_call_id").getAsString(),
+                    "and the result names it");
+            assertEquals(messages(parentRequest, 1, parentHistory),
+                    messages(sideRequest, 1, sideWire.indexOf("user " + PROMPT)),
+                    "the side's history is the parent's next turn's, its tool call and result included");
         }
     }
 
@@ -696,6 +686,8 @@ class ApiSideConversationsTest extends FunctionalTest {
             awaitIdle(sideId);
             assertIsOk(DELETE("/api/conversations/" + parentId));
 
+            assertEquals(parentJson(parentId, ASKED, true), json(GET("/api/conversations/" + sideId)).get("sideOf"),
+                    "the side still names its deleted parent by the title it recorded at the fork");
             var shotCopy = shot.replace("-c" + parentId + ".", "-c" + sideId + ".");
             var snapCopy = snap.replace("-c" + parentId + ".", "-c" + sideId + ".");
             assertEquals(List.of(
@@ -713,6 +705,63 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             assertIsOk(DELETE("/api/conversations/" + sideId));
             assertEquals(List.of(), toolImagesOf(agent.name), "the side's copies go with the side");
+        }
+    }
+
+    @Test
+    void aSideWhoseFirstTurnFailedShowsAnsweredOnceALaterPromptInItIsAnswered() throws Exception {
+        var calls = new AtomicInteger();
+        try (var model = new HeldModel((_, exchange, _) -> {
+            if (calls.getAndIncrement() == 0) refuse(exchange, "first-call");
+            else LlmReplyFixture.send(exchange, completion(SIDE_REPLY));
+        })) {
+            var chat = seed(model);
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+            var sidesUrl = "/api/conversations/" + chat.conversationId() + "/sides";
+            assertEquals("failed", jsonArray(GET(sidesUrl)).get(0).getAsJsonObject().get("state").getAsString(),
+                    "the side's first turn failed");
+
+            var again = json(POST("/api/chat/turn", "application/json",
+                    turnBody(new Seeded(chat.agentId(), sideId), "Which table was that again?")));
+            assertEquals("started", again.get("status").getAsString());
+            awaitIdle(sideId);
+
+            var side = new JsonArray();
+            side.add(sideJson(sideId, PROMPT, "answered", lastReplyAt(sideId), null));
+            assertEquals(side, jsonArray(GET(sidesUrl)), "a reply newer than the failure outlives it");
+        }
+    }
+
+    @Test
+    void aSideCopiesOnlyTheParentsLiveSummaryNotOneAResetSetAsideOrOneMergedIntoAnother() throws Exception {
+        try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
+            var chat = seed(model);
+            Tx.run(() -> {
+                Conversation conversation = Conversation.findById(chat.conversationId());
+                List<Message> rows = Message.find("conversation = ?1 ORDER BY id", conversation).fetch();
+                var now = AppClock.now();
+                segment(conversation, "Before the reset.", now.minus(Duration.ofHours(4)),
+                        now.minus(Duration.ofHours(3)), now.minus(Duration.ofHours(3)));
+                var live = segment(conversation, "They asked about step two.", rows.getFirst().createdAt,
+                        rows.getLast().createdAt, null);
+                var merged = segment(conversation, "Merged into the live one.", now.minus(Duration.ofHours(2)),
+                        now.minus(Duration.ofMinutes(90)), null);
+                merged.mergedIntoId = live.id;
+                merged.save();
+                conversation.contextSince = now.minus(Duration.ofHours(2));
+                conversation.save();
+                return null;
+            });
+            var parentSegments = segmentsOf(chat.conversationId());
+
+            json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            var sideId = sideOf(chat.conversationId());
+            awaitIdle(sideId);
+
+            assertEquals(List.of(parentSegments.get(1)), segmentsOf(sideId),
+                    "the side carries the summary the parent's next turn sends, and no context the operator cleared");
         }
     }
 
@@ -839,12 +888,37 @@ class ApiSideConversationsTest extends FunctionalTest {
             segment.coversFrom = rows.getFirst().createdAt;
             segment.coversTo = rows.getLast().createdAt;
             segment.save();
-            var call = ConversationService.appendAssistantMessage(conversation, null,
-                    "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}]");
+            var call = ConversationService.appendAssistantMessage(conversation, null, TOOL_CALL);
             ConversationService.appendToolResult(conversation, "call_1", TOOL_RESULT);
             ConversationService.appendAssistantMessage(conversation, ROUND_REPLY, null);
             conversation.compactionSince = call.createdAt;
             conversation.save();
+        });
+    }
+
+    /** A summary segment of {@code conversation}, compacted at {@code compactedAt}, or now when null. */
+    private static SessionCompaction segment(Conversation conversation, String summary, Instant from, Instant to,
+                                             Instant compactedAt) {
+        var segment = new SessionCompaction();
+        segment.compactedAt = compactedAt;
+        segment.conversation = conversation;
+        segment.turnCount = 1;
+        segment.summaryTokens = 10;
+        segment.model = "summary-model";
+        segment.summary = summary;
+        segment.coversFrom = from;
+        segment.coversTo = to;
+        segment.save();
+        return segment;
+    }
+
+    /** {@code conversationId}'s summary segments by id, as "summary | model | coversFrom - coversTo". */
+    private static List<String> segmentsOf(long conversationId) {
+        return Tx.run(() -> {
+            List<SessionCompaction> rows = SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId)
+                    .fetch();
+            return rows.stream().map(s -> s.summary + " | " + s.model + " | " + s.coversFrom + " - " + s.coversTo)
+                    .toList();
         });
     }
 
@@ -1125,6 +1199,10 @@ class ApiSideConversationsTest extends FunctionalTest {
                     ? content.getAsString() : content.toString()));
         }
         return out;
+    }
+
+    private static List<JsonElement> messages(JsonObject request, int from, int to) {
+        return request.getAsJsonArray("messages").asList().subList(from, to);
     }
 
     private static void awaitIdle(long conversationId) throws InterruptedException {

@@ -9,6 +9,7 @@ import models.LatencyMetric;
 import models.Message;
 import models.MessageRole;
 import models.Notification;
+import models.SideAnswerUsage;
 import models.Task;
 import models.TaskRun;
 import models.TaskRunMessage;
@@ -305,6 +306,13 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
 
     @Test
     void anAgentsCostRowsAreItsOwnWhicheverAgentItAsksFor() {
+        Tx.run(() -> {
+            var sideAnswer = new SideAnswerUsage();
+            sideAnswer.conversation = Conversation.findById(alien.conversationId());
+            sideAnswer.usageJson = "{\"promptTokens\":30}";
+            sideAnswer.save();
+            return null;
+        });
         for (var query : List.of("", "?agentId=" + alien.agentId(), "?agentId=" + own.agentId())) {
             var mine = asAgent(() -> GET(agentRequest(own.agentId()), "/api/metrics/cost" + query));
             assertStatus(200, mine);
@@ -314,7 +322,8 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         login();
         var theirs = GET("/api/metrics/cost?agentId=" + alien.agentId());
         assertStatus(200, theirs);
-        assertEquals(List.of(alien.agentId() + ":task", alien.agentId() + ":" + alien.channel()), costRows(theirs));
+        assertEquals(List.of(alien.agentId() + ":task", alien.agentId() + ":" + alien.channel(),
+                alien.agentId() + ":" + alien.channel()), costRows(theirs), "its reply, then its /btw answer");
     }
 
     @Test
