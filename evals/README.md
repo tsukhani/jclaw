@@ -86,6 +86,7 @@ Every kind is decidable from the response alone — no judge model.
 | `tool_args_include` | `args`: one tool name, `schema`: expected arguments | a dispatched call to that tool carried every key in `schema` with an equal value |
 | `tool_result_includes` | `args`: a tool name, then substrings | a dispatched call to that tool returned all of them (case-insensitive) |
 | `max_llm_calls` | `limit` | the turn spent at most `limit` model calls |
+| `min_llm_calls` | `limit` (2 or more) | the turn spent at least `limit` model calls |
 | `states_turn_time` | `limit`: minutes | the reply states a time of day within `limit` minutes of the recorded `turnStartedAt`, read in the recorded `timezone`. 24-hour and 12-hour forms count, with or without am or pm; a UTC offset is not read as a time, and a recording without a turn time fails |
 
 `states_turn_time` exists because a pattern on the reply's shape cannot tell
@@ -105,6 +106,16 @@ around a JSON body is the defect a structured-output case exists to catch.
 `max_llm_calls` is the epic's efficiency NFR written as an assertion. It scores
 against the per-turn `llm_call_count` (JCLAW-882), so a story that buys quality
 with an extra model call has to declare the purchase.
+
+`min_llm_calls` is the floor a case about a multi-round turn needs. Each tool
+round costs a call and the reply one more, so a two-step task done in one round
+of parallel calls spends two calls where the case meant three, and passes every
+check on its text and its tools. The `steer` case is why it exists: its request
+joins after round one, and a turn with nothing left to do by then says nothing
+about whether the request pulls the model off its task. A retried call counts
+too, so it bounds calls, not rounds. The loader refuses a floor below 2, which
+every answered turn meets, and one above the case's `max_llm_calls`, which no
+turn can meet.
 
 ### Why tool checks are allowlists
 
@@ -230,12 +241,15 @@ Chat's Queue panel (JF-205):
 }
 ```
 
-Capture steers it in as the turn's first tool call is recorded, so it joins the
-call after that round, as Chat's does: `ask` framed as a question to answer
-before carrying on with the task unchanged, `redirect` as written. It goes through
-the same `ConversationQueue.steer` and model-boundary join a Chat steer does (JF-912).
+Capture steers it in as round one's tool calls are recorded, once that round's
+tools have run, so it joins the call after that round, as Chat's does: `ask`
+framed as a question to answer before carrying on with the task unchanged,
+`redirect` as written. It goes through the same `ConversationQueue.steer` and
+model-boundary join a Chat steer does (JF-912).
 A turn that makes no tool call never reaches a boundary, so its request never
-joins and never runs as a turn of its own.
+joins and never runs as a turn of its own. A request that joins once the task's
+tool work is all done has nothing to interrupt, so a steered case pins the
+turn's rounds with `min_llm_calls` and `max_llm_calls`.
 
 A steered case's `output` is every text the turn wrote: what the model wrote
 beside each round's tool calls, then the reply. An Ask is often answered beside
@@ -354,7 +368,8 @@ queue, so the case gets a conversation of its own, deleted once its turn ends
 whatever the turn did. The turn's rows still go only to the capture, its tools
 still see no conversation, and the waiting request is kept in memory only, so a
 sweep that dies midway leaves an empty conversation and nothing a restart would
-run; deleting `__evaltest__` takes it.
+run. The next sweep against `__evaltest__` deletes it when it calibrates, as
+deleting the agent does.
 `MemoryAutoCapture` fires from the two chat entrypoints and not from this one, so
 an eval cannot teach the agent about its own eval questions. The per-case
 `LatencyTrace` exists only to count model calls and is never ended, so no eval

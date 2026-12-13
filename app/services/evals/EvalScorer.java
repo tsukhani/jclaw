@@ -163,6 +163,11 @@ public final class EvalScorer {
                     failures.add("max_llm_calls: used " + response.llmCalls() + " calls, budget " + check.limit());
                 }
             }
+            case MIN_LLM_CALLS -> {
+                if (response.llmCalls() < check.limit()) {
+                    failures.add("min_llm_calls: used " + response.llmCalls() + " calls, floor " + check.limit());
+                }
+            }
             case STATES_TURN_TIME -> scoreStatesTurnTime(check, response, failures);
         }
     }

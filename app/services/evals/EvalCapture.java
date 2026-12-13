@@ -12,6 +12,7 @@ import models.AgentToolConfig;
 import models.MessageAttachment;
 import models.Task;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -229,6 +230,7 @@ public final class EvalCapture {
                 config.save();
             }
             clearTaskState(agent);
+            clearSteerConversations(agent);
         });
         ToolRegistry.invalidateDisabledToolsCache(agent);
 
@@ -271,6 +273,24 @@ public final class EvalCapture {
             EventLogger.info(EVENT_CATEGORY, "Cleared %d task(s) left by a previous sweep"
                     .formatted(raw.size()));
         }
+    }
+
+    /**
+     * Delete the conversations steered cases left on the eval agent when their sweep died mid-turn (JF-912), so they
+     * do not build up in its conversation list. One a turn still owns is a running sweep's and is left to it; like
+     * {@link #clearTaskState}, this only ever runs for {@code __evaltest__}.
+     */
+    private static void clearSteerConversations(Agent agent) {
+        var ids = JPA.em().createQuery(
+                        "SELECT c.id FROM Conversation c WHERE c.agent.id = :agent AND c.channelType = :channel", Long.class)
+                .setParameter("agent", agent.id)
+                .setParameter("channel", STEER_CHANNEL)
+                .getResultList().stream()
+                .filter(id -> !ConversationQueue.isBusy(id))
+                .toList();
+        if (ids.isEmpty()) return;
+        ConversationService.deleteByIds(ids);
+        EventLogger.info(EVENT_CATEGORY, "Cleared %d conversation(s) left by a steered case".formatted(ids.size()));
     }
 
     /**
@@ -363,16 +383,17 @@ public final class EvalCapture {
     private static final String STEER_PEER = "eval-capture";
 
     /**
-     * The turn of a case that steers a request in once its first tool round starts (JF-912), as the operator steers one
-     * from Chat's Queue panel (JF-205), so it joins at the turn's next model call. A steer reaches a turn through its
+     * The turn of a case that steers a request in as round one's tool calls are recorded (JF-912), as the operator steers
+     * one from Chat's Queue panel (JF-205), so it joins at the turn's next model call. A steer reaches a turn through its
      * conversation's queue, and a capture turn runs in none, so the case gets a conversation of its own for the queue
      * to key on: the turn owns it, the request waits in it, and it is deleted once the turn ends, whatever the turn did.
      * The turn's tools still see no conversation, as every other case's do, and its rows still go only to the sink.
      *
-     * <p>Steered from the sink as the round's first call is recorded, on the turn's thread, so the request is marked
-     * before the boundary after that round rather than racing it. The conversation's channel is one the queue stores no
-     * row for, so a sweep that dies midway leaves the request nowhere a restart would run it as a turn of its own: only
-     * the empty conversation is left, and deleting the agent takes it.
+     * <p>Steered from the sink as the round's first call is recorded, which {@code ParallelToolExecutor} does on the
+     * turn's thread once the round's tools have run, so the request is marked before the boundary after that round
+     * rather than racing it. The conversation's channel is one the queue stores no row for, so a sweep that dies midway
+     * leaves the request nowhere a restart would run it as a turn of its own: only the empty conversation is left, which
+     * the next {@link #calibrate} deletes, as deleting the agent does.
      *
      * @throws IllegalStateException when the queue refused the steer, so the case reads as unmeasured
      */
@@ -450,7 +471,7 @@ public final class EvalCapture {
         private final List<String> roundTexts = Collections.synchronizedList(new ArrayList<>());
         private final AtomicReference<@Nullable Runnable> onFirstToolCall = new AtomicReference<>();
 
-        /** Runs {@code hook} once, as the turn's first tool call is recorded: in its first tool round. */
+        /** Runs {@code hook} once, as the turn's first tool call is recorded, after round one's tools have run. */
         void onFirstToolCall(Runnable hook) {
             onFirstToolCall.set(hook);
         }

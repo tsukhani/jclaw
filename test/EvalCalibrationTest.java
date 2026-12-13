@@ -5,8 +5,11 @@ import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConversationQueue;
+import services.ConversationService;
 import services.Tx;
 import services.evals.EvalCapture;
 import services.evals.EvalCase;
@@ -14,6 +17,7 @@ import services.evals.EvalCheck;
 import services.evals.EvalSuite;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Per-suite calibration of the eval agent (JCLAW-883): a suite declares the tools
@@ -96,7 +100,21 @@ class EvalCalibrationTest extends UnitTest {
         return Tx.run(() -> Task.count("agent = ?1", (Agent) Agent.findById(agentId)));
     }
 
+    /** A conversation on {@code channel}, as a steered case's ({@code eval}) or the operator's own. */
+    private static Long seedConversation(Long agentId, String channel) {
+        return Tx.run(() -> ConversationService.create((Agent) Agent.findById(agentId), channel, "eval-capture").id);
+    }
+
+    private static List<Long> conversationsOf(Long agentId) {
+        return Tx.run(() -> JPA.em()
+                .createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent ORDER BY c.id", Long.class)
+                .setParameter("agent", agentId)
+                .getResultList());
+    }
+
     private static void drop(Long agentId) {
+        var conversations = conversationsOf(agentId);
+        if (!conversations.isEmpty()) Tx.run(() -> ConversationService.deleteByIds(conversations));
         Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             if (agent != null) {
@@ -149,8 +167,11 @@ class EvalCalibrationTest extends UnitTest {
         var id = seedAgent("operators-own-agent");
         try {
             seedTask(id, "operators-own-task");
+            var conversation = seedConversation(id, "eval");
             calibrate(suiteNeeding("datetime", "web_search"), id);
             assertTrue(grantedTo(id).isEmpty(), "no grants were written to a non-eval agent");
+            assertEquals(List.of(conversation), conversationsOf(id),
+                    "a non-eval agent's conversations survive calibration, whatever their channel");
             // JCLAW-907 widened calibration to delete tasks. Deleting an operator's
             // scheduled work because they pointed capture at their own agent would be
             // far worse than the misconfiguration it punishes.
@@ -210,6 +231,33 @@ class EvalCalibrationTest extends UnitTest {
                     "a sweep must not inherit the previous sweep's tasks");
             assertEquals(List.of("task_manager"), grantedTo(id),
                     "clearing task state must not disturb the tool grants");
+        } finally {
+            drop(id);
+        }
+    }
+
+    @Test
+    void calibrationDeletesTheConversationsADeadSteeredCaseLeftAndNoOther() {
+        // JF-912: a steered case's conversation outlives its sweep only when the sweep died mid-turn.
+        var id = seedAgent(Agent.EVALTEST_AGENT_NAME);
+        try {
+            var left = seedConversation(id, "eval");
+            var running = seedConversation(id, "eval");
+            var operators = seedConversation(id, "web");
+            assertEquals(List.of(left, running, operators), conversationsOf(id), "guard: the fixture seeded all three");
+            var agent = Tx.run(() -> (Agent) Agent.findById(id));
+            long generation = ConversationQueue.tryAcquireOwnership(running,
+                    new ConversationQueue.QueuedMessage("a running sweep's case", "eval", "eval-capture", agent),
+                    new AtomicBoolean(false));
+            try {
+                assertTrue(ConversationQueue.isBusy(running), "guard: a turn owns the running case's conversation");
+                calibrate(suiteNeeding("datetime"), id);
+            } finally {
+                ConversationQueue.releaseOwnership(running, generation);
+            }
+
+            assertEquals(List.of(running, operators), conversationsOf(id),
+                    "the dead case's conversation is gone; a running case's and one on another channel are not");
         } finally {
             drop(id);
         }

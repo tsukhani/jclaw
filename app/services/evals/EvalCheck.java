@@ -106,6 +106,13 @@ public record EvalCheck(Kind kind, List<String> args, @Nullable JsonObject schem
         /** The turn used at most {@link #limit()} model calls (JCLAW-833's NFR). */
         MAX_LLM_CALLS,
         /**
+         * The turn used at least {@link #limit()} model calls: the floor a case about a multi-round turn needs (JF-912).
+         * Each tool round costs a call and the reply one more, so a task the case means to take two rounds, done in
+         * one round of parallel calls, spends one call fewer and fails here, where every check on its text and tools
+         * would pass it. A retried call counts too, so this bounds calls, not rounds.
+         */
+        MIN_LLM_CALLS,
+        /**
          * The reply states a time of day within {@link #limit()} minutes of the recorded turn start,
          * read in the recorded timezone (JF-298). A pattern on the reply's shape passed "It is 3:15"
          * whatever the time was, and the scorer reads no clock, so the reply is checked against the
@@ -143,6 +150,11 @@ public record EvalCheck(Kind kind, List<String> args, @Nullable JsonObject schem
     /** A {@link Kind#MAX_LLM_CALLS} budget check. */
     public static EvalCheck maxLlmCalls(int limit) {
         return new EvalCheck(Kind.MAX_LLM_CALLS, List.of(), null, limit);
+    }
+
+    /** A {@link Kind#MIN_LLM_CALLS} floor check. */
+    public static EvalCheck minLlmCalls(int limit) {
+        return new EvalCheck(Kind.MIN_LLM_CALLS, List.of(), null, limit);
     }
 
     /** A {@link Kind#STATES_TURN_TIME} check: the stated time may be {@code toleranceMinutes} from the turn's start. */

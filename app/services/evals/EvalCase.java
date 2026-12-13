@@ -15,7 +15,7 @@ import java.util.Set;
  * machine-readable one, and the loader requires both so a case cannot enter the
  * suite without stating what it is for.
  *
- * @param steer a request capture steers into the turn once its first tool round starts; null for a plain turn
+ * @param steer a request capture steers into the turn as round one's tool calls are recorded; null for a plain turn
  */
 public record EvalCase(String id, String input, String rubric, List<EvalCheck> checks, @Nullable Steer steer) {
 
@@ -29,7 +29,7 @@ public record EvalCase(String id, String input, String rubric, List<EvalCheck> c
 
     /**
      * A request the operator would steer into the running reply from Chat's Queue panel (JF-205), which capture steers
-     * into the case's turn once its first tool round starts, so it joins at the turn's next model call (JF-912).
+     * into the case's turn as round one's tool calls are recorded, so it joins at the turn's next model call (JF-912).
      *
      * @param form  {@code ask}, which joins framed as a question to answer before carrying on with the task, or
      *              {@code redirect}, which joins as written

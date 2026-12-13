@@ -159,7 +159,22 @@ public final class EvalDatasetLoader {
         for (var checkEl : checksEl.getAsJsonArray()) {
             checks.add(parseCheck(ctx, checkEl));
         }
+        rejectUnreachableCallRange(ctx, checks);
         return new EvalCase(id, input, rubric, checks, steer);
+    }
+
+    /** A call floor above the call budget fails every turn, so the case could never pass. */
+    private static void rejectUnreachableCallRange(String ctx, List<EvalCheck> checks) {
+        int floor = 0;
+        int budget = Integer.MAX_VALUE;
+        for (var check : checks) {
+            if (check.kind() == EvalCheck.Kind.MIN_LLM_CALLS) floor = Math.max(floor, check.limit());
+            else if (check.kind() == EvalCheck.Kind.MAX_LLM_CALLS) budget = Math.min(budget, check.limit());
+        }
+        if (floor > budget) {
+            throw new IllegalArgumentException(ctx + ": min_llm_calls floor " + floor
+                    + " is above the max_llm_calls budget " + budget + ", so no turn can pass");
+        }
     }
 
     /** The case's steered request (JF-912); null when it has none. */
@@ -239,6 +254,12 @@ public final class EvalDatasetLoader {
                 var limit = requireInt(ctx, obj, "limit");
                 if (limit < 1) throw new IllegalArgumentException(ctx + ": max_llm_calls: 'limit' must be >= 1");
                 yield EvalCheck.maxLlmCalls(limit);
+            }
+            case MIN_LLM_CALLS -> {
+                var limit = requireInt(ctx, obj, "limit");
+                // Every answered turn spends a call, so a floor of one asserts nothing.
+                if (limit < 2) throw new IllegalArgumentException(ctx + ": min_llm_calls: 'limit' must be >= 2");
+                yield EvalCheck.minLlmCalls(limit);
             }
             case STATES_TURN_TIME -> {
                 var limit = requireInt(ctx, obj, "limit");

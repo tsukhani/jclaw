@@ -173,6 +173,41 @@ class EvalDatasetLoaderTest extends UnitTest {
         assertTrue(absent.endsWith("[greets-back]: 'limit' must be a number"), absent);
     }
 
+    private static final String BUDGET_OF_ONE = "{\"kind\": \"max_llm_calls\", \"limit\": 1}";
+
+    private static String withCallFloor(int floor, String budget) {
+        return VALID.replace(WITHIN_CHECK, "{\"kind\": \"min_llm_calls\", \"limit\": " + floor + "}")
+                .replace(BUDGET_OF_ONE, budget);
+    }
+
+    @Test
+    void loadsAMinLlmCallsFloorAtTheCasesBudgetOrWithNoBudget() throws Exception {
+        var atBudget = EvalDatasetLoader.loadSuite(write("sample.json",
+                withCallFloor(2, "{\"kind\": \"max_llm_calls\", \"limit\": 2}")));
+        var check = atBudget.cases().getFirst().checks().get(1);
+        assertEquals(EvalCheck.Kind.MIN_LLM_CALLS, check.kind());
+        assertEquals(2, check.limit());
+
+        var noBudget = EvalDatasetLoader.loadSuite(write("sample.json",
+                withCallFloor(5, "{\"kind\": \"contains_all\", \"args\": [\"hi\"]}")));
+        assertEquals(5, noBudget.cases().getFirst().checks().get(1).limit());
+    }
+
+    @Test
+    void rejectsAMinLlmCallsFloorEveryAnsweredTurnMeets() throws Exception {
+        var one = refusal("sample.json", withCallFloor(1, BUDGET_OF_ONE));
+        assertNotNull(one);
+        assertTrue(one.endsWith("[greets-back]: min_llm_calls: 'limit' must be >= 2"), one);
+    }
+
+    @Test
+    void rejectsAMinLlmCallsFloorAboveTheCasesBudget() throws Exception {
+        var above = refusal("sample.json", withCallFloor(3, "{\"kind\": \"max_llm_calls\", \"limit\": 2}"));
+        assertNotNull(above);
+        assertTrue(above.endsWith("[greets-back]: min_llm_calls floor 3 is above the max_llm_calls budget 2, so no "
+                + "turn can pass"), above);
+    }
+
     // ==================== Steered requests (JF-912) ====================
 
     private static final String RUBRIC = "\"rubric\": \"the agent answers rather than calling a tool\",";

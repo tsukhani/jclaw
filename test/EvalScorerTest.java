@@ -313,6 +313,18 @@ class EvalScorerTest extends UnitTest {
         assertTrue(failures.getFirst().contains("used 3 calls, budget 1"), failures.getFirst());
     }
 
+    @Test
+    void minLlmCallsFailsATurnThatSpentFewerCallsThanItsFloor() {
+        var floorOfThree = caseWith(EvalCheck.minLlmCalls(3));
+
+        assertEquals(List.of("min_llm_calls: used 2 calls, floor 3"),
+                EvalScorer.failures(floorOfThree, new EvalScorer.Response("done", List.of("datetime"), 2)));
+        assertEquals(List.of(),
+                EvalScorer.failures(floorOfThree, new EvalScorer.Response("done", List.of("datetime"), 3)));
+        assertEquals(List.of(),
+                EvalScorer.failures(floorOfThree, new EvalScorer.Response("done", List.of("datetime"), 4)));
+    }
+
     // ==================== JSON Schema subset ====================
 
     private static final String INVOICE_SCHEMA = """

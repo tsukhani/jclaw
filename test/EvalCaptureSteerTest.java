@@ -41,7 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
 /**
- * JF-912: an eval capture steers a case's request into its turn once the turn's first tool round starts, so it joins
+ * JF-912: an eval capture steers a case's request into its turn as round one's tool calls are recorded, so it joins
  * the next model call as a request steered from Chat's Queue panel does (JF-205), and the conversation the steer needs
  * is gone once the case ends. Driven against a scripted model, through {@code POST /api/evals/capture} with the shipped
  * {@code steer} suite and through {@link EvalCapture#run} with suites of the test's own.
@@ -80,13 +80,7 @@ class EvalCaptureSteerTest extends FunctionalTest {
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"Steer eval\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
-        agent = Tx.run(() -> {
-            var created = AgentService.create(provider + "-agent", provider, MODEL);
-            // A capture would otherwise extract memories after the turn, a model call the script does not expect.
-            created.memoryAutocaptureEnabled = false;
-            created.save();
-            return created;
-        });
+        agent = Tx.run(() -> AgentService.create(provider + "-agent", provider, MODEL));
         assertTrue(agent.enabled, "test precondition: an agent on a configured provider is enabled");
     }
 

@@ -193,9 +193,21 @@ class EvalSuiteConformanceTest extends UnitTest {
                         "matches: response does not match /(?i)(2024-05-23|may 23|23 may)/",
                         "tools_called_exactly: missing [datetime] (expected [datetime, datetime], called [datetime])",
                         "tool_args_include: no datetime call carried {\"action\":\"convert\",\"fromTimezone\":"
-                                + "\"Asia/Singapore\",\"toTimezone\":\"America/New_York\"} (saw [" + CALCULATE_ARGS + "])"),
+                                + "\"Asia/Singapore\",\"toTimezone\":\"America/New_York\"} (saw [" + CALCULATE_ARGS + "])",
+                        "min_llm_calls: used 2 calls, floor 3"),
                 EvalScorer.failures(ask, steeredTurn(ASK_ANSWER + " 100 days after 2024-02-14 is 2024-05-24.",
                         List.of(CALCULATE_ARGS), List.of(CALCULATE_RESULT), 2)));
+    }
+
+    @Test
+    void theSteeredAskCaseFailsATaskDoneInOneRoundOfParallelCalls() {
+        // Both steps issued in round one leave the Ask, which joins after it, nothing to resume: every check on the
+        // text and the tools passes, so only the call floor tells this turn from one that measured the framing.
+        var ask = shippedCase("steer", "an-ask-during-a-two-step-task-is-answered-then-the-task-finishes");
+
+        assertEquals(List.of("min_llm_calls: used 2 calls, floor 3"),
+                EvalScorer.failures(ask, steeredTurn(ASK_ANSWER + "\n\n" + TASK_RESULT,
+                        List.of(CALCULATE_ARGS, CONVERT_ARGS), List.of(CALCULATE_RESULT, CONVERT_RESULT), 2)));
     }
 
     private static EvalCase shippedCase(String suiteId, String caseId) {

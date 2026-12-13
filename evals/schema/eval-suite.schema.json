@@ -69,7 +69,7 @@
             "form",
             "input"
           ],
-          "description": "A request capture steers into the turn once its first tool round starts, as the operator steers one from Chat's Queue panel, so it joins at the turn's next model call (JF-205, JF-912). A steered case's recorded output is every text the turn wrote, its tool rounds' and its reply's, since an Ask may be answered beside the next tool call.",
+          "description": "A request capture steers into the turn as round one's tool calls are recorded, as the operator steers one from Chat's Queue panel, so it joins at the turn's next model call (JF-205, JF-912). A steered case's recorded output is every text the turn wrote, its tool rounds' and its reply's, since an Ask may be answered beside the next tool call.",
           "properties": {
             "form": {
               "type": "string",
@@ -114,6 +114,7 @@
             "tool_args_include",
             "tool_result_includes",
             "max_llm_calls",
+            "min_llm_calls",
             "states_turn_time"
           ],
           "description": "Every kind is decidable without a model call. Model-judged checks land with the critic (JCLAW-836)."
@@ -133,7 +134,7 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "description": "max_llm_calls: the call budget for the case (JCLAW-833's efficiency NFR, measured via llm_call_count from JCLAW-882). states_turn_time: how many minutes the time the reply states may be from the recorded turn start, read in the recorded timezone (JF-298)."
+          "description": "max_llm_calls: the call budget for the case (JCLAW-833's efficiency NFR, measured via llm_call_count from JCLAW-882). min_llm_calls: the fewest calls the turn may spend, at least 2 and no more than the case's max_llm_calls: each tool round costs a call and the reply one more, so a case about a multi-round turn fails one that did its work in fewer rounds (JF-912). states_turn_time: how many minutes the time the reply states may be from the recorded turn start, read in the recorded timezone (JF-298)."
         }
       }
     }

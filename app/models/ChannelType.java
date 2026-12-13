@@ -15,8 +15,9 @@ import java.util.Map;
  * Telegram token and returns a real {@link channels.WebChannel}, so dispatch
  * never branches on the type.
  *
- * <p>{@code app} and {@code subagent} conversations carry values outside this enum on purpose: neither has a
- * transport, so {@link #fromValue} returns null and every dispatcher treats that as no external channel.
+ * <p>{@code app}, {@code subagent} and {@code eval} (a steered eval case's, JF-912) conversations carry values outside
+ * this enum on purpose: none has a transport, so {@link #fromValue} returns null and every dispatcher treats that as no
+ * external channel.
  */
 public enum ChannelType implements ValueEnum {
 
