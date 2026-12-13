@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -62,6 +63,15 @@ class ApiSideConversationsTest extends FunctionalTest {
     /** One call per row, as a turn saves each call it runs. */
     private static final String TOOL_CALL =
             "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}";
+    private static final String CHECKED = "Check the archive table.";
+    /** Steered into a turn as an Ask by {@link #compactedParent}, so its row holds it inside the Ask's framing. */
+    private static final String MAY = "Only the rows from May?";
+    private static final String KEPT = "Now move June's rows too.";
+    private static final String NEXT = "And step three?";
+    private static final String LONG_REPLY = "Moved them. " + "r".repeat(1_000);
+    private static final String INCLUDED_LINE = "From side conversation \u201cFerries\u201d:\n\nThe ferries stop in October.";
+    private static final Message.Kind INCLUDED = new Message.Kind(SideConversations.MESSAGE_KIND_INCLUDED,
+            "{\"sideId\":77,\"title\":\"Ferries\",\"text\":\"The ferries stop in October.\"}");
     private final List<Long> sides = new ArrayList<>();
     private final List<String> toolImageAgents = new ArrayList<>();
 
@@ -305,6 +315,106 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(whole));
             assertEquals(List.of("assistant " + ANSWERED), inherited(cut), "a limit of one leaves the oldest out");
+        }
+    }
+
+    @Test
+    void aSideOfAParentCompactedWithAQuoteBudgetQuotesTheUsersSummarizedWordsExactlyAsTheParentsNextTurnDoes()
+            throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = summarizing(turns)) {
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
+            var chat = compactedParent(model);
+            var parentLoads = loaded(chat.conversationId());
+
+            var sideId = startSide(chat);
+            nextTurn(chat);
+
+            assertEquals(2, turns.size(), "the side's call, then the parent's");
+            var parentSystem = system(turns.get(1));
+            var steered = ConversationQueue.SteerForm.ASK.content(MAY);
+            var quote = SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + quoted(chat, ASKED, ASKED) + "\n\n"
+                    + quoted(chat, CHECKED, CHECKED) + "\n\n" + quoted(chat, steered, MAY);
+            assertEquals(quote + "\n\n" + summarySection(chat.conversationId()), summaryPart(parentSystem),
+                    "the parent's next turn quotes each summarized request in the operator's own words, the steered Ask "
+                            + "without its framing and the included answer not at all, then reads the summary");
+            assertEquals(summaryPart(parentSystem), summaryPart(system(turns.get(0))),
+                    "the side's first turn quotes and reads exactly the same");
+            assertEquals(List.of("user " + ASKED, "user " + CHECKED, "user " + steered), behindFloor(sideId),
+                    "of the summarized rows the side carries only the requests the quote reads");
+            var sideLoads = new ArrayList<>(parentLoads);
+            sideLoads.addAll(List.of("user " + PROMPT, "assistant " + SIDE_REPLY));
+            assertEquals(sideLoads, loaded(sideId), "and loads none of them, as the parent loads none");
+        }
+    }
+
+    @Test
+    void aSideCarriesOnlyTheSummarizedRequestsTheQuoteBudgetReachesAndCutsTheLastOneAsTheParentDoes() throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = summarizing(turns)) {
+            var chat = compactedParent(model);
+            // Newest first at four characters a token: MAY, then CHECKED, the included answer between them passed over.
+            int throughChecked = MAY.length() / 4 + CHECKED.length() / 4;
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, String.valueOf(throughChecked));
+            var exact = startSide(chat);
+            nextTurn(chat);
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, String.valueOf(throughChecked + 1));
+            var past = startSide(chat);
+            nextTurn(chat);
+
+            assertEquals(4, turns.size(), "each side's call, each followed by the parent's");
+            var steered = ConversationQueue.SteerForm.ASK.content(MAY);
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n"
+                            + quoted(chat, steered, MAY), quote(system(turns.get(1))),
+                    "a budget that ends on a request quotes it whole and none before it");
+            assertEquals(quote(system(turns.get(1))), quote(system(turns.get(0))));
+            assertEquals(List.of("user " + CHECKED, "user " + steered), behindFloor(exact));
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n"
+                            + quoted(chat, ASKED, "Wh\n[… 21 of 25 characters left out …]\ne?") + "\n\n"
+                            + quoted(chat, CHECKED, CHECKED) + "\n\n" + quoted(chat, steered, MAY),
+                    quote(system(turns.get(3))), "one token more quotes the next request cut to four characters");
+            assertEquals(quote(system(turns.get(3))), quote(system(turns.get(2))),
+                    "the side cuts it as the parent does");
+            assertEquals(List.of("user " + ASKED, "user " + CHECKED, "user " + steered), behindFloor(past),
+                    "the side carries the cut request whole");
+        }
+    }
+
+    @Test
+    void aSideOfAParentCompactedWithNoQuoteBudgetCarriesNoSummarizedRowAndQuotesNothing() throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = summarizing(turns)) {
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "0");
+            var chat = compactedParent(model);
+
+            var sideId = startSide(chat);
+            nextTurn(chat);
+
+            assertEquals(2, turns.size(), "the side's call, then the parent's");
+            assertEquals(summarySection(chat.conversationId()), summaryPart(system(turns.get(1))),
+                    "the parent's next turn reads the summary unquoted");
+            assertEquals(summaryPart(system(turns.get(1))), summaryPart(system(turns.get(0))), "and so does the side");
+            assertEquals(floor(chat.conversationId()), floor(sideId), "the side's floor is the parent's");
+            assertEquals(List.of(), behindFloor(sideId), "and it carries none of the summarized rows");
+        }
+    }
+
+    @Test
+    void aSideOfAParentNeverCompactedSendsNoQuoteAndNoSummaryAsTheParentsNextTurnSendsNone() throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = summarizing(turns)) {
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
+            var chat = AppClock.callWith(SUB_MICROSECOND, () -> seed(model));
+
+            var sideId = startSide(chat);
+            nextTurn(chat);
+
+            assertEquals(2, turns.size(), "the side's call, then the parent's");
+            assertEquals(List.of("", ""), List.of(summaryPart(system(turns.get(0))), summaryPart(system(turns.get(1)))),
+                    "neither prompt carries a quote, a summary or the search note");
+            assertNull(floor(sideId), "a side of a parent with no floor gets none");
+            assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + PROMPT, "assistant " + SIDE_REPLY),
+                    loaded(sideId));
         }
     }
 
@@ -819,10 +929,11 @@ class ApiSideConversationsTest extends FunctionalTest {
     private record SeededSide(long id, String lastAt) {}
 
     /**
-     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds, so
-     * seeding under it shows on any OS whether a test expects the time the API reads back.
+     * The system clock with a part below the microsecond, as Linux's has and macOS's lacks. H2 keeps microseconds,
+     * rounding half up, so seeding under it shows on any OS whether a test expects the time the API reads back, and,
+     * past 500 ns, whether code compares a row with a time it held in memory rather than read back (JF-691, JF-956).
      */
-    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(284));
+    private static final Clock SUB_MICROSECOND = Clock.offset(Clock.systemUTC(), Duration.ofNanos(600));
 
     /** An agent on {@code model} and its web conversation holding one exchange. */
     private Seeded seed(HeldModel model) {
@@ -893,6 +1004,111 @@ class ApiSideConversationsTest extends FunctionalTest {
             ConversationService.appendAssistantMessage(conversation, ROUND_REPLY, null);
             conversation.compactionSince = call.createdAt;
             conversation.save();
+        });
+    }
+
+    /** A model answering a summary call with a summary and any other with {@link #SIDE_REPLY}, recorded in {@code turns}. */
+    private static HeldModel summarizing(List<JsonObject> turns) throws IOException {
+        return HeldModel.replying(request -> {
+            if (request.toString().contains(SummaryFixture.SUMMARY_REQUEST_MARK)) {
+                return completion(SummaryFixture.asSummary("Move the rest of the year."));
+            }
+            turns.add(request);
+            return completion(SIDE_REPLY);
+        });
+    }
+
+    /**
+     * {@link #seed}'s chat, then {@link #CHECKED}, {@link #MAY} steered into a turn as an Ask and a side's answer the
+     * operator included, each answered at length, then {@link #KEPT} answered, all with a part below the microsecond;
+     * then {@code /compact}, which, keeping no tail, summarizes every row before the latest request.
+     */
+    private Seeded compactedParent(HeldModel model) {
+        var chat = AppClock.callWith(SUB_MICROSECOND, () -> {
+            var seeded = seed(model);
+            Tx.run(() -> {
+                Conversation conversation = Conversation.findById(seeded.conversationId());
+                ConversationService.appendUserMessage(conversation, CHECKED);
+                ConversationService.appendAssistantMessage(conversation, LONG_REPLY, null);
+                ConversationService.appendSteeredMessage(conversation,
+                        new ConversationQueue.Steered(MAY, ConversationQueue.SteerForm.ASK, AppClock.now(), null));
+                ConversationService.appendAssistantMessage(conversation, LONG_REPLY, null);
+                ConversationService.appendUserMessage(conversation, INCLUDED_LINE, null, null, INCLUDED);
+                ConversationService.appendAssistantMessage(conversation, LONG_REPLY, null);
+                ConversationService.appendUserMessage(conversation, KEPT);
+                ConversationService.appendAssistantMessage(conversation, "Moved.", null);
+                return null;
+            });
+            return seeded;
+        });
+        ConfigService.set(SessionCompactor.FORCED_KEEP_PERCENT_KEY, "0");
+        var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/compact")));
+        assertTrue(answer.get("content").getAsString().startsWith("> Conversation Compacted"),
+                "test precondition: " + answer);
+        assertEquals(List.of("user " + KEPT, "assistant Moved."), loaded(chat.conversationId()).subList(0, 2),
+                "test precondition: the summary ends before the latest request");
+        return chat;
+    }
+
+    /** Starts a side of {@code chat} on {@link #PROMPT} and waits for its first turn to end; the side's id. */
+    private long startSide(Seeded chat) throws InterruptedException {
+        var before = sideIds(chat.conversationId());
+        json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+        var started = new ArrayList<>(sideIds(chat.conversationId()));
+        started.removeAll(before);
+        assertEquals(1, started.size(), "one side started");
+        sides.addAll(started);
+        awaitIdle(started.getFirst());
+        return started.getFirst();
+    }
+
+    /** Sends {@link #NEXT} to {@code chat}'s parent and waits for its turn to end. */
+    private void nextTurn(Seeded chat) throws InterruptedException {
+        assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, NEXT)))
+                .get("status").getAsString());
+        awaitIdle(chat.conversationId());
+    }
+
+    /**
+     * A request of {@code chat}'s parent as a quote shows it: the minute its row holding {@code content} was saved at,
+     * read back, then each line of {@code words} behind "> ".
+     */
+    private static String quoted(Seeded chat, String content, String words) {
+        var savedAt = Tx.run(() -> {
+            Message row = Message.find("conversation.id = ?1 AND content = ?2", chat.conversationId(), content).first();
+            return row.createdAt;
+        });
+        var zone = TimezoneResolver.appZone();
+        return "[" + DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone).format(savedAt) + ", "
+                + zone.getId() + "]\n" + words.lines().map(line -> "> " + line).collect(Collectors.joining("\n"));
+    }
+
+    /** The quote of the user's summarized words a system prompt carries, up to the summary; empty when none. */
+    private static String quote(String system) {
+        int from = system.indexOf(SessionCompactor.VERBATIM_USER_HEADER);
+        if (from < 0) return "";
+        return system.substring(from, system.indexOf("\n\n" + SessionCompactor.PRIOR_SUMMARY_HEADER, from));
+    }
+
+    /** What a turn's prompt reads of {@code conversationId}'s one live summary: the header, then it under its label. */
+    private static String summarySection(long conversationId) {
+        return Tx.run(() -> {
+            var live = SessionCompaction.findLive(ConversationService.findById(conversationId));
+            assertEquals(1, live.size(), "one live summary");
+            var segment = live.getFirst();
+            return SessionCompactor.PRIOR_SUMMARY_HEADER + "\n\n" + SessionCompactor.segmentLabel(segment) + "\n\n"
+                    + segment.summary.strip();
+        });
+    }
+
+    /** {@code conversationId}'s rows before its floor, which none of its turns loads, as "role text"; none without one. */
+    private static List<String> behindFloor(long conversationId) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            if (conversation.compactionSince == null) return List.<String>of();
+            List<Message> rows = Message.find("conversation = ?1 AND createdAt < ?2 ORDER BY createdAt, id", conversation,
+                    conversation.compactionSince).fetch();
+            return rows.stream().map(m -> m.role + " " + m.content).toList();
         });
     }
 
