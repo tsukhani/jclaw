@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -12,6 +13,9 @@ import services.ConversationService;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -20,8 +24,8 @@ import java.util.regex.Pattern;
  * {@code GET /api/conversations/channels}. Complements
  * {@link ApiConversationsControllerTest} (CRUD, delete-by-filter, model
  * override) and {@link ApiConversationsControllerSearchTest} (the {@code q}
- * FTS path) by pinning the list {@code name}/{@code agentId} filters, the
- * paging window + {@code X-Total-Count} contract, the {@code compactionCount}
+ * FTS path) by pinning the list {@code name}/{@code peer}/{@code agentId} filters,
+ * the agent loaded with each row by the list query, the paging window + {@code X-Total-Count} contract, the {@code compactionCount}
  * bulk-fetch, the {@code /messages} success path and its optional row-shape
  * fields (reasoning / usage / subagentRunId / messageKind+metadata /
  * truncated / attachments), and the distinct-channels projection.
@@ -82,6 +86,57 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
                 "conversation under the filtered agent is present: " + body);
         assertFalse(body.contains("\"id\":" + data[2]),
                 "conversation under another agent is filtered out: " + body);
+    }
+
+    @Test
+    void listFilterByNameIgnoresTheCaseOfTheSearchTerm() {
+        login();
+        var ids = Tx.run(() -> {
+            var agent = newAgent("name-case-agent");
+            return new long[]{
+                newConv(agent, "web", "u-a", "Deployment logs for prod", 0),
+                newConv(agent, "web", "u-b", "grocery shopping list", 0)};
+        });
+
+        var resp = GET("/api/conversations?name=DEPLOY");
+        assertIsOk(resp);
+        assertEquals(List.of(ids[0]), listedIds(getContent(resp)));
+    }
+
+    @Test
+    void listFilterByPeerMatchesEveryPeerContainingTheTermInAnyCase() {
+        login();
+        var ids = Tx.run(() -> {
+            var agent = newAgent("peer-filter-agent");
+            return new long[]{
+                newConv(agent, "web", "alice", "one", 0),
+                newConv(agent, "web", "alice-admin", "two", 0),
+                newConv(agent, "web", "bob", "three", 0),
+                newConv(agent, "web", "carol", "four", 0)};
+        });
+
+        var resp = GET("/api/conversations?peer=ALICE");
+        assertIsOk(resp);
+        assertEquals(Set.of(ids[0], ids[1]), Set.copyOf(listedIds(getContent(resp))));
+    }
+
+    @Test
+    void listLoadsEachConversationsAgentInTheListQuery() {
+        login();
+        var ids = Tx.run(() -> {
+            var alpha = newAgent("fetch-alpha");
+            var beta = newAgent("fetch-beta");
+            return new long[]{
+                newConv(alpha, "web", "u-a", "alpha on web", 0),
+                newConv(beta, "web", "u-b", "beta on web", 0),
+                newConv(beta, "telegram", "u-c", "beta on telegram", 0)};
+        });
+
+        var listed = EntityFetches.of(Agent.class, () -> GET("/api/conversations?channel=web"));
+
+        assertIsOk(listed.result());
+        assertEquals(Set.of(ids[0], ids[1]), Set.copyOf(listedIds(getContent(listed.result()))));
+        assertEquals(0L, listed.fetches(), "each row's agent must come with the list query, not a select per agent");
     }
 
     // ── pagination window + X-Total-Count ─────────────────────────────
@@ -508,6 +563,14 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     // ── helpers ───────────────────────────────────────────────────────
 
     /** Count conversation rows by the once-per-row {@code compactionCount} field. */
+    private static List<Long> listedIds(String body) {
+        var ids = new ArrayList<Long>();
+        for (var row : JsonParser.parseString(body).getAsJsonArray()) {
+            ids.add(row.getAsJsonObject().get("id").getAsLong());
+        }
+        return ids;
+    }
+
     private static int countRows(String body) {
         return count(body, "\"compactionCount\":");
     }

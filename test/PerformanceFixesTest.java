@@ -1,5 +1,4 @@
 import models.Agent;
-import models.AgentBinding;
 import models.Conversation;
 import models.Task;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,16 +7,22 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationService;
+import services.TaskListQueryService;
 import services.Tx;
+import utils.AppClock;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests for the performance-critical-fixes proposal:
- * - N+1 query fix: bindings list with JOIN FETCH
- * - Transaction scope: concurrent runs without pool exhaustion
+ * - the task list's LEFT JOIN FETCH: each row's agent comes with the list query, and a task with no agent stays in
+ * - Transaction scope: a run releases its connection during the LLM call
  */
 class PerformanceFixesTest extends TransactionalUnitTest {
 
@@ -31,234 +36,38 @@ class PerformanceFixesTest extends TransactionalUnitTest {
         llm.ProviderRegistry.refresh(); // clear stale provider cache from prior tests
     }
 
-    // --- Task 5.10: JOIN FETCH query returns correct agent data ---
-
     @Test
-    void joinFetchBindingsQueryReturnsAgentFields() {
-        // Create two agents
-        var agent1 = new Agent();
-        agent1.name = "agent-alpha";
-        agent1.modelProvider = "openrouter";
-        agent1.modelId = "gpt-4.1";
-        agent1.enabled = true;
-        agent1.save();
-
-        var agent2 = new Agent();
-        agent2.name = "agent-beta";
-        agent2.modelProvider = "openrouter";
-        agent2.modelId = "gpt-4.1";
-        agent2.enabled = true;
-        agent2.save();
-
-        // Create 3 bindings for agent1, 2 for agent2
-        for (int i = 0; i < 3; i++) {
-            var b = new AgentBinding();
-            b.agent = agent1;
-            b.channelType = "telegram";
-            b.peerId = "peer-a" + i;
-            b.save();
-        }
-        for (int i = 0; i < 2; i++) {
-            var b = new AgentBinding();
-            b.agent = agent2;
-            b.channelType = "slack";
-            b.peerId = "peer-b" + i;
-            b.save();
-        }
-
-        // Execute the exact JOIN FETCH query used by ApiBindingsController.list()
-        var bindings = JPA.em()
-                .createQuery("SELECT b FROM AgentBinding b JOIN FETCH b.agent", AgentBinding.class)
-                .getResultList();
-
-        assertEquals(5, bindings.size(), "Should return all 5 bindings");
-
-        // Verify agent fields are populated (not lazy proxies that would fail outside transaction)
-        int alphaCount = 0, betaCount = 0;
-        for (var b : bindings) {
-            assertNotNull(b.agent, "Binding should have agent loaded");
-            assertNotNull(b.agent.name, "Agent name should be populated via JOIN FETCH");
-
-            if ("agent-alpha".equals(b.agent.name)) alphaCount++;
-            else if ("agent-beta".equals(b.agent.name)) betaCount++;
-        }
-        assertEquals(3, alphaCount, "agent-alpha should have 3 bindings");
-        assertEquals(2, betaCount, "agent-beta should have 2 bindings");
-    }
-
-    @Test
-    void joinFetchConversationsQueryWithFilters() {
-        var agent = new Agent();
-        agent.name = "convo-test-agent";
-        agent.modelProvider = "openrouter";
-        agent.modelId = "gpt-4.1";
-        agent.enabled = true;
-        agent.save();
-
-        // Create conversations across channels
-        ConversationService.create(agent, "web", "user1");
-        ConversationService.create(agent, "web", "user2");
-        ConversationService.create(agent, "telegram", "user3");
-
-        // Test unfiltered query
-        var all = JPA.em()
-                .createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent ORDER BY c.updatedAt DESC",
-                        Conversation.class)
-                .getResultList();
-        assertEquals(3, all.size());
-
-        // Test filtered query (same pattern as ApiConversationsController.listConversations)
-        var webOnly = JPA.em()
-                .createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE channelType = ?1 ORDER BY c.updatedAt DESC",
-                        Conversation.class)
-                .setParameter(1, "web")
-                .getResultList();
-        assertEquals(2, webOnly.size());
-        for (var c : webOnly) {
-            assertEquals("web", c.channelType);
-            assertNotNull(c.agent.name, "Agent should be fetched via JOIN FETCH");
-        }
-    }
-
-    @Test
-    void conversationsFiltersWordBoundaryPeerAndChannels() {
-        // Covers the filter pipeline in ApiConversationsController.listConversations:
-        // - Peer: case-insensitive LIKE (substring)
-        // - Name: SQL LIKE pre-filter + Java \b regex post-filter (word-boundary)
-        //   so "Hi" matches "Hi there" and "Hi, team" but not "Hide"
-        // - Distinct channels for the channels dropdown
-        var agent = new Agent();
-        agent.name = "filter-test-agent";
-        agent.modelProvider = "openrouter";
-        agent.modelId = "gpt-4.1";
-        agent.enabled = true;
-        agent.save();
-
-        var a = ConversationService.create(agent, "web", "alice");
-        a.preview = "Hi there, welcome";
-        a.save();
-
-        var b = ConversationService.create(agent, "web", "bob");
-        b.preview = "Hide the secrets";
-        b.save();
-
-        var c = ConversationService.create(agent, "slack", "alice-admin");
-        c.preview = "Say hi to the team";
-        c.save();
-
-        var d = ConversationService.create(agent, "slack", "carol");
-        d.preview = "Kubernetes debugging";
-        d.save();
-
-        // --- Peer filter: case-insensitive substring LIKE on peerId ---
-        var byPeer = JPA.em()
-                .createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE LOWER(peerId) LIKE ?1 ORDER BY c.updatedAt DESC",
-                        Conversation.class)
-                .setParameter(1, "%alice%")
-                .getResultList();
-        assertEquals(2, byPeer.size(), "peer 'alice' should match both 'alice' and 'alice-admin'");
-
-        // --- Name filter: Java-side \b regex, matching the controller logic ---
-        // Stage 1: SQL LIKE pre-filter (returns Hi/Hide/hi candidates).
-        var candidates = JPA.em()
-                .createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE LOWER(preview) LIKE ?1 ORDER BY c.updatedAt DESC",
-                        Conversation.class)
-                .setParameter(1, "%hi%")
-                .getResultList();
-        assertEquals(3, candidates.size(), "SQL LIKE should pre-match Hi, Hide, and hi (but not Kubernetes)");
-
-        // Stage 2: Java \b word-boundary regex — this is the exact pattern
-        // the controller compiles. "Hide" should drop; "Hi there" and
-        // "Say hi to the team" should remain.
-        var pattern = java.util.regex.Pattern.compile(
-                "\\b" + java.util.regex.Pattern.quote("Hi") + "\\b",
-                java.util.regex.Pattern.CASE_INSENSITIVE);
-        long refined = candidates.stream()
-                .filter(x -> x.preview != null && pattern.matcher(x.preview).find())
-                .count();
-        assertEquals(2, refined, "word-boundary filter should drop 'Hide'");
-
-        // And sanity-check that 'Hide' really is excluded by the regex.
-        assertFalse(pattern.matcher("Hide the secrets").find(), "Hide must not match \\bHi\\b");
-        assertTrue(pattern.matcher("Hi there, welcome").find(), "Hi at start must match");
-        assertTrue(pattern.matcher("Say hi to the team").find(), "lowercase hi as a word must match");
-
-        // --- Distinct channels query (for the channels dropdown endpoint) ---
-        var channels = JPA.em()
-                .createQuery("SELECT DISTINCT c.channelType FROM Conversation c ORDER BY c.channelType", String.class)
-                .getResultList();
-        assertEquals(2, channels.size());
-        assertEquals("slack", channels.getFirst());
-        assertEquals("web", channels.get(1));
-    }
-
-    @Test
-    void joinFetchTasksQueryWithLeftJoin() {
+    void theTaskListKeepsATaskWithNoAgentAndLoadsTheOthersAgentWithItsRow() {
         var agent = new Agent();
         agent.name = "task-test-agent";
         agent.modelProvider = "openrouter";
         agent.modelId = "gpt-4.1";
         agent.enabled = true;
         agent.save();
+        var older = Instant.parse("2026-01-01T00:00:00Z");
+        var withAgent = AppClock.callWith(Clock.fixed(older, ZoneOffset.UTC), () -> newTask("With agent", agent));
+        var withoutAgent = AppClock.callWith(Clock.fixed(older.plusSeconds(60), ZoneOffset.UTC),
+                () -> newTask("No agent", null));
+        JPA.em().flush();
+        JPA.em().clear();
 
-        // Create tasks with and without agents
-        var task1 = new Task();
-        task1.name = "With agent";
-        task1.agent = agent;
-        task1.type = Task.Type.IMMEDIATE;
-        task1.status = Task.Status.PENDING;
-        task1.save();
+        var listed = EntityFetches.of(Agent.class,
+                () -> TaskListQueryService.query(null, null, null, null, null, null, null, null));
 
-        var task2 = new Task();
-        task2.name = "No agent";
-        task2.agent = null;
-        task2.type = Task.Type.IMMEDIATE;
-        task2.status = Task.Status.PENDING;
-        task2.save();
-
-        // LEFT JOIN FETCH should include tasks without agents
-        var tasks = JPA.em()
-                .createQuery("SELECT t FROM Task t LEFT JOIN FETCH t.agent ORDER BY t.createdAt DESC",
-                        Task.class)
-                .getResultList();
-        assertEquals(2, tasks.size(), "LEFT JOIN FETCH should include tasks with null agent");
-
-        boolean foundWithAgent = false, foundWithoutAgent = false;
-        for (var t : tasks) {
-            if (t.agent != null && "task-test-agent".equals(t.agent.name)) foundWithAgent = true;
-            if (t.agent == null) foundWithoutAgent = true;
-        }
-        assertTrue(foundWithAgent, "Should include task with agent");
-        assertTrue(foundWithoutAgent, "Should include task without agent (LEFT JOIN)");
+        assertEquals(List.of(withoutAgent, withAgent), listed.result().tasks().stream().map(t -> t.id).toList());
+        assertEquals(2L, listed.result().total());
+        assertEquals("task-test-agent", listed.result().tasks().get(1).agent.name);
+        assertEquals(0L, listed.fetches(), "each row's agent must come with the list query, not a select per agent");
     }
 
-    // --- Task 4.7: Synchronous run releases connection during LLM phase ---
-
-    @Test
-    void syncRunReleasesConnectionBeforeLlmCall() {
-        // Create an agent with no provider configured — run() exercises the
-        // Tx.run() setup path and returns early with "No LLM provider configured"
-        // without holding the connection through an LLM call.
-        var agent = new Agent();
-        agent.name = "pool-test-agent";
-        agent.modelProvider = "nonexistent";
-        agent.modelId = "test-model";
-        agent.enabled = true;
-        agent.save();
-
-        var convo = ConversationService.create(agent, "web", "user1");
-
-        // This should complete without holding a connection during the "LLM call" phase.
-        // With the old code, it would hold the Play request transaction the entire time.
-        // With the new code, the setup Tx.run() completes, and if the LLM call fails,
-        // the error is returned without a connection pool leak.
-        var result = agents.AgentRunner.run(agent, convo, "Hello");
-        assertNotNull(result, "run() should return a result, not throw");
-        assertNotNull(result.response(), "Response should not be null");
-
-        // Verify the user message was persisted (inside the setup Tx.run)
-        var messages = ConversationService.loadRecentMessages(convo);
-        assertTrue(messages.size() >= 1, "User message should have been persisted");
+    private static Long newTask(String name, Agent agent) {
+        var task = new Task();
+        task.name = name;
+        task.agent = agent;
+        task.type = Task.Type.IMMEDIATE;
+        task.status = Task.Status.PENDING;
+        task.save();
+        return task.id;
     }
 
     /**

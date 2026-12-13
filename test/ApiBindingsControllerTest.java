@@ -1,9 +1,13 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.AgentBinding;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Functional HTTP tests for {@code ApiBindingsController} — the generic
@@ -116,6 +120,27 @@ class ApiBindingsControllerTest extends FunctionalTest {
                 "expected peerId 12345: " + body);
         assertTrue(body.contains("\"agentName\":\"alpha\""),
                 "expected agentName alpha: " + body);
+    }
+
+    @Test
+    void listLoadsEachBindingsAgentInTheListQuery() {
+        login();
+        var alpha = seedAgent("fetch-alpha");
+        var beta = seedAgent("fetch-beta");
+        var first = seedBinding(alpha, "telegram", "11111", 0);
+        var second = seedBinding(alpha, "slack", "U11", 0);
+        var third = seedBinding(beta, "telegram", "22222", 0);
+
+        var listed = EntityFetches.of(Agent.class, () -> GET("/api/bindings"));
+
+        assertIsOk(listed.result());
+        var agentNameById = new HashMap<Long, String>();
+        for (var row : JsonParser.parseString(getContent(listed.result())).getAsJsonArray()) {
+            var binding = row.getAsJsonObject();
+            agentNameById.put(binding.get("id").getAsLong(), binding.get("agentName").getAsString());
+        }
+        assertEquals(Map.of(first, "fetch-alpha", second, "fetch-alpha", third, "fetch-beta"), agentNameById);
+        assertEquals(0L, listed.fetches(), "each binding's agent must come with the list query, not a select per agent");
     }
 
     // ==========================================================
