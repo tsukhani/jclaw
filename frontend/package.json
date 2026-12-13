@@ -62,7 +62,7 @@
     "axe-core": "^4.12.1",
     "eslint": "^10.7.0",
     "eslint-plugin-vuejs-accessibility": "^2.5.0",
-    "globals": "17.14.0",
+    "globals": "17.15.0",
     "h3": "^1.15.11",
     "html-validate": "^11.22.1",
     "jsdom": "^31.0.0",
