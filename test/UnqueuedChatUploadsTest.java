@@ -362,6 +362,34 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertEquals(List.of("B"), Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
                 .map(InterruptedRequests.View::text).toList());
         awaitIdle(convo);
+        assertFalse(ConversationQueue.stopListedRequest(convo.id, handedGeneration),
+                "the stopped turn's end forgot what its stop listed");
+    }
+
+    @Test
+    void aWebRequestTheStopCannotListAsInterruptedDeletesItsUploads() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var failure = "Stopped request of conversation " + convo.id + " not listed as interrupted: ";
+
+        var warnings = EventLogger.captureMatchingForTest(e -> e.message().startsWith(failure), _ -> {
+            try {
+                // Past peer_id's 255 characters, so the stop's insert of B's row fails.
+                stopTheHandedRequestBeforeItsSave(convo, message(convo, "A", running.input()), "web", "x".repeat(256),
+                        b);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+        assertEquals(List.of("WARN queue null null " + failure), warnings.stream()
+                .map(e -> String.join(" ", e.level(), e.category(), e.agentId(), e.channel(),
+                        e.message().substring(0, failure.length())))
+                .toList());
     }
 
     @ParameterizedTest(name = "{0}")

@@ -94,7 +94,8 @@ public final class QueueDrainOrchestrator {
      * message's re-processing fails.
      *
      * <p>{@code generation} is the one the caller acquired with; after an operator
-     * {@link ConversationQueue#stop} it is stale and this call changes nothing (GH-12).
+     * {@link ConversationQueue#stop} it is stale and this call changes nothing (GH-12) but ending
+     * {@link ConversationQueue#stopListedRequest}'s answer for it.
      */
     static void processQueueDrain(Long conversationId, long generation) {
         // JCLAW-117: drain() now keeps processing=true when it returns a

@@ -798,7 +798,8 @@ public class ConversationQueue {
      * the stop marker, hand the conversation to the next pending message or, with none, release it so the next send
      * acquires instead of queueing, and end the turn on the conversation's stream as stopped. A request the turn has
      * written but not committed gets its marker once it commits, and only then is the conversation handed on (JF-225).
-     * The stopped turn's later release carries a stale generation and is a no-op. The operator's Stop makes this stop through
+     * The stopped turn's later release carries a stale generation and changes nothing but ending
+     * {@link #stopListedRequest}'s answer for that generation. The operator's Stop makes this stop through
      * {@link #stopOperatorTurn}; tests drive the queue through this one.
      *
      * @return {@code true} when a turn owned the conversation and was stopped; {@code false}, changing nothing,
@@ -1005,7 +1006,7 @@ public class ConversationQueue {
                     markerFailure != null, markerOwed);
             listed = listing.listed();
             listFailure = listing.failure();
-            if (listing.ownerListed()) state.listedStops.add(stoppedGeneration);
+            if (listed) state.listedStops.add(stoppedGeneration);
             release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
@@ -1040,12 +1041,9 @@ public class ConversationQueue {
 
     private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
 
-    /**
-     * @param listed      whether any request was listed, the owner's or one steered into its turn
-     * @param ownerListed whether the owner's own request was
-     */
-    private record StopListing(boolean listed, boolean ownerListed, @Nullable RuntimeException failure) {
-        static final StopListing NONE = new StopListing(false, false, null);
+    /** @param listed whether the owner's request was listed, with any steered into its turn */
+    private record StopListing(boolean listed, @Nullable RuntimeException failure) {
+        static final StopListing NONE = new StopListing(false, null);
     }
 
     /**
@@ -1064,23 +1062,21 @@ public class ConversationQueue {
             return StopListing.NONE;
         }
         // Under the lock, as the marker is, so a reread the hand-over cues finds it listed.
-        boolean ownerListed = false;
         boolean listed = false;
         try {
             var entry = InterruptedRequests.record(conversationId, owner, interrupter,
                     state.ownerRequestPending ? null : marker);
-            if (entry != null) {
-                if (markerOwed) state.markerOwedEntry = entry;
-                ownerListed = true;
-                listed = true;
-            }
+            // Only a gone conversation lists nothing, and then no steered request can be listed either.
+            if (entry == null) return StopListing.NONE;
+            if (markerOwed) state.markerOwedEntry = entry;
+            listed = true;
             // Its row is saved, under the turn's own: the marker closes both, and either can run again.
             for (var steered : steeredIntoOwner(state)) {
-                if (InterruptedRequests.record(conversationId, steered, interrupter, null) != null) listed = true;
+                InterruptedRequests.record(conversationId, steered, interrupter, null);
             }
-            return new StopListing(listed, ownerListed, null);
+            return new StopListing(true, null);
         } catch (RuntimeException e) {
-            return new StopListing(listed, ownerListed, e);
+            return new StopListing(listed, e);
         }
     }
 
