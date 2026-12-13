@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.BackgroundCompletion;
+import agents.QueueDrainOrchestrator;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.sun.net.httpserver.HttpServer;
@@ -33,16 +34,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 /**
- * JF-76: what a turn's memories cite as their source is the USER row that turn saved, not whichever USER row is newest
- * by the time the memory is written. An inline subagent writes its task into its parent's conversation as a USER row
- * mid-turn, so the newest row can be the child's while the parent's turn still runs.
+ * JF-76: what a turn's memories cite as their source is the USER row the turn answers: the one it saved, else the notice
+ * it was woken to read, else, for a resume with no notice, the row newest at its start. Never whichever USER row is
+ * newest by the time the memory is written: an inline subagent writes its task into its parent's conversation as a USER
+ * row mid-turn, so the newest row can be the child's while the parent's turn still runs.
  */
 class MemoryCaptureSourceTest extends UnitTest {
 
     private static final String MODEL = "capture-source-model";
     private static final String INLINE_CHILD = "jf76_inline_child";
+    private static final String PARALLEL_PROBE = "jf76_parallel_probe";
+    private static final String READ_PROBE = "jf76_read_probe";
     private static final String REQUEST = "Check the nginx configs, then remember where the router is.";
     private static final String CHILD_TASK = "Summarise the three nginx configs.";
     private static final String OPERATOR_FACT = "The user keeps the router upstairs";
@@ -184,6 +189,58 @@ class MemoryCaptureSourceTest extends UnitTest {
         assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
     }
 
+    @Test
+    void aStoreDispatchedBesideOtherCallsCitesTheTurnsRequestThoughAnInlineChildSavedOneSince() {
+        var parent = agent(null);
+        var child = agent(parent);
+        var seen = new CopyOnWriteArrayList<Long>();
+        ToolRegistryFixture.publishForTest(List.of(inlineChild(child), new MemoryTool(),
+                requestProbe(PARALLEL_PROBE, true, seen), requestProbe(READ_PROBE, false, seen)));
+        // The store runs in its own serial group, the parallel-safe probe on a thread of its own, and the two read-only
+        // probes at once in theirs: each way a round of several calls reaches a tool.
+        script.addAll(List.of(toolCall(INLINE_CHILD, "{}"), reply("Three configs, all fine."),
+                toolCalls(storeCall(OPERATOR_FACT), call(PARALLEL_PROBE, "{}"), call(READ_PROBE, "{}"),
+                        call(READ_PROBE, "{}")),
+                reply("Done.")));
+        var conv = conversation(parent);
+
+        assertEquals("Done.", AgentRunner.run(parent, conv, REQUEST, null).response());
+
+        var rows = userRows(conv.id);
+        assertEquals(List.of(REQUEST, CHILD_TASK), rows.stream().map(m -> m.content).toList(),
+                "test precondition: the child's task is the newest USER row when the parent's round runs");
+        var request = rows.getFirst().id;
+        assertEquals(List.of(List.of(OPERATOR_FACT, request), List.of(request, request, request)),
+                List.of(storedSourceOf(parent), new ArrayList<>(seen)));
+    }
+
+    @Test
+    void aWakeDrainedFromBehindABusyTurnStoresCitingTheAnnounceThoughAnInlineChildSavedARowSince() throws Exception {
+        var parent = agent(null);
+        var child = agent(parent);
+        ToolRegistryFixture.publishForTest(List.of(inlineChild(child), new MemoryTool()));
+        script.addAll(List.of(toolCall(INLINE_CHILD, "{}"), reply("Three configs, all fine."), store(OPERATOR_FACT),
+                reply("Read it.")));
+        var conv = conversation(parent);
+        long held = ConversationQueue.tryAcquireOwnership(conv.id,
+                new ConversationQueue.QueuedMessage("held", conv.channelType, conv.peerId, parent), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "test precondition: the conversation was free");
+        var announce = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(conv.id), ANNOUNCE,
+                SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, ANNOUNCE_METADATA).id);
+        BackgroundCompletion.wake(parent, conv, announce, true);
+        var handed = ConversationQueue.drain(conv.id, held);
+        assertEquals(List.of(announce), handed.stream().map(ConversationQueue.QueuedMessage::notice).toList(),
+                "test precondition: the wake waited behind the busy turn");
+
+        QueueDrainOrchestrator.runOwned(conv.id, held, handed);
+        awaitReply(conv.id, "Read it.");
+
+        assertEquals(List.of(ANNOUNCE, CHILD_TASK), userRows(conv.id).stream().map(m -> m.content).toList(),
+                "test precondition: the child's task is the newest USER row when the parent stores");
+        assertEquals(List.of(OPERATOR_FACT, announce), storedSourceOf(parent));
+        assertFalse(MemoryAutoCapture.captureRequestedForTest(conv.id));
+    }
+
     private Agent agent(Agent parent) {
         var name = "jf76-" + UUID.randomUUID().toString().substring(0, 8);
         var agent = Tx.run(() -> {
@@ -222,6 +279,23 @@ class MemoryCaptureSourceTest extends UnitTest {
         };
     }
 
+    /** A tool that records the request id its dispatch exposes ({@link ToolContext#requestId}). */
+    private static ToolRegistry.Tool requestProbe(String name, boolean parallelSafe, List<Long> seen) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return name; }
+            @Override public String description() { return "Records the request it runs for"; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public boolean parallelSafe() { return parallelSafe; }
+            @Override public boolean readsOnly(String argsJson) { return true; }
+            @Override public String execute(String argsJson, Agent agent) {
+                seen.add(ToolContext.requestId());
+                return "ok";
+            }
+        };
+    }
+
     private static List<Message> userRows(Long conversationId) {
         return Tx.run(() -> {
             var rows = new ArrayList<Message>();
@@ -247,6 +321,20 @@ class MemoryCaptureSourceTest extends UnitTest {
         });
     }
 
+    private static void awaitReply(Long conversationId, String text) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!replied(conversationId, text) && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(replied(conversationId, text), "the drained turn never ended on " + text);
+    }
+
+    private static boolean replied(Long conversationId, String text) {
+        return !ConversationQueue.isBusy(conversationId) && Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", conversationId,
+                    MessageRole.ASSISTANT.value).fetch(1);
+            return !rows.isEmpty() && text.equals(rows.getFirst().content);
+        });
+    }
+
     /** The one memory {@code agent} holds, as its text, actor, author type and source message. */
     private static List<Object> memoryOf(Agent agent) {
         return Tx.run(() -> {
@@ -258,16 +346,30 @@ class MemoryCaptureSourceTest extends UnitTest {
     }
 
     private static String store(String fact) {
-        return toolCall("memory", "{\\\"action\\\":\\\"store\\\",\\\"text\\\":\\\"" + fact + "\\\",\\\"category\\\":\\\"fact\\\"}");
+        return toolCalls(storeCall(fact));
+    }
+
+    private static String storeCall(String fact) {
+        return call("memory", "{\\\"action\\\":\\\"store\\\",\\\"text\\\":\\\"" + fact + "\\\",\\\"category\\\":\\\"fact\\\"}");
     }
 
     private static String toolCall(String tool, String escapedArgs) {
+        return toolCalls(call(tool, escapedArgs));
+    }
+
+    private static String call(String tool, String escapedArgs) {
         return """
-                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
-                {"id":"call_%s","type":"function","function":{"name":"%s","arguments":"%s"}}]},
+                {"id":"call_%s","type":"function","function":{"name":"%s","arguments":"%s"}}"""
+                .formatted(UUID.randomUUID().toString().substring(0, 8), tool, escapedArgs);
+    }
+
+    /** One model reply making {@code calls}, each a {@link #call}. */
+    private static String toolCalls(String... calls) {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[%s]},
                 "finish_reason":"tool_calls"}],
                 "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}"""
-                .formatted(UUID.randomUUID().toString().substring(0, 8), tool, escapedArgs);
+                .formatted(String.join(",", calls));
     }
 
     private static String reply(String content) {
