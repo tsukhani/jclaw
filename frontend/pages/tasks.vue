@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Task, TaskRunView, TaskRunMessageView, TranscriptSearchHit, TaskStats, RecentRunView, SubagentRunView } from '~/types/api'
+import type { Agent, Task, TaskRunView, TaskRunMessageView, TranscriptSearchHit, TaskStats, RecentRunView, SubagentRunView } from '~/types/api'
 import {
   ArrowDownIcon,
   ArrowPathIcon,
@@ -66,6 +66,9 @@ const view = computed<View>({
   },
 })
 
+// GET /api/tasks filters by agentId, so the agent: token's name resolves to an id here.
+const { data: agentList } = await useFetch<Agent[]>('/api/agents', { default: () => [] })
+
 const url = computed(() => {
   const params = new URLSearchParams()
   // JCLAW-304: q is the FTS keyword; backend resolves it against the
@@ -74,7 +77,10 @@ const url = computed(() => {
   if (qFilter.value) params.set('q', qFilter.value)
   if (statusFilter.value) params.set('status', statusFilter.value)
   if (typeFilter.value) params.set('type', typeFilter.value)
-  if (agentFilter.value) params.set('agent', agentFilter.value)
+  if (agentFilter.value) {
+    const agent = agentList.value.find(a => a.name.toLowerCase() === agentFilter.value.toLowerCase())
+    if (agent) params.set('agentId', String(agent.id))
+  }
   // Reminders live on their own /reminders page (different mental model:
   // personal nudges vs background automation). Filter them out here so
   // the Tasks list stays focused on automation work.
