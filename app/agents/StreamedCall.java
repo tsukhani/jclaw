@@ -21,10 +21,11 @@ import java.util.function.Consumer;
 final class StreamedCall {
 
     /**
-     * A turn's calls: whether no reader is attached, the broadcast their deltas go out on, if any, and the flag that
-     * stops them.
+     * A turn's calls: whether no reader is attached, the broadcast their deltas go out on, if any, the flag that
+     * stops them, and whether the turn has logged its stop.
      */
-    private record Mode(boolean unread, @Nullable TurnBroadcast publishes, AtomicBoolean cancel) {}
+    private record Mode(boolean unread, @Nullable TurnBroadcast publishes, AtomicBoolean cancel,
+                        AtomicBoolean stopLogged) {}
 
     private static final ScopedValue<Mode> MODE = ScopedValue.newInstance();
 
@@ -35,7 +36,16 @@ final class StreamedCall {
      * published on {@code publishes}, when given; a nested turn binds its own.
      */
     static void run(boolean reader, @Nullable TurnBroadcast publishes, AtomicBoolean cancel, Runnable turn) {
-        ScopedValue.where(MODE, new Mode(!reader, publishes, cancel)).run(turn);
+        ScopedValue.where(MODE, new Mode(!reader, publishes, cancel, new AtomicBoolean())).run(turn);
+    }
+
+    /**
+     * Whether the cancel of {@code stopped} is still to be logged, which claims it: once a turn for the turn's own flag,
+     * whose stop an early return out of a later round meets at several checkpoints; every time for any other flag.
+     */
+    static boolean claimStopLine(AtomicBoolean stopped) {
+        if (!MODE.isBound() || MODE.get().cancel() != stopped) return true;
+        return MODE.get().stopLogged().compareAndSet(false, true);
     }
 
     /** Whether the turn on this thread has no reader attached; false outside a turn. */

@@ -476,11 +476,10 @@ public class VoiceController extends WebSocketController {
 
     /**
      * Cancel the overlay's in-flight turn and, while it still owns its conversation, stop it through the queue as the
-     * operator's Stop does, so the conversation is free for the next utterance at once (JF-222). A cancel alone reaches
-     * a turn waiting on its model only at the next 5 s poll of its flag, and an utterance arriving before then would
-     * queue behind it. Voice's stop also drops any utterance still waiting: the newest replaces it. A turn the overlay
-     * did not start, such as a subagent's completion, is not stopped, but the overlay's utterance waiting behind it is
-     * dropped (JF-702).
+     * operator's Stop does, so the conversation is free for the next utterance at once (JF-222). A cancel alone frees
+     * it only once the turn has wound down, and an utterance arriving before then would queue behind it. Voice's stop
+     * also drops any utterance still waiting: the newest replaces it. A turn the overlay did not start, such as a
+     * subagent's completion, is not stopped, but the overlay's utterance waiting behind it is dropped (JF-702).
      *
      * @return whether the overlay had a turn in flight
      */

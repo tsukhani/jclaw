@@ -337,7 +337,7 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
 
     /**
      * A streamed reply whose first token goes out at once, then {@code next} once {@code rest} opens, and its end once
-     * {@code end} does: until then the runner waits on the stream and looks at its cancel flag only every 5 s.
+     * {@code end} does: until then a flag set with no stop's cancel actions leaves the runner waiting on the stream.
      */
     private static Responder holdAfterFirstToken(CountDownLatch rest, String next, CountDownLatch end) {
         return exchange -> {

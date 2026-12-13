@@ -44,6 +44,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -268,14 +269,23 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "Say hello",
                     new AtomicBoolean(), tab.callbacks(), null);
             awaitToken(sink, "Hel");
+            // Read as the watchers' terminal goes out: the stop's cancel, which ends the runner's wait at once, comes after.
+            var endedWhenHeard = new AtomicLong(-1);
+            var observing = ConversationTurnStream.observeTerminalFramesForTest((id, _) -> {
+                if (convo.id.equals(id)) endedWhenHeard.compareAndSet(-1, tab.ended.getCount());
+            });
             var stopped = new AtomicBoolean();
-            var stopping = Thread.ofVirtual().start(() -> stopped.set(ConversationQueue.stop(convo.id)));
-            stopping.join(10_000);
+            try {
+                var stopping = Thread.ofVirtual().start(() -> stopped.set(ConversationQueue.stop(convo.id)));
+                stopping.join(10_000);
+            } finally {
+                observing.run();
+            }
             assertTrue(stopped.get(), "the stop found the turn");
 
             var heard = ConversationTurnStreamTest.data(sink.awaitData(STOPPED));
             assertEquals(List.of("init", "token", "stopped"), heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
-            assertEquals(1, tab.ended.getCount(), "the watchers heard before the runner looked at its flag");
+            assertEquals(1, endedWhenHeard.get(), "the watchers heard before the runner looked at its flag");
             assertNull(ConversationTurnStream.current(convo.id));
         } finally {
             rest.countDown();
@@ -1099,7 +1109,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     /**
      * A streamed reply whose first token goes out at once, its second once {@code rest} opens, and its end once
-     * {@code end} does: until then the runner waits on the stream and looks at its cancel flag only every 5 s.
+     * {@code end} does: until then a flag set with no stop's cancel actions leaves the runner waiting on the stream.
      */
     private static Responder holdAfterFirstToken(CountDownLatch rest, CountDownLatch end) {
         return (exchange, request) -> {

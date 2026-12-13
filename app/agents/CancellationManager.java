@@ -20,22 +20,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <ol>
  *   <li>Between LLM rounds via {@link #checkCancelled} — the most common
  *       checkpoint, called at safe boundaries in the streaming loop.</li>
- *   <li>During accumulator polling via {@link #awaitAccumulatorOrCancel}
- *       — composed atop {@code checkCancelled} on a 5 s polling window so
- *       a long-running streamed response can be torn down without hammering
- *       the flag.</li>
+ *   <li>While a model call runs, via {@link #awaitAccumulatorOrCancel},
+ *       whose wait the turn's cancel ends by ending the call.</li>
  *   <li>On detection, the cancellation is logged via {@code EventLogger}
- *       with {@link #STREAM_CANCELLED_MSG} so operators can correlate the
- *       cancel with the round in which it landed.</li>
+ *       with {@link #STREAM_CANCELLED_MSG}, once a turn, so operators can
+ *       correlate the cancel with the round in which it landed.</li>
  *   <li>When synthesis was canceled before the model produced any content,
  *       {@link #cancelledReturn} chooses between handing back prior content
  *       (if any) and emitting a labeled fallback so the client UI doesn't
  *       render an empty assistant turn.</li>
  * </ol>
  *
- * <p>The class is intentionally state-less — every method is a pure
- * function of its arguments, with side effects only via {@link EventLogger}
- * and the caller-supplied callbacks. The subagent-side cancellation path
+ * <p>The class keeps no state of its own: its side effects go through
+ * {@link EventLogger}, {@link TurnCancellation} and the caller-supplied
+ * callbacks, and whether a turn has logged its cancel is the turn's
+ * ({@link StreamedCall}). The subagent-side cancellation path
  * (cooperative {@link services.SubagentRegistry} flag plus
  * {@link RunCancelledException}) is a separate concern that
  * stays in {@code AgentRunner} alongside the subagent-scope code (JCLAW-291)
@@ -50,9 +49,9 @@ public final class CancellationManager {
 
     /**
      * Check whether the streaming client has disconnected. Logs the
-     * cancellation when detected, fires {@code onCancel} so transports
-     * can quiesce side-channel state (e.g. the Telegram typing heartbeat
-     * — JCLAW-181 follow-up), and returns {@code true} so the caller
+     * cancellation the first time a turn sees it, fires {@code onCancel} so
+     * transports can quiesce side-channel state (e.g. the Telegram typing
+     * heartbeat — JCLAW-181 follow-up), and returns {@code true} so the caller
      * can short-circuit. {@code onCancel} itself is idempotent on every
      * wired implementation, so multiple checkpoints along an early-return
      * path are safe.
@@ -61,7 +60,9 @@ public final class CancellationManager {
                                   @Nullable String channelType,
                                   AgentRunner.StreamingCallbacks cb) {
         if (isCancelled != null && isCancelled.get()) {
-            EventLogger.info("llm", agent.name, channelType, STREAM_CANCELLED_MSG);
+            if (StreamedCall.claimStopLine(isCancelled)) {
+                EventLogger.info("llm", agent.name, channelType, STREAM_CANCELLED_MSG);
+            }
             if (cb != null && cb.onCancel() != null) cb.onCancel().run();
             return true;
         }
@@ -69,21 +70,21 @@ public final class CancellationManager {
     }
 
     /**
-     * Poll an accumulator for completion, checking for cancellation every
-     * 5 s. Returns {@code true} if the accumulator completed with the turn
-     * still live, {@code false} if the turn was canceled while it waited or
-     * by the time the call settled (in which case the cancellation has
-     * already been logged via {@link #checkCancelled}). A stop settles a
-     * call no reader watches itself, on the stop's error
-     * ({@link StreamedCall}), so the wait can end without seeing the flag.
+     * Wait for an accumulator to settle. Returns {@code true} if it settled with the turn still live, {@code false} if
+     * the turn was canceled by then (in which case the cancellation has already been logged via
+     * {@link #checkCancelled}). The wait has no timeout, as many virtual threads must not park timed (JDK-8373224):
+     * {@link TurnCancellation#cancel} ends it by ending the call ({@link LlmProvider.StreamAccumulator#cancel}), and a
+     * flag set without it is seen once the call settles. A call no reader watches has settled already, its stop
+     * having ended it ({@link StreamedCall}).
      */
-    static boolean awaitAccumulatorOrCancel(LlmProvider.StreamAccumulator accumulator,
-                                            @Nullable AtomicBoolean isCancelled,
+    static boolean awaitAccumulatorOrCancel(LlmProvider.StreamAccumulator accumulator, AtomicBoolean isCancelled,
                                             Agent agent, @Nullable String channelType,
                                             AgentRunner.StreamingCallbacks cb)
             throws InterruptedException {
-        while (!accumulator.awaitCompletion(5000)) {
-            if (checkCancelled(isCancelled, agent, channelType, cb)) return false;
+        if (!accumulator.complete()) {
+            try (var _ = TurnCancellation.register(isCancelled, accumulator::cancel)) {
+                accumulator.awaitCompletion();
+            }
         }
         return !checkCancelled(isCancelled, agent, channelType, cb);
     }

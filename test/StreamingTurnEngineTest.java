@@ -1,8 +1,10 @@
 import agents.AgentRunner;
+import agents.CancellationManager;
 import agents.RunCancelledException;
 import agents.ToolRegistry;
 import agents.ToolResultPruner;
 import agents.TurnBroadcast;
+import agents.TurnCancellation;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.TurnRouting;
@@ -11,6 +13,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
+import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
@@ -52,6 +55,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -94,6 +98,8 @@ class StreamingTurnEngineTest extends UnitTest {
             + "the conversation history above — try rephrasing your request or switching to a larger model.]*";
     /** A web turn's stop marker over the text it had streamed. */
     private static final String STOPPED_MID_REPLY = "%s\n\n" + ConversationService.STOPPED_REPLY_NOTE;
+    /** What a streamed turn logs as it ends on its stop ({@code CancellationManager}). */
+    private static final String STREAM_CANCELED = "Stream canceled by client disconnect";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -1333,7 +1339,6 @@ class StreamingTurnEngineTest extends UnitTest {
         withFallback(convo.agent);
         var tab = new Tab();
 
-        // Under the 5 s at which the turn's own wait would notice the stop.
         var outcome = stoppedOnceHeld(convo, ASK, tab, held, Duration.ofSeconds(3));
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
@@ -1491,6 +1496,220 @@ class StreamingTurnEngineTest extends UnitTest {
         assertStoppedNotFailed(tab);
         assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT),
                 rowsAfterTheSeededExchange(convo.id));
+    }
+
+    // --- a stop during the wait on a model call (JF-894) ---
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnItsFirstCallWithinASecond() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL), models(), "a call its stop ended is no failure for the fallback to answer");
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnTheRetryOfAServerErrorWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(status(500, "down"), held));
+        var convo = seedConversation("web");
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL), models());
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnTheFallbackItsCallFailedOverToWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(status(500, "down"), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL), models());
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnItsCallAfterAToolRoundWithinASecond() {
+        var held = new HeldCall(toolCall());
+        script.addAll(List.of(json(toolCall()), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, ASK, acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL), models());
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnItsSynthesisRetryWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(json(toolCall()), json(reply("")), held, json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, ASK, acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL, MODEL), models(), "the stop that ended the retry asks no fallback");
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnItsSynthesisRetryOnTheFallbackWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(json(toolCall()), json(reply("")), json(reply("")), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, ASK, acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL), models());
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnItsTrimmedResendWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(contextLengthRefusal(), held));
+        var convo = seedConversation("web");
+        seedExchange(convo, OLDEST, "Short answer.");
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL), models());
+        assertFalse(bodies.get(1).contains(OLDEST), "test precondition: the held call is the trimmed resend");
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitOnTheFallbackItsTooLongCallWentToWithinASecond() {
+        var held = new HeldCall();
+        script.addAll(List.of(contextLengthRefusal(), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL), models());
+    }
+
+    @Test
+    void aStopEndsAReadRoutedTurnsWaitOnTheCallItStartedWhileTheRouterDecidedWithinASecond() {
+        routeEveryClassTo(provider, MODEL);
+        ConfigService.set(RouterPolicy.SPECULATE, "all");
+        var held = new HeldCall();
+        script.addAll(List.of(json(reply("First.")), held));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "First.", false, List.of(), null, false),
+                runOnCallerThread(convo, "Hi", acquire(), new Tab(), true), "test precondition: a turn the next one can start on");
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi again", acquire(), true, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL), models(), "the started call was kept, and nothing followed it");
+        assertEquals(List.of(), messagesStartingWith(stopped.log(), "Discarded the call"));
+    }
+
+    @Test
+    void aClosedChatStreamEndsTheReadTurnsWaitOnItsCallWithinASecond() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var flag = new AtomicBoolean();
+        var tab = new Tab();
+
+        // As the chat stream's close does (ApiChatController.startStream): the turn's own flag, no operator stop.
+        var stopped = stoppedWhileWaiting(convo, "Hi", new TurnOwnership.Acquire(flag, false), true, held, tab,
+                () -> TurnCancellation.cancel(flag));
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL), models());
+    }
+
+    @Test
+    void aStopEndsADrainedTurnsWaitOnItsFirstCallWithinASecond() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, "Queued earlier", drained(convo, "Queued earlier"), false, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL), models());
+    }
+
+    @Test
+    void aStopEndsADrainedTurnsWaitOnItsCallAfterAToolRoundWithinASecond() {
+        var held = new HeldCall(toolCall());
+        script.addAll(List.of(json(toolCall()), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var stopped = stoppedWhileWaiting(convo, ASK, drained(convo, ASK), false, held, tab);
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL, MODEL), models());
+    }
+
+    @Test
+    void aStopThatLandsBeforeTheWaitOnACallBeginsEndsTheWaitAtOnce() throws Exception {
+        var held = new HeldCall();
+        script.add(held);
+        var agent = seedConversation("web").agent;
+        var flag = new AtomicBoolean();
+        try {
+            var call = readCall();
+            assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the call reached the model");
+            TurnCancellation.cancel(flag);
+
+            var waited = waitOnTheCall(call, flag, agent, Duration.ofSeconds(1));
+
+            assertEquals(new Waited(false, List.of(STREAM_CANCELED)), waited);
+            assertEquals("Stream canceled before it was read", Objects.requireNonNull(call.error()).getMessage(),
+                    "the stop ended the call itself");
+        } finally {
+            held.release.countDown();
+        }
+    }
+
+    @Test
+    void aWaitOnACallThatAnswersWhileTheTurnIsLiveReportsTheAnswerAndLeavesNoStopActionOnTheTurnsFlag()
+            throws Exception {
+        script.add(json(reply("Answered.")));
+        var agent = seedConversation("web").agent;
+        var flag = new AtomicBoolean();
+        var call = readCall();
+
+        var waited = waitOnTheCall(call, flag, agent, Duration.ofSeconds(30));
+
+        assertEquals(new Waited(true, List.of()), waited);
+        assertEquals("Answered.", call.content());
+        // A Telegram, Slack or WhatsApp conversation's flag outlives every call of every turn until a stop.
+        assertFalse(turnCancelActions().containsKey(flag), "the wait took its stop action back");
     }
 
     @Test
@@ -1736,13 +1955,165 @@ class StreamingTurnEngineTest extends UnitTest {
     private static final class HeldCall implements Responder {
         final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
+        private final String answer;
+
+        HeldCall() {
+            this(reply("Too late."));
+        }
+
+        /** Answering {@code answer} once released, such as a tool call that a turn its stop missed would act on. */
+        HeldCall(String answer) {
+            this.answer = answer;
+        }
 
         @Override
         public void respond(HttpExchange exchange) throws Exception {
             reached.countDown();
             release.await(30, TimeUnit.SECONDS);
-            LlmReplyFixture.send(exchange, reply("Too late."));
+            LlmReplyFixture.send(exchange, answer);
         }
+    }
+
+    /** How a turn stopped while it waited on a model call ended, how long its wait outlived the stop, and its log. */
+    private record StoppedWait(TurnOutcome outcome, Duration waitAfterStop, List<EventLogger.Captured> log) {}
+
+    /** {@link #stoppedWhileWaiting}, stopped as the operator's Stop does. */
+    private static StoppedWait stoppedWhileWaiting(Conversation convo, String message, TurnOwnership ownership,
+                                                   boolean reader, HeldCall held, Tab tab) {
+        return stoppedWhileWaiting(convo, message, ownership, reader, held, tab,
+                () -> assertTrue(ConversationQueue.stop(convo.id), "test precondition: the turn held the conversation"));
+    }
+
+    /**
+     * A turn on {@code convo}, run on a virtual thread as the agent-stream and agent-drain threads run one, ended by
+     * {@code stop} once it waits on {@code held}; first asserts that the wait parks with no timeout (JDK-8373224).
+     */
+    private static StoppedWait stoppedWhileWaiting(Conversation convo, String message, TurnOwnership ownership,
+                                                   boolean reader, HeldCall held, Tab tab, Runnable stop) {
+        var outcome = new AtomicReference<TurnOutcome>();
+        var stopped = new AtomicReference<StoppedWait>();
+        try {
+            EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), log -> {
+                var turn = Thread.ofVirtual().start(
+                        () -> outcome.set(runOnCallerThread(convo, message, ownership, tab, reader)));
+                try {
+                    assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the held call");
+                    assertEquals(Thread.State.WAITING, parkedOnItsCall(turn),
+                            "the turn's thread waits on its call with no timeout");
+                    long stoppedAt = System.nanoTime();
+                    stop.run();
+                    var waited = untilItLeavesItsCall(turn, stoppedAt);
+                    assertTrue(turn.join(Duration.ofSeconds(10)), "the stopped turn ends");
+                    stopped.set(new StoppedWait(outcome.get(), waited, List.copyOf(log)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            });
+        } finally {
+            held.release.countDown();
+        }
+        return stopped.get();
+    }
+
+    /** The turn ended stopped, not failed, its wait on the call ending within a second of the stop, which it logged once. */
+    private static void assertEndedOnItsStop(Conversation convo, StoppedWait stopped, Tab tab) {
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
+                stopped.outcome());
+        assertTrue(stopped.waitAfterStop().compareTo(Duration.ofSeconds(1)) < 0,
+                "the stop ended the wait on the call after " + stopped.waitAfterStop().toMillis() + " ms");
+        assertEquals(List.of(STREAM_CANCELED), messagesStartingWith(stopped.log(), STREAM_CANCELED));
+        assertStoppedNotFailed(tab);
+    }
+
+    /** {@code thread}'s state once it is parked waiting on a model call. */
+    private static Thread.State parkedOnItsCall(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            var state = thread.getState();
+            if ((state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) && onItsCall(thread)
+                    && thread.getState() == state) {
+                return state;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError("the turn never waited on its call: " + Arrays.toString(thread.getStackTrace()));
+    }
+
+    /** How long after {@code stoppedAt}, a {@link System#nanoTime} reading, {@code thread} stopped waiting on its call. */
+    private static Duration untilItLeavesItsCall(Thread thread, long stoppedAt) throws InterruptedException {
+        long deadline = stoppedAt + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (!onItsCall(thread)) return Duration.ofNanos(System.nanoTime() - stoppedAt);
+            Thread.sleep(1);
+        }
+        throw new AssertionError("the stop never ended the turn's wait on its call");
+    }
+
+    private static boolean onItsCall(Thread thread) {
+        return Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getMethodName().equals("awaitCompletion")
+                && f.getClassName().endsWith("$StreamAccumulator"));
+    }
+
+    /** The ownership a drain hands the turn of {@code text}, queued behind a turn that held {@code convo}. */
+    private static TurnOwnership drained(Conversation convo, String text) {
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage(text, convo.channelType, convo.peerId, convo.agent),
+                new AtomicBoolean());
+        return new TurnOwnership.Owned(generation, false, List.of(), null);
+    }
+
+    /** What the wait on a call returned, and the cancel lines it logged. */
+    private record Waited(boolean live, List<String> cancelLines) {}
+
+    /** A call on {@link #MODEL} as a read turn makes it, with no fallback. */
+    private LlmProvider.StreamAccumulator readCall() {
+        return LlmProvider.chatStreamAccumulateWithFailover(Objects.requireNonNull(ProviderRegistry.get(provider)),
+                null, MODEL, List.of(ChatMessage.user("Hi")), null, _ -> { }, _ -> { }, null, null, "web");
+    }
+
+    /**
+     * {@code CancellationManager.awaitAccumulatorOrCancel}, package-private in agents, waiting on {@code call} on a
+     * virtual thread, which must return within {@code within}.
+     */
+    private static Waited waitOnTheCall(LlmProvider.StreamAccumulator call, AtomicBoolean flag, Agent agent,
+                                        Duration within) throws Exception {
+        var wait = CancellationManager.class.getDeclaredMethod("awaitAccumulatorOrCancel",
+                LlmProvider.StreamAccumulator.class, AtomicBoolean.class, Agent.class, String.class,
+                AgentRunner.StreamingCallbacks.class);
+        wait.setAccessible(true);
+        var live = new AtomicReference<Boolean>();
+        var failure = new AtomicReference<Throwable>();
+        var cancelLines = new ArrayList<String>();
+        EventLogger.captureMatchingForTest(e -> agent.name.equals(e.agentId()), log -> {
+            var waiting = Thread.ofVirtual().start(() -> {
+                try {
+                    live.set((Boolean) wait.invoke(null, call, flag, agent, "web", new Tab().callbacks()));
+                } catch (ReflectiveOperationException e) {
+                    failure.set(e);
+                }
+            });
+            try {
+                assertTrue(waiting.join(within), "the wait ended within " + within);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            cancelLines.addAll(messagesStartingWith(log, STREAM_CANCELED));
+        });
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        return new Waited(live.get(), cancelLines);
+    }
+
+    /** {@code TurnCancellation}'s registered actions, by the flag they are registered on. */
+    private static Map<?, ?> turnCancelActions() throws ReflectiveOperationException {
+        var actions = TurnCancellation.class.getDeclaredField("ACTIONS");
+        actions.setAccessible(true);
+        return (Map<?, ?>) actions.get(null);
+    }
+
+    private List<String> models() {
+        return bodies.stream().map(StreamingTurnEngineTest::model).toList();
     }
 
     /** An unread turn on {@code convo}, its conversation stopped while the turn waits on {@code held}. */
