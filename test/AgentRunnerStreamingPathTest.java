@@ -553,6 +553,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         while (!memory.MemoryAutoCapture.captureRequestedForTest(convo.id) && System.nanoTime() < deadline) {
             Thread.sleep(50);
         }
+        assertTrue(memory.MemoryAutoCapture.captureRequestedForTest(convo.id), "the turn requested a capture");
         assertEquals(List.of(request, queued), messages(convo.id).stream()
                         .filter(m -> MessageRole.USER.value.equals(m.role)).map(m -> m.content).toList(),
                 "test precondition: the queued message is saved after the turn's own request");
