@@ -505,7 +505,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     @Test
-    void aStoppedTurnDroppingItsUnsavedRequestLeavesTheRequestItWasStoppedForRunningAndListable()
+    void aStaleTurnDroppingItsUnsavedRequestLeavesTheRequestItsStopHandedOnRunningAndListable()
             throws InterruptedException {
         var agent = agent();
         var convo = conversation(agent);

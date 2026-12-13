@@ -315,7 +315,7 @@ public class ConversationQueue {
         boolean ownerRequestPending;
         /**
          * The message the owner answers, which the Queue panel shows running (JF-228); null while no turn owns it, and
-         * once its turn ended without saving it ({@link #dropUnsavedRequest}).
+         * once its turn, still owning it, gave up an unsaved request no stop listed ({@link #dropUnsavedRequest}).
          */
         @Nullable QueuedMessage ownerMessage;
         /** When the owner took the conversation; null while no turn owns it. */
