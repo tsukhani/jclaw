@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@ai-hero/sandcastle':
-        specifier: 0.18.0
-        version: 0.18.0
+        specifier: 0.19.0
+        version: 0.19.0
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -185,13 +185,13 @@ importers:
 
 packages:
 
-  '@ai-hero/sandcastle@0.18.0':
-    resolution: {integrity: sha512-2MgaizXB2Oy+Fxv5E73m3Im6oX8LLX/cI1FgjK0SjQhQHsz+lZt4Ggdy9LEf2zaQ6S7GTKrSfIID3sLd5RxOPQ==}
+  '@ai-hero/sandcastle@0.19.0':
+    resolution: {integrity: sha512-mzRWULz1uOjJcVvVGxh2pBGEWOm+b4UKRBgI9g02mpSEHYRsuHQiZhRC3cYFD419BqsyGUUn9aH5tauf4zZW5w==}
     hasBin: true
     peerDependencies:
       '@daytona/sdk': '>=0.164.0 <1.0.0'
       '@fly/sprites': '>=0.2.4 <1.0.0'
-      '@vercel/sandbox': '>=1.0.0'
+      '@vercel/sandbox': '>=2.0.0 <6.0.0'
       e2b: '>=2.62.0 <3.0.0'
       modal: '>=0.11.0 <1.0.0'
     peerDependenciesMeta:
@@ -537,7 +537,7 @@ packages:
 
 snapshots:
 
-  '@ai-hero/sandcastle@0.18.0':
+  '@ai-hero/sandcastle@0.19.0':
     dependencies:
       '@clack/prompts': 1.9.0
       '@standard-schema/spec': 1.1.0
