@@ -6,8 +6,7 @@ import play.test.FunctionalTest;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * JCLAW-315: extend the bare {@link ApplicationTest} coverage by exercising
- * the SPA catch-all branches.
+ * JCLAW-315: exercises the SPA catch-all branches.
  *
  * <p>Note on AC drift: the JCLAW-315 ticket lists an {@code unknownAction}
  * 404 path and a {@code version} action; neither exists in

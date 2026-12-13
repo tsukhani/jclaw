@@ -419,14 +419,14 @@ class TaskToolTest extends TransactionalUnitTest {
     void pauseOnUnknownNameReturnsNotFound() {
         var result = tool.execute("""
                 {"action":"pause","name":"nope"}""", agent);
-        assertTrue(result.contains("No task found"), result);
+        assertEquals("No task found with name 'nope'.", result);
     }
 
     @Test
     void resumeOnUnknownNameReturnsNotFound() {
         var result = tool.execute("""
                 {"action":"resume","name":"nope"}""", agent);
-        assertTrue(result.contains("No task found"), result);
+        assertEquals("No task found with name 'nope'.", result);
     }
 
     // === runNow ===
@@ -552,10 +552,34 @@ class TaskToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void runNowRevivesALostTaskAndArmsAFreshFire() {
+        execute("""
+                {"action":"createTask","name":"lost-one","schedule":"every 1h"}""");
+        commitAndReopen();
+        var taskId = findTaskByName("lost-one").id;
+        Tx.run(() -> {
+            var t = (Task) Task.findById(taskId);
+            t.status = Task.Status.LOST;
+            t.save();
+        });
+        stub.schedules.clear();
+
+        var reply = execute("""
+                {"action":"runNow","name":"lost-one"}""");
+        commitAndReopen();
+
+        assertEquals("Task 'lost-one' run-now triggered.", reply);
+        assertEquals(Task.Status.ACTIVE, findTaskByName("lost-one").status);
+        // A LOST task's scheduler row is stale, so it gets a fresh fire rather than a reschedule of that row.
+        assertEquals(List.of(taskId.toString()), stub.schedules.stream().map(c -> c.instance.getId()).toList());
+        assertEquals(List.of(), stub.reschedules);
+    }
+
+    @Test
     void runNowOnUnknownNameReturnsNotFound() {
         var result = tool.execute("""
                 {"action":"runNow","name":"nope"}""", agent);
-        assertTrue(result.contains("No task found"), result);
+        assertEquals("No task found with name 'nope'.", result);
     }
 
     @Test
@@ -802,7 +826,7 @@ class TaskToolTest extends TransactionalUnitTest {
     void updateTaskUnknownNameReturnsNotFound() {
         var result = tool.execute("""
                 {"action":"updateTask","name":"missing","description":"x"}""", agent);
-        assertTrue(result.contains("No task found"), result);
+        assertEquals("No task found with name 'missing'.", result);
     }
 
     @Test
@@ -864,7 +888,7 @@ class TaskToolTest extends TransactionalUnitTest {
     void cancelTaskUnknownNameReturnsNotFound() {
         var result = tool.execute("""
                 {"action":"cancelTask","name":"nope"}""", agent);
-        assertTrue(result.contains("No task found"), result);
+        assertEquals("No task found with name 'nope'.", result);
     }
 
     @Test
@@ -1065,6 +1089,18 @@ class TaskToolTest extends TransactionalUnitTest {
         a.enabled = true;
         a.save();
         return a;
+    }
+
+    @Test
+    void anotherAgentCannotDeleteThisAgentsTask() {
+        execute("""
+                {"action":"createTask","name":"private-del","schedule":"every 1h"}""");
+
+        var reply = tool.execute("""
+                {"action":"deleteTask","name":"private-del"}""", otherAgent);
+
+        assertEquals("No task found with name 'private-del'.", reply);
+        assertEquals(agent.id, findTaskByName("private-del").agent.id);
     }
 
     private Task findTaskByName(String name) {

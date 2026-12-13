@@ -193,6 +193,10 @@ class CredentialMaskTest extends UnitTest {
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsMaskInWrite("the patched files")),
                     ToolRegistry.execute("filesystem", patchArgs.toString(), agent));
             assertEquals(original, Files.readString(file));
+            var maskByLine = "{\"action\":\"editLines\",\"path\":\"config.env\",\"operations\":[{\"op\":\"replace\","
+                    + "\"startLine\":1,\"endLine\":1,\"content\":\"API_KEY=[masked: DEMO_API_KEY]\"}]}";
+            assertEquals(refused, ToolRegistry.execute("filesystem", maskByLine, agent));
+            assertEquals(original, Files.readString(file), "editLines kept the key");
 
             var edit = "{\"action\":\"editFile\",\"path\":\"config.env\",\"edits\":[{\"oldText\":\"MODE=fast\","
                     + "\"newText\":\"MODE=slow\"}]}";

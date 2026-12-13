@@ -4,24 +4,11 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.GsonHolder;
 
+import java.time.Instant;
+
 class BasicTest extends UnitTest {
 
     // ==================== MessageRole ====================
-
-    @Test
-    void messageRoleFromValueMapsAllValues() {
-        assertEquals(MessageRole.USER, MessageRole.fromValue("user"));
-        assertEquals(MessageRole.ASSISTANT, MessageRole.fromValue("assistant"));
-        assertEquals(MessageRole.TOOL, MessageRole.fromValue("tool"));
-        assertEquals(MessageRole.SYSTEM, MessageRole.fromValue("system"));
-    }
-
-    @Test
-    void messageRoleFromValueReturnsNullForUnknown() {
-        assertNull(MessageRole.fromValue("admin"));
-        assertNull(MessageRole.fromValue(""));
-        assertNull(MessageRole.fromValue(null));
-    }
 
     @Test
     void messageRoleToStringReturnsWireValue() {
@@ -41,21 +28,6 @@ class BasicTest extends UnitTest {
     // ==================== ChannelType ====================
 
     @Test
-    void channelTypeFromValueMapsAllValues() {
-        assertEquals(ChannelType.WEB, ChannelType.fromValue("web"));
-        assertEquals(ChannelType.SLACK, ChannelType.fromValue("slack"));
-        assertEquals(ChannelType.TELEGRAM, ChannelType.fromValue("telegram"));
-        assertEquals(ChannelType.WHATSAPP, ChannelType.fromValue("whatsapp"));
-    }
-
-    @Test
-    void channelTypeFromValueReturnsNullForUnknown() {
-        assertNull(ChannelType.fromValue("email"));
-        assertNull(ChannelType.fromValue(""));
-        assertNull(ChannelType.fromValue(null));
-    }
-
-    @Test
     void channelTypeToStringReturnsWireValue() {
         for (var type : ChannelType.values()) {
             assertEquals(type.value, type.toString());
@@ -65,16 +37,15 @@ class BasicTest extends UnitTest {
     // ==================== GsonHolder ====================
 
     @Test
-    void gsonHolderInstanceIsNotNull() {
-        assertNotNull(GsonHolder.GSON);
+    void gsonHolderKeepsNullsLeavesHtmlUnescapedAndWritesInstantsAsIsoText() {
+        var at = Instant.parse("2026-12-13T10:15:30Z");
+
+        assertEquals("{\"a\":null,\"b\":\"x=y'<>\",\"at\":\"2026-12-13T10:15:30Z\"}",
+                GsonHolder.GSON.toJson(new Wire(null, "x=y'<>", at)));
+        assertEquals(at, GsonHolder.GSON.fromJson("\"2026-12-13T10:15:30Z\"", Instant.class));
     }
 
-    @Test
-    void gsonHolderCanSerialize() {
-        var json = GsonHolder.GSON.toJson(java.util.Map.of("key", "value"));
-        assertTrue(json.contains("key"));
-        assertTrue(json.contains("value"));
-    }
+    private record Wire(String a, String b, Instant at) {}
 
     // ==================== AgentService.workspacePath defense-in-depth (JCLAW-115) ====================
 

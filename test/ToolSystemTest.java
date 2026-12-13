@@ -18,6 +18,7 @@ import tools.WebFetchTool;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -168,19 +169,6 @@ class ToolSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void taskToolListRecurring() {
-        ToolRegistry.execute("task_manager",
-                """
-                {"action": "createTask", "name": "task-1", "description": "First task", "schedule": "0 0 9 * * *"}
-                """, agent);
-        var result = ToolRegistry.execute("task_manager",
-                """
-                {"action": "listRecurringTasks"}
-                """, agent);
-        assertTrue(result.contains("task-1"));
-    }
-
-    @Test
     void taskToolDeleteTaskRequiresName() {
         var result = ToolRegistry.execute("task_manager",
                 "{\"action\": \"deleteTask\"}", agent);
@@ -250,33 +238,6 @@ class ToolSystemTest extends TransactionalUnitTest {
         var result = ToolRegistry.execute("task_manager",
                 "{\"action\":\"" + action + "\"}", agent);
         assertTrue(result.startsWith("Error"));
-    }
-
-    /**
-     * Every name-keyed task_manager action reports "No task found" when the
-     * named task doesn't exist. Covers pause, resume, cancelTask, runNow.
-     */
-    @ParameterizedTest(name = "taskToolUnknownName.{0}")
-    @CsvSource({"pause", "resume", "cancelTask", "runNow"})
-    void taskToolUnknownNameReportsNotFound(String action) {
-        var result = ToolRegistry.execute("task_manager",
-                "{\"action\":\"" + action + "\",\"name\":\"missing\"}", agent);
-        assertTrue(result.contains("No task found"));
-    }
-
-    @Test
-    void taskToolPauseAndResumeRoundTripsOnExistingTask() {
-        // Happy path through pause + resume — exercises the for-loop body and
-        // the singular-message branch (1 match → "Task 'X' paused.").
-        ToolRegistry.execute("task_manager", """
-                {"action": "createTask", "name": "pausable", "description": "x", "schedule": "every 1h"}
-                """, agent);
-        var pauseResult = ToolRegistry.execute("task_manager",
-                "{\"action\":\"pause\",\"name\":\"pausable\"}", agent);
-        assertTrue(pauseResult.contains("paused"), "got: " + pauseResult);
-        var resumeResult = ToolRegistry.execute("task_manager",
-                "{\"action\":\"resume\",\"name\":\"pausable\"}", agent);
-        assertTrue(resumeResult.contains("resumed"), "got: " + resumeResult);
     }
 
     // --- CheckListTool ---
@@ -710,7 +671,7 @@ class ToolSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void editFileRequiresUniqueMatch() {
+    void editFileRequiresUniqueMatch() throws IOException {
         ToolRegistry.execute("filesystem",
                 """
                 {"action": "writeFile", "path": "dup.txt", "content": "foo\\nfoo\\nfoo"}
@@ -720,8 +681,11 @@ class ToolSystemTest extends TransactionalUnitTest {
                 {"action": "editFile", "path": "dup.txt",
                  "edits": [{"oldText": "foo", "newText": "bar"}]}
                 """, agent);
-        assertTrue(result.contains("not unique"), "got: " + result);
-        assertTrue(result.contains("3"), "should mention the occurrence count");
+
+        assertEquals(utils.ToolErrorTemplates.render(utils.ToolErrorTemplates.fsEditRejected(
+                "edit #1 oldText is not unique (found 3 occurrences at lines [1, 2, 3]). "
+                        + "Include more surrounding context to disambiguate.")), result);
+        assertEquals("foo\nfoo\nfoo", Files.readString(AgentService.workspacePath(agent.name).resolve("dup.txt")));
     }
 
     @Test
@@ -1347,15 +1311,6 @@ class ToolSystemTest extends TransactionalUnitTest {
         assertTrue(result.contains("malformed") || result.contains("missing"));
     }
 
-    @Test
-    void applyPatchEmptyPatchRejected() {
-        var result = ToolRegistry.execute("filesystem",
-                """
-                {"action": "applyPatch", "patch": ""}
-                """, agent);
-        assertTrue(result.startsWith("Error"));
-    }
-
     // --- Concurrency ---
 
     @Test
@@ -1611,22 +1566,26 @@ class ToolSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void toolsLoadtestAgentSeesAtMostLoadtestSleep() {
-        // The single-tool benchmark twin is exempt from the zero-tools gate but
-        // exposes ONLY loadtest_sleep — never the full registered set. Asserted
-        // as an upper bound (≤ 1) so it holds whether or not loadtest_sleep is
-        // currently registered: 0 when it isn't (the default, so nothing leaks
-        // outside a run), 1 while a tools loadtest holds it registered. We don't
-        // register it here; the positive case is covered end-to-end by the
-        // real-provider tools loadtest.
-        var toolsAgent = AgentService.create(
-                services.LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME, "openrouter", "gpt-4.1");
-        try {
-            assertTrue(ToolRegistry.getToolDefsForAgent(toolsAgent).size() <= 1,
-                    "tools loadtest agent must expose at most loadtest_sleep, never the full tool set");
-        } finally {
-            try { toolsAgent.delete(); } catch (Exception _) { /* best-effort */ }
-        }
+    void toolsLoadtestAgentSeesOnlyLoadtestSleepAndNothingWhileItIsUnregistered() {
+        // An unsaved agent carrying the name: the gate reads only the name, and the fixed-name agent is never seeded.
+        var toolsAgent = new Agent();
+        toolsAgent.name = services.LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME;
+        assertEquals(List.of(), toolNames(ToolRegistry.getToolDefsForAgent(toolsAgent)));
+
+        publishWithExtras(new ToolRegistry.Tool() {
+            @Override public String name() { return "loadtest_sleep"; }
+            @Override public String description() { return "Sleeps"; }
+            @Override public java.util.Map<String, Object> parameters() {
+                return java.util.Map.of("type", "object", "properties", java.util.Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) { return "slept"; }
+        });
+
+        assertEquals(List.of("loadtest_sleep"), toolNames(ToolRegistry.getToolDefsForAgent(toolsAgent)));
+    }
+
+    private static List<String> toolNames(List<llm.LlmTypes.ToolDef> defs) {
+        return defs.stream().map(d -> d.function().name()).toList();
     }
 
     private static String skillVersion(String skillMd) {

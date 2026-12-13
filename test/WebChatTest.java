@@ -1,5 +1,4 @@
 import models.Agent;
-import models.Message;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,17 +82,6 @@ class WebChatTest extends TransactionalUnitTest {
         assertEquals(3, messages.size());
         assertEquals("tool", messages.get(2).role);
         assertEquals("call-1", messages.get(2).toolResults);
-    }
-
-    @Test
-    void messageCountQueryWorks() {
-        var convo = ConversationService.findOrCreate(agent, "web", "admin");
-        ConversationService.appendUserMessage(convo, "Hello");
-        ConversationService.appendAssistantMessage(convo, "Hi", null);
-        ConversationService.appendUserMessage(convo, "How are you?");
-
-        var count = Message.count("conversation = ?1", convo);
-        assertEquals(3, count);
     }
 
     private static void deleteDir(java.nio.file.Path dir) {

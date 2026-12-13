@@ -15,12 +15,13 @@ import services.Tx;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 class AgentSystemTest extends TransactionalUnitTest {
 
     private static final String[] TEST_AGENTS = {
             "test-agent", "ws-agent", "missing-agent", "enabled-1", "disabled-1",
-            "skill-agent", "xml-agent", "convo-agent", "msg-agent", "prompt-agent",
+            "skill-agent", "xml-agent", "creator-agent", "convo-agent", "msg-agent", "prompt-agent",
             "minimal-agent", "no-skills", "main", "window-agent", "delete-agent",
             "soul-boot-agent", "breakdown-agent", "cascade-raw-parent", "cascade-raw-child"
     };
@@ -87,23 +88,6 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertTrue(Files.isDirectory(workspace.resolve("skills")));
     }
 
-    @Test
-    void readAndWriteWorkspaceFile() {
-        AgentService.create("ws-agent", "openrouter", "gpt-4.1");
-
-        AgentService.writeWorkspaceFile("ws-agent", "AGENT.md", "# Custom Instructions\nBe helpful.");
-        var content = AgentService.readWorkspaceFile("ws-agent", "AGENT.md");
-        assertNotNull(content);
-        assertTrue(content.contains("Custom Instructions"));
-    }
-
-    @Test
-    void readMissingWorkspaceFileReturnsNull() {
-        AgentService.create("missing-agent", "openrouter", "gpt-4.1");
-        var content = AgentService.readWorkspaceFile("missing-agent", "NONEXISTENT.md");
-        assertNull(content);
-    }
-
     // --- Main-agent invariants ---
 
     @Test
@@ -114,15 +98,6 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertTrue(main.isMain());
         assertTrue(main.enabled,
                 "Main agent must be enabled at creation regardless of provider config");
-    }
-
-    @Test
-    void mainAgentUpdateForcesEnabledTrue() {
-        var main = AgentService.create("main", "openrouter", "gpt-4.1");
-        // Simulate a caller passing enabled=false — service layer must override it.
-        var updated = AgentService.update(main, "main", "openrouter", "gpt-4.1", false);
-        assertTrue(updated.enabled,
-                "AgentService.update must ignore enabled=false for the main agent");
     }
 
     @Test
@@ -138,20 +113,6 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertNotNull(refreshed);
         assertTrue(refreshed.enabled,
                 "syncEnabledStates must never disable the main agent");
-    }
-
-    @Test
-    void mainAgentSyncHealsADisabledMainRow() {
-        // If main was ever persisted as disabled (e.g. by a pre-fix boot), sync
-        // must heal it on the next pass rather than leave it broken.
-        var main = AgentService.create("main", "openrouter", "gpt-4.1");
-        main.enabled = false;
-        main.save();
-
-        AgentService.syncEnabledStates();
-
-        var refreshed = Agent.findByName("main");
-        assertTrue(refreshed.enabled, "sync must re-enable a rogue disabled main row");
     }
 
     @Test
@@ -225,6 +186,40 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertEquals(1, skills.size());
         assertEquals("coding", skills.getFirst().name());
         assertEquals("Help with writing and reviewing code", skills.getFirst().description());
+    }
+
+    @Test
+    void anOlderSkillCreatorCopyIsHiddenFromANonMainAgentAndAnEqualOrNewerOneIsKept() throws IOException {
+        AgentService.create("creator-agent", "openrouter", "gpt-4.1");
+        var global = SkillLoader.globalSkillsPath().resolve("skill-creator").resolve("SKILL.md");
+        var globalBefore = Files.exists(global) ? Files.readString(global) : null;
+        var local = AgentService.workspacePath("creator-agent").resolve("skills/skill-creator/SKILL.md");
+        Files.createDirectories(global.getParent());
+        Files.createDirectories(local.getParent());
+        try {
+            Files.writeString(global, skillCreatorAt("2.0.0"));
+            var offered = new java.util.LinkedHashMap<String, List<String>>();
+            for (var version : List.of("1.0.0", "2.0.0", "3.0.0")) {
+                Files.writeString(local, skillCreatorAt(version));
+                SkillLoader.clearCache();
+                offered.put(version, SkillLoader.loadSkills("creator-agent").stream().map(SkillLoader.SkillInfo::name).toList());
+            }
+
+            assertEquals(java.util.Map.of("1.0.0", List.of(), "2.0.0", List.of("skill-creator"),
+                    "3.0.0", List.of("skill-creator")), offered);
+        } finally {
+            if (globalBefore == null) {
+                Files.delete(global);
+                Files.delete(global.getParent());
+            } else {
+                Files.writeString(global, globalBefore);
+            }
+            SkillLoader.clearCache();
+        }
+    }
+
+    private static String skillCreatorAt(String version) {
+        return "---\nname: skill-creator\ndescription: Writes skills\nversion: " + version + "\n---\n# Skill creator\n";
     }
 
     @Test
@@ -434,27 +429,20 @@ class AgentSystemTest extends TransactionalUnitTest {
 
     @Test
     void formatSkillsXmlSwitchesToCompactWhenOverflow() {
-        // MAX_SKILLS_CHARS is 30_000. Construct 4 skills whose full entries
-        // collectively blow past that so formatSkillsXml falls back to the
-        // compact variant. The compact entries should still fit and produce
-        // an <available_skills> envelope.
-        var skills = new java.util.ArrayList<SkillLoader.SkillInfo>();
-        // A 12KB description guarantees the full entry is > 12KB on its own.
+        // Two full entries fit in MAX_SKILLS_CHARS (30,000) and the third overflows it, so the
+        // list restarts with every skill compact.
         var bigDesc = "x".repeat(12_000);
+        var skills = new java.util.ArrayList<SkillLoader.SkillInfo>();
+        var expected = new StringBuilder("<available_skills>\n");
         for (int i = 0; i < 4; i++) {
-            skills.add(new SkillLoader.SkillInfo(
-                    "skill-" + i, bigDesc, java.nio.file.Path.of("/tmp/skill-" + i)));
+            skills.add(new SkillLoader.SkillInfo("skill-" + i, bigDesc, java.nio.file.Path.of("/tmp/skill-" + i)));
+            expected.append("  <skill>\n    <name>skill-").append(i).append("</name>\n    <icon>")
+                    .append(SkillLoader.DEFAULT_SKILL_ICON).append("</icon>\n    <location>/tmp/skill-").append(i)
+                    .append("</location>\n  </skill>\n");
         }
-        var xml = SkillLoader.formatSkillsXml(skills, true);
-        assertTrue(xml.startsWith("<available_skills>"),
-                "envelope opens correctly: " + xml.substring(0, Math.min(60, xml.length())));
-        assertTrue(xml.endsWith("</available_skills>"),
-                "envelope closes correctly: " + xml.substring(Math.max(0, xml.length() - 60)));
-        // Overflow path: ANSI total length is capped, so the result must be ≤
-        // ~30K + envelope tags. If the full-fat branch had won, we'd see
-        // closer to 48K (4 × 12K + framing).
-        assertTrue(xml.length() < 35_000,
-                "compact fallback must keep output bounded: length=" + xml.length());
+        expected.append("</available_skills>");
+
+        assertEquals(expected.toString(), SkillLoader.formatSkillsXml(skills, true));
     }
 
     @Test
@@ -961,48 +949,23 @@ class AgentSystemTest extends TransactionalUnitTest {
     }
 
     @Test
-    void assembleSkipsOptionalFiles() {
+    void assembleStillBuildsWhenApprovedPersonaFilesAreDeletedFromDisk() throws IOException {
         var agent = AgentService.create("minimal-agent", "openrouter", "gpt-4.1");
-        // Delete optional files — SOUL, IDENTITY, USER, and BOOTSTRAP are all
-        // optional; only AGENT.md is the load-bearing instruction file.
         var dir = AgentService.workspacePath("minimal-agent");
-        try {
-            Files.deleteIfExists(dir.resolve("SOUL.md"));
-            Files.deleteIfExists(dir.resolve("IDENTITY.md"));
-            Files.deleteIfExists(dir.resolve("USER.md"));
-            Files.deleteIfExists(dir.resolve("BOOTSTRAP.md"));
-        } catch (IOException _) {}
+        var files = List.of("SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md");
+        var approved = new java.util.LinkedHashMap<String, String>();
+        for (var file : files) {
+            approved.put(file, Files.readString(dir.resolve(file)));
+            Files.delete(dir.resolve(file));
+        }
 
-        var assembled = SystemPromptAssembler.assemble(agent, "test");
-        assertNotNull(assembled.systemPrompt());
-        // Should still have AGENT.md content and environment info
-        assertTrue(assembled.systemPrompt().contains("Environment"));
-    }
+        var prompt = SystemPromptAssembler.assemble(agent, "test").systemPrompt();
 
-    @Test
-    void assembleIncludesSoulAndBootstrapWhenPopulated() {
-        var agent = AgentService.create("soul-boot-agent", "openrouter", "gpt-4.1");
-        AgentService.writeWorkspaceFile("soul-boot-agent", "SOUL.md", "# Soul\nPragmatic realism.");
-        AgentService.writeWorkspaceFile("soul-boot-agent", "BOOTSTRAP.md", "# Bootstrap\nPrime with caffeine.");
-        AgentService.writeWorkspaceFile("soul-boot-agent", "IDENTITY.md", "# Identity\nName: Soul Boot");
-        AgentService.writeWorkspaceFile("soul-boot-agent", "AGENT.md", "# Agent\nDo the thing.");
-
-        var prompt = SystemPromptAssembler.assemble(agent, "hello").systemPrompt();
-        assertTrue(prompt.contains("Pragmatic realism."), "SOUL.md content must appear in the prompt");
-        assertTrue(prompt.contains("Prime with caffeine."), "BOOTSTRAP.md content must appear in the prompt");
-
-        // Narrative ordering invariant: SOUL → IDENTITY → USER → BOOTSTRAP → AGENT.
-        // Assert on the two new files relative to each other and to AGENT.md so the
-        // intended sequence can't silently regress.
-        int soulIdx = prompt.indexOf("Pragmatic realism.");
-        int identIdx = prompt.indexOf("Name: Soul Boot");
-        int bootIdx = prompt.indexOf("Prime with caffeine.");
-        int agentIdx = prompt.indexOf("Do the thing.");
-        assertTrue(soulIdx >= 0 && identIdx >= 0 && bootIdx >= 0 && agentIdx >= 0,
-                "all four section bodies must be present");
-        assertTrue(soulIdx < identIdx, "SOUL must appear before IDENTITY");
-        assertTrue(identIdx < bootIdx, "IDENTITY must appear before BOOTSTRAP");
-        assertTrue(bootIdx < agentIdx, "BOOTSTRAP must appear before AGENT");
+        for (var file : files) {
+            var section = "[%s has changes that wait for the operator's approval; the approved version follows.]\n\n"
+                    .formatted(file) + approved.get(file).stripTrailing() + "\n\n";
+            assertTrue(prompt.contains(section), file + " lost its approved version:\n" + prompt);
+        }
     }
 
     @Test

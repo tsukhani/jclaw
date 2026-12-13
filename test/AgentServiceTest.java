@@ -424,6 +424,18 @@ class AgentServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aDescriptionIsStrippedCutAt255CharactersAndABlankOneIsNone() {
+        var descriptions = new java.util.ArrayList<String>();
+        var inputs = java.util.Arrays.asList("d".repeat(255), "e".repeat(256), "  spaced  ", "   ", null);
+        for (int i = 0; i < inputs.size(); i++) {
+            descriptions.add(AgentService.create("svc-desc-" + i, "openrouter", "gpt-4.1", null, inputs.get(i), false)
+                    .description);
+        }
+
+        assertEquals(java.util.Arrays.asList("d".repeat(255), "e".repeat(255), "spaced", null, null), descriptions);
+    }
+
+    @Test
     void deletingAnAgentLeavesTheConfigOfAnAgentWhoseNameStartsWithItsName() {
         var deleted = AgentService.create("svc-del-a", "openrouter", "gpt-4.1");
         AgentService.create("svc-del-a2", "openrouter", "gpt-4.1");

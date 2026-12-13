@@ -336,6 +336,25 @@ class CascadeLuceneCleanupTest extends UnitTest {
                         + "the bulk JPQL DELETE never fires TaskRunMessage.@PostRemove");
     }
 
+    @Test
+    void theDeleteTaskToolEvictsTaskRunMessageDocs() throws Exception {
+        var token = "deletetasktooltrmtoken";
+        var agent = Tx.run(() -> {
+            var a = newAgent("cl-dttagent");
+            a.save();
+            seedRunWithMessage(seedTask(a, "delete-task-tool-task"), Instant.now(), token);
+            return a;
+        });
+        assertEquals(1, repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, token, 10).size(),
+                "the transcript must be indexed before the delete");
+
+        var reply = new tools.TaskTool().execute("""
+                {"action":"deleteTask","name":"delete-task-tool-task"}""", agent);
+
+        assertEquals("Task 'delete-task-tool-task' deleted.", reply);
+        assertEquals(List.of(), repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, token, 10));
+    }
+
     private static Task seedTask(Agent agent, String name) {
         var task = new Task();
         task.agent = agent;
