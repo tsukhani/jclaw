@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: forty-eight methods `app/` may never call, enforced by
+holds them too: forty-nine methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -85,7 +85,9 @@ and before its move to the end commits, and `SessionCompactor.callWithPlanHookFo
 it has read the newest rows and before it reads which notices are held, so a test lands a compaction or a take in
 either gap (JF-821). `AgentRunner.observeRequestSavesForTest` runs a hook on a streamed turn's thread each time the turn
 is about to save its request, once it has found its conversation and holds its queue, so a test deletes the
-conversation in between (JF-952; listener-based, since the turn runs on a thread of its own).
+conversation in between (JF-952; listener-based, since the turn runs on a thread of its own), and
+`AgentRunner.observeUnsavedRequestsForTest` one each time a turn that did not save its request has settled that
+request's files, before it releases the conversation, so a test stops the turn in between (JF-951).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

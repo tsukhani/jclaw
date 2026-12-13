@@ -79,6 +79,9 @@ public class AgentRunner {
      */
     private static final List<Consumer<Long>> REQUEST_SAVE_OBSERVERS = new CopyOnWriteArrayList<>();
 
+    /** What {@link #observeUnsavedRequestsForTest} registered; empty outside a test. */
+    private static final List<Consumer<Long>> UNSAVED_REQUEST_OBSERVERS = new CopyOnWriteArrayList<>();
+
     /** What a turn nothing can serve says: {@link #NO_LLM_PROVIDER_ERROR}, naming the provider when the turn has one. */
     static String missingProviderError(@Nullable String providerName) {
         if (providerName == null) return NO_LLM_PROVIDER_ERROR;
@@ -1309,6 +1312,22 @@ public class AgentRunner {
     /** Tells what {@link #observeRequestSavesForTest} registered that a turn is about to save its request's USER row. */
     static void requestAboutToBeSaved(Long conversationId) {
         REQUEST_SAVE_OBSERVERS.forEach(observer -> observer.accept(conversationId));
+    }
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id on a streamed turn's thread each time the turn, its
+     * request not saved, has settled the files staged for it, before the turn releases the conversation, so a test can
+     * stop the turn in between (JF-951). Process-global: it hears every turn, so it must keep to the caller's own.
+     * Returns the handle that removes it.
+     */
+    public static Runnable observeUnsavedRequestsForTest(Consumer<Long> observer) {
+        UNSAVED_REQUEST_OBSERVERS.add(observer);
+        return () -> UNSAVED_REQUEST_OBSERVERS.remove(observer);
+    }
+
+    /** Tells what {@link #observeUnsavedRequestsForTest} registered that a turn has settled its unsaved request's files. */
+    static void requestLeftUnsaved(Long conversationId) {
+        UNSAVED_REQUEST_OBSERVERS.forEach(observer -> observer.accept(conversationId));
     }
 
     /**

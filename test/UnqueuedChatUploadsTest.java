@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.QueueDrainOrchestrator;
+import agents.TurnCancellation;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -48,7 +49,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * picks are refused or its request could not be saved, takes the files the page staged for it out of the agent's
  * {@code attachments/staging} folder; the files of the requests still waiting or running stay where their turn finds
  * them, and a message that runs moves its files as before. A request stopped before its turn saves it keeps its files
- * only when the stop listed it as interrupted, whatever channel it came on (JF-950).
+ * only when the stop listed it as interrupted, whatever channel it came on (JF-950); a stop that lands once its turn has
+ * deleted them, before that turn releases the conversation, lists nothing (JF-951).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
 
@@ -444,6 +446,103 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertEquals(List.of(false, true), listed(convo, first, second));
     }
 
+    // ── A stop that lands once the turn has dropped its request ──
+
+    @Test
+    void aStopAfterADisconnectedTurnDeletedItsUploadsListsNothing() throws InterruptedException {
+        var agent = agent();
+        var busy = busy(agent);
+        var convo = conversation(agent);
+        var sent = upload(convo, "sent.txt");
+        var disconnect = new AtomicBoolean();
+        observers.add(AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(convo.id)) TurnCancellation.cancel(disconnect);
+        }));
+        var hold = heldOnceItsRequestIsLeftUnsaved(convo);
+        var ended = new CountDownLatch(1);
+
+        AgentRunner.runStreaming(agent, convo.id, "web", "admin", "A", disconnect, endingOn(ended), null,
+                List.of(sent.input()));
+        hold.awaitReached();
+        var stop = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        hold.release();
+
+        assertBody(stopped(), stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "the stopped turn ends");
+        awaitIdle(convo);
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+        assertEquals(busy.leaves(), staged(convo));
+    }
+
+    @Test
+    void aStopAfterADrainedTurnWhoseSaveFailedDeletedItsUploadsListsNothing() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var present = upload(convo, "present.txt");
+        var missing = unstaged(UUID.randomUUID().toString());
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running.input()),
+                new AtomicBoolean());
+        var ended = new CountDownLatch(1);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", agent, false,
+                List.of(missing.input(), present.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { },
+                ended::countDown))));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        var hold = heldOnceItsRequestIsLeftUnsaved(convo);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        hold.awaitReached();
+        var stop = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        hold.release();
+
+        assertBody(stopped(), stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    @Test
+    void aStopBetweenTheDisconnectAndTheSaveListsTheRequestAndQueueAgainSendsItWithItsUploads()
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var sent = upload(convo, "sent.txt");
+        var disconnect = new AtomicBoolean();
+        var hold = new Hold();
+        observers.add(AgentRunner.observeRequestSavesForTest(id -> {
+            if (!id.equals(convo.id)) return;
+            TurnCancellation.cancel(disconnect);
+            hold.hold();
+        }));
+        var ended = new CountDownLatch(1);
+
+        AgentRunner.runStreaming(agent, convo.id, "web", "admin", "A", disconnect, endingOn(ended), null,
+                List.of(sent.input()));
+        hold.awaitReached();
+        var stop = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        hold.release();
+
+        assertBody(stopped(), stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "the stopped turn ends");
+        awaitIdle(convo);
+        assertEquals(leaves(sent), staged(convo));
+        var listed = Tx.run(() -> InterruptedRequests.list(convo.id));
+        assertEquals(List.of("A"), listed.stream().map(InterruptedRequests.View::text).toList());
+
+        var requeue = POST("/api/conversations/" + convo.id + "/queue/interrupted/" + listed.getFirst().id()
+                + "/requeue", "application/json", "{}");
+
+        var started = new JsonObject();
+        started.addProperty("result", "started");
+        assertBody(started, requeue);
+        awaitIdle(convo);
+        assertEquals(List.of(), staged(convo));
+        assertEquals(List.of(sent.leaf()), files(AgentService.acquireWorkspacePath(agent.name,
+                "attachments/" + convo.id)));
+        assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
+    }
+
     // ── A message that runs ──
 
     @Test
@@ -467,6 +566,53 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     // ── helpers ──
+
+    /** Holds the turn's thread at a seam, the first time it gets there, until the test lets it go. */
+    private final class Hold {
+        private final AtomicBoolean taken = new AtomicBoolean();
+        private final CountDownLatch reached = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        Hold() {
+            // A failed test still frees the turn's thread, so it writes nothing once the test has ended.
+            observers.add(released::countDown);
+        }
+
+        void hold() {
+            if (!taken.compareAndSet(false, true)) return;
+            reached.countDown();
+            awaitQuietly(released);
+        }
+
+        void awaitReached() throws InterruptedException {
+            assertTrue(reached.await(10, TimeUnit.SECONDS), "the turn reached the seam");
+        }
+
+        void release() {
+            released.countDown();
+        }
+    }
+
+    /** Holds {@code convo}'s turn once it has settled the files of a request it did not save, before it releases. */
+    private Hold heldOnceItsRequestIsLeftUnsaved(Conversation convo) {
+        var hold = new Hold();
+        observers.add(AgentRunner.observeUnsavedRequestsForTest(id -> {
+            if (id.equals(convo.id)) hold.hold();
+        }));
+        return hold;
+    }
+
+    /** Callbacks that count {@code ended} down however the turn ends: complete, failed or canceled. */
+    private static AgentRunner.StreamingCallbacks endingOn(CountDownLatch ended) {
+        return new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                _ -> ended.countDown(), _ -> ended.countDown(), ended::countDown);
+    }
+
+    private static JsonObject stopped() {
+        var stopped = new JsonObject();
+        stopped.addProperty("stopped", true);
+        return stopped;
+    }
 
     /** {@code modelProvider} names no configured provider: a turn that runs fails before reaching any model. */
     private Agent agent() {
@@ -514,9 +660,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
                 ended::countDown))));
         var handed = ConversationQueue.drain(convo.id, generation);
         var handedGeneration = ConversationQueue.currentGeneration(convo.id);
-        var stopped = new JsonObject();
-        stopped.addProperty("stopped", true);
-        assertBody(stopped, POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
+        assertBody(stopped(), POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
 
         QueueDrainOrchestrator.runOwned(convo.id, handedGeneration, handed);
 

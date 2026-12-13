@@ -19,6 +19,7 @@ import llm.routing.TaskClass;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.PendingInbound;
 import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
@@ -27,11 +28,13 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.InterruptedRequests;
 import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool;
@@ -493,6 +496,25 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of("Saved by the announce"), userTexts(bodies.getFirst()).stream()
                 .filter(text -> !text.contains("## Current Date and Time")).toList(), "no empty user row is sent");
         assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
+    }
+
+    @Test
+    void anInlineTurnWhoseSaveFailsLeavesItsParentsRequestForAStopToList() {
+        var convo = seedConversation("web");
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var missing = UUID.randomUUID().toString();
+        var unstaged = new AttachmentService.Input(missing, "file.txt", "text/plain", 3, MessageAttachment.KIND_FILE);
+
+        var outcome = AgentRunner.runStreamingOnCallerThread(convo.agent, convo, "Child task", List.of(unstaged),
+                new TurnOwnership.Inline(), new Tab().callbacks(), false, null);
+
+        assertFailed(outcome, convo.id, "", IllegalStateException.class, "No staged attachment found for id " + missing
+                + " under " + AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging"));
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convo.id, "web"));
+        assertEquals(List.of("Parent turn"), Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
+                .map(InterruptedRequests.View::text).toList());
     }
 
     @Test

@@ -313,7 +313,10 @@ public class ConversationQueue {
         @Nullable String ownerSender;
         /** Whether the owner's message has yet to be saved as its USER row, so its reply cannot have been saved. */
         boolean ownerRequestPending;
-        /** The message the owner answers, which the Queue panel shows running (JF-228); null while no turn owns it. */
+        /**
+         * The message the owner answers, which the Queue panel shows running (JF-228); null while no turn owns it, and
+         * once its turn ended without saving it ({@link #dropUnsavedRequest}).
+         */
         @Nullable QueuedMessage ownerMessage;
         /** When the owner took the conversation; null while no turn owns it. */
         @Nullable Instant ownerStartedAt;
@@ -790,6 +793,22 @@ public class ConversationQueue {
         if (state == null) return false;
         synchronized (state) {
             return state.listedStops.contains(generation);
+        }
+    }
+
+    /**
+     * Whether the turn that holds {@code conversationId} at {@code generation}, ending without saving its request,
+     * deletes the files staged for it: not when a stop listed the request ({@link #stopListedRequest}). Otherwise, while
+     * that turn still owns the conversation, it no longer answers the request, so no stop before its release lists it
+     * with files about to go (JF-951). The answer and that change share the stop's lock.
+     */
+    public static boolean dropUnsavedRequest(Long conversationId, long generation) {
+        var state = queues.get(conversationId);
+        if (state == null) return true;
+        synchronized (state) {
+            if (state.listedStops.contains(generation)) return false;
+            if (state.processing && state.generation == generation) state.ownerMessage = null;
+            return true;
         }
     }
 
