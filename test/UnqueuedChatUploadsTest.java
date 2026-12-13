@@ -187,10 +187,12 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
         switch (route) {
             case "/api/chat/turn" -> assertStatus(404, POST(route, "application/json", body));
-            // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on an error.
-            case "/api/chat/stream" -> assertEquals(List.of(notFoundFrame()),
+            // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on the
+            // generic error frame, not a not-found one (JF-1012).
+            case "/api/chat/stream" -> assertEquals(List.of(genericErrorFrame()),
                     frames(getContent(POST(route, "application/json", body))));
-            // The sync send lets the turn's failure propagate, which a test request receives rather than a 500.
+            // The sync send lets the turn's failure propagate: a test request receives the exception, and an HTTP
+            // caller a 500, not the 404 a request naming a conversation already gone gets (JF-1012).
             default -> assertEquals("Conversation not found",
                     assertThrows(RuntimeException.class, () -> POST(route, "application/json", body)).getMessage());
         }
@@ -505,8 +507,8 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         return deleted;
     }
 
-    /** The frame a chat stream ends on when its turn finds its conversation gone. */
-    private static JsonElement notFoundFrame() {
+    /** The generic error frame, whose advice to send the message again cannot help once the conversation is gone. */
+    private static JsonElement genericErrorFrame() {
         var frame = new JsonObject();
         frame.addProperty("type", "error");
         frame.addProperty("content", """

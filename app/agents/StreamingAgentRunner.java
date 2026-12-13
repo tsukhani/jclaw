@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -48,15 +47,7 @@ import java.util.function.Supplier;
  */
 final class StreamingAgentRunner {
 
-    /** What {@link AgentRunner#observeRequestSavesForTest} registered; empty outside a test. */
-    private static final List<Consumer<Long>> REQUEST_SAVE_OBSERVERS = new CopyOnWriteArrayList<>();
-
     private StreamingAgentRunner() {}
-
-    static Runnable observeRequestSaves(Consumer<Long> observer) {
-        REQUEST_SAVE_OBSERVERS.add(observer);
-        return () -> REQUEST_SAVE_OBSERVERS.remove(observer);
-    }
 
     /**
      * Run the agent with streaming. Resolves the conversation inside the virtual thread
@@ -785,7 +776,7 @@ final class StreamingAgentRunner {
     private static boolean saveRequest(TurnRequest turn, Long conversationId, long generation, ConversationSink sink) {
         boolean saved = false;
         try {
-            REQUEST_SAVE_OBSERVERS.forEach(observer -> observer.accept(conversationId));
+            AgentRunner.requestAboutToBeSaved(conversationId);
             saved = sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
         } finally {
             if (sink.requestSkipped()) discardStaged(turn);

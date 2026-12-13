@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -71,6 +72,12 @@ public class AgentRunner {
      */
     static final String NO_LLM_PROVIDER_ERROR =
             "No LLM provider configured. Add provider config via Settings.";
+
+    /**
+     * What {@link #observeRequestSavesForTest} registered; empty outside a test. Held here, not on
+     * {@link StreamingAgentRunner}, so the listed seam is the only way to register one.
+     */
+    private static final List<Consumer<Long>> REQUEST_SAVE_OBSERVERS = new CopyOnWriteArrayList<>();
 
     /** What a turn nothing can serve says: {@link #NO_LLM_PROVIDER_ERROR}, naming the provider when the turn has one. */
     static String missingProviderError(@Nullable String providerName) {
@@ -1265,7 +1272,13 @@ public class AgentRunner {
      * the handle that removes it.
      */
     public static Runnable observeRequestSavesForTest(Consumer<Long> observer) {
-        return StreamingAgentRunner.observeRequestSaves(observer);
+        REQUEST_SAVE_OBSERVERS.add(observer);
+        return () -> REQUEST_SAVE_OBSERVERS.remove(observer);
+    }
+
+    /** Tells what {@link #observeRequestSavesForTest} registered that a turn is about to save its request's USER row. */
+    static void requestAboutToBeSaved(Long conversationId) {
+        REQUEST_SAVE_OBSERVERS.forEach(observer -> observer.accept(conversationId));
     }
 
     /**
