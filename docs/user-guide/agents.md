@@ -8,7 +8,7 @@ Every agent appears in the **Agent** dropdown on [Chat](/chat). Once an agent is
 
 The page splits into two sections:
 
-- **Main Agent**: the built-in singleton. It is always enabled. You cannot rename it or delete it. It is the agent [Chat](/chat) opens on. External [channels](/channels) reach it only through a binding, the same as any other agent. It cannot be used in a group: on Telegram, Slack and WhatsApp it answers only your own direct messages, and on WhatsApp it uses only WhatsApp-Web (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)). Use a custom agent for a group.
+- **Main Agent**: the built-in singleton. It is always enabled. You cannot rename it or delete it. It is the agent [Chat](/chat) opens on. External [channels](/channels) reach it only through a binding, the same as any other agent. It ignores groups: its bot can be added to one, but on Telegram, Slack and WhatsApp it answers only your own direct messages, and on WhatsApp it uses only WhatsApp-Web (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)). Use a custom agent for a group.
 - **Custom Agents**: every agent you create yourself. You can enable, disable, edit, or delete these freely. **Delete All** in the section header removes every custom agent at once. It asks for a typed confirmation first, and it leaves the Main Agent alone.
 
 Both kinds use the same configuration surface, with three differences. You cannot change the Main Agent's **Name**. The Main Agent also gets a couple of extra shell privilege controls that custom agents do not need (see "Shell Exec Privileges" below). Only custom agents have **ACP External Harness**.

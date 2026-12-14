@@ -114,7 +114,7 @@ Deleting a conversation cascade-deletes every subagent run spawned from it. That
 
 Each card shows its current status: `<N> active` (one or more enabled bindings) or `not configured` (no bindings yet).
 
-The Main Agent cannot be used in a group. On Telegram, Slack and WhatsApp it answers only your own direct messages: add a custom agent's bot to a group or channel instead. On WhatsApp it uses only WhatsApp-Web, never the Cloud API. [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers) has the details.
+The Main Agent ignores groups. Nothing stops its bot joining a group or channel, since Telegram, Slack and WhatsApp decide who joins, but once there it answers no one, not even you, and says nothing about why. On every channel it answers only your own direct messages, so add a custom agent's bot to a group or channel instead. On WhatsApp it uses only WhatsApp-Web, never the Cloud API. [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers) has the details.
 
 The basic idea is the same across all three:
 
@@ -161,7 +161,7 @@ You need:
 
 The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
-To use the bot in a group, add it to the group. The Main Agent's bot answers in no group (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)), so use a custom agent's bot there. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
+To use the bot in a group, add it to the group. The Main Agent's bot can join a group but ignores every message there (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)), so use a custom agent's bot there. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
 
 - Make the bot an admin of the group. It needs no admin rights: you can switch every right off.
 - Or turn privacy mode off in BotFather with `/setprivacy`. Telegram applies this only to groups the bot joins afterwards, so remove the bot from the group and add it again.
@@ -239,7 +239,7 @@ Each binding decides who reaches its agent. Any other message is dropped without
 | WhatsApp-Web, owner number set | Only the owner. | Any member who @mentions the bot; on a Main Agent binding, no one. |
 | WhatsApp-Web, no owner | Anyone, except on a Main Agent binding. That binding answers no direct message until an owner is set. | Any member who @mentions the bot; on a Main Agent binding, no one. |
 
-The Main Agent takes part in no group. On every channel it answers only your own direct messages, never a group or channel message, not even yours, and never a reaction in a group. It cannot use the WhatsApp Cloud API either, because the Cloud API cannot tell your messages from anyone else's: the WhatsApp page offers the Main Agent only WhatsApp-Web. A Cloud API binding it had before this rule answers no one, and its card says so, until you switch it to WhatsApp-Web or give it to another agent. Custom agents keep groups and the Cloud API.
+The Main Agent ignores groups. Its bot can still be added to one, but on every channel it answers only your own direct messages, never a group or channel message, not even yours, and never a reaction in a group. It posts nothing in the group to say so: each message it ignores is logged under `channel` in the event log. It cannot use the WhatsApp Cloud API either, because the Cloud API cannot tell your messages from anyone else's: the WhatsApp page offers the Main Agent only WhatsApp-Web. A Cloud API binding it had before this rule answers no one, and its card says so, until you switch it to WhatsApp-Web or give it to another agent. Custom agents keep groups and the Cloud API.
 
 On Slack, a reply in the thread of a post JClaw delivered, such as a task result, counts as an @mention (see [Sending a message](/guide#chat-sending-a-message)). Wake words are Telegram only.
 

@@ -773,7 +773,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             data-testid="main-agent-transport-note"
             class="mt-1 block text-xs text-fg-muted"
           >
-            The Main Agent can use only WhatsApp-Web, where it answers only your own number. It takes part in no group.
+            The Main Agent can use only WhatsApp-Web, where it answers only your own number. It ignores every group it is added to.
           </span>
           <span class="mt-1 block text-xs text-fg-muted">
             Cloud API is Meta's official platform: a registered business number,

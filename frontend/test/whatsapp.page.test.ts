@@ -811,7 +811,7 @@ describe('WhatsApp page — the Main Agent uses only WhatsApp-Web (JF-1070)', ()
     expect(transport.value).toBe('WHATSAPP_WEB')
     expect(c.find('option[value="CLOUD_API"]').attributes('disabled')).toBeDefined()
     expect(c.find('[data-testid="main-agent-transport-note"]').text()).toBe(
-      'The Main Agent can use only WhatsApp-Web, where it answers only your own number. It takes part in no group.')
+      'The Main Agent can use only WhatsApp-Web, where it answers only your own number. It ignores every group it is added to.')
     expect(c.findAll('button').find(b => b.text() === 'Save')!.attributes('disabled')).toBeUndefined()
   })
 
