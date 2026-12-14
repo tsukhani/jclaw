@@ -782,6 +782,7 @@ final class StreamingAgentRunner {
         try {
             AgentRunner.requestAboutToBeSaved(conversationId);
             saved = sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
+            AgentRunner.requestCommitted(conversationId);
         } finally {
             if (sink.requestSkipped()) discardStaged(turn);
             else if (!saved) discardUnsaved(turn, conversationId, generation);

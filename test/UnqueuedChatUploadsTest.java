@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
+import models.Message;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +48,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -241,6 +243,50 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertEquals(busy.leaves(), staged(busy.convo()));
         assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
         awaitIdle(doomed);
+    }
+
+    @Test
+    void aStopAfterTheTurnFoundItsConversationDeletedStillDeletesTheRequestsUploads() throws InterruptedException {
+        var agent = agent();
+        var busy = busy(agent);
+        var doomed = conversation(agent);
+        var sent = upload(doomed, "sent.txt");
+        var deleted = deletedBeforeItsRequestIsSaved(doomed);
+        var hold = new Hold();
+        observers.add(AgentRunner.observeRequestCommitsForTest(id -> {
+            if (id.equals(doomed.id)) hold.hold();
+        }));
+        var ends = new CopyOnWriteArrayList<String>();
+        var ended = new CountDownLatch(1);
+        var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                reply -> {
+                    ends.add("complete: " + reply);
+                    ended.countDown();
+                }, e -> {
+                    ends.add("error: " + e.getMessage());
+                    ended.countDown();
+                }, () -> {
+                    ends.add("cancel");
+                    ended.countDown();
+                });
+
+        AgentRunner.runStreaming(agent, doomed.id, "web", "admin", "A", new AtomicBoolean(), callbacks, null,
+                List.of(sent.input()));
+        hold.awaitReached();
+        // As the stop route calls it once its lookup found the conversation: after the delete, the route answers 404.
+        var stop = ConversationQueue.stopOperatorTurn(doomed.id, "web");
+        hold.release();
+
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "the stopped turn ends");
+        awaitIdle(doomed);
+        assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(List.of("error: Conversation not found"), ends);
+        assertEquals(busy.leaves(), staged(doomed));
+        assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
+        assertEquals(0L, (long) Tx.run(() -> Message.count("conversation.id = ?1", doomed.id)));
+        assertEquals(0L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(doomed.id)));
     }
 
     @Test

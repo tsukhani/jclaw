@@ -81,6 +81,9 @@ public class AgentRunner {
      */
     private static final List<Consumer<Long>> REQUEST_SAVE_OBSERVERS = new CopyOnWriteArrayList<>();
 
+    /** What {@link #observeRequestCommitsForTest} registered; empty outside a test. */
+    private static final List<Consumer<Long>> REQUEST_COMMIT_OBSERVERS = new CopyOnWriteArrayList<>();
+
     /** What {@link #observeUnsavedRequestsForTest} registered; empty outside a test. */
     private static final List<Consumer<Long>> UNSAVED_REQUEST_OBSERVERS = new CopyOnWriteArrayList<>();
 
@@ -1316,6 +1319,22 @@ public class AgentRunner {
     /** Tells what {@link #observeRequestSavesForTest} registered that a turn is about to save its request's USER row. */
     static void requestAboutToBeSaved(Long conversationId) {
         REQUEST_SAVE_OBSERVERS.forEach(observer -> observer.accept(conversationId));
+    }
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id on a streamed turn's thread each time the commit of its
+     * request's USER row has returned, saved, refused or skipped, before the turn settles the files staged for it, so a
+     * test can stop the turn in between (JF-1047). Process-global: it hears every turn, so it must keep to the caller's
+     * own. Returns the handle that removes it.
+     */
+    public static Runnable observeRequestCommitsForTest(Consumer<Long> observer) {
+        REQUEST_COMMIT_OBSERVERS.add(observer);
+        return () -> REQUEST_COMMIT_OBSERVERS.remove(observer);
+    }
+
+    /** Tells what {@link #observeRequestCommitsForTest} registered that a turn's commit of its request has returned. */
+    static void requestCommitted(Long conversationId) {
+        REQUEST_COMMIT_OBSERVERS.forEach(observer -> observer.accept(conversationId));
     }
 
     /**
