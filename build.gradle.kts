@@ -432,8 +432,6 @@ dependencies {
     // runs on framework/lib's kotlin-stdlib.
     implementation("com.hp.jipp:jipp-core:0.7.18")
 
-    // jsoup runs ahead of the 1.23.2 that Tika 4.2.0's parent POM pins for
-    // its parser modules.
     implementation("org.jsoup:jsoup:1.24.1")
 
     // crawler-commons — Googlebot-compatible robots.txt parsing and sitemap handling
@@ -474,11 +472,11 @@ dependencies {
     // class -lite lacks fails with NoClassDefFoundError, which DocumentsTool.readDocument and
     // WebExtraction report as unreadable. Must stay on the same version as the poi/poi-ooxml
     // that Tika resolves — xmlbeans-generated schemas and poi-ooxml are a matched pair.
-    implementation("org.apache.poi:poi-ooxml-lite:5.5.1")
+    implementation("org.apache.poi:poi-ooxml-lite:6.0.0")
 
     // Tika core — drop OSGi/bndlib (Ivy promoted provided→runtime) and the
     // test/lombok pulls.
-    implementation("org.apache.tika:tika-core:4.2.0") {
+    implementation("org.apache.tika:tika-core:4.3.0") {
         exclude(group = "org.apache.logging.log4j")
         exclude(group = "org.projectlombok")
         exclude(group = "org.assertj")
@@ -489,7 +487,7 @@ dependencies {
 
     // Tika parsers — keep pdfbox-tools (PDF OCR depends on ImageIOUtil),
     // exclude picocli (CLI front-end only), exclude mail/lucene/cxf/etc.
-    implementation("org.apache.tika:tika-parsers-standard-package:4.2.0") {
+    implementation("org.apache.tika:tika-parsers-standard-package:4.3.0") {
         exclude(group = "org.apache.lucene")
         exclude(group = "org.ow2.asm")
         exclude(group = "org.apache.logging.log4j")
