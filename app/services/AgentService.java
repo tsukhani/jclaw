@@ -13,6 +13,7 @@ import play.db.jpa.JPA;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -367,6 +368,24 @@ public class AgentService {
      *
      * @param agent the agent to delete (must have a persisted id)
      */
+    /**
+     * {@code rootId} plus every agent transitively beneath it in the subagent tree, walked breadth-first because
+     * JPQL has no recursive query. Subagent trees are shallow, so this costs one query
+     * per level — and a cycle cannot spin it, since an id already seen is never re-queued.
+     */
+    public static List<Long> subtreeIds(Long rootId) {
+        var all = new LinkedHashSet<Long>();
+        all.add(rootId);
+        var frontier = List.of(rootId);
+        while (!frontier.isEmpty()) {
+            var children = JPA.em().createQuery("SELECT a.id FROM Agent a WHERE a.parentAgent.id IN :ids", Long.class)
+                    .setParameter("ids", frontier)
+                    .getResultList();
+            frontier = children.stream().filter(all::add).toList();
+        }
+        return List.copyOf(all);
+    }
+
     public static void delete(Agent agent) {
         AgentDeletionCascade.delete(agent);
     }

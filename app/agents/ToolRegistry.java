@@ -927,6 +927,10 @@ public class ToolRegistry {
      *  with the other cross-turn-reach tools rather than defaulting on. */
     private static final String CONVERSATION_SEARCH_TOOL = "conversation_search";
 
+    /** JF-1030: edit the tags and links of past conversations, the cross-turn reach conversation_search has. */
+    private static final String CONVERSATION_TAG_TOOL = "conversation_tag";
+    private static final String CONVERSATION_LINK_TOOL = "conversation_link";
+
     private static Set<String> computeDisabledTools(Agent agent) {
         var configs = AgentToolConfig.findByAgent(agent);
         var explicitState = new HashMap<String, Boolean>();
@@ -992,7 +996,8 @@ public class ToolRegistry {
      * {@code jclaw_api} from every subagent.
      */
     private static final List<String> OPT_IN_FOR_NON_MAIN_AGENTS = List.of(
-            MEMORY_TOOL, JCLAW_API_TOOL, CONVERSATION_SEARCH_TOOL, AGENT_SPAWN_TOOL, EXEC_TOOL);
+            MEMORY_TOOL, JCLAW_API_TOOL, CONVERSATION_SEARCH_TOOL, CONVERSATION_TAG_TOOL, CONVERSATION_LINK_TOOL,
+            AGENT_SPAWN_TOOL, EXEC_TOOL);
 
     /** Disables each named tool that carries no explicit enable row — the opt-in default. */
     private static void disableUnlessGranted(Set<String> disabled,

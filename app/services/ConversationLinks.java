@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -162,6 +163,20 @@ public final class ConversationLinks {
             }
         }
         return out;
+    }
+
+    /**
+     * The top-level conversations within {@code reach} whose name holds {@code text}, case-insensitively and taken
+     * literally, newest activity first, at most {@code limit}.
+     */
+    public static List<Conversation> findLinkable(String text, Reach reach, int limit) {
+        return reach.bind(JPA.em().createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE "
+                                + ConversationService.TOP_LEVEL + reach.clause("c.agent.id")
+                                + " AND LOCATE(:text, LOWER(c.preview)) > 0 ORDER BY c.updatedAt DESC, c.id DESC",
+                        Conversation.class))
+                .setParameter("text", text.toLowerCase(Locale.ROOT))
+                .setMaxResults(limit)
+                .getResultList();
     }
 
     /** Every conversation within {@code reach} that is in a group. */

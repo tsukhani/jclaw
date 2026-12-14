@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { LinkIcon, TagIcon } from '@heroicons/vue/24/outline'
 import { toolIconFor, toolIconClassFor } from '~/utils/tool-icons'
 
 /**
@@ -28,6 +29,11 @@ describe('toolIconFor', () => {
   it('distinguishes known keys rather than collapsing them onto the fallback', () => {
     expect(toolIconFor('printer')).not.toBe(toolIconFor('wrench'))
     expect(toolIconFor('brain')).not.toBe(toolIconFor('document'))
+  })
+
+  it('gives conversation_tag and conversation_link their own glyphs', () => {
+    expect(toolIconFor('tag')).toBe(TagIcon)
+    expect(toolIconFor('link')).toBe(LinkIcon)
   })
 })
 

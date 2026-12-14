@@ -14,9 +14,11 @@ import tools.ChromeControlTool;
 import tools.ChromeScriptTool;
 import tools.ChromeUploadTool;
 import tools.ConversationHistoryTool;
+import tools.ConversationLinkTool;
 import tools.ConversationListTool;
 import tools.ConversationSearchTool;
 import tools.ConversationSendTool;
+import tools.ConversationTagTool;
 import tools.DateTimeTool;
 import tools.DiarizeAudioTool;
 import tools.DocumentsTool;
@@ -119,6 +121,8 @@ public class ToolRegistrationJob extends Job<Void> {
         // timestamps). Parent-owned access only.
         toolList.add(new ConversationHistoryTool());
         toolList.add(new ConversationSearchTool());
+        toolList.add(new ConversationTagTool());
+        toolList.add(new ConversationLinkTool());
         // JCLAW-326: conversation_send. Bidirectional parent↔child message
         // delivery. Parent→child appends a USER message on the child's
         // conversation; child→parent appends back to the parent's

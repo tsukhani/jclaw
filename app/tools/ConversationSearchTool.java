@@ -8,6 +8,7 @@ import models.Agent;
 import models.Message;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.AgentService;
 import services.ConversationService;
 import services.TimezoneResolver;
 import services.Tx;
@@ -18,7 +19,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -216,31 +216,11 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
         @SuppressWarnings("unchecked")
         List<Message> rows = JPA.em().createQuery(READABLE_JPQL)
                 .setParameter("ids", hitIds)
-                .setParameter("agentIds", subtreeIds(agentId))
+                .setParameter("agentIds", AgentService.subtreeIds(agentId))
                 .setParameter("excludedId", current != null ? current : NO_CONVERSATION)
                 .setParameter("historyStart", historyStart != null ? historyStart : NO_HISTORY_START)
                 .getResultList();
         return rows;
-    }
-
-    /**
-     * The caller plus every agent transitively beneath it, walked breadth-first because
-     * JPQL has no recursive query. Subagent trees are shallow, so this costs one query
-     * per level — and a cycle cannot spin it, since an id already seen is never re-queued.
-     */
-    private static List<Long> subtreeIds(Long rootId) {
-        var all = new LinkedHashSet<Long>();
-        all.add(rootId);
-        var frontier = List.of(rootId);
-        while (!frontier.isEmpty()) {
-            @SuppressWarnings("unchecked")
-            List<Long> children = JPA.em().createQuery(
-                            "SELECT a.id FROM Agent a WHERE a.parentAgent.id IN :ids")
-                    .setParameter("ids", frontier)
-                    .getResultList();
-            frontier = children.stream().filter(all::add).toList();
-        }
-        return List.copyOf(all);
     }
 
     /** Restore Lucene's relevance order, which the SQL round-trip does not preserve. */
@@ -265,7 +245,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
      * which reads as hours adrift from the clock the operator and the assistant both
      * treat as now.
      */
-    private static String stamp(Instant createdAt) {
+    static String stamp(Instant createdAt) {
         if (createdAt == null) return "unknown time";
         var zone = TimezoneResolver.appZone();
         return STAMP_FMT.format(createdAt.atZone(zone)) + " (" + zone.getId() + ")";
