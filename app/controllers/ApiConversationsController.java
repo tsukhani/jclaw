@@ -14,6 +14,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import models.ChannelType;
@@ -31,6 +32,7 @@ import play.mvc.SseStream;
 import play.mvc.With;
 import services.AttachmentService;
 import services.BackgroundWork;
+import services.ConversationLinks;
 import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -60,6 +62,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -104,7 +107,10 @@ public class ApiConversationsController extends Controller {
                                    JsonArray checklist,
                                    SideConversations.Parent sideOf,
                                    Long sideInheritedThrough,
-                                   List<String> tags) {}
+                                   List<String> tags,
+                                   long linkCount,
+                                   @Schema(description = "Only on GET /api/conversations/{id}")
+                                   List<ConversationLinks.LinkView> links) {}
 
     /**
      * Documents the {@code GET /messages} response shape. The actual emission
@@ -251,6 +257,11 @@ public class ApiConversationsController extends Controller {
 
     public record TagsResponse(List<String> tags) {}
 
+    public record LinksResponse(List<ConversationLinks.LinkView> links) {}
+
+    /** @param label the name of the group's oldest member */
+    public record GroupView(String label, int size, String lastActivity, List<Map<String, Object>> conversations) {}
+
     public record ModelOverrideRequest(String modelProvider, String modelId) {}
 
     public record ModelOverrideResponse(String modelProvider, String modelId) {}
@@ -268,12 +279,89 @@ public class ApiConversationsController extends Controller {
      * not worth the unbounded fetch cost.
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
-    @Operation(summary = "List conversations with optional channel, agent, name, peer, tag, starred, pinned, side, and full-text (q) filters, paginated")
+    @Operation(summary = "List conversations with optional channel, agent, name, peer, tag, starred, pinned, side, linked, and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     public static void listConversations(String channel, Long agentId, String name, String peer,
                                           String q, Boolean starred, Boolean pinned, Boolean side, String tag,
-                                          String sort, String dir, Integer limit, Integer offset) {
+                                          Boolean linked, String sort, String dir, Integer limit, Integer offset) {
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tag, linked);
+        if (scope == null) {
+            setPaginationHeaders(0);
+            renderJSON("[]");
+            return;
+        }
+
+        int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, PagedJpqlQuery.MAX_LIMIT) : 20;
+        int effectiveOffset = (offset != null && offset >= 0) ? offset : 0;
+
+        // JCLAW-722: WHERE -> bind -> COUNT -> paginate assembled once, so the
+        // COUNT and the SELECT can't drift apart. The COUNT drops the JOIN FETCH
+        // (fetch joins are meaningless on a COUNT) but shares the WHERE + params.
+        var query = PagedJpqlQuery.of(Conversation.class, "Conversation c", "c")
+                .joinFetch("JOIN FETCH c.agent")
+                .where(scope.where())
+                .positionalParams(scope.positional());
+        scope.named().forEach(query::namedParam);
+        var page = query.orderBy(orderByClause(sort, dir))
+                .page(effectiveOffset, effectiveLimit)
+                .execute();
+
+        setPaginationHeaders(page.total());
+        renderJSON(gson.toJson(rowsOf(page.rows())));
+    }
+
+    /**
+     * GET /api/conversations/groups — the linked conversations, one group per connected cluster of links and side
+     * conversations, the groups with the newest activity first. Takes the list's filters, and a group is answered whole
+     * when any of its members matches them. Clusters are built over the conversations the caller reaches only.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = GroupView.class))))
+    @Operation(summary = "List linked conversations grouped by cluster; takes the list's filters, and a group is "
+            + "answered whole when any member matches")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "clusters are built over the calling agent's conversations only; main sees every agent's")
+    public static void listConversationGroups(String channel, Long agentId, String name, String peer, String q,
+                                              Boolean starred, Boolean pinned, Boolean side, String tag) {
+        var clusters = ConversationLinks.clusters(callerReach());
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tag, null);
+        if (clusters.isEmpty() || scope == null) {
+            renderJSON("[]");
+            return;
+        }
+        var members = clusters.stream().flatMap(Set::stream).toList();
+        var matching = scope.bind(JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE " + scope.where()
+                        + " AND c.id IN :members", Long.class))
+                .setParameter("members", members)
+                .getResultList();
+        var kept = clusters.stream().filter(cluster -> cluster.stream().anyMatch(matching::contains)).toList();
+        if (kept.isEmpty()) {
+            renderJSON("[]");
+            return;
+        }
+        var conversations = JPA.em().createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE c.id IN :ids",
+                        Conversation.class)
+                .setParameter("ids", kept.stream().flatMap(Set::stream).toList())
+                .getResultList();
+        var byId = HashMap.<Long, Conversation>newHashMap(conversations.size());
+        conversations.forEach(c -> byId.put(c.id, c));
+        var rows = HashMap.<Long, Map<String, Object>>newHashMap(conversations.size());
+        var rendered = rowsOf(conversations);
+        for (int i = 0; i < conversations.size(); i++) rows.put(conversations.get(i).id, rendered.get(i));
+        var groups = ConversationLinks.assemble(kept, byId).stream()
+                .map(g -> new GroupView(g.oldest().preview == null ? "" : g.oldest().preview, g.members().size(),
+                        g.lastActivity().toString(), g.members().stream().map(c -> rows.get(c.id)).toList()))
+                .toList();
+        renderJSON(gson.toJson(groups));
+    }
+
+    /**
+     * The list's filters as one WHERE over alias {@code c}, shared by the paged list and the groups; null when a filter
+     * already rules out every row.
+     */
+    private static @Nullable ListScope listScope(String channel, Long agentId, String name, String peer, String q,
+                                                 Boolean starred, Boolean pinned, Boolean side, String tag,
+                                                 @Nullable Boolean linked) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
         // starred and pinned are tri-state: absent means "no constraint", which
@@ -302,9 +390,6 @@ public class ApiConversationsController extends Controller {
         // generated SQL for popular keywords.
         var ftsConvIds = ftsConversationIds(q);
 
-        int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, PagedJpqlQuery.MAX_LIMIT) : 20;
-        int effectiveOffset = (offset != null && offset >= 0) ? offset : 0;
-
         // Subagent child conversations (ConversationService.TOP_LEVEL) are
         // scoped to their parent's spawn tree and surface on the dedicated
         // /subagents admin page, not in the user-facing conversation list
@@ -317,37 +402,46 @@ public class ApiConversationsController extends Controller {
                 ? ConversationService.TOP_LEVEL
                 : ConversationService.TOP_LEVEL + " AND " + dynamicWhere;
         fullWhere = fullWhere + ConversationService.sideClause(side);
+        var named = new HashMap<String, Object>();
         var tagFilter = tag == null || tag.isBlank() ? null : ConversationTags.normalize(tag);
         if (tagFilter != null) {
             fullWhere = fullWhere + " AND EXISTS (SELECT 1 FROM ConversationTag t WHERE t.conversation = c AND t.tag = :tag)";
+            named.put("tag", tagFilter);
+        }
+        if (linked != null) {
+            var linkedIds = ConversationLinks.linkedIds(callerReach());
+            if (linked && linkedIds.isEmpty()) return null;
+            if (!linkedIds.isEmpty()) {
+                fullWhere = fullWhere + (linked ? " AND c.id IN :linked" : " AND c.id NOT IN :linked");
+                named.put("linked", linkedIds);
+            }
         }
         if (ftsConvIds != null) {
-            // Empty result set from FTS short-circuits to "no rows" —
-            // the JPQL `IN (:fts)` with an empty collection would throw,
-            // so we substitute an unsatisfiable predicate that returns
-            // zero rows cleanly. Pagination headers still emit total=0.
-            if (ftsConvIds.isEmpty()) {
-                setPaginationHeaders(0);
-                renderJSON("[]");
-            }
+            // Empty result set from FTS short-circuits to "no rows" — the JPQL
+            // `IN (:fts)` with an empty collection would throw.
+            if (ftsConvIds.isEmpty()) return null;
             fullWhere = fullWhere + " AND c.id IN (:fts)";
+            named.put("fts", ftsConvIds);
         }
-        // JCLAW-722: WHERE -> bind -> COUNT -> paginate assembled once, so the
-        // COUNT and the SELECT can't drift apart. The COUNT drops the JOIN FETCH
-        // (fetch joins are meaningless on a COUNT) but shares the WHERE + params.
-        var page = PagedJpqlQuery.of(Conversation.class, "Conversation c", "c")
-                .joinFetch("JOIN FETCH c.agent")
-                .where(fullWhere)
-                .positionalParams(filter.paramList())
-                .namedParam("fts", ftsConvIds)
-                .namedParam("tag", tagFilter)
-                .orderBy(orderByClause(sort, dir))
-                .page(effectiveOffset, effectiveLimit)
-                .execute();
-        List<Conversation> convos = page.rows();
+        return new ListScope(fullWhere, filter.paramList(), named);
+    }
 
-        setPaginationHeaders(page.total());
+    private record ListScope(String where, List<Object> positional, Map<String, Object> named) {
 
+        <Q extends Query> Q bind(Q query) {
+            for (int i = 0; i < positional.size(); i++) query.setParameter(i + 1, positional.get(i));
+            named.forEach(query::setParameter);
+            return query;
+        }
+    }
+
+    /** The conversations the caller's request reaches, for what links show, count and group. */
+    private static ConversationLinks.Reach callerReach() {
+        return ConversationLinks.Reach.of(RequestPrincipal.scopedAgentId(null));
+    }
+
+    /** List rows for {@code convos}, in their order, with each row's counts, tags and links fetched for all at once. */
+    private static List<Map<String, Object>> rowsOf(List<Conversation> convos) {
         // Bulk-fetch SessionCompaction counts for the page in one GROUP BY pass
         // so conversationToMap doesn't fire a per-row COUNT (N+1, up to 500/call).
         // Mirrors the lastFiredAt bulk pattern in ApiTasksController.list;
@@ -385,15 +479,14 @@ public class ApiConversationsController extends Controller {
         final var rowsByConversation = messageRows;
         var parents = SideConversations.parentsOf(convos);
         var tags = ConversationTags.byConversation(convIds);
-        var result = convos.stream()
+        var linkCounts = ConversationLinks.linkCounts(convIds, callerReach());
+        return convos.stream()
                 .map(c -> {
                     var perRow = rowsByConversation.getOrDefault(c.id, new long[] {0L, 0L});
                     return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1],
-                            parents.get(c.id), tags.getOrDefault(c.id, List.of()));
+                            parents.get(c.id), tags.getOrDefault(c.id, List.of()), linkCounts.getOrDefault(c.id, 0L));
                 })
                 .toList();
-
-        renderJSON(gson.toJson(result));
     }
 
     /**
@@ -462,12 +555,9 @@ public class ApiConversationsController extends Controller {
             reason = "one conversation the calling agent owns; main reaches every agent's (JCLAW-1270)")
     public static void getConversation(Long id) {
         Conversation conversation = requireConversation(id);
-        renderJSON(gson.toJson(conversationToMap(conversation,
-                SessionCompaction.count("conversation = ?1", conversation),
-                Message.count("conversation = ?1", conversation),
-                Message.count("conversation = ?1 AND role = ?2", conversation, MessageRole.USER.value),
-                SideConversations.parentsOf(List.of(conversation)).get(conversation.id),
-                ConversationTags.of(conversation.id))));
+        var row = new HashMap<>(rowsOf(List.of(conversation)).getFirst());
+        row.put("links", ConversationLinks.linksOf(conversation, callerReach()));
+        renderJSON(gson.toJson(row));
     }
 
     /**
@@ -1519,6 +1609,48 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new TagsResponse(stored)));
     }
 
+    /**
+     * PUT /api/conversations/{id}/links/{otherId} — link two conversations, two ways. Linking a pair already linked,
+     * or a side conversation to the one it started from, is a no-op; a conversation linking to itself is a 400.
+     */
+    @SuppressWarnings("java:S2259")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = LinksResponse.class)))
+    @Operation(summary = "Link two conversations (two-way, idempotent); answers the first one's links")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "both conversations must be the calling agent's; reversible in one call")
+    public static void linkConversation(Long id, Long otherId) {
+        Conversation conversation = requireConversation(id);
+        Conversation other = requireConversation(otherId);
+        try {
+            ConversationLinks.link(conversation, other);
+        } catch (ConversationLinks.LinkRuleException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, e.rule());
+            return;
+        }
+        renderJSON(gson.toJson(new LinksResponse(ConversationLinks.linksOf(conversation, callerReach()))));
+    }
+
+    /**
+     * DELETE /api/conversations/{id}/links/{otherId} — remove the link between two conversations; a pair not linked is
+     * a no-op. A side conversation's link to the one it started from is not removable: a 400.
+     */
+    @SuppressWarnings("java:S2259")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = LinksResponse.class)))
+    @Operation(summary = "Unlink two conversations (idempotent); answers the first one's links")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "both conversations must be the calling agent's; reversible in one call")
+    public static void unlinkConversation(Long id, Long otherId) {
+        Conversation conversation = requireConversation(id);
+        Conversation other = requireConversation(otherId);
+        try {
+            ConversationLinks.unlink(conversation, other);
+        } catch (ConversationLinks.LinkRuleException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, e.rule());
+            return;
+        }
+        renderJSON(gson.toJson(new LinksResponse(ConversationLinks.linksOf(conversation, callerReach()))));
+    }
+
     // --- Helpers ---
 
     /** JF-286: the model and thinking level an agent runs on are main's and the operator's to choose. */
@@ -1588,7 +1720,8 @@ public class ApiConversationsController extends Controller {
      */
     private static Map<String, Object> conversationToMap(Conversation c, long compactionCount, long messageRowCount,
                                                          long userPromptCount,
-                                                         SideConversations.@Nullable Parent sideOf, List<String> tags) {
+                                                         SideConversations.@Nullable Parent sideOf, List<String> tags,
+                                                         long linkCount) {
         var map = new HashMap<String, Object>();
         map.put("id", c.id);
         map.put(AGENT_ID, c.agent.id);
@@ -1635,6 +1768,7 @@ public class ApiConversationsController extends Controller {
             map.put("sideInheritedThrough", c.sideInheritedThrough);
         }
         map.put("tags", tags);
+        map.put("linkCount", linkCount);
         return map;
     }
 

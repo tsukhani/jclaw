@@ -21,7 +21,7 @@ The table covers `jclaw_api` only. An agent also works through its other tools. 
 
 | What | You | Main Agent | Custom agent with `jclaw_api` |
 | --- | --- | --- | --- |
-| Read, rename, star, pin or tag conversations | All | Every agent's | Its own |
+| Read, rename, star, pin, tag or link conversations | All | Every agent's | Its own |
 | Change a conversation's model or thinking level | Yes | Yes | No |
 | Delete a conversation or a message, stop a running reply, or send a chat message through the API | Yes | No | No |
 | Run now, pause, resume, reorder, steer or cancel the messages waiting in a conversation's Queue | Yes | No | No |
