@@ -91,6 +91,21 @@ const filteredAgents = computed(() => {
 
 const isCloud = computed(() => form.value.transport === 'CLOUD_API')
 
+// JF-1070: the Main Agent answers only its owner, and a Cloud API binding has no owner number to check,
+// so the API refuses that pair and the form never offers it.
+const selectedAgentIsMain = computed(() =>
+  (agents.value ?? []).find(a => a.id === form.value.agentId)?.isMain ?? false)
+
+watch(selectedAgentIsMain, (isMain) => {
+  if (isMain) form.value.transport = 'WHATSAPP_WEB'
+})
+
+/** A Cloud API binding of the Main Agent, saved before JF-1070, which the inbound policy now serves no one. */
+function mainOnCloudApi(b: WhatsAppBindingSummary): boolean {
+  return b.transport !== 'WHATSAPP_WEB'
+    && ((agents.value ?? []).find(a => a.id === b.agentId)?.isMain ?? false)
+}
+
 // The Cloud API's callback path is fixed; its host is the Channels page's Funnel or WireGuard address, else the
 // page's own public HTTPS origin.
 const { defaultPublicBase } = usePublicBaseUrl()
@@ -99,6 +114,7 @@ const callbackUrl = computed(() =>
 
 const canSave = computed(() => {
   if (!form.value.agentId) return false
+  if (selectedAgentIsMain.value && isCloud.value) return false
   // Cloud API needs an outbound sender + auth on create; WhatsApp-Web carries no
   // credentials here (it's QR-paired later). On edit, secrets are blank-to-keep.
   if (editing.value === null && isCloud.value) {
@@ -577,6 +593,19 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
         </dl>
 
         <p
+          v-if="mainOnCloudApi(b)"
+          data-testid="main-cloud-api-warning"
+          class="flex items-start gap-1.5 border border-amber-500/60 bg-amber-500/10 p-3 mb-4 text-xs text-amber-700 dark:text-amber-300"
+        >
+          <ExclamationTriangleIcon
+            class="h-4 w-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span>The Main Agent answers no one through the Cloud API, because it cannot tell your messages from
+            anyone else's. Switch this binding to WhatsApp-Web, or give it to another agent.</span>
+        </p>
+
+        <p
           v-if="deliveryFailure(b)"
           data-testid="delivery-failure-warning"
           class="flex items-start gap-1.5 border border-amber-500/60 bg-amber-500/10 p-3 mb-4 text-xs text-amber-700 dark:text-amber-300"
@@ -731,9 +760,21 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             class="w-full px-3 py-2 bg-muted border border-input text-sm text-fg-strong
                    focus:outline-hidden focus:border-ring transition-colors"
           >
-            <option value="CLOUD_API">Cloud API (official)</option>
+            <option
+              value="CLOUD_API"
+              :disabled="selectedAgentIsMain"
+            >
+              Cloud API (official)
+            </option>
             <option value="WHATSAPP_WEB">WhatsApp-Web (unofficial)</option>
           </select>
+          <span
+            v-if="selectedAgentIsMain"
+            data-testid="main-agent-transport-note"
+            class="mt-1 block text-xs text-fg-muted"
+          >
+            The Main Agent can use only WhatsApp-Web, where it answers only your own number. It takes part in no group.
+          </span>
           <span class="mt-1 block text-xs text-fg-muted">
             Cloud API is Meta's official platform: a registered business number,
             compliant, no ban risk, rich 1:1 messaging (no group chats).

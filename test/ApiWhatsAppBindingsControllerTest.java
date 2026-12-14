@@ -6,9 +6,12 @@ import models.WhatsAppTransport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.Tx;
+
+import java.util.List;
 
 
 /**
@@ -83,6 +86,70 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
             b.save();
             return b.id;
         });
+    }
+
+    private static Long mainAgentId() {
+        return Tx.run(() -> ConversationTagToolTest.mainAgent().id);
+    }
+
+    /** A 400 whose code and message are the Main Agent's Cloud API refusal. */
+    private static void assertRefusedForMain(Http.Response response) {
+        assertEquals(400, response.status.intValue());
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("invalid_request", "The Main Agent can use WhatsApp only through WhatsApp Web: a Cloud API "
+                        + "binding has no owner number, so it would answer anyone who messages it."),
+                List.of(body.get("code").getAsString(), body.get("message").getAsString()));
+    }
+
+    // ===== JF-1070: the Main Agent binds WhatsApp only through WhatsApp Web =====
+
+    @Test
+    void theMainAgentCannotTakeACloudApiBinding() {
+        login();
+        var mainId = mainAgentId();
+        var response = POST("/api/channels/whatsapp/bindings", "application/json", """
+                {"transport": "CLOUD_API", "phoneNumberId": "phone-main", "accessToken": "tok",
+                 "agentId": %d}
+                """.formatted(mainId));
+
+        assertRefusedForMain(response);
+        assertEquals(0L, (long) Tx.run(() -> WhatsAppBinding.count()), "nothing is saved");
+    }
+
+    @Test
+    void theMainAgentTakesAWhatsAppWebBinding() {
+        login();
+        var response = POST("/api/channels/whatsapp/bindings", "application/json",
+                "{\"transport\": \"WHATSAPP_WEB\", \"agentId\": %d}".formatted(mainAgentId()));
+        assertIsOk(response);
+        assertEquals("WHATSAPP_WEB", JsonParser.parseString(getContent(response)).getAsJsonObject()
+                .get("transport").getAsString());
+    }
+
+    @Test
+    void switchingTheMainAgentsBindingToTheCloudApiIsRefusedAndChangesNothing() {
+        login();
+        var id = seedDisabledWebBinding(mainAgentId());
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"CLOUD_API\", \"phoneNumberId\": \"phone-main\", \"accessToken\": \"tok\"}");
+
+        assertRefusedForMain(response);
+        assertEquals(List.of("WHATSAPP_WEB", "null"), Tx.run(() -> {
+            WhatsAppBinding b = WhatsAppBinding.findById(id);
+            return List.of(b.transport.name(), String.valueOf(b.phoneNumberId));
+        }));
+    }
+
+    @Test
+    void aCustomAgentsCloudBindingCannotBeRepointedAtTheMainAgent() {
+        login();
+        var shop = seedAgent("wb-repoint-shop");
+        var id = seedCloudBinding(shop, "phone-shop");
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"agentId\": %d}".formatted(mainAgentId()));
+
+        assertRefusedForMain(response);
+        assertEquals(shop, Tx.run(() -> ((WhatsAppBinding) WhatsAppBinding.findById(id)).agent.id));
     }
 
     // ===== Auth gate =====

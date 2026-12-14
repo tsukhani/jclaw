@@ -191,6 +191,11 @@ public final class TelegramReactionNotifier {
                     "Dropped private-chat reaction from non-owner %s".formatted(reaction.reactorId()));
             return;
         }
+        if (agent.isMain() && !CHAT_TYPE_PRIVATE.equals(reaction.chatType())) {
+            EventLogger.info(LOG_CATEGORY, agent.name, LOG_SOURCE,
+                    "Dropped a %s-chat reaction: the Main Agent takes part in no group".formatted(reaction.chatType()));
+            return;
+        }
         String mode = reactionNotifyMode();
         // JCLAW-383: only own consults the bot-sent-id cache (a group message_reaction
         // update omits the reacted message's author) — off/all ignore it, so skip the lookup.

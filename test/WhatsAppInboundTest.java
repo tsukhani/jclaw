@@ -186,15 +186,33 @@ class WhatsAppInboundTest extends UnitTest {
     }
 
     @Test
-    void webGroupsStayMentionGatedForAnyMember() {
+    void webGroupsStayMentionGatedForAnyMemberOfACustomAgent() {
         var web = binding(WhatsAppTransport.WHATSAPP_WEB, OWNER);
-        assertTrue(WhatsAppInbound.admitted(web, groupFrom(OTHER_JID, true), true));
-        assertFalse(WhatsAppInbound.admitted(web, groupFrom(OWNER_JID, false), true));
+        assertTrue(WhatsAppInbound.admitted(web, groupFrom(OTHER_JID, true), false));
+        assertFalse(WhatsAppInbound.admitted(web, groupFrom(OWNER_JID, false), false));
     }
 
     @Test
-    void aCloudBindingIgnoresTheOwnerNumberAndTheMainRule() {
-        assertTrue(WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, OWNER), dmFrom("15559990000"), true));
+    void theMainAgentTakesPartInNoWhatsAppGroupEvenWhenItsOwnerMentionsIt() {
+        var web = binding(WhatsAppTransport.WHATSAPP_WEB, OWNER);
+        assertEquals(List.of(false, false), List.of(WhatsAppInbound.admitted(web, groupFrom(OTHER_JID, true), true),
+                WhatsAppInbound.admitted(web, groupFrom(OWNER_JID, true), true)), "[a guest's mention, the owner's]");
+        assertTrue(WhatsAppInbound.admitted(web, dmFrom(OWNER_JID), true), "control: the owner's private chat is served");
+    }
+
+    @Test
+    void aCloudBindingIgnoresTheOwnerNumberAndServesAnyoneForACustomAgent() {
+        assertTrue(WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, OWNER), dmFrom("15559990000"), false));
+        assertTrue(WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, null), dmFrom("15559990000"), false));
+    }
+
+    @Test
+    void aCloudBindingOfTheMainAgentServesNoOne() {
+        assertEquals(List.of(false, false, false), List.of(
+                WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, null), dmFrom("15559990000"), true),
+                WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, OWNER), dmFrom("15559990000"), true),
+                WhatsAppInbound.admitted(binding(WhatsAppTransport.CLOUD_API, OWNER), dmFrom(OWNER_JID), true)),
+                "[no owner number, a stranger with one set, the owner's own number]");
     }
 
     @Test

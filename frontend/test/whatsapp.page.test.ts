@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData, refreshNuxtData } from '#app'
 import { nextTick } from 'vue'
 import type { H3Event } from 'h3'
@@ -18,13 +18,14 @@ vi.mock('qrcode', () => ({
   default: { toDataURL: vi.fn(async () => 'data:image/png;base64,STUBQR') },
 }))
 
-const AGENT = { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
+const AGENT = { id: 1, name: 'shop', enabled: true, isMain: false, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
+const MAIN = { id: 2, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-5' }
 
 function binding(overrides: Record<string, unknown> = {}) {
   return {
     id: 7,
     agentId: 1,
-    agentName: 'main',
+    agentName: 'shop',
     transport: 'CLOUD_API',
     phoneNumberId: 'phone-123',
     hasAccessToken: true,
@@ -52,7 +53,7 @@ let qrPollCount = 0
 let tailscaleResponse: Record<string, unknown> = {}
 let wireguardResponse: Record<string, unknown> = {}
 
-registerEndpoint('/api/agents', () => [AGENT])
+registerEndpoint('/api/agents', () => [AGENT, MAIN])
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
 registerEndpoint('/api/wireguard', () => wireguardResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => bindingsResponse)
@@ -155,7 +156,7 @@ describe('whatsapp bindings page — transport choice + cards (JCLAW-444)', () =
     await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
     await nextTick()
     // Pick the only available agent from the searchable dropdown.
-    await c.find('#binding-agent').setValue('main')
+    await c.find('#binding-agent').setValue('shop')
     await c.find('#binding-agent').trigger('input')
     await nextTick()
     await c.findAll('button').find(b => b.text().includes('gpt-4.1'))!.trigger('mousedown')
@@ -176,7 +177,7 @@ describe('whatsapp bindings page — transport choice + cards (JCLAW-444)', () =
     await c.find('#binding-transport').setValue('WHATSAPP_WEB')
     await nextTick()
     // Pick the only available agent from the searchable dropdown.
-    await c.find('#binding-agent').setValue('main')
+    await c.find('#binding-agent').setValue('shop')
     await c.find('#binding-agent').trigger('input')
     await nextTick()
     await c.findAll('button').find(b => b.text().includes('gpt-4.1'))!.trigger('mousedown')
@@ -786,5 +787,59 @@ describe('this month\'s replies against Meta\'s free allowance (JCLAW-1412)', ()
     await flushPromises()
     expect(usageGets).toBe(0)
     expect(c.find('[data-testid="usage"]').exists()).toBe(false)
+  })
+})
+
+describe('WhatsApp page — the Main Agent uses only WhatsApp-Web (JF-1070)', () => {
+  async function pickAgent(c: VueWrapper, name: string, model: string) {
+    await c.find('#binding-agent').setValue(name)
+    await c.find('#binding-agent').trigger('input')
+    await nextTick()
+    await c.findAll('button').find(b => b.text().includes(model))!.trigger('mousedown')
+    await nextTick()
+  }
+
+  it('switches a new binding to WhatsApp-Web and disables Cloud API once the Main Agent is picked', async () => {
+    const c = await mountSuspended(WhatsApp)
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    const transport = c.find('#binding-transport').element as HTMLSelectElement
+    expect(transport.value).toBe('CLOUD_API')
+
+    await pickAgent(c, 'main', 'gpt-5')
+
+    expect(transport.value).toBe('WHATSAPP_WEB')
+    expect(c.find('option[value="CLOUD_API"]').attributes('disabled')).toBeDefined()
+    expect(c.find('[data-testid="main-agent-transport-note"]').text()).toBe(
+      'The Main Agent can use only WhatsApp-Web, where it answers only your own number. It takes part in no group.')
+    expect(c.findAll('button').find(b => b.text() === 'Save')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('warns on a Cloud API binding the Main Agent already had, and on no other card', async () => {
+    bindingsResponse = [
+      binding({ id: 7, agentId: 2, agentName: 'main' }),
+      binding({ id: 8, agentId: 1, agentName: 'shop', phoneNumberId: 'phone-456' }),
+      binding({ id: 9, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null }),
+    ]
+    const c = await mountSuspended(WhatsApp)
+    await flushPromises()
+
+    const warnings = c.findAll('[data-testid="main-cloud-api-warning"]')
+    expect(warnings.map(w => w.text().replace(/\s+/g, ' '))).toEqual([
+      'The Main Agent answers no one through the Cloud API, because it cannot tell your messages from '
+      + 'anyone else\'s. Switch this binding to WhatsApp-Web, or give it to another agent.',
+    ])
+  })
+
+  it('leaves Cloud API on offer for another agent', async () => {
+    const c = await mountSuspended(WhatsApp)
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+
+    await pickAgent(c, 'shop', 'gpt-4.1')
+
+    expect((c.find('#binding-transport').element as HTMLSelectElement).value).toBe('CLOUD_API')
+    expect(c.find('option[value="CLOUD_API"]').attributes('disabled')).toBeUndefined()
+    expect(c.find('[data-testid="main-agent-transport-note"]').exists()).toBe(false)
   })
 })

@@ -59,11 +59,21 @@ class WhatsAppAccessPolicyTest extends UnitTest {
     @Test
     void groupRequiresAMentionWhateverTheOwner() {
         for (var owner : new String[] {null, OWNER}) {
-            for (var main : new boolean[] {false, true}) {
-                assertTrue(WhatsAppAccessPolicy.isAllowed(owner, "15559990000@s.whatsapp.net", GROUP, true, main),
-                        "mentioned group message, owner=" + owner + " main=" + main);
-                assertFalse(WhatsAppAccessPolicy.isAllowed(owner, "15551234567@s.whatsapp.net", GROUP, false, main),
-                        "unmentioned group message, owner=" + owner + " main=" + main);
+            assertTrue(WhatsAppAccessPolicy.isAllowed(owner, "15559990000@s.whatsapp.net", GROUP, true, false),
+                    "mentioned group message, owner=" + owner);
+            assertFalse(WhatsAppAccessPolicy.isAllowed(owner, "15551234567@s.whatsapp.net", GROUP, false, false),
+                    "unmentioned group message, owner=" + owner);
+        }
+    }
+
+    @Test
+    void theMainAgentTakesPartInNoGroup() {
+        for (var owner : new String[] {null, OWNER}) {
+            for (var from : new String[] {"15551234567@s.whatsapp.net", "15559990000@s.whatsapp.net"}) {
+                for (var mentioned : new boolean[] {false, true}) {
+                    assertFalse(WhatsAppAccessPolicy.isAllowed(owner, from, GROUP, mentioned, true),
+                            "owner=" + owner + " from=" + from + " mentioned=" + mentioned);
+                }
             }
         }
     }

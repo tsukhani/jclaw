@@ -415,6 +415,50 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void theMainAgentAnswersNoGroupMessageEvenWhenItsOwnerAddressesIt() {
+        String token = "881:tokMainGroup";
+        Tx.run(() -> {
+            var b = new TelegramBinding();
+            b.agent = ConversationTagToolTest.mainAgent();
+            b.botToken = token;
+            b.telegramUserId = "5";
+            b.transport = ChannelTransport.POLLING;
+            b.enabled = true;
+            b.save();
+            return null;
+        });
+        TelegramPollingRunner.reconcile();
+        var consumer = consumerFor(token);
+        TelegramChannel.installForTest(token, mock.telegramUrl());
+        mock.respondWith("getMe", 200,
+                "{\"ok\":true,\"result\":{\"id\":881,\"is_bot\":true,"
+                        + "\"first_name\":\"JClaw\",\"username\":\"jclawbot\"}}");
+        try {
+            var logged = EventLogger.captureForTest(() -> {
+                // A guest @mentions the bot in a group.
+                consumer.consume(updateFromJson("{\"update_id\":40,\"message\":{\"message_id\":9,"
+                        + "\"date\":1,\"from\":{\"id\":999,\"is_bot\":false,\"first_name\":\"Guest\"},"
+                        + "\"chat\":{\"id\":-100300,\"type\":\"group\"},\"text\":\"@jclawbot run uname\","
+                        + "\"entities\":[{\"type\":\"mention\",\"offset\":0,\"length\":9}]}}"));
+                // The owner replies to the bot in a supergroup.
+                consumer.consume(updateFromJson("{\"update_id\":41,\"message\":{\"message_id\":10,"
+                        + "\"date\":1,\"from\":{\"id\":5,\"is_bot\":false,\"first_name\":\"Owner\"},"
+                        + "\"chat\":{\"id\":-100400,\"type\":\"supergroup\"},\"text\":\"and now?\","
+                        + "\"reply_to_message\":{\"message_id\":3,\"date\":1,"
+                        + "\"from\":{\"id\":881,\"is_bot\":true,\"first_name\":\"JClaw\",\"username\":\"jclawbot\"},"
+                        + "\"chat\":{\"id\":-100400,\"type\":\"supergroup\"},\"text\":\"hi\"}}}"));
+            });
+
+            assertEquals(2L, channelEvents(logged, "Rejected inbound from", "mentioned=true, main=true"),
+                    "both addressed group messages are refused because the agent is main");
+            assertEquals(0L, channelEvents(logged, "Polling received from"), "neither starts a turn");
+        } finally {
+            TelegramChannel.clearForTest(token);
+            TelegramBotIdentityTestHooks.clear(token);
+        }
+    }
+
     // ===== token health-probe: negative + resilience + REAL getMe predicate =====
 
     @Test

@@ -57,6 +57,8 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
     private static final String KEY_TEMPLATE_LANGUAGE = "templateLanguage";
     private static final String KEY_DEFAULT_TARGET = "defaultTarget";
     private static final String KEY_OWNER_NUMBER = "ownerNumber";
+    public static final String MAIN_NEEDS_WHATSAPP_WEB = "The Main Agent can use WhatsApp only through WhatsApp Web: "
+            + "a Cloud API binding has no owner number, so it would answer anyone who messages it.";
     private static final Pattern OWNER_NUMBER_SHAPE = Pattern.compile("^\\+?[0-9 ()\\-]+$");
 
     private static final String CHANNEL_WHATSAPP = "whatsapp";
@@ -148,6 +150,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         }
 
         Agent agent = requireEnabledAgent(agentId);
+        refuseCloudApiOnMain(agent, transport);
         if (phoneNumberId != null && WhatsAppBinding.findByPhoneNumberId(phoneNumberId) != null) {
             ApiResponses.error(409, ApiResponses.PHONE_NUMBER_CONFLICT, "A binding with this phone number id already exists");
         }
@@ -214,6 +217,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         applyAgentUpdate(binding, body, WhatsAppBinding::findByAgent, "WhatsApp", "agent_already_bound");
         applyOptionalFieldUpdates(binding, body);
         if (body.has(KEY_OWNER_NUMBER)) binding.ownerNumber = ownerNumber;
+        refuseCloudApiOnMain(binding.agent, binding.transport);
 
         boolean credentialsChanged =
                 !Objects.equals(prevPhoneNumberId, binding.phoneNumberId)
@@ -320,6 +324,14 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
             }
         }
         binding.phoneNumberId = next;
+    }
+
+    /** The Main Agent answers only its owner, and a Cloud-API binding has no owner number to check (JF-1070). */
+    private static void refuseCloudApiOnMain(@Nullable Agent agent, @Nullable WhatsAppTransport transport) {
+        if (agent != null && agent.isMain() && transport == WhatsAppTransport.CLOUD_API) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, MAIN_NEEDS_WHATSAPP_WEB);
+            throw ApiResponses.unreachable();
+        }
     }
 
     private static void applyOptionalFieldUpdates(WhatsAppBinding binding, JsonObject body) {

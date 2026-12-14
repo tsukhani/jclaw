@@ -18,6 +18,8 @@ import java.util.Set;
  *   <li><b>Group</b> — served for any member, but only when the bot was directly
  *       addressed ({@code botMentioned}). Groups are intentionally NOT
  *       owner-restricted. (The Cloud API has no groups.)</li>
+ *   <li><b>The Main Agent</b> takes part in no group, and a Cloud-API binding, which has
+ *       no owner number, serves it no one (JF-1070).</li>
  * </ul>
  */
 public final class WhatsAppAccessPolicy {
@@ -33,19 +35,19 @@ public final class WhatsAppAccessPolicy {
      *                      {@link WhatsAppInboundMessage#CHAT_GROUP} (nullable →
      *                      treated as direct, the safer default for a 1:1-first bot)
      * @param botMentioned  whether the bot was directly addressed in this message
-     * @param ownerRequired true when DMs need an owner (a Main Agent binding): with
-     *                      none configured no DM is served (fail closed)
+     * @param mainAgent     whether the binding's agent is the Main Agent: no group is served, and a DM
+     *                      only from a configured owner (fail closed)
      * @return true to serve the message, false to silently ignore it
      */
     public static boolean isAllowed(@Nullable String ownerNumber, String fromId, @Nullable String chatType,
-                                    boolean botMentioned, boolean ownerRequired) {
+                                    boolean botMentioned, boolean mainAgent) {
         if (WhatsAppInboundMessage.CHAT_GROUP.equals(chatType)) {
-            return botMentioned;
+            return botMentioned && !mainAgent;
         }
         if (ownerNumber != null && !ownerNumber.isBlank()) {
             return sameNumber(ownerNumber, fromId);
         }
-        return !ownerRequired;
+        return !mainAgent;
     }
 
     /**

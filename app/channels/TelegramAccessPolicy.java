@@ -15,7 +15,8 @@ import org.jspecify.annotations.Nullable;
  *       {@code text_mention} / {@code /cmd@botname} / reply-to-bot). Unaddressed
  *       group chatter is silently ignored. Groups are intentionally NOT
  *       owner-restricted (mention-gated guests) and there is no multi-owner
- *       allowlist (out of scope by design).</li>
+ *       allowlist (out of scope by design). The Main Agent takes part in no group,
+ *       its owner's messages included (JF-1070).</li>
  * </ul>
  *
  * <p>Chat kind is taken from the inbound {@code chat.type} string; anything that
@@ -35,12 +36,14 @@ public final class TelegramAccessPolicy {
      * @param ownerMatches  whether the sender's id equals the binding owner's id
      * @param chatType      Telegram {@code chat.type} string (nullable)
      * @param botMentioned  whether the bot was directly addressed in this message
+     * @param mainAgent     whether the binding's agent is the Main Agent
      * @return true when the message should be served, false to silently ignore
      */
-    public static boolean isAllowed(boolean ownerMatches, @Nullable String chatType, boolean botMentioned) {
+    public static boolean isAllowed(boolean ownerMatches, @Nullable String chatType, boolean botMentioned,
+                                    boolean mainAgent) {
         if (CHAT_TYPE_PRIVATE.equals(chatType)) {
             return ownerMatches;
         }
-        return botMentioned;
+        return botMentioned && !mainAgent;
     }
 }

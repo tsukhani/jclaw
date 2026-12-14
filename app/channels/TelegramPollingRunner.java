@@ -572,12 +572,12 @@ public final class TelegramPollingRunner {
         // JCLAW-371: DM owner-only; group/supergroup served only when the bot
         // was directly addressed (msg.botMentioned). See TelegramAccessPolicy.
         boolean ownerMatches = ctx.telegramUserId().equals(msg.fromId());
-        if (!TelegramAccessPolicy.isAllowed(ownerMatches, msg.chatType(), msg.botMentioned())) {
+        if (!TelegramAccessPolicy.isAllowed(ownerMatches, msg.chatType(), msg.botMentioned(), ctx.agent().isMain())) {
             EventLogger.warn(LOG_CATEGORY, ctx.agent().name, LOG_SOURCE,
-                    "Rejected inbound from %s (id=%s) in %s chat: binding %d (owner %s, mentioned=%s)".formatted(
+                    "Rejected inbound from %s (id=%s) in %s chat: binding %d (owner %s, mentioned=%s, main=%s)".formatted(
                             msg.fromUsername() != null ? msg.fromUsername() : "?",
                             msg.fromId(), msg.chatType(), bindingId, ctx.telegramUserId(),
-                            msg.botMentioned()));
+                            msg.botMentioned(), ctx.agent().isMain()));
             return;
         }
 

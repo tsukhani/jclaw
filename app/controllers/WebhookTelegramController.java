@@ -298,13 +298,14 @@ public class WebhookTelegramController extends Controller {
         // group/supergroup is served for any member but only when the bot was
         // directly addressed (@mention / reply-to-bot etc.). See TelegramAccessPolicy.
         boolean ownerMatches = ctx.telegramUserId().equals(message.fromId());
-        if (!TelegramAccessPolicy.isAllowed(ownerMatches, message.chatType(), message.botMentioned())) {
+        if (!TelegramAccessPolicy.isAllowed(ownerMatches, message.chatType(), message.botMentioned(),
+                ctx.agent() != null && ctx.agent().isMain())) {
             EventLogger.warn(CATEGORY_CHANNEL,
                     ctx.agent() != null ? ctx.agent().name : null, CHANNEL_TELEGRAM,
-                    "Rejected inbound from %s (id=%s) in %s chat: binding %d (owner %s, mentioned=%s)".formatted(
+                    "Rejected inbound from %s (id=%s) in %s chat: binding %d (owner %s, mentioned=%s, main=%s)".formatted(
                             message.fromUsername() != null ? message.fromUsername() : "?",
                             message.fromId(), message.chatType(), bindingId, ctx.telegramUserId(),
-                            message.botMentioned()));
+                            message.botMentioned(), ctx.agent() != null && ctx.agent().isMain()));
             return;
         }
 

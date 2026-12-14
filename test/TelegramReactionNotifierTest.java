@@ -3,7 +3,9 @@ import channels.TelegramReactionNotifier.ReactionDelta;
 import models.Agent;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.EventLogger;
+import services.Tx;
 
 import java.util.List;
 
@@ -55,6 +57,28 @@ class TelegramReactionNotifierTest extends UnitTest {
         // policy is — it proves the zero above is the gate and not a suppressed policy.
         assertEquals(1L, events(logged, agent.name, "Dropped private-chat reaction"),
                 "the drop is recorded for the operator");
+    }
+
+    @Test
+    void aGroupReactionNeverReachesTheMainAgent() {
+        var main = new Agent();
+        main.name = Agent.MAIN_AGENT_NAME;
+        Tx.run(() -> { ConfigService.set("telegram.reactions.notify", "all"); return null; });
+        try {
+            var logged = EventLogger.captureForTest(() -> {
+                TelegramReactionNotifier.handleReaction(main, "1070:tok", OWNER, delta("group", STRANGER));
+                TelegramReactionNotifier.handleReaction(main, "1070:tok", OWNER, delta("supergroup", OWNER));
+            });
+
+            assertEquals(0L, events(logged, main.name, "Reaction notification"),
+                    "under notify=all a group reaction would otherwise run a turn of main");
+            assertEquals(List.of("Dropped a group-chat reaction: the Main Agent takes part in no group",
+                            "Dropped a supergroup-chat reaction: the Main Agent takes part in no group"),
+                    logged.stream().filter(e -> main.name.equals(e.agentId()) && e.message().startsWith("Dropped"))
+                            .map(EventLogger.Captured::message).toList());
+        } finally {
+            Tx.run(() -> { ConfigService.delete("telegram.reactions.notify"); return null; });
+        }
     }
 
     @Test

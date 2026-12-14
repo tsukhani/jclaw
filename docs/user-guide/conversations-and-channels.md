@@ -114,6 +114,8 @@ Deleting a conversation cascade-deletes every subagent run spawned from it. That
 
 Each card shows its current status: `<N> active` (one or more enabled bindings) or `not configured` (no bindings yet).
 
+The Main Agent cannot be used in a group. On Telegram, Slack and WhatsApp it answers only your own direct messages: add a custom agent's bot to a group or channel instead. On WhatsApp it uses only WhatsApp-Web, never the Cloud API. [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers) has the details.
+
 The basic idea is the same across all three:
 
 1. On the channel's card, you create one or more **bindings**. Each binding holds that channel's credentials (bot tokens, signing secrets, webhook strings) **and** the [agent](/guide#agents) it routes to. Agent selection is required. There is no "unbound → Main Agent" default for external channels.
@@ -159,7 +161,7 @@ You need:
 
 The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
-To use the bot in a group, add it to the group. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
+To use the bot in a group, add it to the group. The Main Agent's bot answers in no group (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)), so use a custom agent's bot there. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
 
 - Make the bot an admin of the group. It needs no admin rights: you can switch every right off.
 - Or turn privacy mode off in BotFather with `/setprivacy`. Telegram applies this only to groups the bot joins afterwards, so remove the bot from the group and add it again.
@@ -185,7 +187,7 @@ Click the **Slack** card to open its per-app binding list, then **+ New binding*
 - **botToken**: your Slack app's bot token (`xoxb-…`).
 - **signingSecret**: the signing secret from your Slack app's Basic Information page (Events API transport).
 - **agent**: the [agent](/agents) this Slack app routes to (required).
-- **owner user id**: your Slack member id (`U…`). It is required when the agent is the Main Agent. When set, the bot is private to you (DMs, and channels where you @mention it), and you approve its dangerous-tool requests. When blank, anyone can DM or @mention it. In that case, `/subagent`, `/prompt`, `/btw`, `/side`, and the `/model` switch are refused to everyone, you included.
+- **owner user id**: your Slack member id (`U…`). It is required when the agent is the Main Agent. When set, the bot is private to you (DMs, and channels where you @mention it; the Main Agent's bot answers your DMs only), and you approve its dangerous-tool requests. When blank, anyone can DM or @mention it. In that case, `/subagent`, `/prompt`, `/btw`, `/side`, and the `/model` switch are refused to everyone, you included.
 
 The binding's **transport** decides how messages reach JClaw. **Events API** (the default) is a webhook: it needs the signing secret and an HTTPS **Public URL** for the app's Request URL. The **Public URL** comes pre-filled from whichever **Public access** card is on, or from the page's own origin when that is already public. Slack tries an event JClaw does not answer three more times, over about five minutes, and then drops it, so a message sent while the computer running JClaw is asleep or offline for longer than that never arrives. **Socket Mode** opens a WebSocket from JClaw instead: no public URL and no signing secret, just the app-level **appToken** (`xapp-…`).
 
@@ -204,7 +206,7 @@ Cloud-API integration uses Meta's WhatsApp Business Platform. Like Slack and Tel
 - **accessToken**: a long-lived access token for the same number.
 - **appSecret**: your Meta app's secret.
 - **verifyToken**: any string you choose. You paste the same string into Meta's webhook config, so JClaw can verify incoming traffic.
-- **agent**: the [agent](/agents) this number routes to (required).
+- **agent**: the [agent](/agents) this number routes to (required). It cannot be the Main Agent: picking it switches the form to WhatsApp-Web.
 
 Save, enable, and point Meta's webhook at JClaw, per the WhatsApp Cloud API docs. The form shows the **Callback URL** to paste into your Meta app: the address of whichever **Public access** card is on, followed by `/api/webhooks/whatsapp`.
 
@@ -230,12 +232,14 @@ Each binding decides who reaches its agent. Any other message is dropped without
 
 | Binding | Direct messages | Groups and channels |
 |---|---|---|
-| Telegram | Only the owner (**telegramUserId**). | Any member who addresses the bot: an @mention, a reply to one of its messages, or a wake word (**mentionPatterns** in **Channel defaults**). Telegram sends the bot @mentions and wake words only when the bot is an admin of the group or its privacy mode is off (see [Telegram](/guide#conversations-and-channels-telegram)); otherwise only a reply to one of its messages reaches it. |
-| Slack, owner user id set | Only the owner. | Only the owner, with an @mention. |
+| Telegram | Only the owner (**telegramUserId**). | On a Main Agent binding, no one. Otherwise, any member who addresses the bot: an @mention, a reply to one of its messages, or a wake word (**mentionPatterns** in **Channel defaults**). Telegram sends the bot @mentions and wake words only when the bot is an admin of the group or its privacy mode is off (see [Telegram](/guide#conversations-and-channels-telegram)); otherwise only a reply to one of its messages reaches it. |
+| Slack, owner user id set | Only the owner. | Only the owner, with an @mention; on a Main Agent binding, no one. |
 | Slack, no owner | Anyone in the workspace, except on a Main Agent binding. That binding answers no one until an owner is set. | Any member, with an @mention; on a Main Agent binding, no one. |
-| WhatsApp Cloud API | Anyone. | None; the Cloud API has no groups. |
-| WhatsApp-Web, owner number set | Only the owner. | Any member who @mentions the bot. |
-| WhatsApp-Web, no owner | Anyone, except on a Main Agent binding. That binding answers no direct message until an owner is set. | Any member who @mentions the bot. |
+| WhatsApp Cloud API | Anyone, except on a Main Agent binding, which answers no one. | None; the Cloud API has no groups. |
+| WhatsApp-Web, owner number set | Only the owner. | Any member who @mentions the bot; on a Main Agent binding, no one. |
+| WhatsApp-Web, no owner | Anyone, except on a Main Agent binding. That binding answers no direct message until an owner is set. | Any member who @mentions the bot; on a Main Agent binding, no one. |
+
+The Main Agent takes part in no group. On every channel it answers only your own direct messages, never a group or channel message, not even yours, and never a reaction in a group. It cannot use the WhatsApp Cloud API either, because the Cloud API cannot tell your messages from anyone else's: the WhatsApp page offers the Main Agent only WhatsApp-Web. A Cloud API binding it had before this rule answers no one, and its card says so, until you switch it to WhatsApp-Web or give it to another agent. Custom agents keep groups and the Cloud API.
 
 On Slack, a reply in the thread of a post JClaw delivered, such as a task result, counts as an @mention (see [Sending a message](/guide#chat-sending-a-message)). Wake words are Telegram only.
 

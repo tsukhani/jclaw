@@ -69,8 +69,8 @@ public final class SlackInbound {
         var parent = deliveredParent(message);
         if (!admitted(binding.ownerUserId, message, parent, agentIsMain)) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
-                    "Message from %s in %s (%s) dropped by access policy".formatted(
-                            message.userId(), message.channelId(), message.channelType()));
+                    "Message from %s in %s (%s) dropped by access policy (main=%s)".formatted(
+                            message.userId(), message.channelId(), message.channelType(), agentIsMain));
             return;
         }
         EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_SLACK,

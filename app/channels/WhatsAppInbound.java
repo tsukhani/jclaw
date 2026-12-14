@@ -77,16 +77,15 @@ public final class WhatsAppInbound {
             return;
         }
         var bindingId = binding.id;
-        var agentIsMain = binding.transport == WhatsAppTransport.WHATSAPP_WEB
-                && Boolean.TRUE.equals(Tx.run(() -> {
-                    WhatsAppBinding b = WhatsAppBinding.findById(bindingId);
-                    return b != null && b.agent != null && b.agent.isMain();
-                }));
+        var agentIsMain = Boolean.TRUE.equals(Tx.run(() -> {
+            WhatsAppBinding b = WhatsAppBinding.findById(bindingId);
+            return b != null && b.agent != null && b.agent.isMain();
+        }));
         // No DangerousActionGate.withOwnerInitiated here: every WhatsApp sender is a guest.
         if (!admitted(binding, msg, agentIsMain)) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
-                    "Message from %s in %s (%s) dropped by access policy".formatted(
-                            msg.from(), msg.chatId(), msg.chatType()));
+                    "Message from %s in %s (%s) dropped by access policy (main=%s)".formatted(
+                            msg.from(), msg.chatId(), msg.chatType(), agentIsMain));
             return;
         }
         EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
@@ -97,13 +96,13 @@ public final class WhatsAppInbound {
     }
 
     /**
-     * Whether the access policy serves {@code msg}. The owner number and the Main Agent
-     * rule apply to WhatsApp-Web only; a Cloud-API binding keeps its open DMs.
+     * Whether the access policy serves {@code msg}. The owner number applies to WhatsApp-Web only, so a
+     * custom agent's Cloud-API binding keeps its open DMs and the Main Agent's serves no one (JF-1070).
      */
     public static boolean admitted(WhatsAppBinding binding, WhatsAppInboundMessage msg, boolean agentIsMain) {
         var web = binding.transport == WhatsAppTransport.WHATSAPP_WEB;
         return WhatsAppAccessPolicy.isAllowed(web ? binding.ownerNumber : null, msg.from(), msg.chatType(),
-                msg.botMentioned(), web && agentIsMain);
+                msg.botMentioned(), agentIsMain);
     }
 
     /**

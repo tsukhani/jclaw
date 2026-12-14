@@ -22,6 +22,8 @@ import org.jspecify.annotations.Nullable;
  *       that <i>requires</i> an owner ({@code ownerRequired} — the {@code main} agent,
  *       which has full filesystem / shell access): with no owner it fails
  *       <b>closed</b>, reaching no one, so a full-access agent is never open.</li>
+ *   <li><b>The Main Agent</b> takes part in no channel, group or group DM, its owner's
+ *       mentions included (JF-1070).</li>
  * </ul>
  *
  * <p>Channel kind comes from the event's {@code channel_type}. Only the three explicit
@@ -39,12 +41,15 @@ public final class SlackAccessPolicy {
      * @param fromUserId    the sender's Slack user id
      * @param channelType   Slack {@code channel_type} ("im"/"channel"/"group"/"mpim"), nullable
      * @param botMentioned  whether the bot was @mentioned in this message
-     * @param ownerRequired true when the binding must have an owner (the main agent):
-     *                      with no owner configured it reaches no one (fail closed)
+     * @param ownerRequired true for the Main Agent: no channel message is served, and with no owner
+     *                      configured it reaches no one (fail closed)
      * @return true to serve the message, false to silently ignore it
      */
     public static boolean isAllowed(@Nullable String ownerUserId, String fromUserId, String channelType,
                                     boolean botMentioned, boolean ownerRequired) {
+        if (ownerRequired && isGroupLike(channelType)) {
+            return false;
+        }
         var ownerConfigured = ownerUserId != null && !ownerUserId.isBlank();
 
         if (ownerConfigured) {

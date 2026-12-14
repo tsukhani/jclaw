@@ -38,6 +38,15 @@ class SlackAccessPolicyTest extends UnitTest {
     }
 
     @Test
+    void theMainAgentTakesPartInNoChannelEvenWhenItsOwnerMentionsIt() {
+        for (var kind : new String[] {"channel", "group", "mpim"}) {
+            assertFalse(SlackAccessPolicy.isAllowed(OWNER, OWNER, kind, true, true), kind);
+            assertTrue(SlackAccessPolicy.isAllowed(OWNER, OWNER, kind, true, false),
+                    "control: a custom agent's owner mention in a " + kind + " is served");
+        }
+    }
+
+    @Test
     void ownerSetIsPrivateEvenForTheMainAgent() {
         // ownerRequired doesn't change the owner-set behavior — main is private the
         // same way a custom agent with an owner is.
