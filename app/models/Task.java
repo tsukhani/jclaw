@@ -394,6 +394,15 @@ public class Task extends TimestampedModel {
     public Boolean ownerReadsAlone;
 
     /**
+     * JF-1066: the id of the conversation the task was created from, so a guest's turn of main reaches only its own
+     * chat's tasks. A plain id, not a foreign key: deleting the chat must not delete the owner's task, and an id
+     * that no longer matches a chat matches no guest. Null on rows written before the column, on the operator's
+     * HTTP creates and on creates from a fire, and null is no chat's.
+     */
+    @Column(name = "origin_conversation_id")
+    public Long originConversationId;
+
+    /**
      * JCLAW-304: mirror this row into the Lucene full-text index under
      * {@link services.search.LuceneIndexer.Scope#TASK} as a virtual
      * document combining {@link #name} and {@link #description}. Same

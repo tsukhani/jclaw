@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * JCLAW-294: agent-facing task management tool. One {@code task_manager}
@@ -308,11 +309,25 @@ public class TaskTool implements ToolRegistry.Tool {
      * downcast. Call inside an active Tx (the finder needs an EntityManager).
      */
     @SuppressWarnings("unchecked")
-    private static List<Task> findTasks(String query, Object... params) {
+    private static List<Task> findTasks(Predicate<Task> reach, String query, Object... params) {
         var raw = (List<Object>) (List<?>) Task.find(query, params).fetch();
         var tasks = new ArrayList<Task>(raw.size());
-        for (var row : raw) tasks.add((Task) row);
+        for (var row : raw) {
+            if (reach.test((Task) row)) tasks.add((Task) row);
+        }
         return tasks;
+    }
+
+    /**
+     * JF-1066: the tasks of {@code agent} this call may reach. A guest's turn of main reaches only the tasks created
+     * from its own chat, and one with no chat, a guest's fire, reaches none: every other task answers as one that
+     * does not exist, so a guest neither lists nor changes the owner's schedule. Read before the caller's
+     * transaction, since the turn's trust is looked up on its own.
+     */
+    static Predicate<Task> reachableOnThisTurn(Agent agent) {
+        var chat = ToolContext.conversationId();
+        if (!DangerousActionGate.guestTurnOfMain(agent, chat)) return _ -> true;
+        return task -> chat != null && chat.equals(task.originConversationId);
     }
 
     /**
@@ -321,8 +336,9 @@ public class TaskTool implements ToolRegistry.Tool {
      * the any-state variant below because it explicitly revives CANCELLED.
      */
     private static List<Long> findTaskIds(String name, Agent agent) {
+        var reach = reachableOnThisTurn(agent);
         return Tx.run(() -> {
-            var tasks = findTasks("name = ?1 AND agent = ?2 AND status != ?3",
+            var tasks = findTasks(reach, "name = ?1 AND agent = ?2 AND status != ?3",
                     name, agent, Task.Status.CANCELLED);
             var ids = new ArrayList<Long>(tasks.size());
             for (var task : tasks) ids.add(task.id);
@@ -451,8 +467,9 @@ public class TaskTool implements ToolRegistry.Tool {
         if (spec.type() != Task.Type.CRON && spec.type() != Task.Type.INTERVAL) {
             return null;
         }
+        var reach = reachableOnThisTurn(agent);
         var conflictId = Tx.run(() -> {
-            var existing = findTasks(
+            var existing = findTasks(reach,
                     "name = ?1 AND agent = ?2 AND type IN (?3, ?4) AND status != ?5",
                     name, agent, Task.Type.CRON, Task.Type.INTERVAL, Task.Status.CANCELLED);
             return existing.isEmpty() ? null : existing.getFirst().id;
@@ -506,6 +523,7 @@ public class TaskTool implements ToolRegistry.Tool {
         // is the only provenance its dangerous-tool gate will ever have. Record it now.
         task.originChannel = callerOrigin();
         task.ownerReadsAlone = callerOwnerReadsAlone() ? Boolean.TRUE : null;
+        task.originConversationId = ToolContext.conversationId();
 
         task.save();
         return task;
@@ -756,7 +774,8 @@ public class TaskTool implements ToolRegistry.Tool {
         var name = args.get(KEY_NAME).getAsString();
 
         // Any-state lookup — runNow can target COMPLETED/FAILED/CANCELLED too.
-        var scan = Tx.run(() -> collectRunNowTargets(name, agent));
+        var reach = reachableOnThisTurn(agent);
+        var scan = Tx.run(() -> collectRunNowTargets(reach, name, agent));
         if (scan.ranIds().isEmpty()) {
             return scan.paused() > 0 ? TaskRunReports.pausedNote(name) : MSG_NO_TASK_FOUND.formatted(name);
         }
@@ -803,8 +822,8 @@ public class TaskTool implements ToolRegistry.Tool {
      * paused ones it skips, and lists LOST ids for the caller to force-remove.
      * Returns the ids to fire.
      */
-    private static RunNowScan collectRunNowTargets(String name, Agent agent) {
-        var tasks = findTasks("name = ?1 AND agent = ?2", name, agent);
+    private static RunNowScan collectRunNowTargets(Predicate<Task> reach, String name, Agent agent) {
+        var tasks = findTasks(reach, "name = ?1 AND agent = ?2", name, agent);
         var ids = new ArrayList<Long>(tasks.size());
         var lostIds = new ArrayList<Long>();
         int revived = 0;
@@ -852,8 +871,9 @@ public class TaskTool implements ToolRegistry.Tool {
         //
         // Agent-scoped: two agents naming a task "daily summary" must not
         // be able to cancel each other's — agent isolation.
+        var reach = reachableOnThisTurn(agent);
         var cancelledIds = Tx.run(() -> {
-            var tasks = findTasks("name = ?1 AND agent = ?2 AND status != ?3",
+            var tasks = findTasks(reach, "name = ?1 AND agent = ?2 AND status != ?3",
                     name, agent, Task.Status.CANCELLED);
             var ids = new ArrayList<Long>(tasks.size());
             for (var task : tasks) {
@@ -893,8 +913,9 @@ public class TaskTool implements ToolRegistry.Tool {
             return ERR_NAME_REQUIRED;
         }
         var name = args.get(KEY_NAME).getAsString();
+        var reach = reachableOnThisTurn(agent);
         int deleted = Tx.run(() -> {
-            var tasks = findTasks("name = ?1 AND agent = ?2", name, agent);
+            var tasks = findTasks(reach, "name = ?1 AND agent = ?2", name, agent);
             for (var task : tasks) {
                 TaskWriteService.deleteWithHistory(task, ToolContext.taskRunId());
             }

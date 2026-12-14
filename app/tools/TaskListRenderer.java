@@ -8,16 +8,17 @@ import services.Tx;
 /**
  * JCLAW-726: the task-listing concern lifted out of {@link TaskTool} — the two
  * agent-facing "show me what's configured" renders. Both are agent-scoped (one
- * agent must not see another's schedule) and produce the plain-text summaries
- * the LLM reads back.
+ * agent must not see another's schedule), a guest's turn of main sees only its own
+ * chat's tasks (JF-1066), and both produce the plain-text summaries the LLM reads back.
  */
 final class TaskListRenderer {
 
     private TaskListRenderer() {}
 
-    /** Render the agent's active recurring tasks (CRON + INTERVAL). */
+    /** Render the agent's active recurring tasks (CRON + INTERVAL) this turn may reach. */
     static String recurring(Agent agent) {
-        var tasks = Tx.run(() -> Task.findRecurring(agent));
+        var reach = TaskTool.reachableOnThisTurn(agent);
+        var tasks = Tx.run(() -> Task.findRecurring(agent)).stream().filter(reach).toList();
         if (tasks.isEmpty()) return "No recurring tasks configured.";
         var sb = new StringBuilder("Recurring tasks:\n");
         for (var task : tasks) {
@@ -40,9 +41,10 @@ final class TaskListRenderer {
         return sb.toString();
     }
 
-    /** Render the agent's upcoming reminders (PENDING one-shots + ACTIVE recurring). */
+    /** Render the agent's upcoming reminders (PENDING one-shots + ACTIVE recurring) this turn may reach. */
     static String reminders(Agent agent) {
-        var reminders = Tx.run(() -> Task.findReminders(agent));
+        var reach = TaskTool.reachableOnThisTurn(agent);
+        var reminders = Tx.run(() -> Task.findReminders(agent)).stream().filter(reach).toList();
         if (reminders.isEmpty()) return "No upcoming reminders.";
         var sb = new StringBuilder("Reminders:\n");
         for (var task : reminders) {
