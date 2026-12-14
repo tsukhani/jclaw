@@ -1098,7 +1098,7 @@ An approval prompt shows the action's arguments in full. When they are too long 
 
 One tool is stricter than this setting. A click by the `chrome_control` tool on anything except a plain link is refused under `allow`, because the page it clicks is your own signed-in browser; `ask` and `deny` behave as the table says. The main agent can be exempted in [Settings → Chrome](#settings-chrome).
 
-This setting is a **fallback, not a replacement for the approval prompt**. When *someone else* messages the agent on Telegram or Slack and that agent has a working binding, you are asked in that chat regardless of what is set here. Your own messages are not prompted (the channel already established that the sender was you), so this policy is what decides them:
+This setting is a **fallback, not a replacement for the approval prompt**. When *someone else* messages the agent on Telegram or Slack and that agent has a working binding, you are asked in that chat regardless of what is set here. The Main Agent is the exception: when someone else messages it, or a task someone else set up runs, a tool that needs approval is refused, and you are not asked. It cannot be allowed there, because that would put your screen, your files or your accounts in a stranger's hands with one tap. Such a turn is not offered those tools. Your own messages are not prompted (the channel already established that the sender was you), so this policy is what decides them:
 
 | Who sent the turn | `allow` | `ask` | `deny` |
 |--------|---------|-------|--------|

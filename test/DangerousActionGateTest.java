@@ -14,6 +14,8 @@ import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
+import models.Task;
+import models.TaskRun;
 import models.TelegramBinding;
 import models.ToolApprovalGrant;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +29,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import utils.AppClock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -1064,6 +1067,108 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(Decision.PROCEED, guardAsOwnerUnderDeny(agent, ownersDm, ToolRegistry.EXEC_TOOL),
                 "control: the owner's DM still spends the standing grant, with no prompt");
         assertEquals(0, server.countRequests("sendMessage"));
+    }
+
+    // ── JF-1067: a guest's turn of main asks the owner nothing, so a call that needs approval is refused unasked. ──
+
+    private static final String NOT_ON_THIS_TURN = "The 'danger_tool' action is not available on this turn, and nobody "
+            + "was asked to approve it. Do not retry it. Say that you cannot do this here, and continue with whatever "
+            + "else you can do without it.";
+    private static final String SCREENSHOT = "{\"command\":\"take a screenshot\"}";
+
+    @Test
+    void aCallThatNeedsApprovalOnAGuestsTurnOfMainIsRefusedUnaskedAndNotRun() throws Exception {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var group = conversationId(main, "telegram", "-100300");
+
+        // Offered on purpose, so the call reaches the gate rather than stopping at the not-offered check.
+        var reply = dispatch(main, group, false, DANGEROUS_TOOL, SCREENSHOT, Set.of(SAFE_TOOL, DANGEROUS_TOOL))
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "no approval prompt reaches the owner");
+    }
+
+    @Test
+    void aGuestsTaskFireOfMainIsRefusedUnaskedAndTheOwnersFireStillAsks() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var guestsRun = taskRun(main, null);
+        var ownersRun = taskRun(main, Boolean.TRUE);
+
+        var guests = DangerousActionGate.withFireOrigin("telegram", guestsRun,
+                () -> DangerousActionGate.refusal(main, null, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+        assertEquals(NOT_ON_THIS_TURN, guests);
+        assertEquals(0, server.countRequests("sendMessage"), "the guest's fire asks the owner nothing");
+
+        var owners = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.refusal(main, null, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+        assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), owners,
+                "control: the owner's fire asked, and nobody tapped within the timeout");
+        assertEquals(1, server.countRequests("sendMessage"), "control: the owner's fire sends one prompt");
+    }
+
+    @Test
+    void aGuestsTurnOfMainIsOfferedNoToolThatAlwaysAsksAndEveryOtherTurnStillIs() {
+        var main = boundMain();
+        var ownersDm = telegramConvId(main);
+        var group = conversationId(main, "telegram", "-100300");
+        var shop = unboundAgent("gate-guest-of-shop");
+        var shopsGroup = conversationId(shop, "telegram", "-100300");
+
+        assertEquals(List.of(List.of(true, true), List.of(false, true), List.of(true, true)),
+                List.of(dangerAndSafe(offeredOnTurn(main, ownersDm, true)), dangerAndSafe(offeredOnTurn(main, group, false)),
+                        dangerAndSafe(offeredOnTurn(shop, shopsGroup, false))),
+                "[danger_tool, safe_tool] offered on the owner's DM of main, a guest's turn of main, "
+                        + "and a guest's turn of another agent");
+        var guestsPrompt = Tx.run(() -> ToolRegistry.turnDisabled(main, null, false, true));
+        assertEquals(List.of(true, false), List.of(guestsPrompt.contains(DANGEROUS_TOOL), guestsPrompt.contains(SAFE_TOOL)),
+                "[danger_tool, safe_tool] left out of the guest's prompt");
+    }
+
+    private static List<Boolean> dangerAndSafe(Set<String> offered) {
+        return List.of(offered.contains(DANGEROUS_TOOL), offered.contains(SAFE_TOOL));
+    }
+
+    private static void shortApprovalTimeout() {
+        Tx.run(() -> { ConfigService.set("telegram.approval.timeout-seconds", "1"); return null; });
+        ConfigService.clearCache();
+    }
+
+    /** Main, provisioned as boot does after {@code Fixtures.deleteDatabase()}, and bound to the test bot. */
+    private static Agent boundMain() {
+        return Tx.run(() -> {
+            var main = ConversationTagToolTest.mainAgent();
+            var b = new TelegramBinding();
+            b.agent = main;
+            b.botToken = BOT_TOKEN;
+            b.telegramUserId = TG_USER;
+            b.enabled = true;
+            b.save();
+            return main;
+        });
+    }
+
+    /** A committed run of a Telegram-made task of {@code agent}, recorded as the owner's alone or not. */
+    private static Long taskRun(Agent agent, Boolean ownerReadsAlone) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = Agent.findById(agent.id);
+            task.name = "jf1067-" + ownerReadsAlone;
+            task.description = "";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.Status.RUNNING;
+            task.nextRunAt = AppClock.now();
+            task.originChannel = "telegram";
+            task.ownerReadsAlone = ownerReadsAlone;
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = AppClock.now();
+            run.save();
+            return run.id;
+        });
     }
 
     /** The tool names a turn on {@code convId} sends the model, as {@code AgentPromptPreparer.turnTools} builds them. */

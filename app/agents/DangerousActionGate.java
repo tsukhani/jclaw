@@ -173,10 +173,18 @@ public final class DangerousActionGate {
     /** The gate's verdict for a single dispatch. */
     public enum Decision { PROCEED, ABORT }
 
-    /** A verdict, with what a prompt could not show whole when that, and not a denial, is why the call is refused. */
-    private record Ruling(Decision decision, @Nullable Unshown unshown) {
-        static final Ruling PROCEED = new Ruling(Decision.PROCEED, null);
-        static final Ruling ABORT = new Ruling(Decision.ABORT, null);
+    /**
+     * A verdict, with what a prompt could not show whole when that, and not a denial, is why the call is refused, and
+     * whether the call was refused because no one may be asked on this turn (JF-1067).
+     */
+    private record Ruling(Decision decision, @Nullable Unshown unshown, boolean notOnThisTurn) {
+        static final Ruling PROCEED = new Ruling(Decision.PROCEED, null, false);
+        static final Ruling ABORT = new Ruling(Decision.ABORT, null, false);
+        static final Ruling NOT_ON_THIS_TURN = new Ruling(Decision.ABORT, null, true);
+
+        Ruling(Decision decision, @Nullable Unshown unshown) {
+            this(decision, unshown, false);
+        }
     }
 
     /**
@@ -360,6 +368,7 @@ public final class DangerousActionGate {
         if (ruling.decision() == Decision.PROCEED) {
             return null;
         }
+        if (ruling.notOnThisTurn()) return notOnThisTurnResult(displayName);
         var unshown = ruling.unshown();
         return unshown == null ? abortResult(displayName) : unshown.told(displayName);
     }
@@ -406,6 +415,14 @@ public final class DangerousActionGate {
         // silently route to a bound chat — it falls through to the off-channel policy.
         var channelType = effectiveOrigin(conversationId);
         var ownerInitiated = ownerInitiated();
+
+        // JF-1067: a guest's turn of main asks the operator nothing. A guest's call reached the operator's DM as an
+        // approval prompt for screen control, where one tap of Allow would have handed it the operator's screen.
+        if (guestTurnInMainsWorkspace(agent, conversationId)) {
+            EventLogger.info(LOG_CATEGORY, agent.name, originLabel(channelType),
+                    "Dangerous tool %s refused unasked on a guest's turn of main".formatted(subject(toolName, argsJson)));
+            return Ruling.NOT_ON_THIS_TURN;
+        }
 
         // JCLAW-1226: a standing grant is the operator's own approval, so only the operator
         // may spend it. Honoring it before the origin was resolved meant an "Always" tap in
@@ -732,6 +749,16 @@ public final class DangerousActionGate {
         return ("The user denied (or did not approve in time) the request to run the '%s' action. "
                 + "Do not retry this action. Acknowledge that it was not approved and continue with "
                 + "whatever else you can do without it.").formatted(toolName);
+    }
+
+    /**
+     * The tool-result text for a call refused on a guest's turn of main (JF-1067): nobody was asked, and asking again
+     * cannot change it, so the model is told to go on without the action.
+     */
+    public static String notOnThisTurnResult(@Nullable String toolName) {
+        return ("The '%s' action is not available on this turn, and nobody was asked to approve it. Do not retry it. "
+                + "Say that you cannot do this here, and continue with whatever else you can do without it.")
+                .formatted(toolName);
     }
 
     /**

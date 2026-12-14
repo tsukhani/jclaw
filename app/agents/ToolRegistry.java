@@ -730,8 +730,10 @@ public class ToolRegistry {
 
     /**
      * The disabled set a turn's system prompt is assembled with: {@link #fencedDisabled}, widened by the
-     * {@link #OPERATOR_TURN_ONLY} tools when {@code ownerReadsAlone} is false (JF-148), and by the
-     * {@link #MAIN_WORKSPACE_FILE_TOOLS} on a guest's turn of main (JF-1065). Null when none of these applies,
+     * {@link #OPERATOR_TURN_ONLY} tools when {@code ownerReadsAlone} is false (JF-148), and on a guest's turn of
+     * main by the {@link #MAIN_WORKSPACE_FILE_TOOLS} (JF-1065) and by every tool that asks the operator before each
+     * call whatever its arguments, such as an MCP server flagged for approval: the gate refuses such a call there
+     * unasked (JF-1067), so offering it only invites a refusal. Null when none of these applies,
      * which leaves the assembler on the agent's own set. Pair it with {@link #forTurn} on the turn's tool
      * definitions, so the prompt and the request name the same tools.
      *
@@ -746,7 +748,12 @@ public class ToolRegistry {
         if (ownerReadsAlone && !guestOfMain) return fenced;
         var disabled = new HashSet<>(fenced != null ? fenced : loadDisabledTools(agent));
         disabled.addAll(OPERATOR_TURN_ONLY);
-        if (guestOfMain) disabled.addAll(MAIN_WORKSPACE_FILE_TOOLS);
+        if (guestOfMain) {
+            disabled.addAll(MAIN_WORKSPACE_FILE_TOOLS);
+            for (var tool : tools.values()) {
+                if (tool.dangerous()) disabled.add(tool.name());
+            }
+        }
         return disabled;
     }
 
@@ -768,7 +775,8 @@ public class ToolRegistry {
     }
 
     private static boolean withheldOnTurn(String tool, boolean guestOfMain) {
-        return OPERATOR_TURN_ONLY.contains(tool) || (guestOfMain && MAIN_WORKSPACE_FILE_TOOLS.contains(tool));
+        return OPERATOR_TURN_ONLY.contains(tool)
+                || (guestOfMain && (MAIN_WORKSPACE_FILE_TOOLS.contains(tool) || isDangerous(tool)));
     }
 
     /** Get tool definitions filtered by agent's tool configuration. */
