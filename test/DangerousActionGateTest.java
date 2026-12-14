@@ -1072,7 +1072,8 @@ class DangerousActionGateTest extends UnitTest {
             Conversation conv = Conversation.findById(convId);
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var names = new TreeSet<String>();
-            ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(agent, conv), ownerReadsAlone)
+            ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(agent, conv), ownerReadsAlone,
+                            DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id))
                     .forEach(d -> names.add(d.function().name()));
             return names;
         }));

@@ -293,8 +293,8 @@ class ConversationLinkToolTest extends UnitTest {
     void aTurnOthersReadIsNotOfferedLinkButKeepsTag() {
         var main = Tx.run(ConversationTagToolTest::mainAgent);
 
-        var guest = Tx.run(() -> ToolRegistry.turnDisabled(main, null, false));
-        var owner = Tx.run(() -> ToolRegistry.turnDisabled(main, null, true));
+        var guest = Tx.run(() -> ToolRegistry.turnDisabled(main, null, false, false));
+        var owner = Tx.run(() -> ToolRegistry.turnDisabled(main, null, true, false));
 
         assertEquals(List.of(true, false), List.of(guest.contains(ConversationLinkTool.TOOL_NAME),
                 guest.contains(ConversationTagTool.TOOL_NAME)));

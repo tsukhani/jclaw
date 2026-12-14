@@ -290,7 +290,8 @@ final class AgentPromptPreparer {
 
     /** The disabled set a turn on {@code conv} assembles its prompt with: the conversation's tool fence, widened for a guest. */
     static @Nullable Set<String> turnDisabled(Agent agent, Conversation conv, boolean ownerReadsAlone) {
-        return ToolRegistry.turnDisabled(agent, TaskToolPolicy.allowListOf(conv.enabledToolNames), ownerReadsAlone);
+        return ToolRegistry.turnDisabled(agent, TaskToolPolicy.allowListOf(conv.enabledToolNames), ownerReadsAlone,
+                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id));
     }
 
     /**
@@ -338,7 +339,8 @@ final class AgentPromptPreparer {
      */
     static List<ToolDef> turnTools(Agent agent, Conversation conv, boolean ownerReadsAlone) {
         return ToolRegistry.forTurn(TaskToolPolicy.restrictSubagent(
-                ToolRegistry.getToolDefsForAgent(agent, conv), conv.enabledToolNames, agent.name), ownerReadsAlone);
+                ToolRegistry.getToolDefsForAgent(agent, conv), conv.enabledToolNames, agent.name), ownerReadsAlone,
+                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id));
     }
 
     /**

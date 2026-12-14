@@ -194,7 +194,7 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
 
     /** The tool names a turn in the own agent's web chat puts in front of the model. */
     private Set<String> offeredTo(Agent agent) {
-        return ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(agent), DangerousActionGate.ownerReadsAlone(own.chatId()))
+        return ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(agent), DangerousActionGate.ownerReadsAlone(own.chatId()), false)
                 .stream().map(def -> def.function().name()).collect(Collectors.toCollection(TreeSet::new));
     }
 

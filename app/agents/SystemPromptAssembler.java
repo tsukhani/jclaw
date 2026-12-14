@@ -362,8 +362,7 @@ public class SystemPromptAssembler {
         var conversationId = conversation == null ? null : conversation.id;
         boolean guestTurnOfMain = DangerousActionGate.guestTurnOfMain(agent, conversationId);
         // A subagent reads its root's persona files, so they follow the root's rule; its memories are its own.
-        boolean guestOfMainsFiles = DangerousActionGate.guestTurnOfMain(WorkspaceFiles.workspaceOwner(agent),
-                conversationId);
+        boolean guestOfMainsFiles = DangerousActionGate.guestTurnInMainsWorkspace(agent, conversationId);
 
         // Each section is skipped silently when the file is missing or blank, so an
         // agent that only populates AGENT.md produces the same prompt as before the
@@ -377,10 +376,11 @@ public class SystemPromptAssembler {
         var effectiveDisabled = disabledTools != null ? disabledTools : ToolRegistry.loadDisabledTools(agent);
         var scan = SkillLoader.scan(agent.name);
         var skills = scan.offered().stream()
-                .filter(s -> !ToolRegistry.needsOnlyWithheldOwnerTools(s.tools(), effectiveDisabled))
+                .filter(s -> !ToolRegistry.needsOnlyWithheldOwnerTools(s.tools(), effectiveDisabled, guestOfMainsFiles))
                 .toList();
         var withheldSkills = SkillLoader.formatWithheldSkills(scan.withheld().stream()
-                .filter(w -> !ToolRegistry.needsOnlyWithheldOwnerTools(w.skill().tools(), effectiveDisabled))
+                .filter(w -> !ToolRegistry.needsOnlyWithheldOwnerTools(w.skill().tools(), effectiveDisabled,
+                        guestOfMainsFiles))
                 .toList());
         if (!skills.isEmpty()) {
             var skillAccess = SkillLoader.SkillAccess.of(effectiveDisabled);

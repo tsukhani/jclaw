@@ -730,33 +730,45 @@ public class ToolRegistry {
 
     /**
      * The disabled set a turn's system prompt is assembled with: {@link #fencedDisabled}, widened by the
-     * {@link #OPERATOR_TURN_ONLY} tools when {@code ownerReadsAlone} is false (JF-148). Null when neither
-     * applies, which leaves the assembler on the agent's own set. Pair it with {@link #forTurn} on the
-     * turn's tool definitions, so the prompt and the request name the same tools.
+     * {@link #OPERATOR_TURN_ONLY} tools when {@code ownerReadsAlone} is false (JF-148), and by the
+     * {@link #MAIN_WORKSPACE_FILE_TOOLS} on a guest's turn of main (JF-1065). Null when none of these applies,
+     * which leaves the assembler on the agent's own set. Pair it with {@link #forTurn} on the turn's tool
+     * definitions, so the prompt and the request name the same tools.
      *
      * @param ownerReadsAlone {@link DangerousActionGate#ownerReadsAlone(Long, String, String)} for a chat turn,
      *                        {@link AgentRunner#fireOffersOwnerTools} for a task fire
+     * @param guestOfMain     {@link DangerousActionGate#guestTurnOfMain} for the agent whose workspace the turn
+     *                        reads, its root for a subagent ({@code WorkspaceFiles.workspaceOwner})
      */
-    public static @Nullable Set<String> turnDisabled(Agent agent, @Nullable Set<String> allowed, boolean ownerReadsAlone) {
+    public static @Nullable Set<String> turnDisabled(Agent agent, @Nullable Set<String> allowed, boolean ownerReadsAlone,
+                                                     boolean guestOfMain) {
         var fenced = fencedDisabled(agent, allowed);
-        if (ownerReadsAlone) return fenced;
+        if (ownerReadsAlone && !guestOfMain) return fenced;
         var disabled = new HashSet<>(fenced != null ? fenced : loadDisabledTools(agent));
         disabled.addAll(OPERATOR_TURN_ONLY);
+        if (guestOfMain) disabled.addAll(MAIN_WORKSPACE_FILE_TOOLS);
         return disabled;
     }
 
-    /** {@code defs} less the {@link #OPERATOR_TURN_ONLY} tools when {@code ownerReadsAlone} is false (JF-148). */
-    public static List<ToolDef> forTurn(List<ToolDef> defs, boolean ownerReadsAlone) {
-        if (ownerReadsAlone) return defs;
-        return defs.stream().filter(d -> !OPERATOR_TURN_ONLY.contains(d.function().name())).toList();
+    /** {@code defs} less the tools {@link #turnDisabled} withholds from the same turn. */
+    public static List<ToolDef> forTurn(List<ToolDef> defs, boolean ownerReadsAlone, boolean guestOfMain) {
+        if (ownerReadsAlone && !guestOfMain) return defs;
+        return defs.stream().filter(d -> !withheldOnTurn(d.function().name(), guestOfMain)).toList();
     }
 
     /**
-     * Whether a skill declaring {@code tools} needs nothing but {@link #OPERATOR_TURN_ONLY} tools that
-     * {@code disabled} withholds, so a turn assembled with {@code disabled} leaves the skill out (JF-148).
+     * Whether a skill declaring {@code tools} needs nothing but tools this turn withholds for whose turn it is
+     * and that {@code disabled} holds, so a turn assembled with {@code disabled} leaves the skill out (JF-148).
+     * A tool the operator switched off is not one of these: its skill stays among the withheld skills.
      */
-    public static boolean needsOnlyWithheldOwnerTools(@Nullable List<String> tools, Set<String> disabled) {
-        return tools != null && !tools.isEmpty() && tools.stream().allMatch(t -> OPERATOR_TURN_ONLY.contains(t) && disabled.contains(t));
+    public static boolean needsOnlyWithheldOwnerTools(@Nullable List<String> tools, Set<String> disabled,
+                                                      boolean guestOfMain) {
+        return tools != null && !tools.isEmpty()
+                && tools.stream().allMatch(t -> withheldOnTurn(t, guestOfMain) && disabled.contains(t));
+    }
+
+    private static boolean withheldOnTurn(String tool, boolean guestOfMain) {
+        return OPERATOR_TURN_ONLY.contains(tool) || (guestOfMain && MAIN_WORKSPACE_FILE_TOOLS.contains(tool));
     }
 
     /** Get tool definitions filtered by agent's tool configuration. */
@@ -936,6 +948,14 @@ public class ToolRegistry {
      */
     private static final Set<String> OPERATOR_TURN_ONLY = Set.of(JCLAW_API_TOOL, CHROME_CONTROL_TOOL, CHROME_SCRIPT_TOOL, CHROME_UPLOAD_TOOL,
             AGENT_SPAWN_TOOL, CONVERSATION_LINK_TOOL, EXEC_TOOL);
+
+    /**
+     * The tools that read or write a path the model names in the agent's workspace. Main's workspace is the
+     * operator's (persona files, payslips, papers), so a guest's turn of main is offered none of them: one read
+     * {@code USER.md} after JF-1060 had left it out of the prompt (JF-1065). Another agent's workspace is its own.
+     */
+    private static final Set<String> MAIN_WORKSPACE_FILE_TOOLS = Set.of("filesystem", "documents", PRINTER_TOOL,
+            "app_install");
 
     private static Set<String> computeDisabledTools(Agent agent) {
         var configs = AgentToolConfig.findByAgent(agent);

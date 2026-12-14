@@ -361,12 +361,12 @@ class WithheldSkillsTest extends TransactionalUnitTest {
 
         var owner = Tx.run(() -> {
             Agent a = Agent.findById(agent.id);
-            return SystemPromptAssembler.assemble(a, null, ToolRegistry.turnDisabled(a, null, true), "telegram")
+            return SystemPromptAssembler.assemble(a, null, ToolRegistry.turnDisabled(a, null, true, false), "telegram")
                     .withheldSkills();
         });
         var guest = Tx.run(() -> {
             Agent a = Agent.findById(agent.id);
-            return SystemPromptAssembler.assemble(a, null, ToolRegistry.turnDisabled(a, null, false), "telegram")
+            return SystemPromptAssembler.assemble(a, null, ToolRegistry.turnDisabled(a, null, false, false), "telegram")
                     .withheldSkills();
         });
 

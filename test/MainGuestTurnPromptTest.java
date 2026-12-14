@@ -1,9 +1,11 @@
 import agents.AgentRunner;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
+import agents.SkillLoader;
 import agents.SystemPromptAssembler;
 import agents.TaskRunSink;
 import agents.ToolContext;
+import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -12,6 +14,7 @@ import llm.ProviderRegistry;
 import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
 import models.Agent;
+import models.AgentToolConfig;
 import models.MemoryAuthorType;
 import models.Task;
 import models.TaskRun;
@@ -49,9 +52,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * JF-1060: main's memories and USER.md are the operator's, so a guest's turn of main is sent neither: no core
  * memory, no recalled memory but that chat's guest rows, and no USER.md or BOOTSTRAP.md. A fire of a task a guest
- * made is sent none of them either, and a subagent of main spawned on a guest's turn neither owner file. Every other
- * turn, and every other agent's, is sent what it was before. Read off the request the model is sent, on each path a
- * turn takes.
+ * made is sent none of them either, and a subagent of main spawned on a guest's turn neither owner file. JF-1065: nor
+ * is any of these turns offered a tool that reaches a file in main's workspace. Every other turn, and every other
+ * agent's, is sent what it was before. Read off the request the model is sent, on each path a turn takes.
  */
 class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
@@ -59,7 +62,13 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""";
     private static final String QUERY = "kayak";
-    private static final String SPAWN_CALL = spawnCall();
+    private static final String SPAWN_CALL = toolCall("subagent_spawn",
+            "{\"task\":\"" + MainGuestTurnPromptTest.CHILD_TASK + "\",\"label\":\"jf1060\"}");
+    private static final String READ_USER_MD = "{\"action\":\"readFile\",\"path\":\"USER.md\"}";
+    private static final String READ_CALL = toolCall("filesystem", READ_USER_MD);
+    /** The tools that reach a path in the workspace (JF-1065); printer is opt-in, so main holds the other three. */
+    private static final Set<String> FILE_TOOLS = Set.of("filesystem", "documents", "printer", "app_install");
+    private static final Set<String> MAINS_FILE_TOOLS = Set.of("app_install", "documents", "filesystem");
 
     private static final String OWNER_CORE = "The owner stores the kayak paddles in the hall cupboard";
     private static final String OWNER_FACT = "The owner keeps a kayak in the garage";
@@ -93,6 +102,8 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     /** When set, the next turn's first call is answered with one {@code subagent_spawn} of {@link #CHILD_TASK}. */
     private final AtomicBoolean spawnNext = new AtomicBoolean();
+    /** When set, the next turn's first call is answered with one {@code filesystem} read of {@code USER.md}. */
+    private final AtomicBoolean readNext = new AtomicBoolean();
     private HttpServer llmServer;
     private Long mainId;
     private Long otherId;
@@ -101,7 +112,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
      * One chat request as the model received it: the system prompt, the trailing message recall rides in, and
      * whether it is a spawned child's, whose user message is {@link #CHILD_TASK}.
      */
-    private record Request(String systemPrompt, String lastMessage, boolean child) {}
+    private record Request(String systemPrompt, String lastMessage, boolean child, Set<String> tools) {}
 
     /** What a turn was sent: its persona sections in order, its core memories and its recalled memories. */
     private record Sent(List<String> persona, List<String> core, Set<String> recalled) {}
@@ -128,8 +139,17 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
                 LlmReplyFixture.send(exchange, REPLY);
                 return;
             }
-            requests.add(new Request(system, last != null && last.isJsonPrimitive() ? last.getAsString() : "", child));
-            LlmReplyFixture.send(exchange, !child && spawnNext.getAndSet(false) ? SPAWN_CALL : REPLY);
+            var tools = new TreeSet<String>();
+            var offered = body.getAsJsonObject().getAsJsonArray("tools");
+            if (offered != null) {
+                offered.forEach(t -> tools.add(t.getAsJsonObject().getAsJsonObject("function").get("name").getAsString()));
+            }
+            requests.add(new Request(system, last != null && last.isJsonPrimitive() ? last.getAsString() : "", child,
+                    tools));
+            LlmReplyFixture.send(exchange, child ? REPLY
+                    : spawnNext.getAndSet(false) ? SPAWN_CALL
+                    : readNext.getAndSet(false) ? READ_CALL
+                    : REPLY);
         });
         llmServer.start();
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
@@ -147,6 +167,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() {
+        SkillLoader.clearCache();
         ToolRegistryFixture.release();
         llmServer.stop(0);
         CircuitBreakers.remove(provider);
@@ -313,7 +334,168 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         assertEquals(ALL_PERSONA, childPersona());
     }
 
+    // ── JF-1065: main's workspace is the operator's, so a guest's turn of main reaches no file in it ──
+
+    @Test
+    void aGuestsTurnOfMainIsOfferedNoToolThatReachesTheWorkspace() throws Exception {
+        streamedTurn(mainId, "telegram", GROUP, false);
+        var group = fileToolsOffered();
+        streamedTurn(mainId, "whatsapp", WHATSAPP, false);
+        var whatsapp = fileToolsOffered();
+        streamedTurn(mainId, "slack", SLACK, false);
+        var slack = fileToolsOffered();
+
+        assertEquals(List.of(Set.of(), Set.of(), Set.of()), List.of(group, whatsapp, slack),
+                "a Telegram group member, a WhatsApp sender, a user of an ownerless Slack binding");
+    }
+
+    @Test
+    void aGuestsMessageDrainedFromTheQueueIsOfferedNoFileTool() throws Exception {
+        drainedTurn(mainId, GROUP, false);
+
+        assertEquals(Set.of(), fileToolsOffered());
+    }
+
+    @Test
+    void theOwnersTurnsOfMainAreOfferedMainsFileTools() throws Exception {
+        syncTurn(mainId, "web", null);
+        var web = fileToolsOffered();
+        streamedTurn(mainId, "telegram", OWNER_DM, true);
+        var dm = fileToolsOffered();
+        streamedTurn(mainId, "telegram", GROUP, true);
+        var ownMessageInGroup = fileToolsOffered();
+
+        assertEquals(List.of(MAINS_FILE_TOOLS, MAINS_FILE_TOOLS, MAINS_FILE_TOOLS), List.of(web, dm, ownMessageInGroup));
+    }
+
+    @Test
+    void aPrinterTheOperatorGrantedMainIsOfferedOnTheOwnersTurnAndNotOnAGuests() throws Exception {
+        Tx.run(() -> {
+            var grant = new AgentToolConfig();
+            grant.agent = Agent.findById(mainId);
+            grant.toolName = "printer";
+            grant.enabled = true;
+            grant.save();
+        });
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        ToolRegistry.invalidateDisabledToolsCache(Tx.run(() -> (Agent) Agent.findById(mainId)));
+
+        streamedTurn(mainId, "telegram", OWNER_DM, true);
+        var owner = fileToolsOffered();
+        streamedTurn(mainId, "telegram", GROUP, false);
+        var guest = fileToolsOffered();
+
+        assertEquals(List.of(FILE_TOOLS, Set.of()), List.of(owner, guest));
+    }
+
+    @Test
+    void aGuestOfAnotherAgentIsStillOfferedItsFileTools() throws Exception {
+        streamedTurn(otherId, "telegram", GROUP, false);
+
+        assertEquals(MAINS_FILE_TOOLS, fileToolsOffered());
+    }
+
+    @Test
+    void aGuestsPromptNamesNoFileToolAndLeavesOutASkillThatNeedsOnlyOne() throws Exception {
+        skill(Agent.MAIN_AGENT_NAME, "jf1065-files", "filesystem");
+        skill(Agent.MAIN_AGENT_NAME, "jf1065-web", "web_fetch");
+
+        streamedTurn(mainId, "telegram", GROUP, false);
+        var guest = requests.getLast().systemPrompt();
+        streamedTurn(mainId, "telegram", OWNER_DM, true);
+        var owner = requests.getLast().systemPrompt();
+
+        assertEquals(List.of(List.of("jf1065-web"), List.of("jf1065-files", "jf1065-web")),
+                List.of(testSkillsListed(guest), testSkillsListed(owner)), "the skills each prompt lists");
+        assertEquals(List.of(Set.of(), MAINS_FILE_TOOLS), List.of(catalogFileTools(guest), catalogFileTools(owner)),
+                "the file tools each prompt's Tool Catalog names");
+    }
+
+    @Test
+    void aReadOfUserMdOnAGuestsTurnIsRefusedAndTheFileNeverReachesTheModel() throws Exception {
+        readNext.set(true);
+        streamedTurn(mainId, "telegram", GROUP, false);
+        var guestTurn = List.copyOf(requests);
+        requests.clear();
+        readNext.set(true);
+        streamedTurn(mainId, "telegram", OWNER_DM, true);
+        var ownersRead = Tx.run(() -> ToolRegistry.execute("filesystem", READ_USER_MD, Agent.findById(mainId)));
+
+        assertEquals(List.of(NOT_OFFERED, ownersRead), List.of(guestTurn.getLast().lastMessage(),
+                requests.getLast().lastMessage()), "what each turn's read of USER.md returned to the model");
+        assertEquals(List.of(), guestTurn.stream().filter(r -> r.systemPrompt().contains(PERSONA.get("USER.md"))
+                || r.lastMessage().contains(PERSONA.get("USER.md"))).toList(), "no request of the guest's turn holds USER.md");
+    }
+
+    @Test
+    void aFireOfATaskAGuestMadeIsOfferedNoFileToolAndTheOwnersIsOfferedMainsFileTools() throws Exception {
+        var guestTask = taskMadeOn(mainId, "telegram", GROUP, false, "jf1065-guest-group");
+        var ownerTask = taskMadeOn(mainId, "telegram", OWNER_DM, true, "jf1065-owner-dm");
+
+        fireTask(guestTask);
+        var guest = fileToolsOffered();
+        fireTask(ownerTask);
+        var owner = fileToolsOffered();
+
+        assertEquals(List.of(Set.of(), MAINS_FILE_TOOLS), List.of(guest, owner));
+    }
+
+    @Test
+    void aSubagentMainSpawnsOnAGuestsTurnIsOfferedNoFileToolAndOneOnTheOwnersTurnIsOfferedThem() throws Exception {
+        spawnNext.set(true);
+        streamedTurn(mainId, "telegram", GROUP, false);
+        var guestsChild = fileToolsOf(onlyChild());
+        requests.clear();
+        spawnNext.set(true);
+        syncTurn(mainId, "web", null);
+        var ownersChild = fileToolsOf(onlyChild());
+
+        assertEquals(List.of(Set.of(), MAINS_FILE_TOOLS), List.of(guestsChild, ownersChild));
+    }
+
     // ── harness ──
+
+    private static final String NOT_OFFERED = "Error: Tool 'filesystem' is not enabled for this agent. Do not retry it — "
+            + "use only the tools listed in your request.";
+
+    /** The tools that reach the workspace among those the last request offered the model. */
+    private Set<String> fileToolsOffered() {
+        assertFalse(requests.isEmpty(), "the turn called the model");
+        return fileToolsOf(requests.getLast());
+    }
+
+    private static Set<String> fileToolsOf(Request request) {
+        var tools = new TreeSet<>(request.tools());
+        tools.retainAll(FILE_TOOLS);
+        return tools;
+    }
+
+    /** The file tools {@code system}'s Tool Catalog names, one row each. */
+    private static Set<String> catalogFileTools(String system) {
+        var named = new TreeSet<String>();
+        for (var tool : FILE_TOOLS) {
+            if (system.contains("| `" + tool + "` |")) named.add(tool);
+        }
+        return named;
+    }
+
+    /** This test's skills that {@code system} lists, in order. */
+    private static List<String> testSkillsListed(String system) {
+        var listed = new ArrayList<String>();
+        var matcher = java.util.regex.Pattern.compile("<name>(jf1065-[a-z]+)</name>").matcher(system);
+        while (matcher.find()) listed.add(matcher.group(1));
+        return listed;
+    }
+
+    /** A skill in {@code agentName}'s workspace that declares {@code tool} as its one tool. */
+    private static void skill(String agentName, String folder, String tool) throws Exception {
+        var dir = AgentService.workspacePath(agentName).resolve("skills").resolve(folder);
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("SKILL.md"), "---\nname: " + folder + "\ndescription: JF-1065 test skill\n"
+                + "metadata:\n  jclaw-tools: " + tool + "\n---\n# " + folder + "\n");
+        SkillLoader.clearCache();
+    }
 
     private Sent lastSent() {
         assertFalse(requests.isEmpty(), "the turn called the model");
@@ -334,17 +516,23 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
     /** The persona files of the one child turn the spawn ran. */
     private List<String> childPersona() {
-        var children = requests.stream().filter(Request::child).toList();
-        assertEquals(1, children.size(), "the spawn ran one child turn among " + requests.size() + " calls");
-        return personaOf(children.getFirst().systemPrompt());
+        return personaOf(onlyChild().systemPrompt());
     }
 
-    private static String spawnCall() {
+    /** The one child turn's request the spawn ran. */
+    private Request onlyChild() {
+        var children = requests.stream().filter(Request::child).toList();
+        assertEquals(1, children.size(), "the spawn ran one child turn among " + requests.size() + " calls");
+        return children.getFirst();
+    }
+
+    /** A completion whose one choice calls {@code tool} with {@code arguments}. */
+    private static String toolCall(String tool, String arguments) {
         var function = new JsonObject();
-        function.addProperty("name", "subagent_spawn");
-        function.addProperty("arguments", "{\"task\":\"" + CHILD_TASK + "\",\"label\":\"jf1060\"}");
+        function.addProperty("name", tool);
+        function.addProperty("arguments", arguments);
         var call = new JsonObject();
-        call.addProperty("id", "call_spawn");
+        call.addProperty("id", "call_" + tool);
         call.addProperty("type", "function");
         call.add("function", function);
         var calls = new JsonArray();

@@ -775,7 +775,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
             ToolRegistryFixture.withCanonicalTools(() -> {
                 assertNotNull(ToolRegistry.lookupTool("chrome_control"));
                 assertTrue(ToolRegistry.isDangerous("chrome_control", click("e1"), agent));
-                assertTrue(ToolRegistry.turnDisabled(agent, null, false).contains("chrome_control"));
+                assertTrue(ToolRegistry.turnDisabled(agent, null, false, false).contains("chrome_control"));
                 assertTrue(ToolRegistry.loadDisabledTools(agent).contains("chrome_control"),
                         "no agent has it until the operator grants it");
             });

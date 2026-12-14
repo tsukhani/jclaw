@@ -864,11 +864,12 @@ public class AgentRunner {
         record Prelude(SystemPromptAssembler.AssembledPrompt assembled, List<ToolDef> tools) {
         }
         var ownerTools = fireOffersOwnerTools(taskRunId);
+        var guestOfMain = DangerousActionGate.guestTurnInMainsWorkspace(agent, null);
         var prelude = Tx.run(() -> new Prelude(
                 SystemPromptAssembler.assemble(agent, userPrompt,
-                        ToolRegistry.turnDisabled(agent, allowedTools, ownerTools), null),
+                        ToolRegistry.turnDisabled(agent, allowedTools, ownerTools, guestOfMain), null),
                 ToolRegistry.forTurn(TaskToolPolicy.restrict(ToolRegistry.getToolDefsForAgent(agent),
-                        allowedTools, taskName, agent.name), ownerTools)));
+                        allowedTools, taskName, agent.name), ownerTools, guestOfMain)));
         var assembled = prelude.assembled();
         var tools = prelude.tools();
 

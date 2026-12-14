@@ -559,7 +559,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         var guestDm = ConversationService.create(main, "telegram", "5151");
         commitAndReopen();
         var offered = new TreeSet<String>();
-        for (var def : ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(main), false)) {
+        for (var def : ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(main), false, false)) {
             offered.add(def.function().name());
         }
         assertFalse(offered.contains(AgentSpawnTool.TOOL_NAME), offered.toString());

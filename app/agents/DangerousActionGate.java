@@ -14,6 +14,7 @@ import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 
 import java.nio.charset.StandardCharsets;
@@ -256,6 +257,14 @@ public final class DangerousActionGate {
         if (conversationId != null) return !operatorTurn(conversationId);
         var fire = FIRE.get();
         return fire != null && !AgentRunner.fireOffersOwnerTools(fire.taskRunId());
+    }
+
+    /**
+     * {@link #guestTurnOfMain} for the workspace {@code agent} works in: a subagent works in its root's, so a
+     * subagent of main on a guest's turn reads none of the operator's files either (JF-1060, JF-1065).
+     */
+    public static boolean guestTurnInMainsWorkspace(Agent agent, @Nullable Long conversationId) {
+        return guestTurnOfMain(WorkspaceFiles.workspaceOwner(agent), conversationId);
     }
 
     /**

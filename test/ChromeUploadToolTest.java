@@ -277,7 +277,7 @@ class ChromeUploadToolTest extends TransactionalUnitTest {
         ToolRegistryFixture.withCanonicalTools(() -> {
             assertNotNull(ToolRegistry.lookupTool("chrome_upload"));
             assertTrue(ToolRegistry.neverRunsUnasked("chrome_upload"));
-            assertTrue(ToolRegistry.turnDisabled(agent, null, false).contains("chrome_upload"));
+            assertTrue(ToolRegistry.turnDisabled(agent, null, false, false).contains("chrome_upload"));
             assertTrue(ToolRegistry.loadDisabledTools(agent).contains("chrome_upload"));
             assertTrue(ToolRegistry.loadDisabledTools(agent).contains("chrome_script"));
         });
