@@ -19,6 +19,9 @@ import java.util.function.Supplier;
  * then queues behind the task instead of taking the turn from it, and a text sent after a photo waits for the photo's
  * download. Different chats never wait on each other.
  *
+ * <p>A message takes its {@link Place} as it arrives, even when a buffer holds it before it is handed on, as Telegram
+ * holds a forward until its burst ends: a message sent after it then waits for it all the same.
+ *
  * <p>A message waits at most {@code bound} for the one before it, then goes ahead, so one stuck hand-off cannot
  * silence its chat; a {@code /compact} that runs longer is the case expected to reach it.
  */
@@ -42,21 +45,58 @@ public final class InboundOrder {
     }
 
     /**
-     * Run {@code handOff} on a new thread named {@code threadName} once the message {@code chat} sent before it has
-     * been taken in. Calls for one chat must come in the order its messages arrived.
-     *
-     * @param handOff hands the message to its conversation, returning what completes once it has been taken in
+     * The place of a message {@code chat} sent after every message whose place was taken before. Calls for one chat
+     * must come in the order its messages arrived, and every place must be handed on or merged.
      */
-    public void submit(String channel, String chat, String threadName,
-                       Supplier<? extends CompletionStage<?>> handOff) {
+    public Place reserve(String channel, String chat) {
         var key = channel + ':' + chat;
         var takenIn = new CompletableFuture<Void>();
-        var ahead = lastInChat.put(key, takenIn);
-        if (ahead != null && !ahead.isDone()) {
-            EventLogger.info(CATEGORY, null, channel,
-                    "A message waits until the earlier one from its chat has reached the conversation");
+        return new Place(channel, key, lastInChat.put(key, takenIn), takenIn);
+    }
+
+    /** {@link #reserve} a place and {@link Place#handOn hand on} from it at once. */
+    public void submit(String channel, String chat, String threadName,
+                       Supplier<? extends CompletionStage<?>> handOff) {
+        reserve(channel, chat).handOn(threadName, handOff);
+    }
+
+    /** A message's place in its chat's order. */
+    public final class Place {
+        private final String channel;
+        private final String key;
+        private final @Nullable CompletableFuture<Void> ahead;
+        private final CompletableFuture<Void> takenIn;
+
+        private Place(String channel, String key, @Nullable CompletableFuture<Void> ahead,
+                      CompletableFuture<Void> takenIn) {
+            this.channel = channel;
+            this.key = key;
+            this.ahead = ahead;
+            this.takenIn = takenIn;
         }
-        Thread.ofVirtual().name(threadName).start(() -> handOff(channel, key, ahead, takenIn, handOff));
+
+        /**
+         * Run {@code handOff} on a new thread named {@code threadName} once the message whose place is ahead of this
+         * one has been taken in.
+         *
+         * @param handOff hands the message to its conversation, returning what completes once it has been taken in
+         */
+        public void handOn(String threadName, Supplier<? extends CompletionStage<?>> handOff) {
+            if (ahead != null && !ahead.isDone()) {
+                EventLogger.info(CATEGORY, null, channel,
+                        "A message waits until the earlier one from its chat has reached the conversation");
+            }
+            Thread.ofVirtual().name(threadName).start(() -> handOff(channel, key, ahead, takenIn, handOff));
+        }
+
+        /**
+         * The message went into one that arrived before it, as a forward joins its burst, so it is taken in with that
+         * one: its place frees once the place ahead of it does, or once the bound has passed.
+         */
+        public void merged() {
+            if (ahead == null) settle(key, takenIn);
+            else ahead.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).whenComplete((_, _) -> settle(key, takenIn));
+        }
     }
 
     /**

@@ -6,10 +6,7 @@ import channels.TelegramAccessPolicy;
 import channels.TelegramBotIdentity;
 import channels.TelegramCallbackDispatcher;
 import channels.TelegramChannel;
-import channels.TelegramForwardCoalesceBuffer;
-import channels.TelegramInboundTextBuffer;
 import channels.TelegramInboundTurn;
-import channels.TelegramMediaGroupBuffer;
 import channels.TelegramReactionNotifier;
 import channels.TelegramWebhookRateLimiter;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -317,38 +314,8 @@ public class WebhookTelegramController extends Controller {
                         message.fromUsername() != null ? message.fromUsername() : message.fromId(),
                         Strings.truncate(message.text(), 50)));
 
-        // Off-request virtual thread so the HTTP 200 returns immediately.
-        // JCLAW-136: multi-photo albums ride through a reassembly buffer
-        // so N photos sharing a media_group_id dispatch as ONE turn, not N.
-        // Plain-text and single-attachment messages skip the buffer (null
-        // media_group_id → immediate dispatch).
-        //
-        // M2 inbound reassembly: an eligible plain-text message (no
-        // attachments, no media_group_id) routes through the inbound-text
-        // buffer so a long paste auto-split by the client into consecutive
-        // pieces coalesces into ONE turn. Sub-threshold pieces dispatch
-        // immediately there, so normal messages keep today's zero-latency path.
-        // Everything else (attachments / media groups) stays on the existing
-        // media-group buffer unchanged.
-        //
-        // JCLAW-387 B1: a FORWARD takes priority over the text/media lanes — a
-        // burst of consecutive forwards coalesces into ONE turn. Checked first
-        // because a forwarded plain text would otherwise fall into the
-        // text-reassembly lane and a forwarded photo into the media-group lane.
-        if (isForward) {
-            TelegramForwardCoalesceBuffer.add(message, merged ->
-                    processMessage(ctx, merged));
-        } else if (TelegramInboundTextBuffer.isEligible(message)) {
-            TelegramInboundTextBuffer.add(message, merged ->
-                    processMessage(ctx, merged));
-        } else {
-            TelegramMediaGroupBuffer.add(message, merged ->
-                    processMessage(ctx, merged));
-        }
-    }
-
-    private static void processMessage(BindingCtx ctx, InboundMessage message) {
-        TelegramInboundTurn.runInOrder(THREAD_NAME_PROCESS, ctx.bindingId(), ctx.botToken(), ctx.telegramUserId(),
-                ctx.agent(), message);
+        // Each hand-off runs on a thread of its own, so the HTTP 200 returns immediately.
+        TelegramInboundTurn.receive(THREAD_NAME_PROCESS, bindingId, ctx.botToken(), ctx.telegramUserId(), ctx.agent(),
+                message, isForward);
     }
 }

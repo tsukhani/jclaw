@@ -95,6 +95,41 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
+    void aMessageHeldBeforeItIsHandedOnKeepsThePlaceItTookOnArrival() throws Exception {
+        var forward = lane.reserve("telegram", "chat");
+        lane.submit("telegram", "chat", "test-inbound", handOff("question", taken()));
+
+        stillEntered(List.of());
+        forward.handOn("test-inbound", handOff("forward", taken()));
+        awaitEntered(List.of("forward", "question"));
+    }
+
+    @Test
+    void aMessageMergedIntoAnEarlierOneIsTakenInWithIt() throws Exception {
+        var album = new CompletableFuture<Void>();
+        var firstPhoto = lane.reserve("telegram", "chat");
+        lane.reserve("telegram", "chat").merged();
+        lane.submit("telegram", "chat", "test-inbound", handOff("question", taken()));
+
+        stillEntered(List.of());
+        firstPhoto.handOn("test-inbound", handOff("album", album));
+        awaitEntered(List.of("album"));
+        stillEntered(List.of("album"));
+        album.complete(null);
+        awaitEntered(List.of("album", "question"));
+    }
+
+    @Test
+    void aMessageMergedWithNothingAheadOfItHoldsNoOneUp() throws Exception {
+        lane.reserve("telegram", "chat").merged();
+        var next = EventLogger.captureForTest(
+                () -> lane.submit("telegram", "chat", "test-inbound", handOff("next", taken())));
+
+        awaitEntered(List.of("next"));
+        assertEquals(List.of(), lines(next));
+    }
+
+    @Test
     void aMessageArrivingBehindOneNotYetTakenInSaysItWaits() throws Exception {
         var first = new CompletableFuture<Void>();
         var alone = EventLogger.captureForTest(

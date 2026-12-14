@@ -1,3 +1,4 @@
+import channels.BufferOutcome;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramForwardCoalesceBuffer;
@@ -30,6 +31,23 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
                 chatId, "private", text,
                 fromId, "handle", "Display Name", botMentioned,
                 List.of(), null, messageId, threadId, replyContext, false, false);
+    }
+
+    @Test
+    void aBurstIsHandedOnByItsFirstForwardsDispatcher() {
+        // The first forward's dispatcher holds the burst's place in its chat's order (JF-1024): a text sent between
+        // two forwards of one burst must wait for the burst, so the later forward's dispatcher never runs.
+        var handedOnBy = new java.util.ArrayList<String>();
+        var first = fwd("chat", 7, "user", "forwarded one", 100, true, null);
+        var second = fwd("chat", 7, "user", "forwarded two", 101, false, null);
+
+        assertEquals(BufferOutcome.OPENED,
+                TelegramForwardCoalesceBuffer.add(first, m -> handedOnBy.add("first: " + m.text())));
+        assertEquals(BufferOutcome.JOINED,
+                TelegramForwardCoalesceBuffer.add(second, m -> handedOnBy.add("second: " + m.text())));
+        TelegramForwardCoalesceBuffer.flushForTest(first);
+
+        assertEquals(List.of("first: forwarded one\n\nforwarded two"), handedOnBy);
     }
 
     @Test

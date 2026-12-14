@@ -10,6 +10,7 @@ import services.Tx;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 /**
  * JCLAW-1231: the inbound Telegram turn, once. The webhook controller and the polling
@@ -91,11 +92,26 @@ public final class TelegramInboundTurn {
         return bindingId + ":" + message.chatId() + ":" + message.messageThreadId();
     }
 
-    /** {@link #run} on a thread of its own, once the message its chat sent before it has been taken in. */
-    public static void runInOrder(String threadName, Long bindingId, String botToken, String ownerTelegramUserId,
-                                  Agent bindingAgent, InboundMessage message) {
-        InboundOrder.shared().submit(CHANNEL_NAME, chatKey(bindingId, message), threadName,
-                () -> run(bindingId, botToken, ownerTelegramUserId, bindingAgent, message));
+    /**
+     * Take {@code message}'s place in its chat's order as it arrives, then route it through the buffer that may hold
+     * it: a burst of forwards (JCLAW-387), a long paste the client split into pieces, or an album (JCLAW-136), each
+     * handed on as one turn by {@link #run} on a thread named {@code threadName}. A held message keeps its place, so a
+     * text sent while it is held waits for it (JF-1024). The poller and the webhook both receive through here.
+     *
+     * @param isForward whether the update is a forward at all, of the sender's own messages too, which
+     *                  {@link InboundMessage#forwardsOutsideText} leaves out
+     */
+    public static void receive(String threadName, Long bindingId, String botToken, String ownerTelegramUserId,
+                               Agent bindingAgent, InboundMessage message, boolean isForward) {
+        var place = InboundOrder.shared().reserve(CHANNEL_NAME, chatKey(bindingId, message));
+        Consumer<InboundMessage> handOn = merged -> place.handOn(threadName,
+                () -> run(bindingId, botToken, ownerTelegramUserId, bindingAgent, merged));
+        // A forward is checked first: a forwarded text would otherwise take the paste lane, a forwarded photo the album lane.
+        BufferOutcome outcome;
+        if (isForward) outcome = TelegramForwardCoalesceBuffer.add(message, handOn);
+        else if (TelegramInboundTextBuffer.isEligible(message)) outcome = TelegramInboundTextBuffer.add(message, handOn);
+        else outcome = TelegramMediaGroupBuffer.add(message, handOn);
+        if (outcome == BufferOutcome.JOINED) place.merged();
     }
 
     /**

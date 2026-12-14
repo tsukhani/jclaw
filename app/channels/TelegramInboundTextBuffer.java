@@ -97,9 +97,9 @@ public final class TelegramInboundTextBuffer {
      * <p>Callers must already have confirmed {@link #isEligible(InboundMessage)};
      * non-eligible messages belong on the {@link TelegramMediaGroupBuffer} path.
      */
-    public static void add(InboundMessage incoming,
-                           Consumer<InboundMessage> dispatcher) {
-        BUFFER.offer(incoming.bufferKey(), incoming, dispatcher);
+    public static BufferOutcome add(InboundMessage incoming,
+                                    Consumer<InboundMessage> dispatcher) {
+        return BUFFER.offer(incoming.bufferKey(), incoming, dispatcher);
     }
 
     // dispatchNow is "no open bucket AND below threshold" — a normal short

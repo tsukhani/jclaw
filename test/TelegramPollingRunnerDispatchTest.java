@@ -53,7 +53,7 @@ import java.util.stream.Stream;
  * </ul>
  *
  * <p>The owner-accepted message lanes (text/media/forward buffers →
- * {@code dispatchMerged} → {@code AgentRunner}) are deliberately NOT driven
+ * {@code TelegramInboundTurn.receive} → {@code AgentRunner}) are deliberately NOT driven
  * here: they run a full agent turn on a background virtual thread, which is a
  * live-LLM path. Their pure routing decision ({@code resolveTopicAgent}) is
  * covered by the base test.

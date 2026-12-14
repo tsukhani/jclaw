@@ -1,3 +1,4 @@
+import channels.BufferOutcome;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramInboundTextBuffer;
@@ -52,6 +53,21 @@ class TelegramInboundTextBufferTest extends UnitTest {
                 "a sub-threshold message must dispatch immediately, exactly once");
         assertSame(msg, dispatched.get(),
                 "a sub-threshold message passes through unchanged (same instance)");
+    }
+
+    @Test
+    void aPasteIsHandedOnByItsFirstPiecesDispatcherAndAShortTextAtOnce() {
+        var handedOnBy = new java.util.ArrayList<String>();
+        var head = textMsg("chat", 7, "user", longText('a', 4096), 100, true, null);
+        var tail = textMsg("chat", 7, "user", "the end", 101, false, null);
+        var shortText = textMsg("chat", 8, "user", "hello", 102, false, null);
+
+        assertEquals(BufferOutcome.OPENED, TelegramInboundTextBuffer.add(head, m -> handedOnBy.add("head")));
+        assertEquals(BufferOutcome.JOINED, TelegramInboundTextBuffer.add(tail, m -> handedOnBy.add("tail")));
+        assertEquals(BufferOutcome.PASSED, TelegramInboundTextBuffer.add(shortText, m -> handedOnBy.add("short")));
+        TelegramInboundTextBuffer.flushForTest(head);
+
+        assertEquals(List.of("short", "head"), handedOnBy);
     }
 
     @Test

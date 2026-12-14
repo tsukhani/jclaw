@@ -1,3 +1,4 @@
+import channels.BufferOutcome;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramMediaGroupBuffer;
@@ -26,6 +27,28 @@ class TelegramMediaGroupBufferTest extends UnitTest {
         assertNotNull(dispatched.get(),
                 "non-group messages must dispatch synchronously, not buffer");
         assertSame(msg, dispatched.get());
+    }
+
+    @Test
+    void anAlbumIsHandedOnByItsFirstPhotosDispatcherAndASinglePhotoAtOnce() {
+        var handedOnBy = new java.util.ArrayList<String>();
+        var first = photo("F1", "jf1024-album", "two photos");
+        var second = photo("F2", "jf1024-album", "");
+        var single = photo("F3", null, "one photo");
+
+        assertEquals(BufferOutcome.OPENED, TelegramMediaGroupBuffer.add(first, m -> handedOnBy.add("first")));
+        assertEquals(BufferOutcome.JOINED, TelegramMediaGroupBuffer.add(second, m -> handedOnBy.add("second")));
+        assertEquals(BufferOutcome.PASSED, TelegramMediaGroupBuffer.add(single, m -> handedOnBy.add("single")));
+        TelegramMediaGroupBuffer.flushForTest("jf1024-album");
+
+        assertEquals(List.of("single", "first"), handedOnBy);
+    }
+
+    private static InboundMessage photo(String fileId, @org.jspecify.annotations.Nullable String groupId,
+                                        String caption) {
+        return new InboundMessage("chat", "private", caption, "user", "user",
+                List.of(new PendingAttachment(fileId, null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
+                groupId);
     }
 
     @Test

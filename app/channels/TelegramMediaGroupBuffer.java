@@ -59,14 +59,14 @@ public final class TelegramMediaGroupBuffer {
      * to reassemble — the message dispatches immediately through the same
      * callback.
      */
-    public static void add(InboundMessage incoming,
-                           Consumer<InboundMessage> dispatcher) {
+    public static BufferOutcome add(InboundMessage incoming,
+                                    Consumer<InboundMessage> dispatcher) {
         var groupId = incoming.mediaGroupId();
         if (groupId == null) {
             dispatcher.accept(incoming);
-            return;
+            return BufferOutcome.PASSED;
         }
-        BUFFER.offer(groupId, incoming, dispatcher);
+        return BUFFER.offer(groupId, incoming, dispatcher);
     }
 
     private static boolean accumulate(Bucket bucket, InboundMessage incoming, boolean freshBucket) {

@@ -586,52 +586,12 @@ public final class TelegramPollingRunner {
                         msg.fromUsername() != null ? msg.fromUsername() : msg.fromId(),
                         Strings.truncate(msg.text(), 50)));
 
-        final String sendToken = ctx.botToken();
-        final Agent sendAgent = ctx.agent();
         // JCLAW-370: a DM keys off the binding owner (unchanged); a group/
         // supergroup keys off the chat id (one shared conversation per chat,
         // per forum topic) so every allowed member shares one transcript owned
         // by the binding's JClaw peer rather than fragmenting per-member.
-        final String ownerKey = ctx.telegramUserId();
-        // JCLAW-387 B1: a FORWARD takes priority over the text/media lanes — a
-        // burst of forwards (text or media) coalesces into ONE turn. Checked
-        // first because a forwarded plain text would otherwise fall into the
-        // text-reassembly lane (which targets client auto-split pastes, not
-        // forward bursts) and a forwarded photo into the media-group lane.
-        //
-        // JCLAW-136: media_group_id reassembly runs BEFORE attachment
-        // download + dispatch so multi-photo albums collapse into one
-        // turn. Plain-text and single-attachment messages skip the
-        // buffer (null media_group_id → immediate dispatch).
-        //
-        // M2 inbound reassembly: an eligible plain-text message (no
-        // attachments, no media_group_id) routes through the inbound-text
-        // buffer so a long paste auto-split by the client into consecutive
-        // pieces coalesces into ONE turn. Sub-threshold pieces dispatch
-        // immediately there, so normal messages keep today's zero-latency
-        // path. Everything else stays on the media-group buffer unchanged.
-        if (isForward) {
-            TelegramForwardCoalesceBuffer.add(msg, merged -> dispatchMerged(
-                    bindingId, sendToken, sendAgent, ownerKey, merged));
-        } else if (TelegramInboundTextBuffer.isEligible(msg)) {
-            TelegramInboundTextBuffer.add(msg, merged -> dispatchMerged(
-                    bindingId, sendToken, sendAgent, ownerKey, merged));
-        } else {
-            TelegramMediaGroupBuffer.add(msg, merged -> dispatchMerged(
-                    bindingId, sendToken, sendAgent, ownerKey, merged));
-        }
-    }
-
-    /**
-     * Invoked by the coalescing lanes either immediately (for a non-group message) or
-     * after the idle window (for a reassembled album / burst). Runs the turn on a
-     * virtual thread so a long attachment download doesn't block the single-threaded
-     * scheduler the buffers use; the turn itself is
-     * {@link TelegramInboundTurn#run}, shared with the webhook path.
-     */
-    private static void dispatchMerged(Long bindingId, String sendToken, Agent sendAgent,
-                                       String ownerKey, InboundMessage merged) {
-        TelegramInboundTurn.runInOrder("telegram-dispatch", bindingId, sendToken, ownerKey, sendAgent, merged);
+        TelegramInboundTurn.receive("telegram-dispatch", bindingId, ctx.botToken(), ctx.telegramUserId(), ctx.agent(),
+                msg, isForward);
     }
 
     /**

@@ -6,7 +6,6 @@ import channels.TelegramChannel;
 import channels.TelegramClientCache;
 import channels.TelegramInboundTurn;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -54,10 +53,6 @@ class TelegramInboundTurnTest extends UnitTest {
 
     @Test
     void aFailedPollingTurnTellsTheSenderAndNamesTheBinding() throws Exception {
-        var dispatchMerged = Class.forName("channels.TelegramPollingRunner")
-                .getDeclaredMethod("dispatchMerged", Long.class, String.class, Agent.class,
-                        String.class, InboundMessage.class);
-        dispatchMerged.setAccessible(true);
         // A null agent throws inside prepareInboundAttachments, which reads the agent name
         // to stage the download: a deterministic in-turn failure with no network and no run.
         var message = new InboundMessage("chat-1", "private", "hi", "42", "ada", "Ada", false,
@@ -65,7 +60,7 @@ class TelegramInboundTurnTest extends UnitTest {
                         MessageAttachment.KIND_IMAGE)),
                 null, 1, null, null, false, false);
 
-        dispatchMerged.invoke(null, BINDING_ID, TOKEN, null, "42", message);
+        TelegramInboundTurn.receive("telegram-dispatch", BINDING_ID, TOKEN, "42", null, message, false);
 
         assertTrue(await(() -> mock.requests().stream()
                         .anyMatch(r -> r.method().equalsIgnoreCase("sendMessage")

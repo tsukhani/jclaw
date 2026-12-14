@@ -626,7 +626,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     // ===== JCLAW-377: per-topic agent routing at the dispatch site =====
     //
-    // dispatchMerged() runs through the SDK long-poll network path, so the
+    // TelegramInboundTurn.receive() runs a full agent turn off the poll thread, so the
     // turn-routing decision is exercised through TelegramInboundTurn.resolveTopicAgent —
     // the exact call the turn makes before handing off to
     // AgentRunner.processInboundForAgentStreaming. JCLAW-1231 made it one

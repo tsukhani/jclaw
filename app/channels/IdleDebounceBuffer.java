@@ -110,28 +110,31 @@ final class IdleDebounceBuffer<B> {
     /**
      * Offer {@code incoming} under {@code key}. When the lane's
      * {@link Accumulator} keeps it, the bucket's idle timer is (re)started; once
-     * the window elapses the {@link Merger} output is handed to {@code dispatcher}
-     * exactly once. When the accumulator passes it through (fresh bucket, not
-     * buffered), {@code dispatcher} receives {@code incoming} unchanged and no
-     * bucket is retained.
+     * the window elapses the {@link Merger} output is handed exactly once to the
+     * dispatcher of the message that opened the bucket, which holds the burst's
+     * place in its chat's order (JF-1024). When the accumulator passes it through
+     * (fresh bucket, not buffered), {@code dispatcher} receives {@code incoming}
+     * unchanged and no bucket is retained.
      */
-    void offer(String key, InboundMessage incoming, Consumer<InboundMessage> dispatcher) {
-        boolean[] passThrough = {false};
+    BufferOutcome offer(String key, InboundMessage incoming, Consumer<InboundMessage> dispatcher) {
+        BufferOutcome[] outcome = {BufferOutcome.OPENED};
         buffers.compute(key, (k, existing) -> {
             boolean fresh = existing == null;
             Holder<B> holder = fresh ? new Holder<>(bucketFactory.get()) : existing;
             if (!accumulator.accumulate(holder.bucket, incoming, fresh)) {
-                passThrough[0] = true;
+                outcome[0] = BufferOutcome.PASSED;
                 // Never drop an in-progress bucket: a pass-through only discards a
                 // brand-new (fresh) bucket; an already-open one is left untouched.
                 return fresh ? null : existing;
             }
-            holder.dispatcher = dispatcher;
+            if (fresh) holder.dispatcher = dispatcher;
+            else outcome[0] = BufferOutcome.JOINED;
             if (holder.flushTask != null) holder.flushTask.cancel(false);
             holder.flushTask = scheduler.schedule(() -> flush(k), windowMs.getAsLong(), TimeUnit.MILLISECONDS);
             return holder;
         });
-        if (passThrough[0]) dispatcher.accept(incoming);
+        if (outcome[0] == BufferOutcome.PASSED) dispatcher.accept(incoming);
+        return outcome[0];
     }
 
     /**

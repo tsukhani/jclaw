@@ -20,6 +20,11 @@ import models.WhatsAppTransport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.User;
+import org.telegram.telegrambots.meta.api.objects.chat.Chat;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginHiddenUser;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
@@ -64,6 +69,16 @@ class ChannelInboundOrderTest extends UnitTest {
     private static final String FOLLOW_UP_REPLY = "Yes.";
     private static final String SIDE_QUESTION = "what does a haiku count?";
     private static final String SIDE_ANSWER = "Syllables.";
+    private static final String FORWARDED = "Forwarded note: the team meeting moved to Thursday.";
+    private static final String FORWARDED_TOO = "Forwarded note: bring the quarterly figures.";
+    private static final String QUESTION = "Which day is the meeting? One word.";
+    private static final String FORWARD_REPLY = "Got the forward.";
+    private static final String QUESTION_REPLY = "The meeting is on Thursday.";
+    private static final String PASTE = "PASTE-START " + "x".repeat(4_000);
+    private static final String PASTE_FOLLOW_UP = "Was that paste short or long?";
+    private static final String PASTE_FOLLOW_UP_REPLY = "It was long.";
+    private static final String GET_ME = "{\"ok\":true,\"result\":{\"id\":4242,\"is_bot\":true,"
+            + "\"first_name\":\"Clawdia\",\"username\":\"inbound_order_bot\"}}";
 
     private final MockTelegramServer telegram = startedTelegram();
     private HttpServer llmServer;
@@ -157,7 +172,7 @@ class ChannelInboundOrderTest extends UnitTest {
             return TelegramInboundTurn.run(bindingId, token, OWNER, agent(), task);
         });
 
-        var events = EventLogger.captureForTest(() -> dispatchMerged(telegramMessage(chat, "private", FOLLOW_UP, 2)));
+        var events = EventLogger.captureForTest(() -> receive(telegramMessage(chat, "private", FOLLOW_UP, 2)));
         held.countDown();
 
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the first turn never reached the model");
@@ -186,7 +201,7 @@ class ChannelInboundOrderTest extends UnitTest {
                 });
 
         var group = "-1001024" + System.nanoTime() % 1000;
-        var events = EventLogger.captureForTest(() -> dispatchMerged(telegramMessage(group, "group", FOLLOW_UP, 2)));
+        var events = EventLogger.captureForTest(() -> receive(telegramMessage(group, "group", FOLLOW_UP, 2)));
 
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the other chat's turn must start while the first is held");
         assertTrue(modelRequests.getFirst().contains(FOLLOW_UP), modelRequests.getFirst());
@@ -202,10 +217,9 @@ class ChannelInboundOrderTest extends UnitTest {
         var chat = "jf1024-btw-" + System.nanoTime();
         Tx.run(() -> ConversationService.findOrCreate(agent(), "telegram", OWNER, "private"));
 
-        TelegramInboundTurn.runInOrder("test-btw", bindingId, token, OWNER, agent(),
-                telegramMessage(chat, "private", "/btw " + SIDE_QUESTION, 1));
+        receive(telegramMessage(chat, "private", "/btw " + SIDE_QUESTION, 1));
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the side question never reached the model");
-        var events = EventLogger.captureForTest(() -> dispatchMerged(telegramMessage(chat, "private", TASK, 2)));
+        var events = EventLogger.captureForTest(() -> receive(telegramMessage(chat, "private", TASK, 2)));
 
         assertTrue(eventually(() -> modelRequests.size() == 2),
                 "the next message's turn must start while the side answer is still awaited: " + modelRequests);
@@ -216,6 +230,67 @@ class ChannelInboundOrderTest extends UnitTest {
                 "both answers must reach the chat: " + telegram.requests());
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
         assertTrue(idle(conversationId), "the message's turn must end");
+    }
+
+    @Test
+    void aTelegramQuestionSentRightAfterAForwardWaitsForTheForwardAndIsAnsweredAfterIt() throws Exception {
+        assertAQuestionSentRightAfterIsAnsweredAfter(FORWARDED);
+    }
+
+    @Test
+    void aTelegramQuestionSentRightAfterABurstOfForwardsWaitsForTheWholeBurstAndNoLonger() throws Exception {
+        assertAQuestionSentRightAfterIsAnsweredAfter(FORWARDED, FORWARDED_TOO);
+    }
+
+    @Test
+    void aShortTextSentRightAfterALongPasteGoesIntoThePastesTurnAndHoldsUpNoLaterMessage() throws Exception {
+        telegram.respondWith("getMe", 200, GET_ME);
+        pollerDispatch(update(1, PASTE, false));
+        var tail = EventLogger.captureForTest(() -> pollerDispatch(update(2, PASTE_FOLLOW_UP, false)));
+
+        assertTrue(reached.await(15, TimeUnit.SECONDS), "the paste's turn never reached the model");
+        var turn = modelRequests.getFirst();
+        assertTrue(turn.indexOf("PASTE-START") >= 0 && turn.indexOf("PASTE-START") < turn.indexOf(PASTE_FOLLOW_UP),
+                "a short text sent while the paste is held is its tail, merged after it into one turn");
+        assertEquals(List.of("INFO Polling received from ada: " + PASTE_FOLLOW_UP), lines(tail));
+        var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
+        pollerDispatch(update(3, TASK, false));
+        assertTrue(eventually(() -> ConversationQueue.getQueueSize(conversationId) == 1),
+                "a message sent once the paste's turn has started must queue behind it at once");
+        release.countDown();
+
+        assertTrue(eventually(() -> sentIndex(PASTE_FOLLOW_UP_REPLY) >= 0 && sentIndex(TASK_REPLY) >= 0),
+                "both replies must reach the chat: " + telegram.requests());
+        assertTrue(sentIndex(PASTE_FOLLOW_UP_REPLY) < sentIndex(TASK_REPLY), telegram.requests().toString());
+        assertTrue(idle(conversationId), "the later message's turn must end");
+    }
+
+    /**
+     * Through the poller's own entry: Telegram's forward buffer holds {@code forwards} until the burst ends, and a
+     * question sent at once must wait for the burst's turn. The queue check's 15 s is far inside the lane's 2-minute
+     * bound, so a forward that joined the burst but kept its own place fails it.
+     */
+    private void assertAQuestionSentRightAfterIsAnsweredAfter(String... forwards) throws Exception {
+        telegram.respondWith("getMe", 200, GET_ME);
+        for (var i = 0; i < forwards.length; i++) pollerDispatch(update(i + 1, forwards[i], true));
+        var events = EventLogger.captureForTest(() -> pollerDispatch(update(forwards.length + 1, QUESTION, false)));
+
+        assertTrue(reached.await(15, TimeUnit.SECONDS), "the first turn never reached the model");
+        var turn = modelRequests.getFirst();
+        assertTrue(java.util.Arrays.stream(forwards).allMatch(turn::contains) && !turn.contains(QUESTION),
+                "the forwards must run as one turn, without the question: "
+                        + turn.substring(0, Math.min(400, turn.length())));
+        var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
+        assertTrue(eventually(() -> ConversationQueue.getQueueSize(conversationId) == 1),
+                "the question must wait in the conversation's queue behind the forwards");
+        release.countDown();
+
+        assertTrue(eventually(() -> sentIndex(FORWARD_REPLY) >= 0 && sentIndex(QUESTION_REPLY) >= 0),
+                "both replies must reach the chat: " + telegram.requests());
+        assertTrue(sentIndex(FORWARD_REPLY) < sentIndex(QUESTION_REPLY),
+                "the forwards' reply must reach the chat first: " + telegram.requests());
+        assertEquals(List.of("INFO Polling received from ada: " + QUESTION, WAITS), lines(events));
+        assertTrue(idle(conversationId), "the question's turn must end");
     }
 
     // --- WhatsApp and Slack: the message is handed on in its chat's place ---
@@ -300,15 +375,37 @@ class ChannelInboundOrderTest extends UnitTest {
                 null, null, false, false);
     }
 
-    private void dispatchMerged(InboundMessage message) {
+    private void receive(InboundMessage message) {
+        TelegramInboundTurn.receive("telegram-dispatch", bindingId, token, OWNER, agent(), message, false);
+    }
+
+    private void pollerDispatch(Update update) {
         try {
-            Method dispatch = Class.forName("channels.TelegramPollingRunner").getDeclaredMethod("dispatchMerged",
-                    Long.class, String.class, Agent.class, String.class, InboundMessage.class);
+            Method dispatch = Class.forName("channels.TelegramPollingRunner").getDeclaredMethod("dispatch",
+                    Long.class, Update.class);
             dispatch.setAccessible(true);
-            dispatch.invoke(null, bindingId, token, agent(), OWNER, message);
+            dispatch.invoke(null, bindingId, update);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** A message from the owner in their DM with the bot, as the Bot API delivers it. */
+    private static Update update(int messageId, String text, boolean forwarded) {
+        var message = new Message();
+        message.setMessageId(messageId);
+        message.setChat(Chat.builder().id(Long.parseLong(OWNER)).type("private").build());
+        message.setFrom(User.builder().id(Long.parseLong(OWNER)).isBot(false).firstName("Ada").userName("ada").build());
+        message.setDate(1_765_000_000 + messageId);
+        message.setText(text);
+        if (forwarded) {
+            message.setForwardOrigin(MessageOriginHiddenUser.builder().type("hidden_user").date(1_700_000_000)
+                    .senderUserName("Bea").build());
+        }
+        var update = new Update();
+        update.setUpdateId(messageId);
+        update.setMessage(message);
+        return update;
     }
 
     /** Disabled, so its hand-off ends before a turn: a turn's reply would go to Meta's servers. */
@@ -406,9 +503,13 @@ class ChannelInboundOrderTest extends UnitTest {
                 Thread.currentThread().interrupt();
             }
         }
+        // A later message's request carries the earlier ones as history, so its marker is checked first.
         String reply;
         if (request.contains(FOLLOW_UP)) reply = FOLLOW_UP_REPLY;
+        else if (request.contains(QUESTION)) reply = QUESTION_REPLY;
         else if (request.contains(TASK)) reply = TASK_REPLY;
+        else if (request.contains(PASTE_FOLLOW_UP)) reply = PASTE_FOLLOW_UP_REPLY;
+        else if (request.contains(FORWARDED)) reply = FORWARD_REPLY;
         else reply = request.contains(SIDE_QUESTION) ? SIDE_ANSWER : TASK_REPLY;
         LlmReplyFixture.send(exchange, completion(reply));
     }

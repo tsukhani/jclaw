@@ -86,9 +86,9 @@ public final class TelegramForwardCoalesceBuffer {
      * {@code isForward} gate); non-forwarded messages belong on the text /
      * media-group path.
      */
-    public static void add(InboundMessage incoming,
-                           Consumer<InboundMessage> dispatcher) {
-        BUFFER.offer(incoming.bufferKey(), incoming, dispatcher);
+    public static BufferOutcome add(InboundMessage incoming,
+                                    Consumer<InboundMessage> dispatcher) {
+        return BUFFER.offer(incoming.bufferKey(), incoming, dispatcher);
     }
 
     private static boolean accumulate(Bucket bucket, InboundMessage incoming, boolean freshBucket) {
