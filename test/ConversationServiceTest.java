@@ -68,8 +68,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
         var conversation = ConversationService.create(newAgent("outside-save"), "web", "u-save");
 
         ConversationService.markReadOutsideContent(conversation.id);
-        conversation.messageCount++;
-        conversation.save();
+        ConversationService.appendUserMessage(conversation, "And the next step?");
         JPA.em().flush();
 
         assertTrue(storedReadOutsideContent(conversation.id));

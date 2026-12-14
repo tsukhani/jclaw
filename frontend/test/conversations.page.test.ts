@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint, mockNuxtImport } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { getQuery, readBody, setResponseStatus, type H3Event } from 'h3'
 import Conversations from '~/pages/conversations/index.vue'
 
@@ -416,5 +417,53 @@ describe('Conversations page — star, pin and rename', () => {
 
     expect(calls).toBe(0)
     expect(component.find('[data-testid="rename-input"]').exists()).toBe(false)
+  })
+})
+
+/**
+ * JF-1075: Messages is the stored count of every row a conversation saved, tool rounds included, which the API sends as
+ * `messageCount`. The column and the side panel both show that number, never a count of the rows the page loaded.
+ */
+describe('Conversations page — Messages count', () => {
+  afterEach(() => {
+    // The side panel teleports to <body>.
+    document.body.querySelectorAll('[data-slot="sheet-content"]').forEach(el => el.remove())
+  })
+
+  function messagesColumn(root: Element): string[] {
+    const index = [...root.querySelectorAll('thead th')].findIndex(th => th.textContent?.trim() === 'Messages')
+    expect(index).toBeGreaterThanOrEqual(0)
+    return [...root.querySelectorAll('tbody tr')].map(tr => tr.querySelectorAll('td')[index]!.textContent?.trim())
+  }
+
+  it('shows each conversation\'s stored count in the Messages column', async () => {
+    registerEndpoint('/api/conversations', listHandler([
+      conversationRow({ id: 101, preview: 'Tool-heavy chat', messageCount: 386 }),
+      conversationRow({ id: 102, preview: 'Short chat', messageCount: 2 }),
+    ]))
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+
+    expect(messagesColumn(component.element)).toEqual(['386', '2'])
+  })
+
+  it('shows the same stored count in the side panel, not the number of rows it loaded', async () => {
+    registerEndpoint('/api/conversations', listHandler([
+      conversationRow({ id: 101, preview: 'Tool-heavy chat', messageCount: 386 }),
+    ]))
+    registerEndpoint('/api/conversations/101/messages', () => [
+      { id: 1, role: 'user', content: 'Move the archive rows.', createdAt: '2026-04-29T10:45:22Z' },
+      { id: 2, role: 'assistant', content: 'Moved them.', createdAt: '2026-04-29T10:45:59Z' },
+    ])
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+
+    await component.find('button[title="Quick preview"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const panel = document.body.querySelector('[data-slot="sheet-content"]')!
+    const count = [...panel.querySelectorAll('span')].find(s => s.textContent?.startsWith('Messages:'))
+    expect(count?.textContent).toBe('Messages: 386')
   })
 })

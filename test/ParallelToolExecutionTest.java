@@ -866,8 +866,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         var ids = SeparateTx.run(() -> seedAgentAndConversation("outside-lock-" + System.nanoTime()));
         Agent agent = Tx.run(() -> Agent.findById(ids[0]));
         Conversation conv = Tx.run(() -> ConversationService.findById(ids[1]));
-        conv.messageCount++;
-        conv.save();
+        ConversationService.appendUserMessage(conv, "Read the page.");
         JPA.em().flush();
         var messages = new ArrayList<ChatMessage>();
 

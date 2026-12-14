@@ -330,8 +330,8 @@ final class SubagentResponses {
         msg.truncated = modelOutputTruncated;
         msg.save();
 
-        parentConv.messageCount++;
-        parentConv.save();
+        ConversationService.countRows(parentConv, 1);
+        ConversationService.touch(parentConv);
         // No wake follows, so no turn's frames tell an open chat of this row.
         ConversationTurnStream.rowsSaved(parentConv.id);
         return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback, null,

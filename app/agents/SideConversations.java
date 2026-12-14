@@ -478,10 +478,11 @@ public final class SideConversations {
     private record Rewound(List<Long> ids, List<Message.Kind> answers) {}
 
     /**
-     * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them; what it
-     * deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs five
-     * statements however many rows follow; a bulk delete leaves the search index, and the sides whose answers it took
-     * out, to the caller once it commits, and the attachments' files to that commit.
+     * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them, and
+     * takes them off the parent's count; what it deleted, none when it is gone. In the caller's transaction, under the
+     * parent's line lock, so it runs six statements however many rows follow; a bulk delete leaves the search index,
+     * and the sides whose answers it took out, to the caller once it commits, and the attachments' files to that
+     * commit.
      */
     private static Rewound rewindTo(long parentId, long messageId) {
         var em = JPA.em();
@@ -502,8 +503,9 @@ public final class SideConversations {
         em.createQuery("DELETE FROM MessageAttachment a WHERE a.message.id IN (SELECT m.id FROM Message m"
                         + " WHERE m.conversation.id = :parent AND m.id >= :from)")
                 .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
-        em.createQuery("DELETE FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from")
+        int deleted = em.createQuery("DELETE FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from")
                 .setParameter("parent", parentId).setParameter("from", messageId).executeUpdate();
+        ConversationService.countRows(parentId, -deleted);
         return new Rewound(ids, answers);
     }
 
@@ -809,11 +811,13 @@ public final class SideConversations {
      */
     private static @Nullable Message copyQuoted(Conversation parent, Conversation side, RowCopy copy) {
         Message last = null;
+        int copied = 0;
         var quote = AgentPromptPreparer.userQuote(parent);
         for (var row : SessionCompactor.quotedUserMessages(parent, quote).reversed()) {
             last = copy.of(row);
-            side.messageCount++;
+            copied++;
         }
+        ConversationService.countRows(side, copied);
         return last;
     }
 
@@ -830,12 +834,14 @@ public final class SideConversations {
         var forkAt = ConversationQueue.runningSince(parentId);
         Message first = null;
         Message last = null;
+        int copied = 0;
         for (var row : rows) {
             if (forkAt != null && !row.createdAt.isBefore(forkAt)) break;
             last = copy.of(row);
             if (first == null) first = last;
-            side.messageCount++;
+            copied++;
         }
+        ConversationService.countRows(side, copied);
         return new Loaded(first, last);
     }
 

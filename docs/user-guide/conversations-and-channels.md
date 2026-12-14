@@ -38,7 +38,7 @@ Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversation
 | **Channel**           | Where it came in from.                                                               |
 | **Agent**             | Which agent answered.                                                                |
 | **Peer**              | The chat the thread belongs to. See `peer:` above.                                   |
-| **Messages**          | How many messages are in the thread.                                                 |
+| **Messages**          | Every message saved in the thread, tool calls and their results included. It is the number the context meter in [Chat](/guide#chat) shows as **All saved messages**. |
 | **Last Activity**     | When the thread last changed.                                                        |
 | **Actions**           | **Edit tags**, Rename, Pin, **View details** (a read-only page for the thread), and **Quick preview**. |
 

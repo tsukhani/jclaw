@@ -1826,9 +1826,8 @@ public class ApiConversationsController extends Controller {
         // is a fresh prompt or has been reset by compaction (and how many
         // times). Cheap COUNT on an indexed column; no need to denormalize.
         map.put("compactionCount", compactionCount);
-        // The chat-header meter counts rows rather than reading messageCount, which only
-        // persists with a user or final-assistant append and so misses the tool rounds
-        // (one conversation read 30 against 386 rows). A prompt is one USER row.
+        // The chat-header meter's All saved messages, counted from the rows; messageCount stores the same
+        // number for the list to sort on. A prompt is one USER row.
         map.put("messageRowCount", messageRowCount);
         map.put("userPromptCount", userPromptCount);
         var checklist = CheckListTool.storedItems(c.checklist);

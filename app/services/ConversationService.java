@@ -19,6 +19,7 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.transcription.PendingTranscripts;
 import services.transcription.TranscriptionRouter;
+import utils.AppClock;
 import utils.GsonHolder;
 import utils.JpqlFilter;
 import utils.JsonArgs;
@@ -40,6 +41,9 @@ public class ConversationService {
 
     /** JF-136: conversations marked as having read outside text since boot; never pruned, since an id is never reused. */
     private static final Set<Long> READ_OUTSIDE = ConcurrentHashMap.newKeySet();
+
+    /** Rows {@link #countLater} saw saved, by conversation, until that conversation's next {@link #countRows}. */
+    private static final ConcurrentHashMap<Long, Integer> UNCOUNTED = new ConcurrentHashMap<>();
 
     private ConversationService() {}
 
@@ -407,20 +411,77 @@ public class ConversationService {
         msg.subagentRunId = INLINE_SUBAGENT_RUN_ID.get();
         msg.save();
 
-        conversation.messageCount++;
+        countRows(conversation, 1);
         var role = MessageRole.fromValue(msg.role);
         var content = role == MessageRole.USER ? operatorWords(msg) : msg.content;
         if (role == MessageRole.USER && content != null && conversation.preview == null) {
             conversation.preview = previewOf(content);
         }
 
-        // Only save conversation for user/final-assistant messages to avoid redundant
-        // UPDATEs during tool call rounds. @PreUpdate handles updatedAt automatically.
+        // Only user and final-assistant rows move the last activity: a tool round's rows leave updatedAt alone.
         if (role == MessageRole.USER || (role == MessageRole.ASSISTANT && content != null)) {
-            conversation.save();
+            touch(conversation);
         }
 
         return msg;
+    }
+
+    /**
+     * Saves {@code conversation} with its last activity now, as a request, a reply or a notice moves it. The count is
+     * no column a save writes, so a copy with nothing else changed would save nothing.
+     */
+    public static void touch(Conversation conversation) {
+        conversation.updatedAt = AppClock.now();
+        conversation.save();
+    }
+
+    /** {@link #countRows(long, int)}, moving the count of the copy in memory by as much. */
+    public static void countRows(Conversation conversation, int rows) {
+        conversation.messageCount += countRows(conversation.id, rows);
+    }
+
+    /**
+     * Moves {@code conversationId}'s stored message count by {@code rows}, negative for rows deleted, adding the rows
+     * {@link #countLater} left for it: an update of that column alone, in the caller's transaction, so no copy of the
+     * conversation, however old, writes another count over it. It takes the conversation's row lock.
+     *
+     * @return how far it moved the count: {@code rows} plus the rows {@link #countLater} left
+     */
+    public static int countRows(long conversationId, int rows) {
+        var later = UNCOUNTED.remove(conversationId);
+        if (later != null) {
+            Tx.afterCompletion(committed -> {
+                if (!committed) UNCOUNTED.merge(conversationId, later, Integer::sum);
+            });
+        }
+        int by = later == null ? rows : rows + later;
+        if (by != 0) {
+            JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by WHERE c.id = :id")
+                    .setParameter("by", by).setParameter("id", conversationId).executeUpdate();
+        }
+        return by;
+    }
+
+    /**
+     * Counts a row saved into {@code conversationId} by a writer that must not wait on the conversation's row lock: a
+     * turn's transaction can hold it while the writer runs on one of the turn's tool calls' threads (JF-136). The
+     * conversation's next {@link #countRows} adds the row, once the transaction that saved it commits; call this inside
+     * that transaction. A restart before then leaves it to {@link #recountMessages}.
+     */
+    public static void countLater(long conversationId) {
+        Tx.afterCommit(() -> UNCOUNTED.merge(conversationId, 1, Integer::sum));
+    }
+
+    /**
+     * Sets each conversation's stored message count to its rows wherever the two differ, in the caller's transaction.
+     *
+     * @return how many counts it corrected: none once every count is right
+     */
+    public static int recountMessages() {
+        return JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = "
+                        + "(SELECT COUNT(m) FROM Message m WHERE m.conversation = c) "
+                        + "WHERE c.messageCount <> (SELECT COUNT(m) FROM Message m WHERE m.conversation = c)")
+                .executeUpdate();
     }
 
     /**
@@ -1047,7 +1108,8 @@ public class ConversationService {
     }
 
     /**
-     * JCLAW-153: load and delete a single message inside its own transaction.
+     * JCLAW-153: load and delete a single message inside its own transaction,
+     * one row off its conversation's count.
      * The controller still loads the message (via {@link #findMessageById}) to
      * validate it belongs to the addressed conversation; this method owns the
      * delete transaction. A no-op when the id no longer resolves. Once it
@@ -1064,6 +1126,7 @@ public class ConversationService {
             var kept = message.conversation == null || message.messageKind == null ? null
                     : new KindedRow(message.conversation.id, new Message.Kind(message.messageKind, message.metadata));
             message.delete();
+            if (message.conversation != null) countRows(message.conversation.id, -1);
             return kept;
         });
         if (deleted != null) SideConversations.takenOut(deleted.conversationId(), List.of(deleted.kind()));

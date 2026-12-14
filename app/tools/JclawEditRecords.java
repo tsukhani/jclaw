@@ -8,6 +8,7 @@ import models.Message;
 import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
@@ -26,8 +27,8 @@ import java.util.Set;
  * prompt showed. {@code agents.MessageHydrator} leaves it out of the model's history: the tool result already tells the
  * model, and a system row inside a tool round would split the call from its result.
  *
- * <p>Only the message row is written, never the conversation's: a turn's own transaction can hold that row while a
- * record is written from one of its tool calls' threads (JF-136).
+ * <p>Only the message row is written, never the conversation's, whose count takes the row later: a turn's own
+ * transaction can hold that row while a record is written from one of its tool calls' threads (JF-136).
  */
 public final class JclawEditRecords {
 
@@ -86,6 +87,7 @@ public final class JclawEditRecords {
                 message.messageKind = KIND;
                 message.metadata = GsonHolder.GSON.toJson(fields);
                 message.save();
+                ConversationService.countLater(conversationId);
                 return message.id;
             });
         } catch (RuntimeException e) {

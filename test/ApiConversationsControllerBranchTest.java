@@ -347,23 +347,21 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     }
 
     @Test
-    void messageRowCountSeesRowsTheStoredCounterMissed() {
+    void messageCountAndMessageRowCountBothCountATurnsToolRounds() {
         login();
         var id = Tx.run(() -> {
             var agent = newAgent("row-count-agent");
             var conv = ConversationService.create(agent, "web", "u-rows");
             ConversationService.appendUserMessage(conv, "go");
-            // A tool round: rows persisted, counter bumped only in memory, as in a real turn.
-            ConversationService.appendToolResult(conv, "call-1", "out");
-            ConversationService.appendToolResult(conv, "call-2", "out");
-            conv.messageCount = 1;
-            conv.save();
             return conv.id;
         });
+        // A tool round, each row saved with a copy of the conversation loaded for it, as in a real turn.
+        Tx.run(() -> ConversationService.appendToolResult(ConversationService.findById(id), "call-1", "out"));
+        Tx.run(() -> ConversationService.appendToolResult(ConversationService.findById(id), "call-2", "out"));
 
         var single = com.google.gson.JsonParser.parseString(getContent(GET("/api/conversations/" + id)))
                 .getAsJsonObject();
-        assertEquals(1, single.get("messageCount").getAsInt());
+        assertEquals(3, single.get("messageCount").getAsInt());
         assertEquals(3, single.get("messageRowCount").getAsInt());
     }
 
@@ -597,11 +595,11 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         return a;
     }
 
-    private static long newConv(Agent agent, String channel, String peer, String preview, int messageCount) {
+    private static long newConv(Agent agent, String channel, String peer, String preview, int messages) {
         var c = ConversationService.create(agent, channel, peer);
         c.preview = preview;
-        c.messageCount = messageCount;
         c.save();
+        for (int i = 1; i <= messages; i++) ConversationService.appendUserMessage(c, "message " + i);
         return c.id;
     }
 

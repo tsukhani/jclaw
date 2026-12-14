@@ -96,6 +96,16 @@ class BootJobOrderConformanceTest extends UnitTest {
                         + "give it a priority below ChannelRunnerJob's and McpStartupJob's");
     }
 
+    @Test
+    void theMessageCountRecountRunsBeforeTheChannelsStart() throws IOException {
+        var priorities = declaredPriorities();
+        int recount = priorities.get("MessageCountRecountJob");
+        int channels = priorities.get("ChannelRunnerJob");
+        // A row a channel's turn appends while the recount reads the rows can leave the count off by it (JF-1075).
+        assertTrue(recount < channels, "MessageCountRecountJob (" + recount + ") must run before ChannelRunnerJob ("
+                + channels + ") starts taking messages: give it a priority below " + channels);
+    }
+
     /** A regex that stopped matching would make both checks above pass on an empty reading. */
     @Test
     void theScanActuallyReadsTheAnnotations() throws IOException {

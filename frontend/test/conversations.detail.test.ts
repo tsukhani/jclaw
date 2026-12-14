@@ -137,6 +137,13 @@ describe('Conversation detail page', () => {
     expect(c.text()).toContain('12345')
   })
 
+  it('shows the stored count of every saved row under Messages, not the number of rows it loaded (JF-1075)',
+    async () => {
+      setupApi({ convo: { ...CONVO, messageCount: 386 }, messages: [msg(), msg({ id: 2, content: 'Revised.' })] })
+      const c = await mountPage()
+      expect(stats(c).Messages).toBe('386')
+    })
+
   it('renders an assistant reply as chat does, math included, and keeps user input raw', async () => {
     setupApi({ messages: [
       msg({ id: 1, role: 'user', content: '**not bold** and $x_1$' }),

@@ -832,6 +832,13 @@ final class SubagentAcpRunner {
                 msg.metadata = GsonHolder.GSON.toJson(
                         Map.of("seq", seq, "kind", ev.kind()), Map.class);
                 msg.save();
+                // An inline run writes into its parent's conversation, whose row the parent's turn can hold meanwhile.
+                long into = run.childConversation.id;
+                if (run.parentConversation != null && run.parentConversation.id == into) {
+                    ConversationService.countLater(into);
+                } else {
+                    ConversationService.countRows(into, 1);
+                }
             });
         } catch (RuntimeException e) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, null, null,

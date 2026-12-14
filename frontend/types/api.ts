@@ -253,7 +253,7 @@ export interface Conversation {
   linkCount?: number
   /** JF-1029: the conversation's links, on the single-conversation read only. */
   links?: ConversationLink[]
-  /** Rows actually saved for the conversation; `messageCount` is a stored counter that misses tool rounds. Absent → 0. */
+  /** Rows saved for the conversation, counted at read; `messageCount` stores the same number for the list. Absent → 0. */
   messageRowCount?: number
   /** Rows the operator sent (role user), shown beside `messageRowCount` in the context meter. Absent → 0. */
   userPromptCount?: number

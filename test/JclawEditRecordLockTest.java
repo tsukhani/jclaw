@@ -38,8 +38,7 @@ class JclawEditRecordLockTest extends TransactionalUnitTest {
 
     private static void assertWrittenWithoutWaiting(long[] ids) throws Exception {
         Conversation conversation = Tx.run(() -> ConversationService.findById(ids[1]));
-        conversation.messageCount++;
-        conversation.save();
+        ConversationService.appendUserMessage(conversation, "Edit your own files.");
         JPA.em().flush();
 
         var written = onAnotherThread(() -> {
