@@ -22,7 +22,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 
 | License | Java libraries | Web interface packages | Skills | Other files |
 |---|---:|---:|---:|---:|
-| Apache-2.0 | 189 | 2 | 1 | 1 |
+| Apache-2.0 | 190 | 2 | 1 | 1 |
 | MIT | 21 | 44 | 3 | 3 |
 | BSD-2-Clause | 33 | 0 | 0 | 0 |
 | BSD-3-Clause | 14 | 1 | 0 | 0 |
@@ -89,7 +89,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.google.zxing:javase | 3.5.1 | Apache-2.0 | below | https://github.com/zxing/zxing |
 | com.googlecode.ez-vcard:ez-vcard | 0.12.1 | BSD-2-Clause | below | http://github.com/mangstadt/ez-vcard |
 | com.googlecode.libphonenumber:libphonenumber | 9.0.4 | Apache-2.0 | below | https://github.com/google/libphonenumber/ |
-| com.googlecode.plist:dd-plist | 1.30 | MIT | below | http://www.github.com/3breadt/dd-plist |
+| com.googlecode.plist:dd-plist | 1.31 | MIT | below | http://www.github.com/3breadt/dd-plist |
 | com.grack:nanojson | 1.7 | MIT OR Apache-2.0 | below | https://github.com/mmastrac/nanojson |
 | com.h2database:h2 | 2.5.252 | MPL-2.0 / EPL-1.0 | below | https://h2database.com |
 | com.hp.jipp:jipp-core | 0.7.18 | MIT | below | https://github.com/hpinc/jipp |
@@ -224,7 +224,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.apache.commons:commons-exec | 1.6.0 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-exec/ |
 | org.apache.commons:commons-lang3 | 3.22.0 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-lang/ |
 | org.apache.commons:commons-math3 | 3.6.1 | Apache-2.0 | in the jar | http://commons.apache.org/proper/commons-math/ |
-| org.apache.commons:commons-secure-xml | 1.1.0 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-secure-xml/ |
+| org.apache.commons:commons-secure-xml | 1.1.1 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-secure-xml/ |
 | org.apache.commons:commons-text | 1.15.0 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-text |
 | org.apache.james:apache-mime4j-core | 0.8.15 | Apache-2.0 | in the jar | http://james.apache.org/mime4j |
 | org.apache.james:apache-mime4j-dom | 0.8.15 | Apache-2.0 | in the jar | http://james.apache.org/mime4j |
@@ -233,44 +233,45 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.apache.logging.log4j:log4j-jul | 2.26.1 | Apache-2.0 | in the jar | https://logging.apache.org/log4j/2.x/ |
 | org.apache.logging.log4j:log4j-layout-template-json | 2.26.1 | Apache-2.0 | in the jar | https://logging.apache.org/log4j/2.x/ |
 | org.apache.logging.log4j:log4j-slf4j2-impl | 2.26.1 | Apache-2.0 | in the jar | https://logging.apache.org/log4j/2.x/ |
-| org.apache.lucene:lucene-analysis-common | 10.6.0 | Apache-2.0 | in the jar | https://lucene.apache.org/ |
-| org.apache.lucene:lucene-core | 10.6.0 | Apache-2.0 | in the jar | https://lucene.apache.org/ |
+| org.apache.lucene:lucene-analysis-common | 10.6.1 | Apache-2.0 | in the jar | https://lucene.apache.org/ |
+| org.apache.lucene:lucene-core | 10.6.1 | Apache-2.0 | in the jar | https://lucene.apache.org/ |
 | org.apache.pdfbox:fontbox | 3.0.8 | Apache-2.0 | in the jar | http://pdfbox.apache.org/ |
 | org.apache.pdfbox:jbig2-imageio | 3.0.5 | Apache-2.0 | in the jar | https://git-wip-us.apache.org/repos/asf?p=pdfbox-jbig2.git |
 | org.apache.pdfbox:pdfbox | 3.0.8 | Apache-2.0 | in the jar | https://svn.apache.org/viewvc/pdfbox/tags/3.0.8/pdfbox |
 | org.apache.pdfbox:pdfbox-io | 3.0.8 | Apache-2.0 | in the jar | https://svn.apache.org/viewvc/pdfbox/tags/3.0.8/io |
 | org.apache.pdfbox:pdfbox-tools | 3.0.8 | Apache-2.0 | in the jar | https://svn.apache.org/viewvc/pdfbox/tags/3.0.8/tools |
-| org.apache.poi:poi | 5.5.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
-| org.apache.poi:poi-ooxml | 5.5.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
-| org.apache.poi:poi-ooxml-lite | 5.5.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
-| org.apache.poi:poi-scratchpad | 5.5.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
-| org.apache.tika:tika-core | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-encoding-detector-html | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-encoding-detector-mojibuster | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-ml-core | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-ml-junkdetect | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-apple-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-audiovideo-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-cad-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-code-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-crypto-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-datauri-commons | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-digest-commons | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-font-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-html-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-image-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-microsoft-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-miscoffice-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-news-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-ocr-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-pdf-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-pkg-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-text-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-webarchive-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-xml-module | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-xmp-commons | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.tika:tika-parser-zip-commons | 4.2.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
-| org.apache.xmlbeans:xmlbeans | 5.3.0 | Apache-2.0 | in the jar | https://xmlbeans.apache.org/ |
+| org.apache.poi:poi | 6.0.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
+| org.apache.poi:poi-ooxml | 6.0.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
+| org.apache.poi:poi-ooxml-lite | 6.0.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
+| org.apache.poi:poi-scratchpad | 6.0.1 | Apache-2.0 | in the jar | https://poi.apache.org/ |
+| org.apache.tika:tika-core | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-encoding-detector-html | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-encoding-detector-mojibuster | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-ml-core | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-ml-junkdetect | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-apple-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-audiovideo-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-cad-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-code-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-crypto-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-datauri-commons | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-digest-commons | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-font-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-html-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-image-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-microsoft-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-miscoffice-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-news-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-ocr-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-pdf-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-pkg-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-text-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-webarchive-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-xml-module | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-xmp-commons | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-parser-zip-commons | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.tika:tika-readability | 4.3.0 | Apache-2.0 | in the jar | https://tika.apache.org/ |
+| org.apache.xmlbeans:xmlbeans | 5.4.1 | Apache-2.0 | in the jar | https://xmlbeans.apache.org/ |
 | org.bouncycastle:bcpkix-jdk18on | 1.87 | MIT | in the jar | https://www.bouncycastle.org/download/bouncy-castle-java/ |
 | org.bouncycastle:bcprov-jdk18on | 1.87 | MIT | in the jar | https://www.bouncycastle.org/download/bouncy-castle-java/ |
 | org.bouncycastle:bcutil-jdk18on | 1.87 | MIT | in the jar | https://www.bouncycastle.org/download/bouncy-castle-java/ |
@@ -279,12 +280,12 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.codehaus.groovy:groovy | 3.0.25 | Apache-2.0 | in the jar | https://groovy-lang.org |
 | org.codehaus.groovy:groovy-xml | 3.0.25 | Apache-2.0 | below | https://groovy-lang.org |
 | org.codehaus.woodstox:stax2-api | 4.3.2 | BSD-2-Clause | in the jar | http://github.com/FasterXML/stax2-api |
-| org.commonmark:commonmark | 0.31.0 | BSD-2-Clause | in the jar | https://central.sonatype.com/artifact/org.commonmark/commonmark |
-| org.commonmark:commonmark-ext-gfm-strikethrough | 0.31.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
-| org.commonmark:commonmark-ext-gfm-tables | 0.31.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
+| org.commonmark:commonmark | 0.33.0 | BSD-2-Clause | in the jar | https://central.sonatype.com/artifact/org.commonmark/commonmark |
+| org.commonmark:commonmark-ext-gfm-strikethrough | 0.33.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
+| org.commonmark:commonmark-ext-gfm-tables | 0.33.0 | BSD-2-Clause | in the jar | https://github.com/commonmark/commonmark-java |
 | org.eclipse.angus:angus-activation | 2.0.3 | BSD-3-Clause | in the jar | https://github.com/eclipse-ee4j/angus-activation |
 | org.freemarker:freemarker | 2.3.32 | Apache-2.0 | in the jar | https://freemarker.apache.org/ |
-| org.gagravarr:vorbis-java-core | 0.8 | Apache-2.0 | in the jar | https://github.com/Gagravarr/VorbisJava |
+| org.gagravarr:vorbis-java-core | 0.10 | Apache-2.0 | in the jar | https://github.com/Gagravarr/VorbisJava |
 | org.glassfish.jaxb:jaxb-core | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
 | org.glassfish.jaxb:jaxb-runtime | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
 | org.glassfish.jaxb:txw2 | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
@@ -317,7 +318,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
-| Play Framework 1.x (tsukhani/play1 fork) | 1.13.133 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
+| Play Framework 1.x (tsukhani/play1 fork) | 1.13.134 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
 | tools.jackson.core:jackson-core | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
 | tools.jackson.core:jackson-databind | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
 | tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
@@ -333,10 +334,10 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | @floating-ui/dom | 1.8.0 | MIT | https://floating-ui.com |
 | @floating-ui/utils | 0.2.12 | MIT | https://floating-ui.com |
 | @floating-ui/vue | 2.0.1 | MIT | https://floating-ui.com/docs/vue |
-| @fontsource-variable/inter | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/inter |
-| @fontsource/caveat | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/caveat |
+| @fontsource-variable/inter | 5.3.1 | OFL-1.1 | https://fontsource.org/fonts/inter |
+| @fontsource/caveat | 5.3.1 | OFL-1.1 | https://fontsource.org/fonts/caveat |
 | @heroicons/vue | 2.2.0 | MIT | https://github.com/tailwindlabs/heroicons#readme |
-| @lucide/vue | 1.87.0 | ISC | https://lucide.dev |
+| @lucide/vue | 1.89.0 | ISC | https://lucide.dev |
 | @tanstack/store | 0.11.3 | MIT | https://tanstack.com/store |
 | @tanstack/table-core | 9.3.1 | MIT | https://tanstack.com/table |
 | @tanstack/vue-table | 9.3.1 | MIT | https://tanstack.com/table |
@@ -351,7 +352,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | aria-hidden | 1.2.6 | MIT | https://github.com/theKashey/aria-hidden#readme |
 | class-variance-authority | 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva#readme |
 | clsx | 2.1.1 | MIT | lukeed/clsx |
-| cronstrue | 3.51.0 | MIT | https://github.com/bradymholt/cronstrue |
+| cronstrue | 3.67.0 | MIT | https://github.com/bradymholt/cronstrue |
 | defu | 6.1.7 | MIT | unjs/defu |
 | destr | 2.0.5 | MIT | unjs/destr |
 | dijkstrajs | 1.0.3 | MIT | https://github.com/tcort/dijkstrajs |
@@ -2802,7 +2803,7 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ``` text
 Apache POI
-Copyright 2003-2025 The Apache Software Foundation
+Copyright 2003-2026 The Apache Software Foundation
 
 This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
@@ -3118,6 +3119,17 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ``` text
 Apache Tika ZIP commons
+Copyright 2007-2026 The Apache Software Foundation
+
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+```
+
+**org.apache.tika:tika-readability**
+
+``` text
+Apache Tika readability
 Copyright 2007-2026 The Apache Software Foundation
 
 
