@@ -244,6 +244,16 @@ public final class DangerousActionGate {
     }
 
     /**
+     * Whether this is a guest's turn of main in a saved chat (JF-1060): main's memories, {@code USER.md}
+     * and {@code BOOTSTRAP.md} are the operator's, so such a turn reads none of them. The same
+     * {@link #operatorTurn} that writes the turn's memories as a guest's decides it. A task fire has no
+     * saved chat, so it is never one, whoever made the task.
+     */
+    public static boolean guestTurnOfMain(Agent agent, @Nullable Long conversationId) {
+        return agent.isMain() && conversationId != null && !operatorTurn(conversationId);
+    }
+
+    /**
      * Whether only the owner reads what this turn sends to the conversation: an operator turn (the
      * channel's owner, web chat or voice) in a chat that is not a group, where the owner asks but every
      * member reads. The spawn-time and send-time checks both read this one (JCLAW-1604, JCLAW-1603), and

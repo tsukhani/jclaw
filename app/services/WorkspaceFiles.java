@@ -524,7 +524,12 @@ public final class WorkspaceFiles {
      * USER or BOOTSTRAP copy left on disk, or still in the file cache, must not reach its prompt.
      */
     public static List<String> personaFiles(Agent agent) {
-        return ownedByServiceAgent(agent)
+        return personaFiles(agent, true);
+    }
+
+    /** {@link #personaFiles(Agent)} for a turn; one the owner is not part of reads no owner file (JF-1060). */
+    public static List<String> personaFiles(Agent agent, boolean ownersTurn) {
+        return !ownersTurn || ownedByServiceAgent(agent)
                 ? List.of("SOUL.md", "IDENTITY.md", "AGENT.md")
                 : List.of("SOUL.md", "IDENTITY.md", USER_MD, BOOTSTRAP_MD, "AGENT.md");
     }

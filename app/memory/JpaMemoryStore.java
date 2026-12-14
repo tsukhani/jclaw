@@ -408,12 +408,12 @@ public class JpaMemoryStore implements MemoryStore {
     /** {@inheritDoc} */
     @Override
     public List<Long> semanticNeighbors(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenGuestIds) {
-        return semanticNeighborsIn(agentId, text, retrievalKey, limit, minCosine, scope, hiddenGuestIds);
+            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenIds) {
+        return semanticNeighborsIn(agentId, text, retrievalKey, limit, minCosine, scope, hiddenIds);
     }
 
     private List<Long> semanticNeighborsIn(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenGuestIds) {
+            int limit, double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenIds) {
         if (!vectorEnabled || text == null || text.isBlank()) return List.of();
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
@@ -422,7 +422,7 @@ public class JpaMemoryStore implements MemoryStore {
         try {
             return isPostgres
                     ? pgSemanticNeighbors(pk, embedding, limit, minCosine, scope)
-                    : luceneSemanticNeighbors(agentId, pk, embedding, limit, minCosine, scope, hiddenGuestIds);
+                    : luceneSemanticNeighbors(agentId, pk, embedding, limit, minCosine, scope, hiddenIds);
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY_MEMORY,
                     "Semantic dedup lookup failed, falling back to lexical only: %s".formatted(e.getMessage()));
@@ -430,13 +430,13 @@ public class JpaMemoryStore implements MemoryStore {
         }
     }
 
-    /** A null scope reads every row; null {@code hiddenGuestIds} are loaded here. */
+    /** A null scope reads every row; null {@code hiddenIds} are loaded here. */
     private List<Long> luceneSemanticNeighbors(String agentId, Long pk, float[] embedding, int limit,
-            double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenGuestIds)
+            double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenIds)
             throws IOException {
         // The caller is outside a transaction by contract, because it just embedded.
-        Collection<Long> hidden = hiddenGuestIds != null ? hiddenGuestIds
-                : Tx.run(() -> Memory.guestIdsOutside(pk, scope));
+        Collection<Long> hidden = hiddenIds != null ? hiddenIds
+                : Tx.run(() -> Memory.hiddenIds(pk, scope));
         var out = new ArrayList<Long>();
         for (var hit : DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, hidden)) {
             if (2 * hit.score() - 1 >= minCosine) out.add(hit.id());
@@ -780,7 +780,7 @@ public class JpaMemoryStore implements MemoryStore {
         if (embedding == null) {
             return likeSearch(agentId, query, limit, scope);
         }
-        var hidden = hiddenGuestIds(agentId, scope);
+        var hidden = hiddenIds(agentId, scope);
         var fts = Memory.searchByTextScored(agentId, query, limit, scope, hidden);
         List<ScoredId> knn;
         try {
@@ -803,10 +803,10 @@ public class JpaMemoryStore implements MemoryStore {
         return fuseHydrateRerank(agentId, query, ftsIds, knnIds, preloaded, limit, scope);
     }
 
-    /** {@link Memory#guestIdsOutside}, for an agent id that may not parse. */
-    private static List<Long> hiddenGuestIds(String agentId, @Nullable MemoryScope scope) {
+    /** {@link Memory#hiddenIds}, for an agent id that may not parse. */
+    private static List<Long> hiddenIds(String agentId, @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
-        return pk == null ? List.of() : Memory.guestIdsOutside(pk, scope);
+        return pk == null ? List.of() : Memory.hiddenIds(pk, scope);
     }
 
     public static final String KEY_RECALL_MIN_COSINE = "memory.recall.minCosine";

@@ -185,6 +185,58 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         assertEquals(2, Memory.findByAgent(agent).size());
     }
 
+    // ─── JF-1060: a guest's capture on main meets only that chat's guest rows ─
+
+    @Test
+    void aGuestRestatingTheOwnersFactOnMainIsStoredAsTheGuestsOwnRow() {
+        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var stated = "The user drives a Tesla Model Y in Malaysia.";
+        var ownersRow = Long.valueOf(MemoryStoreFactory.get().storeDeferred(main, stated, "fact", 0.7, null,
+                memory.MemoryProvenance.extractor("m1")));
+
+        assertEquals(1, captureAs(main, stated, guestIn(chat(main, "telegram", "-100200"))));
+
+        var rows = Memory.findByAgent(main);
+        assertEquals(java.util.Set.of(models.MemoryAuthorType.GUEST_TURN, models.MemoryAuthorType.HUMAN_TURN),
+                rows.stream().map(m -> m.authorType).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(2, rows.size());
+        assertEquals(0, corroborations(ownersRow), "the owner's row is untouched");
+    }
+
+    @Test
+    void aGuestContradictingTheOwnersFactOnMainNeverPutsItBeforeTheJudge() {
+        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var ownersRow = Long.valueOf(MemoryStoreFactory.get().storeDeferred(main, "The user drives an Xpeng G6",
+                "fact", 0.7, null, memory.MemoryProvenance.extractor("m1")));
+        var judged = new java.util.concurrent.atomic.AtomicBoolean();
+        MemoryAutoCapture.Extractor extractor = msgs ->
+                "{\"memories\":[{\"text\":\"The user drives a Volvo EX30 since March\",\"category\":\"fact\",\"importance\":0.7}]}";
+        MemoryAutoCapture.Consolidator consolidator = msgs -> {
+            judged.set(true);
+            return "{\"supersessions\":[{\"new\":0,\"old\":[0]}]}";
+        };
+
+        var result = MemoryAutoCapture.capture(main, "dedup-agent", "I swapped the Xpeng for a Volvo EX30 in March.",
+                "Noted.", extractor, consolidator, freshBreaker(), guestIn(chat(main, "whatsapp", "60111")));
+
+        assertEquals(1, result.captured());
+        assertFalse(judged.get(), "the owner's row is no candidate for the guest's fact to replace");
+        Memory kept = Memory.findById(ownersRow);
+        assertNull(kept.supersededAt);
+        assertEquals(2, Memory.findByAgent(main).size());
+    }
+
+    @Test
+    void aGuestRestatingTheirChatsOwnFactOnMainIsStillADuplicate() {
+        var main = agentId(models.Agent.MAIN_AGENT_NAME);
+        var group = chat(main, "telegram", "-100200");
+        var stated = "The user drives a Tesla Model Y in Malaysia.";
+        MemoryStoreFactory.get().storeDeferred(main, stated, "fact", 0.7, null, guestIn(group));
+
+        assertEquals(0, captureAs(main, stated, guestIn(group)));
+        assertEquals(1, Memory.findByAgent(main).size());
+    }
+
     // ─── control: the harness can still store something ──────────────────────
 
     @Test

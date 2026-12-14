@@ -426,6 +426,12 @@ public class Memory extends Model {
      * {@code <>} on a null author is unknown rather than true, so a pre-provenance row needs its own arm.
      */
     private static Clause visibleIn(MemoryScope scope, int first) {
+        if (scope.guestRowsOnly()) {
+            if (!scope.admitsGuestRows()) return new Clause("1 = 0", List.of());
+            return new Clause("(authorType = ?%d AND sourceChannel = ?%d AND sourcePeer = ?%d)"
+                    .formatted(first, first + 1, first + 2),
+                    List.of(MemoryAuthorType.GUEST_TURN, scope.channel(), scope.peer()));
+        }
         if (!scope.admitsGuestRows()) {
             return new Clause("(authorType IS NULL OR authorType <> ?%d)".formatted(first),
                     List.of(MemoryAuthorType.GUEST_TURN));
@@ -441,7 +447,13 @@ public class Memory extends Model {
      */
     public static Clause visibleSql(@Nullable MemoryScope scope, int first) {
         if (scope == null) return new Clause("", List.of());
-        var guestFree = "m.author_type IS NULL OR m.author_type <> '" + MemoryAuthorType.GUEST_TURN.name() + "'";
+        var guest = "'" + MemoryAuthorType.GUEST_TURN.name() + "'";
+        if (scope.guestRowsOnly()) {
+            if (!scope.admitsGuestRows()) return new Clause(" AND 1 = 0", List.of());
+            return new Clause(" AND (m.author_type = %s AND m.source_channel = ?%d AND m.source_peer = ?%d)"
+                    .formatted(guest, first, first + 1), List.of(scope.channel(), scope.peer()));
+        }
+        var guestFree = "m.author_type IS NULL OR m.author_type <> " + guest;
         if (!scope.admitsGuestRows()) return new Clause(" AND (" + guestFree + ")", List.of());
         return new Clause(" AND (%s OR (m.source_channel = ?%d AND m.source_peer = ?%d))"
                 .formatted(guestFree, first, first + 1), List.of(scope.channel(), scope.peer()));
@@ -460,27 +472,31 @@ public class Memory extends Model {
     }
 
     /**
-     * The agent's live guest rows {@code scope} must not see, for a search index to exclude before it
+     * The agent's live rows {@code scope} must not see, for a search index to exclude before it
      * ranks, so a top-k is a top-k of visible rows. Empty for a null scope.
      */
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
-    public static List<Long> guestIdsOutside(Long agentPk, @Nullable MemoryScope scope) {
+    public static List<Long> hiddenIds(Long agentPk, @Nullable MemoryScope scope) {
         if (scope == null) return List.of();
-        var where = "m.agent.id = :agent AND m.authorType = :guest AND m.supersededAt IS NULL";
-        if (!scope.admitsGuestRows()) {
-            return JPA.em().createQuery("SELECT m.id FROM Memory m WHERE " + where, Long.class)
-                    .setParameter("agent", agentPk)
-                    .setParameter("guest", MemoryAuthorType.GUEST_TURN)
-                    .getResultList();
+        var live = "SELECT m.id FROM Memory m WHERE m.agent.id = :agent AND m.supersededAt IS NULL";
+        if (scope.guestRowsOnly() && !scope.admitsGuestRows()) {
+            return JPA.em().createQuery(live, Long.class).setParameter("agent", agentPk).getResultList();
         }
-        return JPA.em().createQuery("SELECT m.id FROM Memory m WHERE " + where
-                        + " AND (m.sourceChannel IS NULL OR m.sourcePeer IS NULL"
-                        + " OR m.sourceChannel <> :channel OR m.sourcePeer <> :peer)", Long.class)
+        var outsideChat = "m.sourceChannel IS NULL OR m.sourcePeer IS NULL"
+                + " OR m.sourceChannel <> :channel OR m.sourcePeer <> :peer";
+        String hidden;
+        if (!scope.admitsGuestRows()) {
+            hidden = "m.authorType = :guest";
+        } else if (scope.guestRowsOnly()) {
+            hidden = "(m.authorType IS NULL OR m.authorType <> :guest OR " + outsideChat + ")";
+        } else {
+            hidden = "m.authorType = :guest AND (" + outsideChat + ")";
+        }
+        var query = JPA.em().createQuery(live + " AND " + hidden, Long.class)
                 .setParameter("agent", agentPk)
-                .setParameter("guest", MemoryAuthorType.GUEST_TURN)
-                .setParameter("channel", scope.channel())
-                .setParameter("peer", scope.peer())
-                .getResultList();
+                .setParameter("guest", MemoryAuthorType.GUEST_TURN);
+        if (scope.admitsGuestRows()) query.setParameter("channel", scope.channel()).setParameter("peer", scope.peer());
+        return query.getResultList();
     }
 
     /** Parse an agent-id string (the partition key callers pass) to its PK, or null when non-numeric. */
@@ -611,11 +627,11 @@ public class Memory extends Model {
 
     /**
      * As {@link #searchByTextScored(String, String, int, MemoryScope)}, with {@code scope}'s
-     * {@link #guestIdsOutside} already loaded by a caller that searches more than once; null loads them here.
+     * {@link #hiddenIds} already loaded by a caller that searches more than once; null loads them here.
      */
     public static List<ScoredMemory> searchByTextScored(String agentId, String query, int limit,
                                                         @Nullable MemoryScope scope,
-                                                        @Nullable Collection<Long> hiddenGuestIds) {
+                                                        @Nullable Collection<Long> hiddenIds) {
         if (query == null || query.isBlank()) return List.of();
         Long pk = parsePk(agentId);
         if (pk == null) return List.of();
@@ -630,7 +646,7 @@ public class Memory extends Model {
         }
         List<MessageSearchRepository.ScoredId> scored;
         try {
-            var hidden = hiddenGuestIds != null ? hiddenGuestIds : guestIdsOutside(pk, scope);
+            var hidden = hiddenIds != null ? hiddenIds : hiddenIds(pk, scope);
             scored = MessageSearch.searchMemoryIds(agentId, query, limit, hidden);
         } catch (IOException e) {
             // Backend initialized but unavailable (index closed, IO error) —

@@ -250,7 +250,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         var action = JsonArgs.optString(args, FIELD_ACTION, "");
         var agentId = String.valueOf(agent.id);
         return switch (action) {
-            case ACTION_RECALL -> recall(args, agentId);
+            case ACTION_RECALL -> recall(args, agent, agentId);
             case ACTION_STORE -> store(args, agent, agentId);
             case ACTION_FORGET -> forget(args, agent, agentId);
             default -> "Error: `action` must be one of recall, store, forget.";
@@ -259,7 +259,7 @@ public class MemoryTool implements ToolRegistry.Tool {
 
     // ─── recall ──────────────────────────────────────────────────────────────
 
-    private String recall(JsonObject args, String agentId) {
+    private String recall(JsonObject args, Agent agent, String agentId) {
         var query = JsonArgs.optString(args, FIELD_QUERY, "");
         if (query.isBlank()) return "Error: `query` is required for recall.";
         // JCLAW-969: bounded by a documented ceiling, not by memory.recall.limit. Applying the
@@ -276,7 +276,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         // @NoTransaction (JCLAW-199) and multi-call batches run on fresh virtual threads
         // that inherit no JPA context — so every DB touch here opens its own.
         var selected = Tx.run(() -> SystemPromptAssembler.recall(agentId, query, Set.of(), queryEmbedding, limit,
-                turnScope()).selected());
+                turnScope(agent)).selected());
         if (selected.isEmpty()) return "No memories matched \"%s\".".formatted(query);
 
         // Mirrors prompt-assembly recall: an entry that reached the model has genuinely
@@ -326,7 +326,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         // Read on the turn's thread: the sender trust is thread-local.
         var provenance = Tx.run(() -> toolProvenance(agent));
         boolean guest = provenance.authorType() == MemoryAuthorType.GUEST_TURN;
-        var writeScope = Tx.run(() -> MemoryScope.forWrite(provenance.authorType(), currentConversation()));
+        var writeScope = Tx.run(() -> MemoryScope.forWrite(provenance.authorType(), currentConversation(), agent));
         var existing = sameFact(agentId, text, retrievalKey, writeScope);
         if (!existing.isEmpty()) {
             if (provenance.mayCorroborate()) Tx.run(() -> Memory.corroborate(existing.getFirst().id));
@@ -412,9 +412,10 @@ public class MemoryTool implements ToolRegistry.Tool {
         return conversationId == null ? null : Conversation.findById(conversationId);
     }
 
-    /** What this turn may read (JF-147). Must run inside a transaction. */
-    private static MemoryScope turnScope() {
-        return MemoryScope.of(currentConversation());
+    /** What this turn may read (JF-147, JF-1060). Must run inside a transaction. */
+    private static MemoryScope turnScope(Agent agent) {
+        return MemoryScope.forTurn(currentConversation(),
+                DangerousActionGate.guestTurnOfMain(agent, ToolContext.conversationId()));
     }
 
     /**
@@ -433,7 +434,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         if (conversationId != null && DangerousActionGate.operatorTurn(conversationId)) {
             return new ForgetReach(null, false);
         }
-        return new ForgetReach(turnScope(), toolProvenance(agent).authorType() == MemoryAuthorType.GUEST_TURN);
+        return new ForgetReach(turnScope(agent), toolProvenance(agent).authorType() == MemoryAuthorType.GUEST_TURN);
     }
 
     private static String requester(MemoryProvenance provenance) {

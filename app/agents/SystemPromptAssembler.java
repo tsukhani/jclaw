@@ -359,10 +359,12 @@ public class SystemPromptAssembler {
         b.startSection("Role");
         appendRoleSection(b.sb);
 
+        boolean guestTurnOfMain = DangerousActionGate.guestTurnOfMain(agent, conversation == null ? null : conversation.id);
+
         // Each section is skipped silently when the file is missing or blank, so an
         // agent that only populates AGENT.md produces the same prompt as before the
         // four persona files were added.
-        for (var filename : WorkspaceFiles.personaFiles(agent)) {
+        for (var filename : WorkspaceFiles.personaFiles(agent, !guestTurnOfMain)) {
             b.startSection(filename);
             appendPersonaFile(b.sb, agent, filename);
         }
@@ -490,7 +492,7 @@ public class SystemPromptAssembler {
         // them. Marker emitted only when the block is non-empty, so an agent
         // without core memories still produces today's two-segment split.
         var coreMemoryIds = Set.<String>of();
-        var coreBlock = renderCoreMemories(agent);
+        var coreBlock = guestTurnOfMain ? CoreMemoryBlock.empty() : renderCoreMemories(agent);
         if (!coreBlock.text().isEmpty()) {
             b.startSection("Core Memory Boundary");
             appendCoreMemoryBoundary(b.sb);
@@ -518,7 +520,7 @@ public class SystemPromptAssembler {
         // boundary they sat ahead of the whole history, which missed the cache whenever the recalled set changed.
         var recall = new StringBuilder();
         boolean recalledFromOthers = appendMemories(recall, agent, userMessage, coreMemoryIds, queryEmbedding,
-                MemoryScope.of(conversation));
+                MemoryScope.forTurn(conversation, guestTurnOfMain));
         // JF-136: a memory resting on someone else's words reaches the model as surely as a page a tool fetched.
         if (conversation != null && conversation.id != null && (coreBlock.fromOthers() || recalledFromOthers)) {
             ConversationService.markReadOutsideContent(conversation.id);

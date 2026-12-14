@@ -429,4 +429,88 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
         var outcome = fillCase(new JpaMemoryStore(false, false), "vec-guest-fill-like", "widget");
         assertEquals(outcome.get(1), outcome.get(0));
     }
+
+    // --- JF-1060: on a guest's turn of main, the owner's memories are excluded before ranking ---
+
+    /**
+     * {@code FILL + 1} of the owner's memories that outrank {@code FILL} of a group's guest memories on every leg,
+     * then the memory tool's recall, limited to {@code FILL}, on a group member's turn of main: the texts it recalled
+     * and the texts it should have. Recall over-fetches twice its limit, so a filter applied to the search's results
+     * would leave it {@code FILL - 1}.
+     */
+    private java.util.List<java.util.Set<String>> mainGuestFillCase(MemoryStore searched, String query) {
+        var mainId = agentId(models.Agent.MAIN_AGENT_NAME);
+        var main = (models.Agent) models.Agent.findById(Long.valueOf(mainId));
+        var group = services.ConversationService.create(main, "telegram", "-100200");
+        var vectors = new java.util.HashMap<String, float[]>();
+        vectors.put(query, new float[] {1f, 0f, 0f, 0f});
+        for (int i = 0; i <= FILL; i++) {
+            vectors.put("widget gadget sprocket order %d the owner placed".formatted(i), new float[] {1f, 0.01f * i, 0f, 0f});
+        }
+        var visible = new java.util.HashSet<String>();
+        for (int i = 0; i < FILL; i++) {
+            var text = "widget order %d the group asked about".formatted(i);
+            vectors.put(text, new float[] {0.8f, 0.6f, 0f, 0f});
+            visible.add(text);
+        }
+        JpaMemoryStore.setEmbedderForTest(vectors::get);
+        for (int i = 0; i <= FILL; i++) {
+            searched.embedStored(searched.storeDeferred(mainId, "widget gadget sprocket order %d the owner placed"
+                    .formatted(i), "fact", 0.6, null, memory.MemoryProvenance.extractor("m1")));
+        }
+        for (var text : visible) {
+            searched.embedStored(searched.storeDeferred(mainId, text, "fact", 0.6, null, new memory.MemoryProvenance(
+                    group.id, null, memory.MemoryProvenance.guest("telegram"), models.MemoryAuthorType.GUEST_TURN,
+                    java.util.List.of())));
+        }
+
+        memory.MemoryStoreFactory.setForTest(searched);
+        try {
+            var reply = agents.DangerousActionGate.withOwnerInitiated(false, () -> agents.ToolContext.withConversation(
+                    group.id, () -> new tools.MemoryTool().execute(
+                            "{\"action\":\"recall\",\"query\":\"%s\",\"limit\":%d}".formatted(query, FILL), main)));
+            var recalled = reply.lines().filter(l -> l.startsWith("- [fact] ")).map(l -> l.substring(9))
+                    .collect(java.util.stream.Collectors.toSet());
+            return java.util.List.of(recalled, visible);
+        } finally {
+            memory.MemoryStoreFactory.reset();
+        }
+    }
+
+    @Test
+    void bothLuceneLegsFillAGuestsRecallOnMainPastTheOwnersCloserMemories() {
+        services.search.MessageSearchTestHooks.setRepository(
+                new services.search.DirectLuceneMessageSearchRepository());
+        try {
+            var outcome = mainGuestFillCase(store, "widget gadget sprocket");
+            assertEquals(outcome.get(1), outcome.get(0));
+        } finally {
+            services.search.MessageSearchTestHooks.setRepository(null);
+        }
+    }
+
+    @Test
+    void theKeywordLegAloneFillsAGuestsRecallOnMainPastTheOwnersBetterMatches() {
+        services.search.MessageSearchTestHooks.setRepository(
+                new services.search.DirectLuceneMessageSearchRepository());
+        try {
+            var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget gadget sprocket");
+            assertEquals(outcome.get(1), outcome.get(0));
+        } finally {
+            services.search.MessageSearchTestHooks.setRepository(null);
+        }
+    }
+
+    @Test
+    void theVectorLegAloneFillsAGuestsRecallOnMainPastTheOwnersNearerMemories() {
+        var outcome = mainGuestFillCase(store, NONSENSE_QUERY);
+        assertEquals(outcome.get(1), outcome.get(0));
+    }
+
+    @Test
+    void theLikeFallbackFillsAGuestsRecallOnMainPastTheOwnersEarlierMemories() {
+        services.search.MessageSearchTestHooks.setRepository(null);
+        var outcome = mainGuestFillCase(new JpaMemoryStore(false, false), "widget");
+        assertEquals(outcome.get(1), outcome.get(0));
+    }
 }

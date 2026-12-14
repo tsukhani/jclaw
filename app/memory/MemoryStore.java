@@ -138,11 +138,13 @@ public interface MemoryStore {
     /**
      * As {@link #search(String, String, int, float[])}, over the memories visible in {@code scope}
      * (JF-147). Filtered inside the search, so {@code limit} still fills. A backend that records no
-     * guest provenance has nothing to filter. The search, neighbor and match forms that take no
-     * scope read as {@link MemoryScope#NONE}.
+     * provenance holds no guest row, so it filters nothing, and returns nothing where only a chat's
+     * guest rows may come back (JF-1060). The search, neighbor and match forms that take no scope read
+     * as {@link MemoryScope#NONE}.
      */
     default List<MemoryEntry> search(String agentId, String query, int limit, float @Nullable [] queryEmbedding,
             MemoryScope scope) {
+        if (scope.guestRowsOnly()) return List.of();
         return search(agentId, query, limit, queryEmbedding);
     }
 
@@ -176,11 +178,11 @@ public interface MemoryStore {
     }
 
     /**
-     * As the scoped form, with {@code Memory.guestIdsOutside} for {@code scope} already loaded by a
+     * As the scoped form, with {@code Memory.hiddenIds} for {@code scope} already loaded by a
      * caller that looks up many candidates in one pass.
      */
     default List<Long> semanticNeighbors(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenGuestIds) {
+            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenIds) {
         return semanticNeighbors(agentId, text, retrievalKey, limit, minCosine, scope);
     }
 
