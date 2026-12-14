@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { mountSuspended, registerEndpoint, mockNuxtImport } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { clearNuxtData } from '#app'
 import type { H3Event } from 'h3'
@@ -220,6 +220,56 @@ describe('Subagents — delete all with filter scope', () => {
     await vi.waitFor(() => expect(deleteBody).not.toBeNull())
 
     expect(deleteBody!.filter).toEqual({ parentConversationId: 5 })
+  })
+})
+
+describe('Subagents — parentAgent: filter', () => {
+  const shownRows = (component: Awaited<ReturnType<typeof mountSuspended>>) =>
+    component.findAll('tbody tr').map((r: DOMWrapper<Element>) => r.text())
+
+  it('lists no runs, and asks the server for none, when no agent has the name', async () => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+    const queriesBefore = capturedQueries.length
+
+    await commitFilter(component, 'parentAgent:ghost')
+
+    expect(capturedQueries.length).toBe(queriesBefore)
+    expect(shownRows(component)).toEqual([])
+    expect(component.findAll('div').some(d => d.text() === 'No subagent runs matching filters')).toBe(true)
+    expect(component.findAll('span').some(s => s.text().startsWith('Showing'))).toBe(false)
+  })
+
+  it('offers no Delete all while no agent has the name', async () => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+
+    await commitFilter(component, 'parentAgent:ghost')
+
+    expect(component.findAll('button').filter(b => b.text().startsWith('Delete all'))).toEqual([])
+    expect(deleteBody).toBeNull()
+  })
+
+  it.each([['HELPER', '2'], ['42', '42']])('sends parentAgentId for parentAgent:%s', async (value, id) => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+
+    await commitFilter(component, `parentAgent:${value}`)
+
+    await vi.waitFor(() => expect(capturedQueries.at(-1)!.parentAgentId).toBe(id))
+  })
+
+  it('lists every run again once the name no agent has is cleared', async () => {
+    const component = await mountSuspended(Harness)
+    await flushPromises()
+    const unfiltered = shownRows(component)
+    await commitFilter(component, 'parentAgent:ghost')
+
+    await component.find('input[aria-label="Filter query"]').trigger('keydown', { key: 'Backspace' })
+    await flushPromises()
+
+    await vi.waitFor(() => expect(shownRows(component)).toEqual(unfiltered))
+    expect(capturedQueries.at(-1)!.parentAgentId).toBeUndefined()
   })
 })
 

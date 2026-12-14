@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Agent, ApiErrorDetails, Message } from '~/types/api'
+import { agentIdForFilter } from '~/utils/agent-filter'
 import { fetchConversationMessages } from '~/utils/conversation-messages'
 import { SUBAGENT_STATUS_BADGE } from '~/utils/subagent-status'
 // UsersRound matches the Subagents nav icon (the "spawned children" glyph) so
@@ -75,6 +76,14 @@ function onFiltersChanged(filters: Filter[]) {
 
 const { data: agentList } = await useFetch<Agent[]>('/api/agents', { default: () => [] })
 
+// `parentAgent:` takes an agent id or name: undefined when unset, null for a name no agent has, which lists nothing.
+const parentAgentIdFilter = computed<number | null | undefined>(() => {
+  const v = parentAgentFilter.value
+  if (!v) return undefined
+  const asNumber = Number(v)
+  return Number.isInteger(asNumber) ? asNumber : agentIdForFilter(v, agentList.value)
+})
+
 // Pagination, matching the conversations page. `page` feeds the `offset`
 // param inside `url`, so goto() → url change → the existing watch refetches;
 // no separate load() path is needed.
@@ -115,23 +124,7 @@ const url = computed(() => {
   // SUBAGENT_RUN + child-transcript matches and intersects with the
   // equality filters below.
   if (qFilter.value) params.set('q', qFilter.value)
-  if (parentAgentFilter.value) {
-    // Operators type `parentAgent:main` (a name) or `parentAgent:42` (an
-    // id) — resolve names to ids client-side so the backend's typed
-    // Long parameter binds cleanly. Falls through verbatim when the
-    // value parses as a number or matches no agent (which the backend
-    // then treats as "no match", surfacing zero rows — clearer than a
-    // 400 on an unresolvable name).
-    const v = parentAgentFilter.value
-    const asNumber = Number(v)
-    if (Number.isFinite(asNumber) && Number.isInteger(asNumber)) {
-      params.set('parentAgentId', String(asNumber))
-    }
-    else {
-      const match = agentList.value?.find((a: Agent) => a.name.toLowerCase() === v.toLowerCase())
-      if (match) params.set('parentAgentId', String(match.id))
-    }
-  }
+  if (parentAgentIdFilter.value != null) params.set('parentAgentId', String(parentAgentIdFilter.value))
   if (parentConversationFilter.value) params.set('parentConversationId', parentConversationFilter.value)
   if (statusFilter.value) params.set('status', statusFilter.value)
   if (sinceFilter.value) {
@@ -172,6 +165,14 @@ const listLoads = useLatestRequest()
 async function refresh() {
   const request = listLoads.begin()
   const requestSort = sortBy.value
+  if (parentAgentIdFilter.value === null) {
+    runs.value = []
+    total.value = 0
+    loadedSort.value = requestSort
+    listError.value = null
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
     const res = await $fetch.raw<SubagentRun[]>(url.value)
@@ -191,7 +192,8 @@ async function refresh() {
   }
 }
 await refresh()
-watch(url, () => {
+// A name no agent has sends the url an unset filter does, so clearing it changes only the id.
+watch([url, parentAgentIdFilter], () => {
   refresh()
 })
 
@@ -323,15 +325,7 @@ const deletingAll = ref(false)
 function activeFilterPayload(): { parentAgentId?: number, parentConversationId?: number, status?: string, since?: string, q?: string } {
   const out: { parentAgentId?: number, parentConversationId?: number, status?: string, since?: string, q?: string } = {}
   if (qFilter.value) out.q = qFilter.value
-  if (parentAgentFilter.value) {
-    const v = parentAgentFilter.value
-    const asNumber = Number(v)
-    if (Number.isFinite(asNumber) && Number.isInteger(asNumber)) out.parentAgentId = asNumber
-    else {
-      const match = agentList.value?.find((a: Agent) => a.name.toLowerCase() === v.toLowerCase())
-      if (match) out.parentAgentId = match.id
-    }
-  }
+  if (parentAgentIdFilter.value != null) out.parentAgentId = parentAgentIdFilter.value
   if (parentConversationFilter.value) out.parentConversationId = Number(parentConversationFilter.value)
   if (statusFilter.value) out.status = statusFilter.value
   if (sinceFilter.value) out.since = `${sinceFilter.value}:00Z`
