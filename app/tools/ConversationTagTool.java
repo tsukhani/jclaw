@@ -27,6 +27,8 @@ public class ConversationTagTool implements ToolRegistry.Tool {
     private static final String ACTION_ADD = "add";
     private static final String ACTION_REMOVE = "remove";
     private static final String ACTION_LIST = "list";
+    private static final String NO_CONVERSATION_IN_PROGRESS = "Error: others read this task's replies, so conversation_tag "
+            + "reaches only the conversation in progress, and a task runs in none.";
 
     @Override
     public String name() { return TOOL_NAME; }
@@ -60,8 +62,9 @@ public class ConversationTagTool implements ToolRegistry.Tool {
                 most %d characters and with no comma; a conversation holds at most %d. Adding a tag it \
                 has, or removing one it lacks, changes nothing. Answers the conversation's tags after \
                 the action. Scope: your own conversations and those of any subagent beneath you, and \
-                only those the Conversations page lists, not a subagent's. A conversation outside that \
-                scope is not found."""
+                only those the Conversations page lists, not a subagent's. In a chat others read, such \
+                as a guest's or a group's, the scope is the conversation you are in alone. A \
+                conversation outside the scope is not found."""
                 .formatted(ConversationTags.MAX_LENGTH, ConversationTags.MAX_PER_CONVERSATION);
     }
 
@@ -93,22 +96,24 @@ public class ConversationTagTool implements ToolRegistry.Tool {
         var action = args.has(PARAM_ACTION) && args.get(PARAM_ACTION).isJsonPrimitive()
                 ? args.get(PARAM_ACTION).getAsString() : "";
         var current = ToolContext.conversationId();
+        var ownerTurn = ConversationToolReach.ownerTurn();
+        if (!ownerTurn && current == null) return NO_CONVERSATION_IN_PROGRESS;
         try {
             return Tx.run(() -> {
                 var reach = ConversationToolReach.of(callingAgent);
                 return switch (action) {
                     case ACTION_LIST -> {
-                        var conversation = target(args, current, reach);
+                        var conversation = target(args, current, reach, ownerTurn);
                         yield render(conversation, ConversationTags.of(conversation.id));
                     }
                     case ACTION_ADD -> {
                         var tags = tags(args);
-                        var conversation = target(args, current, reach);
+                        var conversation = target(args, current, reach, ownerTurn);
                         yield render(conversation, ConversationTags.add(conversation, tags));
                     }
                     case ACTION_REMOVE -> {
                         var tags = tags(args);
-                        var conversation = target(args, current, reach);
+                        var conversation = target(args, current, reach, ownerTurn);
                         yield render(conversation, ConversationTags.remove(conversation, tags));
                     }
                     default -> throw new ConversationToolReach.Refusal("'action' must be add, remove or list.");
@@ -121,9 +126,15 @@ public class ConversationTagTool implements ToolRegistry.Tool {
         }
     }
 
-    private static Conversation target(JsonObject args, @Nullable Long current, ConversationLinks.Reach reach) {
-        return ConversationToolReach.resolve(args, PARAM_CONVERSATION_ID, current,
+    /** On a turn others read, the conversation in progress alone: any other answers as one outside {@code reach}. */
+    private static Conversation target(JsonObject args, @Nullable Long current, ConversationLinks.Reach reach,
+                                       boolean ownerTurn) {
+        var conversation = ConversationToolReach.resolve(args, PARAM_CONVERSATION_ID, current,
                 "'conversationId' is required outside a conversation.", reach);
+        if (!ownerTurn && !conversation.id.equals(current)) {
+            throw new ConversationToolReach.Refusal("conversation " + conversation.id + " not found.");
+        }
+        return conversation;
     }
 
     /** The {@code tags} argument: an array of strings, or one string for one tag. */

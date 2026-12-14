@@ -1,3 +1,4 @@
+import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import jobs.DefaultConfigJob;
@@ -19,7 +20,8 @@ import java.util.List;
 /**
  * {@code conversation_tag} (JF-1030): each action, the default to the conversation the tool runs in, the tag rules, and
  * the reach the operator set on 2026-12-14: the caller's own conversations and its subagent tree's, the main agent
- * included, with any other conversation answered as not found and left untouched.
+ * included, with any other conversation answered as not found and left untouched; on a turn others read, the
+ * conversation in progress alone.
  */
 class ConversationTagToolTest extends UnitTest {
 
@@ -245,12 +247,92 @@ class ConversationTagToolTest extends UnitTest {
                 otherDisabled.contains(ConversationLinkTool.TOOL_NAME)));
     }
 
+    // ── turns others read (the operator's ruling of 2026-12-14) ──────
+
+    @Test
+    void onAGuestsTurnItTagsTheConversationInProgressAndFindsNoOther() {
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("tag-guest", null);
+            long owners = conv(agent, "owner's plans");
+            ConversationTags.add(Conversation.findById(owners), List.of("private"));
+            return new long[]{agent.id, owners, conv(agent, "guest's", "telegram", "4242")};
+        });
+        long agentId = seeded[0];
+        long owners = seeded[1];
+        long guests = seeded[2];
+
+        assertEquals("Conversation " + guests + " \"guest's\" has 1 tag: follow up.",
+                asGuest(guests, agentId, "{\"action\":\"add\",\"tags\":[\"follow up\"]}"));
+        assertEquals("Error: conversation " + owners + " not found.",
+                asGuest(guests, agentId, "{\"action\":\"list\",\"conversationId\":" + owners + "}"));
+        assertEquals("Error: conversation " + owners + " not found.",
+                asGuest(guests, agentId, "{\"action\":\"remove\",\"tags\":[\"private\"],\"conversationId\":"
+                        + owners + "}"));
+        assertEquals(List.of("private"), tagsOf(owners));
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelReachesEveryConversation() {
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("tag-owner-dm", null);
+            long web = conv(agent, "web");
+            ConversationTags.add(Conversation.findById(web), List.of("budget"));
+            return new long[]{agent.id, web, conv(agent, "owner's dm", "telegram", "4242")};
+        });
+
+        assertEquals("Conversation " + seeded[1] + " \"web\" has 1 tag: budget.",
+                in(seeded[2], seeded[0], "{\"action\":\"list\",\"conversationId\":" + seeded[1] + "}"));
+    }
+
+    @Test
+    void inAGroupTheOwnerSpeaksInItReachesOnlyTheGroupsConversation() {
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("tag-group", null);
+            return new long[]{agent.id, conv(agent, "web"), conv(agent, "team", "telegram", "-100777")};
+        });
+
+        assertEquals("Error: conversation " + seeded[1] + " not found.",
+                in(seeded[2], seeded[0], "{\"action\":\"add\",\"tags\":[\"x\"],\"conversationId\":"
+                        + seeded[1] + "}"));
+        assertEquals("Conversation " + seeded[2] + " \"team\" has 1 tag: x.",
+                in(seeded[2], seeded[0], "{\"action\":\"add\",\"tags\":[\"x\"]}"));
+        assertEquals(List.of(), tagsOf(seeded[1]));
+    }
+
+    @Test
+    void aTaskOthersReadTagsNothing() {
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("tag-guest-fire", null);
+            return new long[]{agent.id, conv(agent, "web")};
+        });
+        var refused = "Error: others read this task's replies, so conversation_tag reaches only the conversation in "
+                + "progress, and a task runs in none.";
+
+        assertEquals(refused, asGuest(null, seeded[0], "{\"action\":\"add\",\"tags\":[\"x\"],\"conversationId\":"
+                + seeded[1] + "}"));
+        assertEquals(refused, asGuest(null, seeded[0], "{\"action\":\"list\",\"conversationId\":" + seeded[1] + "}"));
+        assertEquals(List.of(), tagsOf(seeded[1]));
+    }
+
     // ── helpers ───────────────────────────────────────────────────────
 
-    /** Runs the tool as {@code agentId}, inside conversation {@code currentId} when it is not null. */
+    /**
+     * Runs the tool as {@code agentId} on a turn its owner sends, inside conversation {@code currentId} when it is not
+     * null, and otherwise as a task fire that owner reads alone.
+     */
     private String in(Long currentId, long agentId, String args) {
+        return run(true, currentId, agentId, args);
+    }
+
+    /** {@link #in} on a turn the binding owner did not send: a guest's, or a task a guest's turn made. */
+    private String asGuest(Long currentId, long agentId, String args) {
+        return run(false, currentId, agentId, args);
+    }
+
+    private String run(boolean ownerInitiated, Long currentId, long agentId, String args) {
         Agent caller = Tx.run(() -> Agent.<Agent>findById(agentId));
-        return ToolContext.withConversation(currentId, () -> tool.execute(args, caller));
+        return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                () -> ToolContext.withConversation(currentId, () -> tool.execute(args, caller)));
     }
 
     private static List<String> tagsOf(long conversationId) {
@@ -281,7 +363,11 @@ class ConversationTagToolTest extends UnitTest {
     }
 
     private static long conv(Agent agent, String name) {
-        var c = ConversationService.create(agent, "web", "peer-" + System.nanoTime());
+        return conv(agent, name, "web", "peer-" + System.nanoTime());
+    }
+
+    private static long conv(Agent agent, String name, String channel, String peer) {
+        var c = ConversationService.create(agent, channel, peer);
         c.preview = name;
         c.save();
         return c.id;

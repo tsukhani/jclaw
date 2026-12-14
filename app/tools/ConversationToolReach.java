@@ -1,5 +1,8 @@
 package tools;
 
+import agents.AgentRunner;
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.Conversation;
@@ -13,7 +16,9 @@ import java.time.Instant;
  * What {@code conversation_tag} and {@code conversation_link} reach: the caller's own conversations and those of every
  * agent beneath it in the subagent tree, the main agent included, the same predicate as {@code conversation_search}.
  * The operator ruled on 2026-12-14 that no agent's tools edit or describe another agent's conversations, whatever the
- * main agent may do through the API (JF-1030).
+ * main agent may do through the API (JF-1030). On a turn the owner does not read alone, a guest's or a group's, the
+ * main agent's own conversations hold other people's words, so the operator also ruled that {@code conversation_link}
+ * is withheld there and {@code conversation_tag} reaches only the conversation in progress.
  */
 final class ConversationToolReach {
 
@@ -32,6 +37,17 @@ final class ConversationToolReach {
     }
 
     private ConversationToolReach() {}
+
+    /**
+     * Whether only the owner reads this call's turn: {@link DangerousActionGate#ownerReadsAlone(Long)} on its
+     * conversation, or for a task fire, which runs in none, {@link AgentRunner#fireOffersOwnerTools}, the rule that
+     * offers {@code jclaw_api}.
+     */
+    static boolean ownerTurn() {
+        var conversationId = ToolContext.conversationId();
+        return conversationId != null ? DangerousActionGate.ownerReadsAlone(conversationId)
+                : AgentRunner.fireOffersOwnerTools(ToolContext.taskRunId());
+    }
 
     static ConversationLinks.Reach of(Agent caller) {
         return ConversationLinks.Reach.agents(AgentService.subtreeIds(caller.id));

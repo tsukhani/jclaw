@@ -1,4 +1,6 @@
+import agents.DangerousActionGate;
 import agents.ToolContext;
+import agents.ToolRegistry;
 import models.Agent;
 import models.Conversation;
 import models.ConversationLink;
@@ -13,6 +15,7 @@ import services.ConversationTags;
 import services.TimezoneResolver;
 import services.Tx;
 import tools.ConversationLinkTool;
+import tools.ConversationTagTool;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -22,7 +25,8 @@ import java.util.List;
 /**
  * {@code conversation_link} (JF-1030): each action, the default to the conversation the tool runs in, the link rules,
  * {@code find}'s match and cap, and the reach the operator set on 2026-12-14: the caller's own conversations and its
- * subagent tree's, the main agent included, with any other conversation not found, never linked and never described.
+ * subagent tree's, the main agent included, with any other conversation not found, never linked and never described;
+ * and on a turn others read, no action at all.
  */
 class ConversationLinkToolTest extends UnitTest {
 
@@ -248,6 +252,55 @@ class ConversationLinkToolTest extends UnitTest {
         assertEquals(1L, linkRows());
     }
 
+    // ── turns others read (the operator's ruling of 2026-12-14) ──────
+
+    @Test
+    void onAGuestsTurnNoActionRunsAndNothingIsLinked() {
+        var s = Tx.run(() -> {
+            var agent = newAgent("link-guest");
+            return new Seed(agent, conv(agent, "alpha", 1), conv(agent, "beta", 2), telegramConv(agent, "4242"));
+        });
+        var refused = "Error: conversation_link is available only on a turn the owner reads alone.";
+
+        assertEquals(List.of(refused, refused, refused, refused, refused), List.of(
+                asGuest(s.c(2), s.agentId(), "{\"action\":\"link\",\"otherConversationId\":" + s.c(0) + "}"),
+                asGuest(s.c(2), s.agentId(), "{\"action\":\"link\",\"conversationId\":" + s.c(0)
+                        + ",\"otherConversationId\":" + s.c(1) + "}"),
+                asGuest(s.c(2), s.agentId(), "{\"action\":\"list\",\"conversationId\":" + s.c(0) + "}"),
+                asGuest(s.c(2), s.agentId(), "{\"action\":\"find\",\"query\":\"alpha\"}"),
+                asGuest(null, s.agentId(), "{\"action\":\"find\",\"query\":\"alpha\"}")));
+        assertEquals(0L, linkRows());
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelLinks() {
+        var s = Tx.run(() -> {
+            var agent = newAgent("link-owner-dm");
+            return new Seed(agent, conv(agent, "alpha", 1), conv(agent, "beta", 2), telegramConv(agent, "4242"));
+        });
+
+        var out = in(s.c(2), s.agentId(), "{\"action\":\"link\",\"conversationId\":" + s.c(0)
+                + ",\"otherConversationId\":" + s.c(1) + "}");
+
+        assertEquals("Conversation " + s.c(0) + " \"alpha\" and conversation " + s.c(1) + " \"beta\" are linked.\n"
+                + "Conversation " + s.c(0) + " \"alpha\" is linked to 1:\n"
+                + "- conversation " + s.c(1) + " \"beta\" | agent " + s.agentName() + " | web | last active " + stamp(2),
+                out);
+        assertEquals(1L, linkRows());
+    }
+
+    @Test
+    void aTurnOthersReadIsNotOfferedLinkButKeepsTag() {
+        var main = Tx.run(ConversationTagToolTest::mainAgent);
+
+        var guest = Tx.run(() -> ToolRegistry.turnDisabled(main, null, false));
+        var owner = Tx.run(() -> ToolRegistry.turnDisabled(main, null, true));
+
+        assertEquals(List.of(true, false), List.of(guest.contains(ConversationLinkTool.TOOL_NAME),
+                guest.contains(ConversationTagTool.TOOL_NAME)));
+        assertNull(owner);
+    }
+
     // ── helpers ───────────────────────────────────────────────────────
 
     /** An agent and the ids of the conversations seeded for it, in order. */
@@ -261,10 +314,27 @@ class ConversationLinkToolTest extends UnitTest {
         }
     }
 
-    /** Runs the tool as {@code agentId}, inside conversation {@code currentId} when it is not null. */
+    /**
+     * Runs the tool as {@code agentId} on a turn its owner sends, inside conversation {@code currentId} when it is not
+     * null, and otherwise as a task fire that owner reads alone.
+     */
     private String in(Long currentId, long agentId, String args) {
+        return run(true, currentId, agentId, args);
+    }
+
+    /** {@link #in} on a turn the binding owner did not send: a guest's, or a task a guest's turn made. */
+    private String asGuest(Long currentId, long agentId, String args) {
+        return run(false, currentId, agentId, args);
+    }
+
+    private String run(boolean ownerInitiated, Long currentId, long agentId, String args) {
         Agent caller = Tx.run(() -> Agent.<Agent>findById(agentId));
-        return ToolContext.withConversation(currentId, () -> tool.execute(args, caller));
+        return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                () -> ToolContext.withConversation(currentId, () -> tool.execute(args, caller)));
+    }
+
+    private static long telegramConv(Agent agent, String peer) {
+        return ConversationService.create(agent, "telegram", peer).id;
     }
 
     /** {@code find}'s header line, then each listed conversation's id. */

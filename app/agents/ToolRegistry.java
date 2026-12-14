@@ -915,14 +915,6 @@ public class ToolRegistry {
     /** Hands the turn's task to another of the operator's agents, which acts with its own tools on what a guest wrote. */
     private static final String AGENT_SPAWN_TOOL = "agent_spawn";
 
-    /**
-     * JF-148: tools a turn is offered only where the owner reads the reply alone, whatever the agent was
-     * granted. {@code jclaw_api} reaches JClaw's whole agent-callable API, and only its writes wait for
-     * approval, so a guest's message could otherwise drive its reads, and a group would read the result.
-     */
-    private static final Set<String> OPERATOR_TURN_ONLY = Set.of(JCLAW_API_TOOL, CHROME_CONTROL_TOOL, CHROME_SCRIPT_TOOL, CHROME_UPLOAD_TOOL,
-            AGENT_SPAWN_TOOL);
-
     /** JCLAW-1065: reads conversation history beyond the current turn, so it sits
      *  with the other cross-turn-reach tools rather than defaulting on. */
     private static final String CONVERSATION_SEARCH_TOOL = "conversation_search";
@@ -930,6 +922,16 @@ public class ToolRegistry {
     /** JF-1030: edit the tags and links of past conversations, the cross-turn reach conversation_search has. */
     private static final String CONVERSATION_TAG_TOOL = "conversation_tag";
     private static final String CONVERSATION_LINK_TOOL = "conversation_link";
+
+    /**
+     * JF-148: tools a turn is offered only where the owner reads the reply alone, whatever the agent was
+     * granted. {@code jclaw_api} reaches JClaw's whole agent-callable API, and only its writes wait for
+     * approval, so a guest's message could otherwise drive its reads, and a group would read the result.
+     * {@code conversation_link} lists and finds the agent's other conversations by name, a guest's among
+     * them (JF-1030).
+     */
+    private static final Set<String> OPERATOR_TURN_ONLY = Set.of(JCLAW_API_TOOL, CHROME_CONTROL_TOOL, CHROME_SCRIPT_TOOL, CHROME_UPLOAD_TOOL,
+            AGENT_SPAWN_TOOL, CONVERSATION_LINK_TOOL);
 
     private static Set<String> computeDisabledTools(Agent agent) {
         var configs = AgentToolConfig.findByAgent(agent);

@@ -26,6 +26,8 @@ public class ConversationLinkTool implements ToolRegistry.Tool {
     public static final String TOOL_NAME = "conversation_link";
     /** The most conversations one {@code find} answers. */
     public static final int FIND_LIMIT = 20;
+    private static final String NOT_AN_OWNER_TURN =
+            "Error: conversation_link is available only on a turn the owner reads alone.";
     private static final String PARAM_ACTION = "action";
     private static final String PARAM_CONVERSATION_ID = "conversationId";
     private static final String PARAM_OTHER_CONVERSATION_ID = "otherConversationId";
@@ -101,6 +103,9 @@ public class ConversationLinkTool implements ToolRegistry.Tool {
 
     @Override
     public String execute(String argsJson, Agent callingAgent) {
+        // Not offered on such a turn either (ToolRegistry.OPERATOR_TURN_ONLY); this is the net for a call that arrives
+        // anyway.
+        if (!ConversationToolReach.ownerTurn()) return NOT_AN_OWNER_TURN;
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
         var action = args.has(PARAM_ACTION) && args.get(PARAM_ACTION).isJsonPrimitive()
                 ? args.get(PARAM_ACTION).getAsString() : "";
