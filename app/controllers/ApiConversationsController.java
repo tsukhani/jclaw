@@ -326,6 +326,7 @@ public class ApiConversationsController extends Controller {
             + "answered whole when any member matches")
     @AgentAccess(value = OWN_ONLY,
             reason = "clusters are built over the calling agent's conversations only; main sees every agent's")
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     public static void listConversationGroups(String channel, Long agentId, String name, String peer, String q,
                                               Boolean starred, Boolean pinned, Boolean side, String[] tag) {
         var clusters = ConversationLinks.clusters(callerReach());

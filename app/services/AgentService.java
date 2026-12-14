@@ -360,15 +360,6 @@ public class AgentService {
     }
 
     /**
-     * Delete an agent and its entire sub-agent subtree. Thin delegate to
-     * {@link AgentDeletionCascade#delete} (JCLAW-728) — retained here as the
-     * stable entry point for the many external callers. The cascade collaborator
-     * owns the cross-subsystem teardown (memory, string-keyed config, Lucene
-     * docs, workspace dirs) plus the single cascading DB delete.
-     *
-     * @param agent the agent to delete (must have a persisted id)
-     */
-    /**
      * {@code rootId} plus every agent transitively beneath it in the subagent tree, walked breadth-first because
      * JPQL has no recursive query. Subagent trees are shallow, so this costs one query
      * per level — and a cycle cannot spin it, since an id already seen is never re-queued.
@@ -386,6 +377,15 @@ public class AgentService {
         return List.copyOf(all);
     }
 
+    /**
+     * Delete an agent and its entire sub-agent subtree. Thin delegate to
+     * {@link AgentDeletionCascade#delete} (JCLAW-728) — retained here as the
+     * stable entry point for the many external callers. The cascade collaborator
+     * owns the cross-subsystem teardown (memory, string-keyed config, Lucene
+     * docs, workspace dirs) plus the single cascading DB delete.
+     *
+     * @param agent the agent to delete (must have a persisted id)
+     */
     public static void delete(Agent agent) {
         AgentDeletionCascade.delete(agent);
     }

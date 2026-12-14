@@ -234,7 +234,7 @@ describe('Subagents — parentAgent: filter', () => {
 
     await commitFilter(component, 'parentAgent:ghost')
 
-    expect(capturedQueries.length).toBe(queriesBefore)
+    expect(capturedQueries).toHaveLength(queriesBefore)
     expect(shownRows(component)).toEqual([])
     expect(component.findAll('div').some(d => d.text() === 'No subagent runs matching filters')).toBe(true)
     expect(component.findAll('span').some(s => s.text().startsWith('Showing'))).toBe(false)

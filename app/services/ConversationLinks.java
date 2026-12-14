@@ -149,6 +149,7 @@ public final class ConversationLinks {
     }
 
     /** Each conversation's stored links whose other end is within {@code reach}; one with none is absent. */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments and Reach.clause's literal paths; every value is bound
     public static Map<Long, Long> linkCounts(Collection<Long> conversationIds, Reach reach) {
         if (conversationIds.isEmpty()) return Map.of();
         var rows = reach.bind(JPA.em().createQuery("SELECT l.lower.id, l.higher.id FROM ConversationLink l "
@@ -169,6 +170,7 @@ public final class ConversationLinks {
      * The top-level conversations within {@code reach} whose name holds {@code text}, case-insensitively and taken
      * literally, newest activity first, at most {@code limit}.
      */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments and Reach.clause's literal paths; every value is bound
     public static List<Conversation> findLinkable(String text, Reach reach, int limit) {
         return reach.bind(JPA.em().createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE "
                                 + ConversationService.TOP_LEVEL + reach.clause("c.agent.id")
@@ -222,6 +224,7 @@ public final class ConversationLinks {
     }
 
     /** Stored links with both ends within {@code reach}, then each side's link to the one it started from. */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments and Reach.clause's literal paths; every value is bound
     private static List<Edge> edges(Reach reach) {
         var out = new ArrayList<Edge>();
         reach.bind(JPA.em().createQuery("SELECT l.lower.id, l.higher.id FROM ConversationLink l WHERE 1 = 1"

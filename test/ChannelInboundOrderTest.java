@@ -296,7 +296,7 @@ class ChannelInboundOrderTest extends UnitTest {
     // --- WhatsApp and Slack: the message is handed on in its chat's place ---
 
     @Test
-    void aWhatsAppMessageWaitsForTheOneBeforeItFromTheSameChatAndAnotherChatsDoesNot() throws Exception {
+    void aWhatsAppMessageWaitsForTheOneBeforeItFromTheSameChatAndAnotherChatsDoesNot() {
         var binding = whatsAppBinding();
         var sender = "1555" + (System.nanoTime() % 10_000_000) + "@s.whatsapp.net";
         var other = "1666" + (System.nanoTime() % 10_000_000) + "@s.whatsapp.net";
@@ -325,7 +325,7 @@ class ChannelInboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aSlackMessageWaitsForTheOneBeforeItFromTheSameChannelAndAnotherChannelsDoesNot() throws Exception {
+    void aSlackMessageWaitsForTheOneBeforeItFromTheSameChannelAndAnotherChannelsDoesNot() {
         var binding = slackBinding();
         var channel = "D1024" + System.nanoTime();
         var otherChannel = "D2048" + System.nanoTime();

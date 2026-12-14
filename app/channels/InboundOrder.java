@@ -86,7 +86,7 @@ public final class InboundOrder {
                 EventLogger.info(CATEGORY, null, channel,
                         "A message waits until the earlier one from its chat has reached the conversation");
             }
-            Thread.ofVirtual().name(threadName).start(() -> handOff(channel, key, ahead, takenIn, handOff));
+            Thread.ofVirtual().name(threadName).start(() -> handOffInOrder(handOff));
         }
 
         /**
@@ -97,6 +97,21 @@ public final class InboundOrder {
             if (ahead == null) settle(key, takenIn);
             else ahead.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).whenComplete((_, _) -> settle(key, takenIn));
         }
+
+        private void handOffInOrder(Supplier<? extends CompletionStage<?>> handOff) {
+            @Nullable CompletionStage<?> admission = null;
+            try {
+                if (ahead != null && !waitFor(ahead)) {
+                    EventLogger.warn(CATEGORY, null, channel, ("A message waited %s s for the earlier one from its chat"
+                            + " to reach the conversation, and went ahead of it").formatted(
+                            BigDecimal.valueOf(boundMillis, 3).stripTrailingZeros().toPlainString()));
+                }
+                admission = ScopedValue.where(TAKE_IN, () -> settle(key, takenIn)).call(handOff::get);
+            } finally {
+                if (admission == null) settle(key, takenIn);
+                else admission.whenComplete((_, _) -> settle(key, takenIn));
+            }
+        }
     }
 
     /**
@@ -106,22 +121,6 @@ public final class InboundOrder {
      */
     public static void takenIn() {
         if (TAKE_IN.isBound()) TAKE_IN.get().run();
-    }
-
-    private void handOff(String channel, String key, @Nullable CompletableFuture<Void> ahead,
-                         CompletableFuture<Void> takenIn, Supplier<? extends CompletionStage<?>> handOff) {
-        @Nullable CompletionStage<?> admission = null;
-        try {
-            if (ahead != null && !waitFor(ahead)) {
-                EventLogger.warn(CATEGORY, null, channel, ("A message waited %s s for the earlier one from its chat to"
-                        + " reach the conversation, and went ahead of it").formatted(
-                        BigDecimal.valueOf(boundMillis, 3).stripTrailingZeros().toPlainString()));
-            }
-            admission = ScopedValue.where(TAKE_IN, () -> settle(key, takenIn)).call(handOff::get);
-        } finally {
-            if (admission == null) settle(key, takenIn);
-            else admission.whenComplete((_, _) -> settle(key, takenIn));
-        }
     }
 
     /** Whether {@code ahead} was taken in within the bound. The bound's timer runs off this thread, which waits untimed. */

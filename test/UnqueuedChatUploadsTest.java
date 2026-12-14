@@ -371,7 +371,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     @Test
-    void aWebRequestTheStopCannotListAsInterruptedDeletesItsUploads() throws InterruptedException {
+    void aWebRequestTheStopCannotListAsInterruptedDeletesItsUploads() {
         var agent = agent();
         var convo = conversation(agent);
         var running = upload(convo, "running.txt");

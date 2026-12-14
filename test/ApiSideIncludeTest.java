@@ -859,7 +859,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             announced.countDown();
             try {
                 release.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         });
@@ -1249,7 +1249,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 if (!parent.id.equals(id)) return;
                 try {
                     gate[0].await(30, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
             });

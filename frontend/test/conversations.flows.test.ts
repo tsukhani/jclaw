@@ -161,7 +161,7 @@ describe('Conversations — filter commit drives load() params', () => {
 
     await commitFilter(component, 'agent:ghost')
 
-    expect(capturedQueries.length).toBe(loadsBefore)
+    expect(capturedQueries).toHaveLength(loadsBefore)
     expect(component.findAll('tbody tr').map(r => r.text())).toEqual(['No matching conversations'])
     expect(component.find('[data-testid="pinned-conversations"]').exists()).toBe(false)
   })

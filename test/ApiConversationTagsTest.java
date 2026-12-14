@@ -388,7 +388,7 @@ class ApiConversationTagsTest extends FunctionalTest {
 
         var alienAdd = asAgent(() -> POST(agentRequest(callerId), alienUrl, JSON, "{\"tags\": [\"hijacked\"]}"));
         var alienRemove = asAgent(() -> sendDelete(agentRequest(callerId), alienUrl, "{\"tags\": [\"theirs\"]}"));
-        assertEquals(List.of(403, 403), List.of(alienAdd.status.intValue(), alienRemove.status.intValue()));
+        assertEquals(List.of(403, 403), List.of(alienAdd.status, alienRemove.status));
         assertEquals("Conversation " + alienId + " belongs to another agent.", errorMessage(alienRemove));
         assertEquals(List.of("theirs"), storedTags(alienId));
     }

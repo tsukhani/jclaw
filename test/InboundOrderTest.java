@@ -145,7 +145,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageHeldPastTheBoundGoesAheadAndSaysSo() throws Exception {
+    void aMessageHeldPastTheBoundGoesAheadAndSaysSo() {
         var bounded = new InboundOrder(Duration.ofMillis(400));
         var stuck = new CompletableFuture<Void>();
         var warned = EventLogger.captureMatchingForTest(
