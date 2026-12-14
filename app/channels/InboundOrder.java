@@ -94,8 +94,8 @@ public final class InboundOrder {
          * one: its place frees once the place ahead of it does, or once the bound has passed.
          */
         public void merged() {
-            if (ahead == null) settle(key, takenIn);
-            else ahead.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).whenComplete((_, _) -> settle(key, takenIn));
+            if (ahead == null) settle();
+            else ahead.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).whenComplete((_, _) -> settle());
         }
 
         private void handOffInOrder(Supplier<? extends CompletionStage<?>> handOff) {
@@ -106,11 +106,29 @@ public final class InboundOrder {
                             + " to reach the conversation, and went ahead of it").formatted(
                             BigDecimal.valueOf(boundMillis, 3).stripTrailingZeros().toPlainString()));
                 }
-                admission = ScopedValue.where(TAKE_IN, () -> settle(key, takenIn)).call(handOff::get);
+                admission = ScopedValue.where(TAKE_IN, this::settle).call(handOff::get);
             } finally {
-                if (admission == null) settle(key, takenIn);
-                else admission.whenComplete((_, _) -> settle(key, takenIn));
+                if (admission == null) settle();
+                else admission.whenComplete((_, _) -> settle());
             }
+        }
+
+        /**
+         * Whether {@code earlier} was taken in within the bound. The bound's timer runs off this thread, which waits
+         * untimed.
+         */
+        private boolean waitFor(CompletableFuture<Void> earlier) {
+            try {
+                earlier.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).join();
+                return true;
+            } catch (CompletionException _) {
+                return false;
+            }
+        }
+
+        private void settle() {
+            takenIn.complete(null);
+            lastInChat.remove(key, takenIn);
         }
     }
 
@@ -121,20 +139,5 @@ public final class InboundOrder {
      */
     public static void takenIn() {
         if (TAKE_IN.isBound()) TAKE_IN.get().run();
-    }
-
-    /** Whether {@code ahead} was taken in within the bound. The bound's timer runs off this thread, which waits untimed. */
-    private boolean waitFor(CompletableFuture<Void> ahead) {
-        try {
-            ahead.copy().orTimeout(boundMillis, TimeUnit.MILLISECONDS).join();
-            return true;
-        } catch (CompletionException _) {
-            return false;
-        }
-    }
-
-    private void settle(String key, CompletableFuture<Void> takenIn) {
-        takenIn.complete(null);
-        lastInChat.remove(key, takenIn);
     }
 }
