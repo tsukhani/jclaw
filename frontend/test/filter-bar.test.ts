@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { defineComponent, h, ref } from 'vue'
+import type { DOMWrapper } from '@vue/test-utils'
 import FilterBar from '~/components/FilterBar.vue'
 
 describe('FilterBar', () => {
@@ -202,5 +204,234 @@ describe('FilterBar', () => {
     await clear.trigger('click')
     expect(document.activeElement).toBe(input.element)
     component.unmount()
+  })
+})
+
+type Mounted = Awaited<ReturnType<typeof mountSuspended>>
+
+function lastFilters(c: Pick<Mounted, 'emitted'>): unknown {
+  const emitted = c.emitted('update:filters')!
+  return emitted[emitted.length - 1]![0]
+}
+
+async function commit(c: Mounted, query: string) {
+  const input = c.find('input[name="filter-query"]')
+  await input.setValue(query)
+  await input.trigger('keydown', { key: 'Enter' })
+}
+
+describe('FilterBar — keys that repeat', () => {
+  it('adds a second value of a repeatable key beside the first, while another key still replaces its own', async () => {
+    const c = await mountSuspended(FilterBar, { props: { storageKey: 'test-repeat', repeatableKeys: ['tag'] } })
+    await commit(c, 'tag:alpha agent:main')
+    await commit(c, 'tag:beta agent:other')
+
+    expect(lastFilters(c)).toEqual([
+      { key: 'tag', value: 'alpha' },
+      { key: 'agent', value: 'other' },
+      { key: 'tag', value: 'beta' },
+    ])
+    expect(c.findAll('[aria-label^="Filter: tag is"]').map(chip => chip.attributes('aria-label')))
+      .toEqual(['Filter: tag is alpha', 'Filter: tag is beta'])
+  })
+
+  it('adds a repeated value once, whatever its case and spacing', async () => {
+    const c = await mountSuspended(FilterBar, { props: { storageKey: 'test-repeat-same', repeatableKeys: ['tag'] } })
+    await commit(c, 'tag:"q3  launch" tag:Q3_x')
+    await commit(c, 'tag:"Q3 LAUNCH"')
+
+    expect(lastFilters(c)).toEqual([{ key: 'tag', value: 'q3  launch' }, { key: 'tag', value: 'Q3_x' }])
+  })
+
+  it('replaces a key the page does not let repeat', async () => {
+    const c = await mountSuspended(FilterBar, { props: { storageKey: 'test-no-repeat' } })
+    await commit(c, 'tag:alpha')
+    await commit(c, 'tag:beta')
+
+    expect(lastFilters(c)).toEqual([{ key: 'tag', value: 'beta' }])
+  })
+})
+
+describe('FilterBar — a filter added from outside the bar', () => {
+  const Page = defineComponent({
+    setup() {
+      const bar = ref<{ addFilter: (key: string, value: string) => void } | null>(null)
+      return () => h('div', [
+        h(FilterBar, { ref: bar, storageKey: 'test-add', repeatableKeys: ['tag'] }),
+        h('button', { 'data-testid': 'add-alpha', 'onClick': () => bar.value?.addFilter('tag', 'alpha') }),
+        h('button', { 'data-testid': 'add-beta', 'onClick': () => bar.value?.addFilter('tag', 'beta') }),
+        h('button', { 'data-testid': 'add-blank', 'onClick': () => bar.value?.addFilter('tag', '  ') }),
+      ])
+    },
+  })
+
+  it('shows it as a chip and emits it, and emits nothing for one already there or a blank value', async () => {
+    const page = await mountSuspended(Page)
+    const bar = page.findComponent(FilterBar)
+
+    await page.find('[data-testid="add-alpha"]').trigger('click')
+    await page.find('[data-testid="add-beta"]').trigger('click')
+    await page.find('[data-testid="add-alpha"]').trigger('click')
+    await page.find('[data-testid="add-blank"]').trigger('click')
+
+    expect(bar.emitted('update:filters')).toEqual([
+      [[{ key: 'tag', value: 'alpha' }]],
+      [[{ key: 'tag', value: 'alpha' }, { key: 'tag', value: 'beta' }]],
+    ])
+    expect(bar.find('[aria-label="Filter: tag is beta"]').exists()).toBe(true)
+  })
+})
+
+describe('FilterBar — suggested values', () => {
+  const offered = {
+    tag: [
+      { value: 'launch', count: 3 },
+      { value: 'retro', count: 1 },
+      { value: 'launch plan', count: 2 },
+    ],
+  }
+
+  async function mountSuggesting(props: Record<string, unknown> = {}): Promise<Mounted> {
+    const c = await mountSuspended(FilterBar, {
+      props: { storageKey: 'test-suggest', repeatableKeys: ['tag'], valueSuggestions: offered, ...props },
+      attachTo: document.body,
+    })
+    await c.find('input[name="filter-query"]').trigger('focus')
+    return c
+  }
+
+  async function typeQuery(c: Mounted, text: string) {
+    await c.find('input[name="filter-query"]').setValue(text)
+  }
+
+  async function press(c: Mounted, key: string) {
+    await c.find('input[name="filter-query"]').trigger('keydown', { key })
+  }
+
+  /** Each option's value and count as shown. */
+  function options(c: Mounted): string[][] {
+    return c.findAll('[role="option"]')
+      .map((o: DOMWrapper<Element>) => o.findAll('span').map((t: DOMWrapper<Element>) => t.text()))
+  }
+
+  it('offers the values of the key being typed, with their counts, in the order the page gave', async () => {
+    const c = await mountSuggesting()
+    await typeQuery(c, 'tag:')
+
+    expect(options(c)).toEqual([['launch', '3'], ['retro', '1'], ['launch plan', '2']])
+    const input = c.find('input[name="filter-query"]')
+    const list = c.find('[role="listbox"]')
+    expect(input.attributes('role')).toBe('combobox')
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(input.attributes('aria-controls')).toBe(list.attributes('id'))
+    expect(list.attributes('aria-label')).toBe('Suggested tag values')
+    c.unmount()
+  })
+
+  it('narrows to the values starting with what was typed, in any case, after other filters and inside a quote', async () => {
+    const c = await mountSuggesting()
+
+    await typeQuery(c, 'tag:LA')
+    expect(options(c).map(o => o[0])).toEqual(['launch', 'launch plan'])
+    await typeQuery(c, 'q:morning tag:re')
+    expect(options(c).map(o => o[0])).toEqual(['retro'])
+    await typeQuery(c, 'tag:"launch  P')
+    expect(options(c).map(o => o[0])).toEqual(['launch plan'])
+    await typeQuery(c, 'tag:"launch plan"')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    await typeQuery(c, 'tag:zz')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('leaves out a value already filtered by, and offers nothing for a key or bare text it has no values for', async () => {
+    const c = await mountSuggesting()
+    await commit(c, 'tag:Launch')
+
+    await typeQuery(c, 'tag:')
+    expect(options(c).map(o => o[0])).toEqual(['retro', 'launch plan'])
+    await typeQuery(c, 'agent:')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    await typeQuery(c, 'launch')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('shows eight values at most', async () => {
+    const many = { tag: Array.from({ length: 9 }, (_, i) => ({ value: `t${i + 1}`, count: 1 })) }
+    const c = await mountSuggesting({ valueSuggestions: many })
+    await typeQuery(c, 'tag:t')
+
+    expect(options(c).map(o => o[0])).toEqual(['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'])
+    c.unmount()
+  })
+
+  it('moves through the values with the arrows, wrapping, and adds the highlighted one on Enter as a filter', async () => {
+    const c = await mountSuggesting()
+    await typeQuery(c, 'q:morning tag:la')
+    const input = c.find('input[name="filter-query"]')
+    const highlighted = () => c.findAll('[role="option"]')
+      .filter((o: DOMWrapper<Element>) => o.attributes('aria-selected') === 'true')
+      .map((o: DOMWrapper<Element>) => o.attributes('id'))
+
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    await press(c, 'ArrowUp')
+    expect(highlighted()).toEqual([c.findAll('[role="option"]')[1]!.attributes('id')])
+    await press(c, 'ArrowDown')
+    expect(highlighted()).toEqual([c.findAll('[role="option"]')[0]!.attributes('id')])
+    await press(c, 'ArrowDown')
+    expect(input.attributes('aria-activedescendant')).toBe(c.findAll('[role="option"]')[1]!.attributes('id'))
+    await press(c, 'Enter')
+
+    expect(lastFilters(c)).toEqual([{ key: 'q', value: 'morning' }, { key: 'tag', value: 'launch plan' }])
+    expect((input.element as HTMLInputElement).value).toBe('')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('adds the typed text on Enter when no value is highlighted', async () => {
+    const c = await mountSuggesting()
+    await typeQuery(c, 'tag:lau')
+    await press(c, 'Enter')
+
+    expect(lastFilters(c)).toEqual([{ key: 'tag', value: 'lau' }])
+    c.unmount()
+  })
+
+  it('adds a value pressed with the mouse and keeps the focus in the input', async () => {
+    const c = await mountSuggesting()
+    await typeQuery(c, 'tag:')
+    await c.findAll('[role="option"]')[1]!.trigger('mousedown')
+
+    expect(lastFilters(c)).toEqual([{ key: 'tag', value: 'retro' }])
+    expect(document.activeElement).toBe(c.find('input[name="filter-query"]').element)
+    c.unmount()
+  })
+
+  it('closes the list on Escape and when the input loses focus, and an arrow opens it again', async () => {
+    const c = await mountSuggesting()
+    const input = c.find('input[name="filter-query"]')
+    await typeQuery(c, 'tag:')
+
+    await press(c, 'Escape')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    expect(input.attributes('aria-expanded')).toBe('false')
+    await press(c, 'ArrowDown')
+    expect(options(c).map(o => o[0])).toEqual(['launch', 'retro', 'launch plan'])
+    expect(input.attributes('aria-activedescendant')).toBe(c.findAll('[role="option"]')[0]!.attributes('id'))
+    await input.trigger('blur')
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('stays a plain text input on a page that offers no values', async () => {
+    const c = await mountSuspended(FilterBar, { props: { storageKey: 'test-plain' } })
+    const input = c.find('input[name="filter-query"]')
+    await input.trigger('focus')
+    await input.setValue('tag:')
+
+    expect(input.attributes('role')).toBeUndefined()
+    expect(input.attributes('aria-expanded')).toBeUndefined()
+    expect(c.find('[role="listbox"]').exists()).toBe(false)
   })
 })

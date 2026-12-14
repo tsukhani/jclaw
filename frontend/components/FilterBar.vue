@@ -14,16 +14,31 @@ export interface SavedView {
   filters: Filter[]
 }
 
+export interface ValueSuggestion {
+  value: string
+  /** Shown beside the value; how many rows carry it. */
+  count?: number
+}
+
 const props = withDefaults(defineProps<{
   /** Unique key for localStorage saved views (e.g., 'conversations', 'logs') */
   storageKey: string
   /** Placeholder text for the query input */
   placeholder?: string
-  /** Available filter keys shown as autocomplete hints */
+  /** The keys this page filters by; text typed without a `key:` binds to the first. */
   filterKeys?: string[]
+  /**
+   * Keys that may appear more than once, each repeat adding a filter where another key's replaces it. A value equal
+   * to one already there, ignoring case and spacing, is not added twice.
+   */
+  repeatableKeys?: string[]
+  /** Values to offer once `key:` is typed, in the order given, keyed by filter key. */
+  valueSuggestions?: Record<string, ValueSuggestion[]>
 }>(), {
   placeholder: 'Filter... (e.g., agent:main channel:web)',
   filterKeys: () => [],
+  repeatableKeys: () => [],
+  valueSuggestions: () => ({}),
 })
 
 const emit = defineEmits<{
@@ -68,22 +83,41 @@ function parseQuery(query: string): Filter[] {
   }).filter(f => f.value)
 }
 
-function commitQuery() {
-  const parsed = parseQuery(queryInput.value)
-  if (!parsed.length) return
-  // Merge with existing filters (replace same keys, add new ones)
-  const merged = [...filters.value]
-  for (const f of parsed) {
-    const existing = merged.findIndex(m => m.key === f.key)
-    if (existing >= 0) {
-      merged[existing] = f
-    }
-    else {
-      merged.push(f)
-    }
+function sameValue(a: string, b: string): boolean {
+  const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+  return norm(a) === norm(b)
+}
+
+/** Merges `f` into `into`; false when it was already there and nothing changed. */
+function mergeFilter(into: Filter[], f: Filter): boolean {
+  if (props.repeatableKeys.includes(f.key)) {
+    if (into.some(m => m.key === f.key && sameValue(m.value, f.value))) return false
+    into.push(f)
+    return true
   }
+  const existing = into.findIndex(m => m.key === f.key)
+  if (existing >= 0) into[existing] = f
+  else into.push(f)
+  return true
+}
+
+function commitQuery(picked?: Filter) {
+  const parsed = parseQuery(queryInput.value)
+  if (picked) parsed.push(picked)
+  if (!parsed.length) return
+  const merged = [...filters.value]
+  for (const f of parsed) mergeFilter(merged, f)
   filters.value = merged
   queryInput.value = ''
+  emit('update:filters', filters.value)
+}
+
+/** Adds a filter from outside the bar, as a click on a value elsewhere on the page does. */
+function addFilter(key: string, value: string) {
+  if (!value.trim()) return
+  const merged = [...filters.value]
+  if (!mergeFilter(merged, { key, value })) return
+  filters.value = merged
   emit('update:filters', filters.value)
 }
 
@@ -116,7 +150,84 @@ function focusQuery() {
   queryInputEl.value?.focus()
 }
 
-defineExpose({ removeKey, focusQuery })
+defineExpose({ removeKey, focusQuery, addFilter })
+
+// ── Value suggestions ───────────────────────────────────────────────────────
+const MAX_SUGGESTIONS = 8
+// The `key:` token being typed at the end of the input, its value bare or after an opening quote not yet closed.
+const TRAILING_KEY_VALUE = /(?:^|\s)([^\s:"]+):(?:"([^"]*)|([^\s"]*))$/
+
+const offersSuggestions = computed(() => Object.keys(props.valueSuggestions).length > 0)
+const listboxId = useId()
+const inputFocused = ref(false)
+const suggestionsDismissed = ref(false)
+const activeSuggestion = ref(-1)
+
+const trailingToken = computed(() => {
+  const m = TRAILING_KEY_VALUE.exec(queryInput.value)
+  if (!m) return null
+  return { key: m[1]!, partial: m[2] ?? m[3] ?? '', start: m.index + m[0].length - m[0].trimStart().length }
+})
+
+const suggestions = computed<ValueSuggestion[]>(() => {
+  const token = trailingToken.value
+  if (!token) return []
+  const offered = props.valueSuggestions[token.key]
+  if (!offered?.length) return []
+  const prefix = token.partial.trim().replace(/\s+/g, ' ').toLowerCase()
+  return offered
+    .filter(s => s.value.toLowerCase().startsWith(prefix))
+    .filter(s => !filters.value.some(f => f.key === token.key && sameValue(f.value, s.value)))
+    .slice(0, MAX_SUGGESTIONS)
+})
+
+const suggestionsOpen = computed(() =>
+  inputFocused.value && !suggestionsDismissed.value && suggestions.value.length > 0)
+
+watch(queryInput, () => {
+  suggestionsDismissed.value = false
+  activeSuggestion.value = -1
+})
+
+function suggestionId(i: number): string {
+  return `${listboxId}-${i}`
+}
+
+// The picked value goes in as a filter rather than as text, so one holding a space or a quote needs no quoting.
+function pickSuggestion(i: number) {
+  const token = trailingToken.value
+  const suggestion = suggestions.value[i]
+  if (!token || !suggestion) return
+  queryInput.value = queryInput.value.slice(0, token.start)
+  commitQuery({ key: token.key, value: suggestion.value })
+  focusQuery()
+}
+
+/** True when the key moved through or picked from the open list, so the bar's own handling skips it. */
+function handleSuggestionKey(e: KeyboardEvent): boolean {
+  const last = suggestions.value.length - 1
+  if (last < 0) return false
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    suggestionsDismissed.value = false
+    const at = activeSuggestion.value
+    if (e.key === 'ArrowDown') activeSuggestion.value = at >= last ? 0 : at + 1
+    else activeSuggestion.value = at <= 0 ? last : at - 1
+    return true
+  }
+  if (!suggestionsOpen.value) return false
+  if (e.key === 'Enter' && activeSuggestion.value >= 0) {
+    e.preventDefault()
+    pickSuggestion(activeSuggestion.value)
+    return true
+  }
+  if (e.key === 'Escape') {
+    suggestionsDismissed.value = true
+    activeSuggestion.value = -1
+    return true
+  }
+  return false
+}
 
 // ── Saved views (localStorage) ──────────────────────────────────────────────
 const savedViewsKey = computed(() => `jclaw-filters-${props.storageKey}`)
@@ -165,6 +276,7 @@ function deleteSavedView(index: number) {
 
 // ── Keyboard handling ───────────────────────────────────────────────────────
 function handleInputKeydown(e: KeyboardEvent) {
+  if (handleSuggestionKey(e)) return
   if (e.key === 'Enter') {
     e.preventDefault()
     commitQuery()
@@ -186,7 +298,7 @@ function handleInputKeydown(e: KeyboardEvent) {
     class="flex items-center gap-2 flex-wrap"
   >
     <!-- Chips + input -->
-    <div class="flex-1 flex items-center gap-1.5 flex-wrap min-w-0 px-3 py-1.5 bg-surface-elevated border border-border rounded-sm focus-within:border-ring transition-colors">
+    <div class="relative flex-1 flex items-center gap-1.5 flex-wrap min-w-0 px-3 py-1.5 bg-surface-elevated border border-border rounded-sm focus-within:border-ring transition-colors">
       <!-- Active filter chips -->
       <span
         v-for="(filter, i) in filters"
@@ -211,9 +323,43 @@ function handleInputKeydown(e: KeyboardEvent) {
         :placeholder="filters.length ? 'Add filter...' : placeholder"
         name="filter-query"
         aria-label="Filter query"
+        :role="offersSuggestions ? 'combobox' : undefined"
+        :aria-autocomplete="offersSuggestions ? 'list' : undefined"
+        :aria-expanded="offersSuggestions ? suggestionsOpen : undefined"
+        :aria-controls="suggestionsOpen ? listboxId : undefined"
+        :aria-activedescendant="suggestionsOpen && activeSuggestion >= 0 ? suggestionId(activeSuggestion) : undefined"
+        autocomplete="off"
         class="flex-1 min-w-32 bg-transparent text-sm text-fg-strong placeholder-fg-muted focus:outline-hidden"
         @keydown="handleInputKeydown"
+        @focus="inputFocused = true"
+        @blur="inputFocused = false"
       >
+
+      <!-- mousedown, not click: a click lands after the input's blur has closed the list. -->
+      <ul
+        v-if="suggestionsOpen"
+        :id="listboxId"
+        role="listbox"
+        :aria-label="`Suggested ${trailingToken?.key} values`"
+        class="absolute left-0 top-full mt-1 w-64 max-w-full bg-surface-elevated border border-border rounded-sm shadow-lg z-20 py-1"
+      >
+        <li
+          v-for="(suggestion, i) in suggestions"
+          :id="suggestionId(i)"
+          :key="suggestion.value"
+          role="option"
+          tabindex="-1"
+          :aria-selected="i === activeSuggestion"
+          :class="['flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer', i === activeSuggestion ? 'bg-muted text-fg-strong' : 'text-fg-primary hover:bg-muted']"
+          @mousedown.prevent="pickSuggestion(i)"
+        >
+          <span class="truncate">{{ suggestion.value }}</span>
+          <span
+            v-if="suggestion.count !== undefined"
+            class="text-fg-muted tabular-nums"
+          >{{ suggestion.count }}</span>
+        </li>
+      </ul>
     </div>
 
     <!-- Saved views dropdown -->

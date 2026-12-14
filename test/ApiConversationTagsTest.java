@@ -22,6 +22,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -410,6 +411,92 @@ class ApiConversationTagsTest extends FunctionalTest {
         assertEquals(List.of(), listIds("tag=nothing"));
     }
 
+    @Test
+    void severalTagsListOnlyTheConversationsCarryingAllOfThemInEitherOrder() {
+        login();
+        long[] ids = Tx.run(() -> {
+            var agent = newAgent("tags-multi");
+            return new long[]{newConv(agent, "tagmulti both"), newConv(agent, "tagmulti first"),
+                    newConv(agent, "tagmulti second"), newConv(agent, "tagmulti all three")};
+        });
+        assertIsOk(putTags(ids[0], "[\"alpha\", \"beta\"]"));
+        assertIsOk(putTags(ids[1], "[\"alpha\"]"));
+        assertIsOk(putTags(ids[2], "[\"beta\"]"));
+        assertIsOk(putTags(ids[3], "[\"alpha\", \"beta\", \"gamma\"]"));
+
+        assertEquals(List.of(ids[3], ids[0]), listIds("tag=alpha&tag=beta&name=tagmulti"));
+        assertEquals(List.of(ids[3], ids[0]), listIds("tag=beta&tag=alpha&name=tagmulti"));
+        assertEquals(List.of(ids[3]), listIds("tag=alpha&tag=BETA&tag=gamma&name=tagmulti"));
+        assertEquals(List.of(ids[3], ids[0], ids[1]), listIds("tag=alpha&tag=ALPHA&name=tagmulti"));
+        assertEquals(List.of(), listIds("tag=alpha&tag=nothing&name=tagmulti"));
+    }
+
+    @Test
+    void twentyTagsInAFilterCanMatchAndTwentyOneMatchNothing() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-filter-cap"), "tagcap full"));
+        var twenty = IntStream.rangeClosed(1, 20).mapToObj(i -> "cap-" + i).toList();
+        assertIsOk(putTags(id, jsonArray(twenty)));
+        String query = twenty.stream().map(t -> "tag=" + t).collect(Collectors.joining("&")) + "&name=tagcap";
+
+        assertEquals(List.of(id), listIds(query));
+        assertEquals(List.of(id), listIds(query + "&tag=CAP-1"));
+        assertEquals(List.of(), listIds(query + "&tag=cap-21"));
+    }
+
+    @Test
+    void theGroupsTakeSeveralTagsAndKeepAGroupOneOfWhoseMembersCarriesThemAll() {
+        login();
+        long[] ids = Tx.run(() -> {
+            var agent = newAgent("tags-groups");
+            return new long[]{newConv(agent, "taggroup a"), newConv(agent, "taggroup b"),
+                    newConv(agent, "taggroup c"), newConv(agent, "taggroup d")};
+        });
+        assertIsOk(PUT("/api/conversations/" + ids[0] + "/links/" + ids[1], JSON, ""));
+        assertIsOk(PUT("/api/conversations/" + ids[2] + "/links/" + ids[3], JSON, ""));
+        assertIsOk(putTags(ids[0], "[\"alpha\", \"beta\"]"));
+        assertIsOk(putTags(ids[1], "[\"alpha\"]"));
+        assertIsOk(putTags(ids[2], "[\"alpha\"]"));
+        assertIsOk(putTags(ids[3], "[\"beta\"]"));
+
+        assertEquals(List.of(List.of(ids[0], ids[1])), groupMembers("tag=alpha&tag=beta&name=taggroup"));
+        assertEquals(List.of(List.of(ids[0], ids[1]), List.of(ids[2], ids[3])),
+                groupMembers("tag=alpha&name=taggroup"));
+    }
+
+    @Test
+    void deleteAllMatchingTakesSeveralTagsAsAnArrayOrOneAsAString() {
+        login();
+        long[] ids = Tx.run(() -> {
+            var agent = newAgent("tags-del-filter");
+            return new long[]{newConv(agent, "tagdel both"), newConv(agent, "tagdel one"), newConv(agent, "tagdel other")};
+        });
+        assertIsOk(putTags(ids[0], "[\"alpha\", \"beta\"]"));
+        assertIsOk(putTags(ids[1], "[\"alpha\"]"));
+        assertIsOk(putTags(ids[2], "[\"beta\"]"));
+
+        var both = deleteMatching("{\"name\": \"tagdel\", \"tag\": [\"Alpha\", \"beta\"]}");
+        assertEquals("{\"deleted\":1}", getContent(both));
+        assertEquals(List.of(ids[1], ids[2]), listIds("name=tagdel"));
+
+        var one = deleteMatching("{\"name\": \"tagdel\", \"tag\": \"alpha\"}");
+        assertEquals("{\"deleted\":1}", getContent(one));
+        assertEquals(List.of(ids[2]), listIds("name=tagdel"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[1]", "[\"beta\", null]", "{}", "7"})
+    void deleteAllMatchingRefusesATagFilterItCannotReadAndDeletesNothing(String tagJson) {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-del-bad"), "tagbad kept"));
+        assertIsOk(putTags(id, "[\"beta\"]"));
+
+        var refused = deleteMatching("{\"name\": \"tagbad\", \"tag\": " + tagJson + "}");
+        assertEquals(400, refused.status.intValue());
+        assertEquals("filter.tag is a tag or an array of tags.", errorMessage(refused));
+        assertEquals(List.of(id), listIds("name=tagbad"));
+    }
+
     // ── tags in use, and the caller's reach ───────────────────────────
 
     @Test
@@ -550,6 +637,25 @@ class ApiConversationTagsTest extends FunctionalTest {
         var out = new ArrayList<Long>();
         rows.forEach(r -> out.add(r.getAsJsonObject().get("id").getAsLong()));
         return out;
+    }
+
+    /** Each group's member ids in ascending order, the groups ordered by their first member. */
+    private List<List<Long>> groupMembers(String query) {
+        var groups = JsonParser.parseString(getContent(GET("/api/conversations/groups?" + query))).getAsJsonArray();
+        var out = new ArrayList<List<Long>>();
+        groups.forEach(g -> {
+            var ids = new ArrayList<Long>();
+            g.getAsJsonObject().getAsJsonArray("conversations")
+                    .forEach(c -> ids.add(c.getAsJsonObject().get("id").getAsLong()));
+            ids.sort(null);
+            out.add(ids);
+        });
+        out.sort(Comparator.comparing(ids -> ids.getFirst()));
+        return out;
+    }
+
+    private Http.Response deleteMatching(String filterJson) {
+        return sendDelete(withSavedCookies(newRequest()), "/api/conversations", "{\"filter\": " + filterJson + "}");
     }
 
     private static String errorMessage(Http.Response resp) {

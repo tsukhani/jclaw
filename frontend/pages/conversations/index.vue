@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Agent, Conversation, ConversationGroup, Message } from '~/types/api'
-import type { Filter } from '~/components/FilterBar.vue'
+import type { Agent, Conversation, ConversationGroup, ConversationTagCount, Message } from '~/types/api'
+import type { Filter, ValueSuggestion } from '~/components/FilterBar.vue'
 import { h } from 'vue'
 import type { SortingState } from '@tanstack/vue-table'
 import type { DataTableColumn } from '~/utils/data-table'
@@ -104,6 +104,11 @@ function getFilterValue(key: string): string {
   return activeFilters.value.find(f => f.key === key)?.value ?? ''
 }
 
+/** The tags the list is filtered by, normalized and each once; a conversation must carry them all. */
+function filteredTags(): string[] {
+  return [...new Set(activeFilters.value.filter(f => f.key === 'tag').map(f => normalizeTag(f.value)))].filter(Boolean)
+}
+
 const filterAgentId = computed(() => {
   const agent = getFilterValue('agent')
   return agent ? agentIdForFilter(agent, agentList.value) : undefined
@@ -142,8 +147,7 @@ function filterParams(): URLSearchParams {
   if (starred !== undefined) params.set('starred', String(starred))
   const side = getFilterFlag('side')
   if (side !== undefined) params.set('side', String(side))
-  const tag = getFilterValue('tag')
-  if (tag) params.set('tag', tag)
+  for (const tag of filteredTags()) params.append('tag', tag)
   if (sortState.value.length) {
     params.set('sort', sortState.value[0]!.id)
     params.set('dir', sortState.value[0]!.desc ? 'desc' : 'asc')
@@ -364,7 +368,7 @@ interface DeleteFilterPayload {
   peer?: string
   starred?: boolean
   side?: boolean
-  tag?: string
+  tag?: string[]
   q?: string
 }
 
@@ -392,8 +396,8 @@ function activeFilterPayload(): DeleteFilterPayload {
   if (starred !== undefined) out.starred = starred
   const side = getFilterFlag('side')
   if (side !== undefined) out.side = side
-  const tag = getFilterValue('tag')
-  if (tag) out.tag = tag
+  const tags = filteredTags()
+  if (tags.length) out.tag = tags
   if (filterAgentId.value != null) out.agentId = filterAgentId.value
   return out
 }
@@ -493,7 +497,7 @@ function toggleTagging(convo: Conversation) {
 }
 
 /**
- * Patched in place so the open editor keeps its focus. A row that no longer carries the tag the list is filtered by
+ * Patched in place so the open editor keeps its focus. A row that no longer carries every tag the list is filtered by
  * has left the set the count describes, so then both halves refetch.
  */
 function onTagsSaved(id: number, tags: string[]) {
@@ -501,12 +505,33 @@ function onTagsSaved(id: number, tags: string[]) {
   conversations.value = patch(conversations.value)
   pinnedConversations.value = patch(pinnedConversations.value)
   groups.value = groups.value.map(g => ({ ...g, conversations: patch(g.conversations) }))
-  const filtered = getFilterValue('tag')
-  if (filtered && !tags.includes(normalizeTag(filtered))) {
+  void loadTagsInUse()
+  if (!filteredTags().every(t => tags.includes(t))) {
     taggingId.value = null
     void reload()
   }
 }
+
+const filterBar = ref<{ addFilter: (key: string, value: string) => void } | null>(null)
+
+// The bar suggests these once `tag:` is typed, most used first as the server orders them.
+const tagsInUse = ref<ConversationTagCount[]>([])
+const filterSuggestions = computed<Record<string, ValueSuggestion[]>>(() => ({
+  tag: tagsInUse.value.map(t => ({ value: t.tag, count: t.count })),
+}))
+
+async function loadTagsInUse() {
+  try {
+    tagsInUse.value = (await $fetch<ConversationTagCount[]>('/api/conversations/tags')) ?? []
+  }
+  catch {
+    // Suggestions only save typing: a tag filter still works typed in full.
+    tagsInUse.value = []
+  }
+}
+onMounted(() => {
+  void loadTagsInUse()
+})
 
 const peekOpen = ref(false)
 
@@ -634,8 +659,10 @@ const columns: DataTableColumn<Conversation>[] = [
         'tags': convo.tags ?? [],
         editing,
         'autofocus': true,
+        'filterable': true,
         'onUpdate:tags': (tags: string[]) => onTagsSaved(convo.id, tags),
         'onDone': () => { taggingId.value = null },
+        'onFilter': (tag: string) => filterBar.value?.addFilter('tag', tag),
       })])
     },
   },
@@ -886,9 +913,12 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
       <!-- Filter bar -->
       <div class="mb-3">
         <FilterBar
+          ref="filterBar"
           storage-key="conversations"
-          placeholder="Filter... (e.g., q:morning agent:main starred:true)"
+          placeholder="Filter... (e.g., q:morning agent:main tag:launch)"
           :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'tag', 'starred', 'side']"
+          :repeatable-keys="['tag']"
+          :value-suggestions="filterSuggestions"
           @update:filters="onFiltersChanged"
           @export="exportAllConversations"
         />

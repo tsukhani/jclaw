@@ -8,13 +8,17 @@ const props = withDefaults(defineProps<{
   /** Chips only when false; chips with ×, an input and suggestions when true. */
   editing?: boolean
   autofocus?: boolean
-}>(), { editing: false, autofocus: false })
+  /** Outside editing, each chip is a button asking the page to filter by its tag. */
+  filterable?: boolean
+}>(), { editing: false, autofocus: false, filterable: false })
 
 const emit = defineEmits<{
   /** The tags as the server stored them after a save. */
   'update:tags': [tags: string[]]
   /** Escape on an empty input: the list closes its row's editor. */
   'done': []
+  /** A filterable chip was clicked. */
+  'filter': [tag: string]
 }>()
 
 const MAX_SUGGESTIONS = 8
@@ -112,7 +116,17 @@ function onKeydown(e: KeyboardEvent) {
         class="inline-flex items-center gap-1 px-1.5 py-0.5 bg-muted text-xs text-fg-primary rounded-sm"
         data-testid="tag-chip"
       >
-        <span>{{ tag }}</span>
+        <button
+          v-if="filterable && !editing"
+          type="button"
+          class="hover:underline hover:text-fg-strong"
+          :aria-label="`Filter by tag ${tag}`"
+          :title="`Filter by tag ${tag}`"
+          @click="emit('filter', tag)"
+        >
+          {{ tag }}
+        </button>
+        <span v-else>{{ tag }}</span>
         <button
           v-if="editing"
           type="button"

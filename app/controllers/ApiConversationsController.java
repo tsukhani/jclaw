@@ -58,6 +58,7 @@ import utils.Strings;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -281,14 +282,15 @@ public class ApiConversationsController extends Controller {
      * not worth the unbounded fetch cost.
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
-    @Operation(summary = "List conversations with optional channel, agent, name, peer, tag, starred, pinned, side, linked, and full-text (q) filters, paginated")
+    @Operation(summary = "List conversations with optional channel, agent, name, peer, tag (repeat it: a conversation "
+            + "carries every one), starred, pinned, side, linked, and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     @SuppressWarnings("java:S107") // Play binds each query parameter of the list to an argument
     public static void listConversations(String channel, Long agentId, String name, String peer,
-                                          String q, Boolean starred, Boolean pinned, Boolean side, String tag,
+                                          String q, Boolean starred, Boolean pinned, Boolean side, String[] tag,
                                           Boolean linked, String sort, String dir, Integer limit, Integer offset) {
-        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tag, linked);
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked);
         if (scope == null) {
             setPaginationHeaders(0);
             renderJSON("[]");
@@ -325,9 +327,9 @@ public class ApiConversationsController extends Controller {
     @AgentAccess(value = OWN_ONLY,
             reason = "clusters are built over the calling agent's conversations only; main sees every agent's")
     public static void listConversationGroups(String channel, Long agentId, String name, String peer, String q,
-                                              Boolean starred, Boolean pinned, Boolean side, String tag) {
+                                              Boolean starred, Boolean pinned, Boolean side, String[] tag) {
         var clusters = ConversationLinks.clusters(callerReach());
-        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tag, null);
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), null);
         if (clusters.isEmpty() || scope == null) {
             renderJSON("[]");
             return;
@@ -364,8 +366,8 @@ public class ApiConversationsController extends Controller {
      */
     @SuppressWarnings("java:S107") // one argument per filter the list's query string carries
     private static @Nullable ListScope listScope(String channel, Long agentId, String name, String peer, String q,
-                                                 Boolean starred, Boolean pinned, Boolean side, String tag,
-                                                 @Nullable Boolean linked) {
+                                                 Boolean starred, Boolean pinned, Boolean side,
+                                                 ConversationTags.@Nullable Filter tags, @Nullable Boolean linked) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
         // starred and pinned are tri-state: absent means "no constraint", which
@@ -407,10 +409,9 @@ public class ApiConversationsController extends Controller {
                 : ConversationService.TOP_LEVEL + " AND " + dynamicWhere;
         fullWhere = fullWhere + ConversationService.sideClause(side);
         var named = new HashMap<String, Object>();
-        var tagFilter = tag == null || tag.isBlank() ? null : ConversationTags.normalize(tag);
-        if (tagFilter != null) {
-            fullWhere = fullWhere + " AND EXISTS (SELECT 1 FROM ConversationTag t WHERE t.conversation = c AND t.tag = :tag)";
-            named.put("tag", tagFilter);
+        if (tags != null) {
+            if (tags.matchesNothing()) return null;
+            fullWhere = fullWhere + tags.clause(named);
         }
         if (linked != null) {
             var linkedIds = ConversationLinks.linkedIds(callerReach());
@@ -428,6 +429,10 @@ public class ApiConversationsController extends Controller {
             named.put("fts", ftsConvIds);
         }
         return new ListScope(fullWhere, filter.paramList(), named);
+    }
+
+    private static ConversationTags.@Nullable Filter tagFilter(String @Nullable [] tag) {
+        return tag == null ? null : ConversationTags.Filter.of(Arrays.asList(tag));
     }
 
     private record ListScope(String where, List<Object> positional, Map<String, Object> named) {
@@ -1301,7 +1306,11 @@ public class ApiConversationsController extends Controller {
             Boolean starred = booleanField(f, STARRED);
             Boolean side = booleanField(f, "side");
             String q = stringField(f, "q");
-            String tag = stringField(f, "tag");
+            var tags = tagFilterField(f);
+            if (tags == null) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "filter.tag is a tag or an array of tags.");
+                return;
+            }
             List<Long> ftsIds = null;
             if (q != null) {
                 try {
@@ -1318,7 +1327,7 @@ public class ApiConversationsController extends Controller {
                 }
             }
             int deleted = ConversationService.deleteByFilter(channel, agentId, name, peer,
-                    starred, side, tag == null ? null : ConversationTags.normalize(tag), ftsIds);
+                    starred, side, ConversationTags.Filter.of(tags), ftsIds);
             renderJSON(gson.toJson(new DeletedCountResponse(deleted)));
             return;
         }
@@ -1330,6 +1339,17 @@ public class ApiConversationsController extends Controller {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
         var s = obj.get(key).getAsString();
         return (s == null || s.isBlank()) ? null : s;
+    }
+
+    /**
+     * {@code filter.tag} for a delete: no tags when absent, one for a string, those of an array of strings, and null for
+     * anything else, which the delete refuses rather than widen to every tag.
+     */
+    private static @Nullable List<String> tagFilterField(JsonObject filter) {
+        var element = filter.get("tag");
+        if (element == null || element.isJsonNull()) return List.of();
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) return List.of(element.getAsString());
+        return stringArrayField(filter, "tag");
     }
 
     /** The array at {@code key} when every element is a JSON string; null when it is absent or anything else. */

@@ -26,7 +26,7 @@ The filter bar at the top of the page accepts free-text keywords and typed keys:
 | `peer:`      | `peer:123456789`       | The chat the thread belongs to: a Telegram user or group chat id, a Slack DM or channel id, a WhatsApp number or group id, an app's slug, or your username for web chat. |
 | `starred:`   | `starred:true`         | Only starred conversations. `starred:false` shows only unstarred ones.  |
 | `side:`      | `side:true`            | Only side conversations started with `/side`. `side:false` leaves them out. |
-| `tag:`       | `tag:"q3 launch"`      | Conversations that carry this tag. It matches the whole tag, and case and extra spaces do not matter. Put a tag with a space in quotes. |
+| `tag:`       | `tag:"q3 launch"`      | Conversations that carry this tag. It matches the whole tag, and case and extra spaces do not matter. Put a tag with a space in quotes. Give `tag:` more than once to see the conversations that carry every one of the tags. |
 
 Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversations from the scrum-bot agent whose messages mention "retro". Clear a filter chip with the **×** on it, or remove the token from the bar.
 
@@ -70,7 +70,7 @@ Adding or removing a tag changes only that tag. A tag an agent added while the p
 
 JClaw stores each tag in lowercase, with extra spaces removed, so `Q3  Launch` becomes `q3 launch`. A tag has at most 40 characters and cannot contain a comma. A conversation has at most 20 tags. If JClaw refuses a tag, the reason shows under the editor and nothing changes. A subagent run's transcript takes no tags.
 
-Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)). An agent, with that tool or with `jclaw_api`, adds or removes only the tags it names. It cannot replace a conversation's whole tag list, so your other tags stay.
+Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. Add `tag:` twice, as in `tag:design tag:bug`, to see only the conversations that carry both tags. When you type `tag:`, the bar suggests the tags you already use, with how many conversations carry each. Pick one with the arrow keys and Enter, or click it. You can also click a tag chip on a row to add that tag to the filter. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)). An agent, with that tool or with `jclaw_api`, adds or removes only the tags it names. It cannot replace a conversation's whole tag list, so your other tags stay.
 
 ### Links
 
@@ -88,7 +88,7 @@ A side conversation started with `/side`, or with **Continue as a side conversat
 
 Below the groups, **Not linked** lists every other conversation, a page at a time, pinned ones included. This view has no **Pinned** section and no **Delete all**: the groups would be left out of what it deletes. Switch to **List** to use either.
 
-The filter bar works in both parts. A group shows whole when any one of its conversations matches the filters, so you can see what a match is linked to.
+The filter bar works in both parts. A group shows whole when any one of its conversations matches the filters, so you can see what a match is linked to. With several `tag:` filters, one conversation in the group must carry all of the tags.
 
 ### Exporting
 

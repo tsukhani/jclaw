@@ -24,6 +24,7 @@ import utils.JpqlFilter;
 import utils.JsonArgs;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1100,7 +1101,7 @@ public class ConversationService {
      * @param starred  {@code TRUE} to delete only starred conversations, or
      *                 null for any
      * @param side     {@code TRUE} for side conversations only, {@code FALSE} for none of them, null for either
-     * @param tag      a tag the conversation carries, already normalized, or null for any
+     * @param tags     the tags a conversation must all carry, or null for any
      * @param conversationIds already-resolved id set to intersect with (the
      *                 caller's {@code q} keyword search), or null for no such
      *                 constraint. An empty list means the keyword matched
@@ -1109,12 +1110,13 @@ public class ConversationService {
      */
     public static int deleteByFilter(@Nullable String channel, @Nullable Long agentId,
                                      @Nullable String name, @Nullable String peer,
-                                     @Nullable Boolean starred, @Nullable Boolean side, @Nullable String tag,
-                                     @Nullable List<Long> conversationIds) {
+                                     @Nullable Boolean starred, @Nullable Boolean side,
+                                     ConversationTags.@Nullable Filter tags, @Nullable List<Long> conversationIds) {
         // Resolved-but-empty is the dangerous case: `IN ()` is invalid JPQL, and
         // dropping the predicate instead would delete everything the other
         // filters match rather than the nothing the keyword actually selected.
         if (conversationIds != null && conversationIds.isEmpty()) return 0;
+        if (tags != null && tags.matchesNothing()) return 0;
         var filter = new JpqlFilter()
                 .eq("channelType", channel)
                 .eq("agent.id", agentId)
@@ -1131,7 +1133,8 @@ public class ConversationService {
         var dynamicWhere = filter.toWhereClause();
         var baseWhere = TOP_LEVEL + " AND c.pinned = false" + sideClause(side);
         var fullWhere = dynamicWhere.isEmpty() ? baseWhere : baseWhere + " AND " + dynamicWhere;
-        if (tag != null) fullWhere = fullWhere + " AND EXISTS (SELECT 1 FROM ConversationTag t WHERE t.conversation = c AND t.tag = :tag)";
+        var named = new HashMap<String, Object>();
+        if (tags != null) fullWhere = fullWhere + tags.clause(named);
         if (conversationIds != null) fullWhere = fullWhere + " AND c.id IN :ids";
         String jpql = "SELECT c.id FROM Conversation c WHERE " + fullWhere;
         var q = JPA.em().createQuery(jpql, Long.class);
@@ -1139,7 +1142,7 @@ public class ConversationService {
         for (int i = 0; i < params.size(); i++) {
             q.setParameter(i + 1, params.get(i));
         }
-        if (tag != null) q.setParameter("tag", tag);
+        named.forEach(q::setParameter);
         if (conversationIds != null) q.setParameter("ids", conversationIds);
         List<Long> ids = q.getResultList();
         return deleteByIds(ids);

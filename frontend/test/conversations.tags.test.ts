@@ -122,8 +122,9 @@ afterEach(() => {
 
 type Mounted = Awaited<ReturnType<typeof mountSuspended>>
 
+/** Each chip's tag: plain text while editing, a filter button on a list row otherwise. */
 function chips(scope: Pick<Mounted, 'findAll'>): string[] {
-  return scope.findAll('[data-testid="tag-chip"] > span').map((chip: DOMWrapper<Element>) => chip.text())
+  return scope.findAll('[data-testid="tag-chip"] > :first-child').map((chip: DOMWrapper<Element>) => chip.text())
 }
 
 function tagInput(c: Mounted) {
@@ -316,10 +317,10 @@ describe('Conversations list — the tag filter', () => {
     await flushPromises()
     capturedQueries = []
 
-    await commitFilter(c, 'tag:"Q3 Launch"')
+    await commitFilter(c, 'tag:"Q3  Launch"')
 
-    expect(capturedQueries.filter(q => q.tag === 'Q3 Launch').map(q => q.pinned).sort()).toEqual(['false', 'true'])
-    expect(c.find('[aria-label="Filter: tag is Q3 Launch"]').exists()).toBe(true)
+    expect(capturedQueries.filter(q => q.tag === 'q3 launch').map(q => q.pinned).sort()).toEqual(['false', 'true'])
+    expect(c.find('[aria-label="Filter: tag is Q3  Launch"]').exists()).toBe(true)
 
     await c.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
     await flushPromises()
@@ -331,7 +332,7 @@ describe('Conversations list — the tag filter', () => {
       .find(b => (b.textContent ?? '').trim() === 'Delete 1')!.click()
     await vi.waitFor(() => expect(deleteBody).not.toBeNull())
 
-    expect(deleteBody!.filter).toEqual({ tag: 'Q3 Launch' })
+    expect(deleteBody!.filter).toEqual({ tag: ['q3 launch'] })
   })
 
   it('sends no tag without the chip', async () => {
@@ -351,7 +352,7 @@ describe('Conversations list — the tag filter', () => {
 
     await c.find('button[aria-label="Remove tag launch"]').trigger('click')
 
-    await vi.waitFor(() => expect(listQueries().map(q => q.tag)).toEqual(['Launch']))
+    await vi.waitFor(() => expect(listQueries().map(q => q.tag)).toEqual(['launch']))
     expect(tagRequests).toEqual([{ method: 'DELETE', tags: ['launch'] }])
     expect(tagInput(c).exists()).toBe(false)
   })
@@ -392,6 +393,124 @@ describe('Conversations list — the tag filter', () => {
 
     expect(listQueries().at(-1)!.tag).toBe('launch')
     expect(c.find('[aria-label="Filter: tag is launch"]').exists()).toBe(true)
+  })
+})
+
+describe('Conversations list — several tags, chip clicks and suggestions in the filter bar', () => {
+  /** Each suggested tag in the filter bar with the count shown beside it. */
+  function suggested(c: Pick<Mounted, 'findAll'>): string[][] {
+    return c.findAll('[role="option"]')
+      .map((o: DOMWrapper<Element>) => o.findAll('span').map((t: DOMWrapper<Element>) => t.text()))
+  }
+
+  async function confirmDeleteAll(c: Mounted) {
+    await c.findAll('button').find((b: DOMWrapper<Element>) => b.text().startsWith('Delete all'))!.trigger('click')
+    await flushPromises()
+    const gate = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!
+    gate.value = 'delete'
+    gate.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(b => (b.textContent ?? '').trim() === 'Delete 1')!.click()
+    await vi.waitFor(() => expect(deleteBody).not.toBeNull())
+  }
+
+  it('asks for the conversations carrying every tag of two tag filters, each tag once, and deletes the same set', async () => {
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    capturedQueries = []
+
+    await commitFilter(c, 'tag:Launch tag:"Q3  Plan" tag:LAUNCH')
+
+    expect(capturedQueries.map(q => [q.pinned, q.tag]).sort()).toEqual([
+      ['false', ['launch', 'q3 plan']],
+      ['true', ['launch', 'q3 plan']],
+    ])
+    expect(c.findAll('[aria-label^="Filter: tag is"]').map(chip => chip.attributes('aria-label')))
+      .toEqual(['Filter: tag is Launch', 'Filter: tag is Q3  Plan'])
+
+    await confirmDeleteAll(c)
+    expect(deleteBody!.filter).toEqual({ tag: ['launch', 'q3 plan'] })
+  })
+
+  it('filters by a row\'s tag when its chip is clicked, without opening the conversation, and a second chip narrows', async () => {
+    listRows = [convo({ tags: ['launch', 'retro'] })]
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    capturedQueries = []
+
+    await c.find('button[aria-label="Filter by tag launch"]').trigger('click')
+    await flushPromises()
+    expect(listQueries().map(q => q.tag)).toEqual(['launch'])
+    expect(c.find('[aria-label="Filter: tag is launch"]').exists()).toBe(true)
+
+    await c.find('button[aria-label="Filter by tag retro"]').trigger('click')
+    await flushPromises()
+    expect(listQueries().map(q => q.tag)).toEqual(['launch', ['launch', 'retro']])
+
+    await c.find('button[aria-label="Filter by tag launch"]').trigger('click')
+    await settle()
+    expect(listQueries()).toHaveLength(2)
+    expect(navigateToMock).not.toHaveBeenCalled()
+  })
+
+  it('shows plain chips, not filter buttons, while the row\'s tags are being edited', async () => {
+    const c = await mountListEditing()
+
+    expect(c.find('button[aria-label="Filter by tag launch"]').exists()).toBe(false)
+    expect(chips(c)).toEqual(['launch'])
+  })
+
+  it('suggests the tags in use with their counts once tag: is typed, and filters by the one picked', async () => {
+    tagsInUse = [{ tag: 'launch', count: 3 }, { tag: 'retro', count: 1 }]
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    capturedQueries = []
+    const input = c.find('input[aria-label="Filter query"]')
+
+    await input.trigger('focus')
+    await input.setValue('tag:')
+    expect(suggested(c)).toEqual([['launch', '3'], ['retro', '1']])
+
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(listQueries().map(q => q.tag)).toEqual(['retro'])
+    await input.setValue('tag:')
+    expect(suggested(c)).toEqual([['launch', '3']])
+  })
+
+  it('suggests a tag added on a row, with the counts the server gives after the edit', async () => {
+    tagsInUse = [{ tag: 'launch', count: 1 }]
+    const c = await mountListEditing()
+    tagsInUse = [{ tag: 'beta', count: 1 }, { tag: 'launch', count: 1 }]
+
+    await type(c, 'beta', 'Enter')
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
+    await settle()
+    const input = c.find('input[aria-label="Filter query"]')
+    await input.trigger('focus')
+    await input.setValue('tag:')
+
+    expect(suggested(c)).toEqual([['beta', '1'], ['launch', '1']])
+  })
+
+  it('refetches when an edit takes one of two filtered tags off a row, which has then left the list', async () => {
+    listRows = [convo({ tags: ['launch', 'retro'] })]
+    serverTags = ['launch', 'retro']
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    await commitFilter(c, 'tag:launch tag:retro')
+    await c.find('[data-testid="tags-button"]').trigger('click')
+    await flushPromises()
+    capturedQueries = []
+
+    await c.find('button[aria-label="Remove tag retro"]').trigger('click')
+
+    await vi.waitFor(() => expect(listQueries().map(q => q.tag)).toEqual([['launch', 'retro']]))
+    expect(tagRequests).toEqual([{ method: 'DELETE', tags: ['retro'] }])
   })
 })
 

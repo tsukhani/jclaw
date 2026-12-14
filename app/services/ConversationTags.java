@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -42,6 +43,36 @@ public final class ConversationTags {
 
         public String rule() {
             return rule;
+        }
+    }
+
+    /**
+     * A list filter's tags: a conversation matches when it carries every one. Each is normalized and a repeat counts
+     * once. More than a conversation can carry match nothing, which also caps the subqueries {@link #clause} builds.
+     */
+    public record Filter(List<String> tags) {
+
+        /** The filter {@code raw} asks for, blanks skipped; null when none is left, so the caller adds no constraint. */
+        public static @Nullable Filter of(@Nullable Collection<String> raw) {
+            if (raw == null) return null;
+            var tags = raw.stream().filter(Objects::nonNull).map(ConversationTags::normalize)
+                    .filter(t -> !t.isEmpty()).distinct().toList();
+            return tags.isEmpty() ? null : new Filter(tags);
+        }
+
+        public boolean matchesNothing() {
+            return tags.size() > MAX_PER_CONVERSATION;
+        }
+
+        /** One {@code AND EXISTS} per tag over the conversation alias {@code c}, each tag bound into {@code named}. */
+        public String clause(Map<String, Object> named) {
+            var out = new StringBuilder();
+            for (int i = 0; i < tags.size(); i++) {
+                out.append(" AND EXISTS (SELECT 1 FROM ConversationTag t").append(i).append(" WHERE t").append(i)
+                        .append(".conversation = c AND t").append(i).append(".tag = :tag").append(i).append(')');
+                named.put("tag" + i, tags.get(i));
+            }
+            return out.toString();
         }
     }
 
