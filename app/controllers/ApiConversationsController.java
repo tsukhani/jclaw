@@ -14,6 +14,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.persistence.FlushModeType;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -51,6 +52,7 @@ import tools.CheckListTool;
 import tools.JClawApiTool;
 import utils.ApiResponses;
 import utils.AppClock;
+import utils.InListChunks;
 import utils.JpqlFilter;
 import utils.JsonArgs;
 import utils.Strings;
@@ -61,6 +63,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -290,6 +293,7 @@ public class ApiConversationsController extends Controller {
     public static void listConversations(String channel, Long agentId, String name, String peer,
                                           String q, Boolean starred, Boolean pinned, Boolean side, String[] tag,
                                           Boolean linked, String sort, String dir, Integer limit, Integer offset) {
+        flushAtCommitOnly();
         var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked);
         if (scope == null) {
             setPaginationHeaders(0);
@@ -329,6 +333,7 @@ public class ApiConversationsController extends Controller {
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     public static void listConversationGroups(String channel, Long agentId, String name, String peer, String q,
                                               Boolean starred, Boolean pinned, Boolean side, String[] tag) {
+        flushAtCommitOnly();
         var clusters = ConversationLinks.clusters(callerReach());
         var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), null);
         if (clusters.isEmpty() || scope == null) {
@@ -336,19 +341,19 @@ public class ApiConversationsController extends Controller {
             return;
         }
         var members = clusters.stream().flatMap(Set::stream).toList();
-        var matching = scope.bind(JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE " + scope.where()
-                        + " AND c.id IN :members", Long.class))
-                .setParameter("members", members)
-                .getResultList();
+        var matching = new HashSet<>(InListChunks.lookup(members, chunk -> scope.bind(JPA.em().createQuery(
+                        "SELECT c.id FROM Conversation c WHERE " + scope.where() + " AND c.id IN :members", Long.class))
+                .setParameter("members", chunk)
+                .getResultList()));
         var kept = clusters.stream().filter(cluster -> cluster.stream().anyMatch(matching::contains)).toList();
         if (kept.isEmpty()) {
             renderJSON("[]");
             return;
         }
-        var conversations = JPA.em().createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE c.id IN :ids",
-                        Conversation.class)
-                .setParameter("ids", kept.stream().flatMap(Set::stream).toList())
-                .getResultList();
+        var conversations = InListChunks.lookup(kept.stream().flatMap(Set::stream).toList(), chunk -> JPA.em()
+                .createQuery("SELECT c FROM Conversation c JOIN FETCH c.agent WHERE c.id IN :ids", Conversation.class)
+                .setParameter("ids", chunk)
+                .getResultList());
         var byId = HashMap.<Long, Conversation>newHashMap(conversations.size());
         conversations.forEach(c -> byId.put(c.id, c));
         var rows = HashMap.<Long, Map<String, Object>>newHashMap(conversations.size());
@@ -415,12 +420,7 @@ public class ApiConversationsController extends Controller {
             fullWhere = fullWhere + tags.clause(named);
         }
         if (linked != null) {
-            var linkedIds = ConversationLinks.linkedIds(callerReach());
-            if (linked && linkedIds.isEmpty()) return null;
-            if (!linkedIds.isEmpty()) {
-                fullWhere = fullWhere + (linked ? " AND c.id IN :linked" : " AND c.id NOT IN :linked");
-                named.put("linked", linkedIds);
-            }
+            fullWhere = fullWhere + (linked ? " AND " : " AND NOT ") + ConversationLinks.linkedClause(callerReach(), named);
         }
         if (ftsConvIds != null) {
             // Empty result set from FTS short-circuits to "no rows" — the JPQL
@@ -430,6 +430,15 @@ public class ApiConversationsController extends Controller {
             named.put("fts", ftsConvIds);
         }
         return new ListScope(fullWhere, filter.paramList(), named);
+    }
+
+    /**
+     * For a read that writes nothing. Hibernate's default AUTO flush walks every entity the request has loaded before
+     * each query, and {@link #rowsOf} runs five queries per {@link InListChunks} chunk: on the JF-1049 seed that walk
+     * was 68% of the groups call (JF-1056).
+     */
+    private static void flushAtCommitOnly() {
+        JPA.em().setFlushMode(FlushModeType.COMMIT);
     }
 
     private static ConversationTags.@Nullable Filter tagFilter(String @Nullable [] tag) {
@@ -450,9 +459,13 @@ public class ApiConversationsController extends Controller {
         return ConversationLinks.Reach.of(RequestPrincipal.scopedAgentId(null));
     }
 
-    /** List rows for {@code convos}, in their order, with each row's counts, tags and links fetched for all at once. */
+    /** List rows for {@code convos}, in their order, with each row's counts, tags and links fetched a chunk at a time. */
     private static List<Map<String, Object>> rowsOf(List<Conversation> convos) {
-        // Bulk-fetch SessionCompaction counts for the page in one GROUP BY pass
+        return InListChunks.lookup(convos, ApiConversationsController::rowsOfChunk);
+    }
+
+    private static List<Map<String, Object>> rowsOfChunk(List<Conversation> convos) {
+        // Bulk-fetch SessionCompaction counts for the chunk in one GROUP BY pass
         // so conversationToMap doesn't fire a per-row COUNT (N+1, up to 500/call).
         // Mirrors the lastFiredAt bulk pattern in ApiTasksController.list;
         // conversations with no compactions are absent from the map (default 0).

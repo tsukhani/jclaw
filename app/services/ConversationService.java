@@ -326,8 +326,13 @@ public class ConversationService {
      * out either way — started from a chat it names its parent, started by a task fire its run
      * names no conversation.
      */
-    public static final String TOP_LEVEL = "c.parentConversation IS NULL AND NOT EXISTS "
-            + "(SELECT 1 FROM SubagentRun sr WHERE sr.childConversation = c AND sr.parentConversation IS NULL)";
+    public static final String TOP_LEVEL = topLevel("c");
+
+    /** {@link #TOP_LEVEL} over conversation alias {@code alias}. */
+    public static String topLevel(String alias) {
+        return alias + ".parentConversation IS NULL AND NOT EXISTS (SELECT 1 FROM SubagentRun sr WHERE "
+                + "sr.childConversation = " + alias + " AND sr.parentConversation IS NULL)";
+    }
 
     /** Whether the conversation is one {@link #TOP_LEVEL} admits; false for a missing id. */
     public static boolean isTopLevel(Long conversationId) {

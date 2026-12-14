@@ -57,6 +57,10 @@ public final class ConversationLinks {
             if (agentIds != null) query.setParameter("reach", agentIds);
             return query;
         }
+
+        void bind(Map<String, Object> named) {
+            if (agentIds != null) named.put("reach", agentIds);
+        }
     }
 
     public record LinkView(Long id, String name, String agentName, String channel, String lastActivity,
@@ -152,9 +156,13 @@ public final class ConversationLinks {
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments and Reach.clause's literal paths; every value is bound
     public static Map<Long, Long> linkCounts(Collection<Long> conversationIds, Reach reach) {
         if (conversationIds.isEmpty()) return Map.of();
+        // One arm per end, not an OR across both: H2 scans every link for the OR, once per InListChunks chunk, while
+        // each arm finds its rows through that end's index (JF-1056). (lower, higher) is unique, so UNION drops only a
+        // link both arms found.
+        var ends = reach.clause("l.lower.agent.id") + reach.clause("l.higher.agent.id");
         var rows = reach.bind(JPA.em().createQuery("SELECT l.lower.id, l.higher.id FROM ConversationLink l "
-                        + "WHERE (l.lower.id IN :ids OR l.higher.id IN :ids)"
-                        + reach.clause("l.lower.agent.id") + reach.clause("l.higher.agent.id"), Object[].class)
+                        + "WHERE l.lower.id IN :ids" + ends + " UNION SELECT l.lower.id, l.higher.id FROM ConversationLink l "
+                        + "WHERE l.higher.id IN :ids" + ends, Object[].class)
                 .setParameter("ids", conversationIds))
                 .getResultList();
         var out = new HashMap<Long, Long>();
@@ -181,14 +189,17 @@ public final class ConversationLinks {
                 .getResultList();
     }
 
-    /** Every conversation within {@code reach} that is in a group. */
-    public static Set<Long> linkedIds(Reach reach) {
-        var out = new LinkedHashSet<Long>();
-        for (var edge : edges(reach)) {
-            out.add(edge.a());
-            out.add(edge.b());
-        }
-        return out;
+    /**
+     * JPQL predicate over conversation alias {@code c}: it is in a group within {@code reach}, an end of one of the
+     * edges {@link #clusters} walks; {@code reach} is bound into {@code named}. Correlated {@code EXISTS} rather than
+     * {@code c.id IN} the ids of every group member, which H2 checks against each row one id at a time (JF-1056).
+     */
+    public static String linkedClause(Reach reach, Map<String, Object> named) {
+        reach.bind(named);
+        return "(EXISTS (SELECT 1 FROM ConversationLink l WHERE l.lower = c AND " + storedEdge("l", reach) + ")"
+                + " OR EXISTS (SELECT 1 FROM ConversationLink l WHERE l.higher = c AND " + storedEdge("l", reach) + ")"
+                + " OR (" + sideEdge("c", reach) + ")"
+                + " OR EXISTS (SELECT 1 FROM Conversation s WHERE s.sideOfId = c.id AND " + sideEdge("s", reach) + "))";
     }
 
     /** The groups within {@code reach}, each the ids of a connected cluster of two or more conversations. */
@@ -227,17 +238,25 @@ public final class ConversationLinks {
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments and Reach.clause's literal paths; every value is bound
     private static List<Edge> edges(Reach reach) {
         var out = new ArrayList<Edge>();
-        reach.bind(JPA.em().createQuery("SELECT l.lower.id, l.higher.id FROM ConversationLink l WHERE 1 = 1"
-                        + reach.clause("l.lower.agent.id") + reach.clause("l.higher.agent.id"), Object[].class))
+        reach.bind(JPA.em().createQuery("SELECT l.lower.id, l.higher.id FROM ConversationLink l WHERE "
+                        + storedEdge("l", reach), Object[].class))
                 .getResultList()
                 .forEach(row -> out.add(new Edge((Long) row[0], (Long) row[1])));
-        reach.bind(JPA.em().createQuery("SELECT c.id, c.sideOfId FROM Conversation c WHERE c.sideOfId IS NOT NULL AND "
-                        + ConversationService.TOP_LEVEL + reach.clause("c.agent.id")
-                        + " AND EXISTS (SELECT 1 FROM Conversation o WHERE o.id = c.sideOfId" + reach.clause("o.agent.id")
-                        + ")", Object[].class))
+        reach.bind(JPA.em().createQuery("SELECT c.id, c.sideOfId FROM Conversation c WHERE " + sideEdge("c", reach),
+                        Object[].class))
                 .getResultList()
                 .forEach(row -> out.add(new Edge((Long) row[0], (Long) row[1])));
         return out;
+    }
+
+    private static String storedEdge(String link, Reach reach) {
+        return "1 = 1" + reach.clause(link + ".lower.agent.id") + reach.clause(link + ".higher.agent.id");
+    }
+
+    private static String sideEdge(String side, Reach reach) {
+        return side + ".sideOfId IS NOT NULL AND " + ConversationService.topLevel(side) + reach.clause(side + ".agent.id")
+                + " AND EXISTS (SELECT 1 FROM Conversation o WHERE o.id = " + side + ".sideOfId"
+                + reach.clause("o.agent.id") + ")";
     }
 
     private static Long root(Map<Long, Long> parent, Long id) {
