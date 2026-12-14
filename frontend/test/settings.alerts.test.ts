@@ -60,10 +60,11 @@ describe('Settings page — Alerts', () => {
     endpoints()
     const component = await mountAlerts()
 
-    expect(component.find('[data-testid="alerts-summary"]').text()).toBe(
+    expect(component.find('[data-testid="alerts-summary"]').text().replace(/\s+/g, ' ')).toBe(
       'A message on a channel you choose when work that runs without you fails: an LLM provider or MCP server stops'
-      + ' answering, and again when it recovers, a local sidecar or the browser fails to start, or a run of a recurring'
-      + ' task fails. Alerts are sent through the main agent\'s channel connections.')
+      + ' answering, and again when it recovers, a local sidecar or the browser fails to start, a run of a recurring'
+      + ' task fails, or a program a feature you turned on needs, such as ffmpeg, stops working, and again when it'
+      + ' works. Alerts are sent through the main agent\'s channel connections.')
   })
 
   it('says alerts are off, and saves a channel and target as one channel:target value', async () => {

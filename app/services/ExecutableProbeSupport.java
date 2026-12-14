@@ -123,7 +123,16 @@ public final class ExecutableProbeSupport {
      *                     when the binary is absent (empty string for none)
      */
     public static Result probeOnPath(String binary, String versionArg, String logLabel, String notFoundHint) {
-        return probeOnPath(new ProcessBuilder(binary, versionArg), binary, versionArg, logLabel, notFoundHint);
+        return probeOnPath(binary, binary, versionArg, logLabel, notFoundHint);
+    }
+
+    /**
+     * As {@link #probeOnPath(String, String, String, String)}, launching {@code program} in place of {@code binary}: a
+     * test's stand-in for it ({@link UvProbe#callWithStandInForTest}). The reasons still name {@code binary}.
+     */
+    public static Result probeOnPath(String program, String binary, String versionArg, String logLabel,
+            String notFoundHint) {
+        return probeOnPath(new ProcessBuilder(program, versionArg), binary, versionArg, logLabel, notFoundHint);
     }
 
     /**

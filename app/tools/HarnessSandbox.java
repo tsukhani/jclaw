@@ -448,6 +448,12 @@ public final class HarnessSandbox {
     /** Bound only by {@link #callWithDisplayEnvironmentForTest}, in place of JClaw's own. */
     private static final ScopedValue<DisplayEnvironment> DISPLAY_ENVIRONMENT_FOR_TEST = ScopedValue.newInstance();
 
+    /**
+     * Bound only by {@link #callWithSandboxProgramForTest}: what the readiness probes behind {@link #availability} launch
+     * in place of {@code sandbox-exec} or {@code bwrap}.
+     */
+    private static final ScopedValue<Path> SANDBOX_PROGRAM_FOR_TEST = ScopedValue.newInstance();
+
     /** Which PID namespace a confined run gets here, once a launch has shown it; a failure is probed again. */
     private static volatile @Nullable LinuxPids confinedRunPids;
 
@@ -2476,13 +2482,24 @@ public final class HarnessSandbox {
     }
 
     /**
+     * {@link #availability()} with bwrap launched again even where it launched before, so a sandbox that stopped
+     * starting while JClaw ran is seen (JF-1053). Its success is kept for the wraps, as any other launch's is.
+     */
+    public static Availability availabilityNow() {
+        bwrapLaunched = false;
+        return availability();
+    }
+
+    /**
      * Why {@code bwrap} cannot start a sandbox here, or null when it can. {@code bwrap} on PATH is not
      * enough: a kernel without unprivileged user namespaces, or Docker's default seccomp profile, lets
      * it start and then refuses its namespaces.
      */
     private static @Nullable String bwrapLaunchFailure() {
         if (bwrapLaunched) return null;
-        var probe = ExecutableProbeSupport.probeCapturing(RUNS_AS_ROOT ? BWRAP_PROBE_AS_ROOT : BWRAP_PROBE, "");
+        var argv = new ArrayList<>(RUNS_AS_ROOT ? BWRAP_PROBE_AS_ROOT : BWRAP_PROBE);
+        if (SANDBOX_PROGRAM_FOR_TEST.isBound()) argv.set(0, SANDBOX_PROGRAM_FOR_TEST.get().toString());
+        var probe = ExecutableProbeSupport.probeCapturing(argv, "");
         if (probe.available()) {
             bwrapLaunched = true;
             return null;
@@ -2593,6 +2610,17 @@ public final class HarnessSandbox {
                                                       Supplier<T> body) {
         return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST,
                 new MainFenceProbes(List.copyOf(withPerms), List.copyOf(plain), List.copyOf(filtered))).call(body::get);
+    }
+
+    /**
+     * Test seam (JF-1053): run {@code body} with {@code program} launched in place of {@code sandbox-exec} or
+     * {@code bwrap} by the readiness probes behind {@link #availability}, so a test has the sandbox stop starting and
+     * start again. A bwrap success it launches is kept as any launch's is, so a test that bound it ends with
+     * {@link #availabilityNow} outside it, which puts back this host's own answer. Bound on this thread only.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T> T callWithSandboxProgramForTest(Path program, Supplier<T> body) {
+        return ScopedValue.where(SANDBOX_PROGRAM_FOR_TEST, program).call(body::get);
     }
 
     /**
@@ -2757,7 +2785,8 @@ public final class HarnessSandbox {
 
     /** Why {@code sandbox-exec} is unusable, or null when it is on PATH. */
     private static @Nullable String missingSandboxExec() {
-        var probe = ExecutableProbeSupport.probeOnPath(SANDBOX_EXEC, "-p", "harness-sandbox", "");
+        var program = SANDBOX_PROGRAM_FOR_TEST.isBound() ? SANDBOX_PROGRAM_FOR_TEST.get().toString() : SANDBOX_EXEC;
+        var probe = ExecutableProbeSupport.probeOnPath(program, "-p", "harness-sandbox", "");
         // sandbox-exec has no --version and exits non-zero on a bare -p; treat a
         // clean "not found on PATH" as the only fatal signal for it.
         return !probe.available() && probe.reason().contains("not found on PATH") ? probe.reason() : null;

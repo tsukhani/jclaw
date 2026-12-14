@@ -12,7 +12,9 @@ import java.util.List;
  * <p>Probe lazily on first use and cache the result. A failure is probed again
  * after {@link ProbeCache#RETRY_FAILED_AFTER}, so a repair made while JClaw runs,
  * such as a Homebrew upgrade of a library ffmpeg links against, needs no restart.
- * A success is kept: an ffmpeg that breaks later fails in the run itself. The Settings UI
+ * A success is kept between {@link services.DependencyHealth}'s checks, each of which
+ * probes again through {@link #probe}, so an ffmpeg that breaks while JClaw is idle is
+ * reported before a run fails on it (JF-1053). The Settings UI
  * reads {@link #current} to surface an "ffmpeg missing" banner; {@code FrameSampler}
  * and {@code VoiceNoteEncoder} read it before spawning the process.
  */
@@ -46,6 +48,16 @@ public final class FfmpegProbe {
 
     public static void setForTest(ProbeResult forced) {
         CACHE.setForTest(forced);
+    }
+
+    /**
+     * Run {@code ffprobe -version} now. Uncached: {@code FrameSampler} learns ffprobe failed from the run itself and
+     * samples a fixed count of frames instead, so only {@code DependencyHealth} asks ahead of a run.
+     */
+    public static ProbeResult probeFfprobe() {
+        var r = ExecutableProbeSupport.probeOnPath(FfmpegProcess.builder(List.of("ffprobe", "-version")),
+                "ffprobe", "-version", "FfmpegProbe", "");
+        return new ProbeResult(r.available(), r.reason());
     }
 
     private static ProbeResult run() {

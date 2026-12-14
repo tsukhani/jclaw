@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: fifty-two methods `app/` may never call, enforced by
+holds them too: fifty-four methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -69,6 +69,10 @@ JClaw's own environment and the user's home where the fence looks for the X and 
 `ICEAUTHORITY`, `HOME`, the password database's home), so a test has it hide a cookie of its own rather than the
 operator's (JF-701); the files the running session names still come from `/proc` (JF-782), unless its overload is given
 a `SessionCookieScan` of the test's own, over a `proc` of its own whose reads a test can hold up (JF-826).
+`HarnessSandbox.callWithSandboxProgramForTest` launches a stand-in for `sandbox-exec` or `bwrap` in the readiness probes
+behind `availability`, whose bwrap success stays until `availabilityNow` outside it launches the host's own again,
+and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`,
+so a test has the sandbox or uv stop working and work again under `DependencyHealth`'s checks (JF-1053).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and

@@ -1,5 +1,7 @@
 package services;
 
+import java.nio.file.Path;
+import java.util.function.Supplier;
 
 /**
  * Detect whether {@code uv} (the Astral Python package/venv manager) runs.
@@ -22,6 +24,9 @@ public final class UvProbe {
 
     private static final ProbeCache<ProbeResult> CACHE =
             new ProbeCache<>(new ProbeResult(false, "uv probe has not run yet"));
+
+    /** Bound only by {@link #callWithStandInForTest}: the program a probe runs in place of {@code uv} on PATH. */
+    private static final ScopedValue<Path> STAND_IN_FOR_TEST = ScopedValue.newInstance();
 
     private UvProbe() {}
 
@@ -48,8 +53,18 @@ public final class UvProbe {
         CACHE.setForTest(forced);
     }
 
+    /**
+     * Test seam (JF-1053): while {@code body} runs on this thread, a probe runs {@code uv} in place of the {@code uv} on
+     * PATH, so a test has uv break and come back. {@code CapabilityRulesTest} fails the build if anything in
+     * {@code app/} calls it.
+     */
+    public static <T> T callWithStandInForTest(Path uv, Supplier<T> body) {
+        return ScopedValue.where(STAND_IN_FOR_TEST, uv).call(body::get);
+    }
+
     private static ProbeResult run() {
-        var r = ExecutableProbeSupport.probeOnPath("uv", "--version", "UvProbe",
+        var program = STAND_IN_FOR_TEST.isBound() ? STAND_IN_FOR_TEST.get().toString() : "uv";
+        var r = ExecutableProbeSupport.probeOnPath(program, "uv", "--version", "UvProbe",
                 " — install uv to enable the local sidecars");
         return new ProbeResult(r.available(), r.reason());
     }

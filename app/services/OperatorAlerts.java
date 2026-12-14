@@ -28,8 +28,9 @@ import java.util.function.Consumer;
  * Messages to the operator, on a channel they chose, when unattended work fails (JCLAW-1279): a
  * circuit breaker opening or recovering, a recurring task's occurrence failing for good or pausing the
  * task after too many in a row, an MCP server moved to the handshake protocol, stored credentials that
- * do not decrypt at boot, a persona file whose changes wait for the operator's approval, and a Python
- * sidecar or the browser tool's Chromium failing to start, then starting again.
+ * do not decrypt at boot, a persona file whose changes wait for the operator's approval, a Python
+ * sidecar or the browser tool's Chromium failing to start, then starting again, and a host dependency
+ * of a feature that is on stopping or working again ({@link DependencyHealth}).
  *
  * <p>{@link #KEY} holds the destination as a delivery spec ({@code telegram:<chat id>}), sent
  * through the main agent's bindings. Unset, nothing is decided and nothing is sent. The decision
@@ -39,8 +40,8 @@ import java.util.function.Consumer;
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
  * and an error quotes what JClaw was answered, so only the unreadable-credentials alert, a breaker
- * alert about a provider the operator configured and a sidecar's or the browser's start after an
- * outage leave the conversation unmarked.
+ * alert about a provider the operator configured, a sidecar's or the browser's start after an outage
+ * and a host dependency working again leave the conversation unmarked.
  */
 public final class OperatorAlerts {
 
@@ -245,6 +246,27 @@ public final class OperatorAlerts {
 
     public static String startedAgainAlert(String name, String feature) {
         return "JClaw: the %s started again; %s will no longer fail.".formatted(name, feature);
+    }
+
+    /**
+     * Called by {@link DependencyHealth} when a host dependency stops working, {@code failure} saying why, or works
+     * again after its outage was announced, {@code failure} null (JF-1053). The outage's reason quotes the dependency's
+     * own output; the recovery holds only JClaw's text and the operator's settings.
+     */
+    public static void onDependencyChanged(String dependency, String feature, @Nullable String failure) {
+        send(dependencyAlert(dependency, feature, failure), failure != null);
+    }
+
+    /**
+     * The outage text when {@code failure} says why {@code dependency} failed, the recovery text when it is null;
+     * {@code feature} names what fails without the dependency.
+     */
+    public static String dependencyAlert(String dependency, String feature, @Nullable String failure) {
+        if (failure == null) return "JClaw: %s works again; %s will no longer fail.".formatted(dependency, feature);
+        var reason = failure.strip().replaceAll("\\s+", " ");
+        if (reason.endsWith(".")) reason = reason.substring(0, reason.length() - 1);
+        return "JClaw alert: %s stopped working: %s. %s will fail until it is fixed.".formatted(dependency,
+                shorten(reason), feature.isEmpty() ? feature : Character.toUpperCase(feature.charAt(0)) + feature.substring(1));
     }
 
     /** Called once a boot when stored credentials do not decrypt under this installation's secret (JCLAW-1455). */

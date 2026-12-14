@@ -57,8 +57,9 @@ async function turnOff() {
     >
       A message on a channel you choose when work that runs without you fails: an
       LLM provider or MCP server stops answering, and again when it recovers, a
-      local sidecar or the browser fails to start, or a run of a recurring task
-      fails. Alerts are sent through the
+      local sidecar or the browser fails to start, a run of a recurring task
+      fails, or a program a feature you turned on needs, such as ffmpeg, stops
+      working, and again when it works. Alerts are sent through the
       <span class="font-mono">main</span> agent's channel connections.
     </p>
     <div class="bg-surface-elevated border border-border px-4 py-3 space-y-3">

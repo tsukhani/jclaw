@@ -25,6 +25,8 @@ public final class ConfigKeyCatalog {
             agent.*.shell.allowGlobalPaths
             agent.*.shell.bypassAllowlist
             alerts.delivery
+            alerts.dependency.*.state
+            alerts.dependency.wireguard.address
             app.timezone
             auth.admin.passwordHash
             auth.credentialVersion

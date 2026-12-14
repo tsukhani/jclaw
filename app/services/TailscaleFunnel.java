@@ -115,6 +115,12 @@ public final class TailscaleFunnel {
         return fresh;
     }
 
+    /** {@link #status()} probed now rather than served from the cache, which then holds the new result (JF-1053). */
+    public static Status statusNow() {
+        invalidateStatusCache();
+        return status();
+    }
+
     /** The node's public HTTPS base URL (e.g. {@code https://host.tailnet.ts.net}), or null. */
     public static @Nullable String publicBaseUrl() { return publicBaseUrl(runner()); }
 

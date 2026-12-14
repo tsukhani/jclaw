@@ -8,14 +8,16 @@ import java.nio.file.Paths;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * One-shot health check for the {@code tesseract} binary that Apache Tika
+ * Health check for the {@code tesseract} binary that Apache Tika
  * shells out to for OCR. Apache Tika's TesseractOCRParser fires opportunistically
  * when the binary is on PATH and silently no-ops otherwise — so without an
  * explicit probe, deployers learn that OCR is broken only by feeding an image
  * to {@code DocumentsTool} and getting empty text back.
  *
- * <p>{@link jobs.TesseractProbeJob} runs {@link #probe()} once at boot and
- * logs at WARN if the binary is missing or returns non-zero. {@link tools.DocumentsTool}
+ * <p>{@link jobs.TesseractProbeJob} runs {@link #probe()} at boot and
+ * logs at WARN if the binary is missing or returns non-zero, and
+ * {@link DependencyHealth} runs {@link #refresh()} every 15 minutes while OCR is on,
+ * alerting the operator when it stops working (JF-1053). {@link tools.DocumentsTool}
  * consults {@link #current()} when a parse returns empty text, and appends
  * a clear install hint instead of the silently-empty default.
  */

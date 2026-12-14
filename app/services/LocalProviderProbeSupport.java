@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
 import utils.HttpFactories;
+import utils.HttpKeys;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -25,10 +26,22 @@ public final class LocalProviderProbeSupport {
      * LM Studio Express/Node upgrade-event hang the JDK driver had to dodge is structurally absent.
      */
     public static Result probeModels(String baseUrl, String notRunningLabel) {
-        var req = new Request.Builder()
+        return probeModels(baseUrl, notRunningLabel, null);
+    }
+
+    /**
+     * {@link #probeModels(String, String)} sending {@code apiKey}, when there is one, as the Bearer token the provider's
+     * LLM calls carry: a server started with an API key answers {@code /models} 401 without it. The key goes only to
+     * {@code baseUrl}, and no reason quotes it.
+     */
+    public static Result probeModels(String baseUrl, String notRunningLabel, @Nullable String apiKey) {
+        var builder = new Request.Builder()
                 .url(baseUrl + "/models")
-                .get()
-                .build();
+                .get();
+        if (apiKey != null && !apiKey.isBlank()) {
+            builder.header(HttpKeys.AUTHORIZATION, HttpKeys.BEARER_PREFIX + apiKey.strip());
+        }
+        var req = builder.build();
         var call = HttpFactories.llmSingleShot().newCall(req);
         call.timeout().timeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         try (var resp = call.execute()) {

@@ -52,6 +52,8 @@ public final class WireGuardAccess {
             + "JClaw uses one public address at a time.";
 
     private static final String CATEGORY = "wireguard";
+    /** What a check JClaw's own nonce limit skipped records: it says nothing of the address. */
+    private static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
     private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(10);
     private static final int MAX_ANSWER_BYTES = 256;
     private static final int MAX_NONCE_CHARS = 64;
@@ -261,7 +263,7 @@ public final class WireGuardAccess {
     /** Null when a request to {@code baseUrl} came back to this JVM carrying its nonce, else why it did not. */
     static @Nullable String failureOf(String baseUrl) {
         var nonce = mintNonce();
-        if (nonce == null) return "Too many checks are running at once. JClaw checks again in a minute.";
+        if (nonce == null) return TOO_MANY_CHECKS;
         try {
             var url = HttpUrl.get(baseUrl + PROBE_PATH).newBuilder().addQueryParameter("nonce", nonce).build();
             var override = transportForTest;
@@ -285,6 +287,7 @@ public final class WireGuardAccess {
 
     static Check record(String url, @Nullable String failure) {
         synchronized (RECORDING) {
+            if (!TOO_MANY_CHECKS.equals(failure)) DependencyHealth.recordWireGuard(url, failure);
             var now = AppClock.now();
             var state = failure == null ? State.ANSWERING : State.NOT_ANSWERING;
             var previous = last;
@@ -314,9 +317,11 @@ public final class WireGuardAccess {
         transportForTest = client;
     }
 
+    /** Also drops the alert state the checks left (JF-1053), so a later class's first check starts from none. */
     public static void resetForTest() {
         last = null;
         PENDING.clear();
         transportForTest = null;
+        DependencyHealth.forget(DependencyHealth.WIREGUARD);
     }
 }

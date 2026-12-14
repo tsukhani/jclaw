@@ -13,11 +13,13 @@ import services.OcrInstallHint;
  * empty text") so deployers see exactly what they lose without running an
  * OCR-bearing document through {@link tools.DocumentsTool} themselves.
  *
- * <p>Run-once-at-boot is intentional: re-probing on every parse adds a
- * subprocess fork to the hot path for no benefit (operators install or remove
- * tesseract via the OS package manager, not at runtime). A restart picks up
- * the new state. Off the boot thread (JF-270): waiting for {@code tesseract --version}
- * held the port closed for about 190 ms, and a reader that comes first probes itself.
+ * <p>This job probes once, at boot: re-probing on every parse would add a
+ * subprocess fork to the hot path. Later changes are seen without a restart:
+ * {@link services.DependencyHealth} probes again every 15 minutes while OCR is on,
+ * {@code /api/ocr/status} probes on each read, and a failure is probed again after
+ * {@link services.ProbeCache#RETRY_FAILED_AFTER} (JF-1053). Off the boot thread (JF-270):
+ * waiting for {@code tesseract --version} held the port closed for about 190 ms, and a
+ * reader that comes first probes itself.
  */
 @OnApplicationStart(async = true)
 @NoTransaction // No DB access — just probes the tesseract binary; skip the JPA wrapper.
