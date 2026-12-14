@@ -2106,7 +2106,7 @@ class StreamingTurnEngineTest extends UnitTest {
         long generation = ConversationQueue.tryAcquireOwnership(convo.id,
                 new ConversationQueue.QueuedMessage(text, convo.channelType, convo.peerId, convo.agent),
                 new AtomicBoolean());
-        return new TurnOwnership.Owned(generation, false, List.of(), null);
+        return new TurnOwnership.Owned(generation, false, List.of(), null, null);
     }
 
     /** What the wait on a call returned, and the cancel lines it logged. */
