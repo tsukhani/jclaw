@@ -3,6 +3,7 @@ package controllers;
 import agents.ToolRegistry;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
@@ -24,6 +25,7 @@ import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.NoTransaction;
 import play.mvc.Controller;
+import play.mvc.Http;
 import play.mvc.With;
 import services.EventLogger;
 import services.McpServerService;
@@ -33,6 +35,7 @@ import utils.ApiResponses;
 import utils.JsonArgs;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +61,8 @@ import static utils.GsonHolder.GSON;
  *       {@code MCP_TOOL_UNREGISTER})</li>
  *   <li>{@code POST /api/mcp-servers/{id}/test} — synchronous test:
  *       throwaway client tries initialize + tools/list, returns
- *       success+tool count or error message</li>
+ *       success+tool count or error message; a body tests changed
+ *       transport fields over the saved config and saves nothing</li>
  *   <li>{@code GET /api/mcp-servers/view} — an MCP Apps view page, for the web chat's frame</li>
  *   <li>{@code POST /api/mcp-servers/view/call} — a tool call from that view, on its own server</li>
  *   <li>{@code GET /api/mcp-servers/elicitations} — the servers' forms waiting in a web-chat conversation</li>
@@ -216,7 +220,6 @@ public class ApiMcpServersController extends Controller {
         // (under the OLD name) before re-syncing under the new one. Otherwise
         // McpConnectionManager would carry a stale entry forever.
         var priorName = row.name;
-        var priorConfig = McpServerService.explodeConfigJson(row.transport, row.configJson);
         applyRenameIfPresent(row, body);
         if (body.has(KEY_ENABLED) && !body.get(KEY_ENABLED).isJsonNull()) {
             row.enabled = body.get(KEY_ENABLED).getAsBoolean();
@@ -229,9 +232,6 @@ public class ApiMcpServersController extends Controller {
         var viewToolsEverywhere = readViewToolsEverywhere(body);
         requireOperatorForViewToolsChange(row.offerViewToolsEverywhere, viewToolsEverywhere);
         if (viewToolsEverywhere != null) row.offerViewToolsEverywhere = viewToolsEverywhere;
-        if (body.has(KEY_TRANSPORT) && !body.get(KEY_TRANSPORT).isJsonNull()) {
-            row.transport = readTransport(body);
-        }
         // JCLAW-1443: the operator setting the protocol ends the note that JClaw switched it, and
         // any edit to how the server is reached earns its probe another chance.
         var protocol = readProtocol(body);
@@ -242,13 +242,7 @@ public class ApiMcpServersController extends Controller {
             row.probeTimedOutAt = null;
         }
         if (touchesTransportConfig(body)) {
-            // Guarded on the row's transport rather than the body's: a body that omits
-            // `transport` but carries a new `command` rewrites what an existing STDIO server
-            // executes, which is the same authority as creating one.
-            requireMainForStdio(row.transport);
-            requireOperatorWhileFenceLoosened(row);
-            restoreMaskedSecrets(body, priorConfig);
-            row.configJson = McpServerService.mergeConfigJson(row.transport, row.configJson, body);
+            mergeTransport(row, body);
             row.probeTimedOutAt = null;
         }
         applyFence(row, body);
@@ -310,14 +304,79 @@ public class ApiMcpServersController extends Controller {
     }
 
     @SuppressWarnings("java:S2259")
-    @Operation(summary = "Test an MCP server connection by id (probe); returns success, toolCount, toolNames")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = McpServerService.TestResult.class)))
+    @RequestBody(required = false, content = @Content(schema = @Schema(implementation = McpServerRequest.class)))
+    @Operation(summary = "Test an MCP server connection by id (probe); returns success, toolCount, toolNames. A body "
+            + "with transport, command, args, env, url or headers tests those over the saved config, merged as PUT "
+            + "merges them, and saves nothing: test a change this way before saving it")
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): the probe connects to the server, "
-            + "and starts a STDIO server's command")
+            + "and starts a STDIO server's command; a body's changes meet PUT's refusals, and runUnfenced, "
+            + "fenceReadable and mayOpenApps are the saved ones")
     public static void test(Long id) {
         RequestPrincipal.requireOperatorOrMain("test an MCP server");
         var row = requireServer(id);
-        var result = McpServerService.testConnection(row);
-        renderJSON(gson.toJson(result));
+        var body = readOptionalJsonBody();
+        var tested = body == null ? row : candidate(row, body);
+        renderJSON(gson.toJson(McpServerService.testConnection(tested)));
+    }
+
+    /**
+     * {@code saved} with the body's transport fields merged on as {@link #update} merges them, never saved, so a change
+     * can be tried before it is kept (JF-1062). It starts behind the saved fence, so a body that changes the fence is
+     * refused: an agent's as a save refuses it, the operator's because only a save changes it.
+     */
+    private static McpServer candidate(McpServer saved, JsonObject body) {
+        var unfenced = readFenceSwitch(body, KEY_RUN_UNFENCED);
+        var readable = readFenceReadable(body);
+        var opensApps = readFenceSwitch(body, KEY_MAY_OPEN_APPS);
+        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), saved, unfenced, readable, opensApps);
+        if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
+        if (McpServerFence.changes(saved, unfenced, readable, opensApps)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ("A test runs behind the server's saved fence: save a"
+                    + " change to %s, %s or %s before testing with it.").formatted(KEY_RUN_UNFENCED, KEY_FENCE_READABLE,
+                    KEY_MAY_OPEN_APPS));
+        }
+        var candidate = McpServerService.unsavedCopy(saved);
+        if (touchesTransportConfig(body)) mergeTransport(candidate, body);
+        try {
+            McpServerService.validate(candidate);
+        } catch (IllegalArgumentException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ApiResponses.messageOf(e));
+        }
+        refuseLooseningUnlocked(candidate, McpServerFence.Looseness.of(saved));
+        return candidate;
+    }
+
+    /** The request's JSON object, or null when it has no body; a body that is not one is a 400. */
+    private static @Nullable JsonObject readOptionalJsonBody() {
+        String text;
+        try {
+            text = new String(Http.Request.current().body.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException _) {
+            text = "";
+        }
+        if (text.isBlank()) return null;
+        try {
+            return JsonParser.parseString(text).getAsJsonObject();
+        } catch (RuntimeException _) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The body must be a JSON object");
+            throw ApiResponses.unreachable();
+        }
+    }
+
+    /**
+     * Merges the body's transport, command, args, env, url and headers onto {@code server} as a save does, refusing what a
+     * save refuses. Guarded on the server's transport once the body's is applied: a body that omits {@code transport}
+     * but carries a new {@code command} rewrites what an existing STDIO server executes, the same authority as creating
+     * one.
+     */
+    private static void mergeTransport(McpServer server, JsonObject body) {
+        var prior = McpServerService.explodeConfigJson(server.transport, server.configJson);
+        if (body.has(KEY_TRANSPORT) && !body.get(KEY_TRANSPORT).isJsonNull()) server.transport = readTransport(body);
+        requireMainForStdio(server.transport);
+        requireOperatorWhileFenceLoosened(server);
+        restoreMaskedSecrets(body, prior);
+        server.configJson = McpServerService.mergeConfigJson(server.transport, server.configJson, body);
     }
 
     /**

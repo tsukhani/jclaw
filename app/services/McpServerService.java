@@ -493,6 +493,27 @@ public final class McpServerService {
         }
     }
 
+    /**
+     * A copy of {@code row} that is never saved, for testing a change before it is: it keeps the row's id, so a loosened
+     * server's start finds its own record and runner files as the saved row's does, and its fence and project files.
+     */
+    public static McpServer unsavedCopy(McpServer row) {
+        var copy = new McpServer();
+        copy.id = row.id;
+        copy.name = row.name;
+        copy.enabled = row.enabled;
+        copy.requiresApproval = row.requiresApproval;
+        copy.offerViewToolsEverywhere = row.offerViewToolsEverywhere;
+        copy.runUnfenced = row.runUnfenced;
+        copy.mayOpenApps = row.mayOpenApps;
+        copy.fenceReadable = row.fenceReadable;
+        copy.savedProjectFiles = row.savedProjectFiles;
+        copy.transport = row.transport;
+        copy.configJson = row.configJson;
+        copy.protocol = row.protocol;
+        return copy;
+    }
+
     // MustBeClosed: the client owns the transport, and McpEraDetection or the caller closes the client.
     @SuppressWarnings("MustBeClosed")
     private static McpClient testClient(McpServer row, String clientVersion, McpClient.Opening opening) {

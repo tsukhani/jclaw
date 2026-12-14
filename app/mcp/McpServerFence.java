@@ -116,12 +116,17 @@ public final class McpServerFence {
      */
     public static @Nullable String changeRefusal(boolean agentOriginated, McpServer server, @Nullable Boolean unfenced,
                                                  @Nullable List<String> readable, @Nullable Boolean mayOpenApps) {
-        boolean changes = unfenced != null && unfenced != server.runUnfenced
-                || readable != null && !readable.equals(server.fenceReadableFiles())
-                || mayOpenApps != null && mayOpenApps != server.mayOpenApps;
-        if (!changes || !agentOriginated) return null;
+        if (!agentOriginated || !changes(server, unfenced, readable, mayOpenApps)) return null;
         return "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio server"
                 + " starts behind, the same fence the Main Agent's own commands run behind.";
+    }
+
+    /** Whether {@code unfenced}, {@code readable} and {@code mayOpenApps} change {@code server}'s fence; null leaves one as it is. */
+    public static boolean changes(McpServer server, @Nullable Boolean unfenced, @Nullable List<String> readable,
+                                  @Nullable Boolean mayOpenApps) {
+        return unfenced != null && unfenced != server.runUnfenced
+                || readable != null && !readable.equals(server.fenceReadableFiles())
+                || mayOpenApps != null && mayOpenApps != server.mayOpenApps;
     }
 
     /** Whether the operator has loosened {@code server}'s fence in any of the three ways only the operator may. */

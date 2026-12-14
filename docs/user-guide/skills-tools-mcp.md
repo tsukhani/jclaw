@@ -303,7 +303,7 @@ A server can also answer by sending JClaw on to another address, which is called
 
 ### Testing a server
 
-Each row has a **Test connection** button, and so does a server's edit form. Save a new server first, then test it. JClaw connects, lists the server's tools, and reports back, including which MCP protocol version it connected with and whether the server offers MCP v2. A successful test means the server is reachable and speaks MCP; if it fails, the error message is shown inline so you can fix the config. The test uses a connection of its own and leaves the live one alone.
+Each row has a **Test connection** button, and so does a server's edit form. Save a new server first, then test it. JClaw connects, lists the server's tools, and reports back, including which MCP protocol version it connected with and whether the server offers MCP v2. A successful test means the server is reachable and speaks MCP; if it fails, the error message is shown inline so you can fix the config. The test uses a connection of its own and leaves the live one alone. The Main Agent can test a change to a server before it saves it, and its instructions tell it to save only a change that connects, so a failed fix leaves the server as it was.
 
 A successful test does not guarantee a server's tools will work end to end. You still need to attach it to an agent and try one.
 
