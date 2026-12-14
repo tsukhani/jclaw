@@ -249,7 +249,7 @@ export interface Conversation {
   compactionCount?: number
   /** JF-1028: the conversation's tags, normalized and sorted. Absent on rows from before tags → none. */
   tags?: string[]
-  /** JF-1029: how many conversations this one links to, its implicit side links included. */
+  /** JF-1029: how many stored links the conversation has. A side conversation's link to its origin is not counted; `links` lists it. */
   linkCount?: number
   /** JF-1029: the conversation's links, on the single-conversation read only. */
   links?: ConversationLink[]
