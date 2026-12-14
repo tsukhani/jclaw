@@ -11,6 +11,7 @@ import org.apache.tika.parser.Parser;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Shared Apache Tika instances for the entire application. Both Tika
@@ -38,8 +39,14 @@ public final class TikaHolder {
             "org.apache.tika.parser.pkg.RarParser",
             "org.apache.tika.parser.microsoft.JackcessParser");
 
+    /**
+     * Tika 4.3's JsonParser writes each scalar as a "key: value" line, which drops the brackets and nesting an agent
+     * reading a .json needs. Without it JSON falls back to the text parser and reads as written (TIKA-5067).
+     */
+    private static final List<String> STRUCTURE_LOSING_PARSERS = List.of("org.apache.tika.parser.json.JsonParser");
+
     public static final AutoDetectParser PARSER = new AutoDetectParser(new DefaultParser(
-            MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), licenseExcludedParsers()));
+            MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excludedParsers()));
 
     /** Built from PARSER — a bare {@code new Tika()} would walk the parser registry again. */
     public static final Tika TIKA = new Tika(new DefaultDetector(), PARSER);
@@ -47,9 +54,9 @@ public final class TikaHolder {
     private TikaHolder() {}
 
     @SuppressWarnings("unchecked")
-    private static Collection<Class<? extends Parser>> licenseExcludedParsers() {
+    private static Collection<Class<? extends Parser>> excludedParsers() {
         var out = new ArrayList<Class<? extends Parser>>();
-        for (var name : LICENSE_EXCLUDED_PARSERS) {
+        for (var name : Stream.concat(LICENSE_EXCLUDED_PARSERS.stream(), STRUCTURE_LOSING_PARSERS.stream()).toList()) {
             try {
                 // initialize=false: running the class initializer would need the excluded jar.
                 out.add((Class<? extends Parser>) Class.forName(

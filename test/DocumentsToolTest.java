@@ -77,6 +77,16 @@ class DocumentsToolTest extends TransactionalUnitTest {
         assertEquals(tmp.resolve("report-3.docx"), out);
     }
 
+    @Test
+    void aJsonFileReadsAsWrittenWithItsBracketsAndNesting() throws Exception {
+        var json = "{\"name\":\"widget\",\"tags\":[\"a\",\"b\"],\"nested\":{\"ok\":true,\"note\":null}}";
+        var file = tmp.resolve("data.json");
+        Files.writeString(file, json);
+
+        // Tika's text parser ends what it extracts with a newline of its own, as it does for a .txt.
+        assertEquals(json + "\n", DocumentsTool.readDocument(file));
+    }
+
     // ----- JCLAW-177: Tika TesseractOCRParser integration ---------------------
 
     @Test
