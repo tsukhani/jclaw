@@ -28,7 +28,7 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
     private static LocalSidecarDaemon.Config testConfig() {
         return new LocalSidecarDaemon.Config(
                 "sidecar/none", "data/none", "test.sidecar.jclaw830", 9999, 5,
-                "test", "test-sidecar", "test sidecar", "hint", RuntimeException::new);
+                "test", "test-sidecar", "test sidecar", "test feature", "hint", RuntimeException::new);
     }
 
     private static void awaitUninterruptibly(CountDownLatch latch) {
@@ -161,7 +161,7 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
     private static LocalSidecarDaemon.Config configOnPort(int port) {
         return new LocalSidecarDaemon.Config(
                 "sidecar/none", "data/none", "test.sidecar.jclaw989", port, 5,
-                "test", "test-sidecar", "test sidecar", "hint", RuntimeException::new);
+                "test", "test-sidecar", "test sidecar", "test feature", "hint", RuntimeException::new);
     }
 
     private static ServerSocket boundLoopbackSocket() throws Exception {

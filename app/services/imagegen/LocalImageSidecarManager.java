@@ -34,7 +34,7 @@ public final class LocalImageSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/image", "data/image-models", "imagegen.local", 9527, 180,
-            "imagegen", "image-sidecar", "image sidecar",
+            "imagegen", "image-sidecar", "image sidecar", "local image generation",
             "the first launch installs ~GB of Python deps (torch/diffusers); pre-warm it from Settings",
             ImageGenerationException::new));
 

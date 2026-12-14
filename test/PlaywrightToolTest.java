@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.OperatorAlerts;
 import services.decision.DecisionSettings;
 import tools.BrowserScreenLog;
 import tools.BrowserScreenProxy;
@@ -1137,6 +1138,87 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             assertNull(liveSession(agent.name), "no session survives a launch that could not be screened");
         } finally {
             PlaywrightBrowserTool.closeSession(agent.name);
+        }
+    }
+
+    // ─── JF-1054: the operator is told once when the browser cannot start, and once when it can again ───
+
+    private static final String CHROMIUM = "browser tool's Chromium";
+    private static final String SCREEN_DOWN = "the browser's network screen could not start: bound port in use";
+    private static final OperatorAlerts.Sent CHROMIUM_DOWN = new OperatorAlerts.Sent(
+            "JClaw alert: the browser tool's Chromium failed to start: " + SCREEN_DOWN
+                    + ". The browser tool will fail until it starts.", true);
+
+    @Test
+    void aBrowserThatCannotStartIsAlertedOnceAndTheToolResultIsUnchanged() throws Exception {
+        var origin = "http://127.0.0.1:" + freedPort();
+        var tool = new PlaywrightBrowserTool();
+        endChromiumOutage();
+        try {
+            var results = new ArrayList<String>();
+            var sent = sentNamingChromium(() -> PlaywrightBrowserTool.callWithFailingScreenForTest(() -> {
+                results.add(executeAt(tool, origin, navigateTo(origin + "/")));
+                results.add(executeAt(tool, origin, navigateTo(origin + "/")));
+                return null;
+            }));
+
+            assertEquals(List.of("Error: " + SCREEN_DOWN, "Error: " + SCREEN_DOWN), results);
+            assertEquals(List.of(CHROMIUM_DOWN), sent, "the second failure is the same outage");
+        } finally {
+            PlaywrightBrowserTool.closeSession(agent.name);
+            endChromiumOutage();
+        }
+    }
+
+    @Test
+    void aBrowserThatStartsAfterAnAnnouncedOutageSendsOneRecovery() throws Exception {
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        var server = namedPages("up");
+        var origin = origin(server);
+        var tool = new PlaywrightBrowserTool();
+        endChromiumOutage();
+        try {
+            var results = new ArrayList<String>();
+            var sent = sentNamingChromium(() -> {
+                PlaywrightBrowserTool.callWithFailingScreenForTest(
+                        () -> executeAt(tool, origin, navigateTo(origin + "/up")));
+                results.add(executeAt(tool, origin, navigateTo(origin + "/up")));
+                PlaywrightBrowserTool.closeSession(agent.name);
+                results.add(executeAt(tool, origin, navigateTo(origin + "/up")));
+            });
+
+            assertEquals(List.of("Page: up\n\nup", "Page: up\n\nup"), results);
+            assertEquals(List.of(CHROMIUM_DOWN, new OperatorAlerts.Sent(
+                    "JClaw: the browser tool's Chromium started again; the browser tool will no longer fail.", false)), sent,
+                    "a launch with no outage running sends nothing");
+        } finally {
+            PlaywrightBrowserTool.closeSession(agent.name);
+            server.stop(0);
+            endChromiumOutage();
+        }
+    }
+
+    /** Ends any outage an earlier test left announced, with no destination set, so nothing is sent. */
+    private static void endChromiumOutage() {
+        OperatorAlerts.onStarted(CHROMIUM, "the browser tool");
+    }
+
+    /** The browser alerts {@code body} sends with a web destination set, the destination put back after. */
+    private static List<OperatorAlerts.Sent> sentNamingChromium(Runnable body) {
+        var before = ConfigService.get(OperatorAlerts.KEY);
+        ConfigService.set(OperatorAlerts.KEY, "web:" + Long.MAX_VALUE);
+        try {
+            return OperatorAlerts.captureSentForTest(body).stream().filter(s -> s.text().contains(CHROMIUM)).toList();
+        } finally {
+            if (before == null) ConfigService.delete(OperatorAlerts.KEY);
+            else ConfigService.set(OperatorAlerts.KEY, before);
+        }
+    }
+
+    private static int freedPort() throws IOException {
+        try (var probe = new ServerSocket()) {
+            probe.bind(new InetSocketAddress("127.0.0.1", 0));
+            return probe.getLocalPort();
         }
     }
 

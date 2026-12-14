@@ -21,6 +21,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,7 +68,8 @@ public final class LocalSidecarDaemon {
     /**
      * Per-domain configuration. {@code fail} builds the domain's runtime
      * exception (e.g. {@code ImageGenerationException::new}); {@code displayName}
-     * and {@code startupHint} template the operator-facing messages verbatim.
+     * and {@code startupHint} template the operator-facing messages verbatim, and
+     * {@code feature} names, lowercase, what fails while the sidecar cannot start.
      */
     public record Config(
             String sidecarSubdir,
@@ -78,6 +80,7 @@ public final class LocalSidecarDaemon {
             String logChannel,
             String threadPrefix,
             String displayName,
+            String feature,
             String startupHint,
             BiFunction<String, Throwable, RuntimeException> fail) {}
 
@@ -118,6 +121,18 @@ public final class LocalSidecarDaemon {
     private volatile @Nullable Process process;
     private volatile @Nullable Thread outDrain;
     private volatile @Nullable Thread errDrain;
+    private volatile @Nullable StderrTail stderrTail;
+
+    /** One per spawned child, so a drain still emptying a stopped child's pipe cannot write into its successor's. */
+    private static final class StderrTail {
+        volatile @Nullable String lastLine;
+    }
+
+    /** How long a child that exited may take to hand its last stderr lines to the drain. */
+    private static final Duration STDERR_FLUSH = Duration.ofSeconds(1);
+
+    /** Bound only by {@link #callWithLaunchCommandForTest}. */
+    private static final ScopedValue<List<String>> LAUNCH_COMMAND_FOR_TEST = ScopedValue.newInstance();
 
     public LocalSidecarDaemon(Config cfg) {
         this.cfg = cfg;
@@ -216,9 +231,10 @@ public final class LocalSidecarDaemon {
      */
     public void spawn(@Nullable String model, @Nullable String hfToken) {
         if (System.currentTimeMillis() < spawnFailedUntil) {
-            throw cfg.fail().apply(
-                    "%s recently failed to start (%s) — retrying automatically in under a minute"
-                            .formatted(cfg.displayName(), spawnFailureMessage), null);
+            var cooldown = "%s recently failed to start (%s) — retrying automatically in under a minute"
+                    .formatted(cfg.displayName(), spawnFailureMessage);
+            alertStartFailed(cooldown);
+            throw cfg.fail().apply(cooldown, null);
         }
         try {
             spawnNow(model, hfToken);
@@ -231,9 +247,26 @@ public final class LocalSidecarDaemon {
             throw cfg.fail().apply(e.getMessage(), null);
         } catch (RuntimeException e) {
             spawnFailedUntil = System.currentTimeMillis() + SPAWN_FAILURE_COOLDOWN_MS;
-            spawnFailureMessage = e.getMessage();
+            var thrown = e.getMessage();
+            var message = thrown != null ? thrown : e.toString();
+            spawnFailureMessage = message;
+            alertStartFailed(message);
             throw e;
         }
+    }
+
+    private void alertStartFailed(String reason) {
+        OperatorAlerts.onStartFailed(cfg.displayName(), cfg.feature(), reason);
+    }
+
+    /**
+     * Test seam (JF-1054): run {@code body} with every sidecar it spawns launched as {@code command} in place of
+     * {@code uv run serve.py ...}, in the same directory and environment, so a test can start a stand-in that exits,
+     * hangs or stays up. Bound on this thread only, the one that calls {@link #spawn(String, String)}.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T> T callWithLaunchCommandForTest(List<String> command, Supplier<T> body) {
+        return ScopedValue.where(LAUNCH_COMMAND_FOR_TEST, List.copyOf(command)).call(body::get);
     }
 
     /** JCLAW-830: internal marker that {@code spawnNow} raced a {@link #stop()}
@@ -254,7 +287,7 @@ public final class LocalSidecarDaemon {
         }
         reapOrphanedSquatter();
         int idleMin = ConfigService.getInt(cfg.configPrefix() + ".idleTimeoutMinutes", 15);
-        var cmd = List.of("uv", "run", SERVE_SCRIPT,
+        var cmd = LAUNCH_COMMAND_FOR_TEST.isBound() ? LAUNCH_COMMAND_FOR_TEST.get() : List.of("uv", "run", SERVE_SCRIPT,
                 "--host", "127.0.0.1",
                 "--port", String.valueOf(port()),
                 "--model", model,
@@ -300,21 +333,24 @@ public final class LocalSidecarDaemon {
                         "%s start was canceled by a concurrent stop".formatted(cfg.displayName()));
             }
             process = proc;
+            var tail = new StderrTail();
+            stderrTail = tail;
             // The sidecar writes operational lines (listening, request logs, idle-exit)
             // to stderr; stdout carries nothing (payloads go over the HTTP socket). Drain
             // both on VTs so a full pipe never blocks the child.
             outDrain = Thread.ofVirtual().name(cfg.threadPrefix() + "-stdout")
-                    .start(() -> drain(proc.getInputStream(), false));
+                    .start(() -> drain(proc.getInputStream(), null));
             errDrain = Thread.ofVirtual().name(cfg.threadPrefix() + "-stderr")
-                    .start(() -> drain(proc.getErrorStream(), true));
+                    .start(() -> drain(proc.getErrorStream(), tail));
         }
         EventLogger.info(cfg.logChannel(),
                 "%s starting (model=%s port=%d)".formatted(cfg.displayName(), model, port()));
     }
 
-    /** Block until {@code /health} responds or the startup deadline elapses. Runs
-     *  without holding any monitor {@link #stop()} needs; invoke from inside the
-     *  single-flight section that launched the process ({@link #singleFlight(Supplier)}). */
+    /** Block until {@code /health} responds or the startup deadline elapses, or end at once
+     *  when a {@link #stop()} cancels the start. Runs without holding any monitor
+     *  {@link #stop()} needs; invoke from inside the single-flight section that launched
+     *  the process ({@link #singleFlight(Supplier)}). */
     public void awaitHealthy() {
         int timeoutS = ConfigService.getInt(cfg.configPrefix() + ".startupTimeoutSeconds", cfg.defaultStartupTimeoutS());
         // JCLAW-830: if stop() intervenes while we poll, abort promptly instead of
@@ -322,13 +358,16 @@ public final class LocalSidecarDaemon {
         long genAtStart = stopGeneration;
         long deadline = System.nanoTime() + timeoutS * 1_000_000_000L;
         while (System.nanoTime() < deadline) {
-            if (stopGeneration != genAtStart) {
-                throw cfg.fail().apply(
-                        "%s startup was canceled by a concurrent stop".formatted(cfg.displayName()), null);
-            }
+            if (stopGeneration != genAtStart) throw startupCanceled();
             Process p = process; // volatile snapshot — stop() may null it under us
-            if (p != null && !p.isAlive()) {
-                throw cfg.fail().apply(startupExitMessage(p.exitValue()), null);
+            // Only stop() unpublishes the child spawn() published, and it may have run before genAtStart was read.
+            if (p == null) throw startupCanceled();
+            if (!p.isAlive()) {
+                // A stop() since the generation check above killed it: a cancellation, not a failed start.
+                if (stopGeneration != genAtStart) throw startupCanceled();
+                var message = startupExitMessage(p.exitValue());
+                alertStartupExit(message);
+                throw cfg.fail().apply(message, null);
             }
             if (isHealthy()) return;
             try {
@@ -338,9 +377,33 @@ public final class LocalSidecarDaemon {
                 throw cfg.fail().apply("interrupted while waiting for " + cfg.displayName(), e);
             }
         }
-        throw cfg.fail().apply(
-                "%s did not become healthy within %ds — %s".formatted(cfg.displayName(), timeoutS, cfg.startupHint()),
-                null);
+        if (stopGeneration != genAtStart) throw startupCanceled();
+        var timedOut = "%s did not become healthy within %ds — %s"
+                .formatted(cfg.displayName(), timeoutS, cfg.startupHint());
+        alertStartFailed(timedOut);
+        throw cfg.fail().apply(timedOut, null);
+    }
+
+    private RuntimeException startupCanceled() {
+        return cfg.fail().apply("%s startup was canceled by a concurrent stop".formatted(cfg.displayName()), null);
+    }
+
+    /** Alert {@code message} plus the last non-blank line the exited child wrote to stderr, which usually names the cause. */
+    private void alertStartupExit(String message) {
+        var drain = errDrain;
+        var tail = stderrTail;
+        boolean interrupted = false;
+        if (drain != null) {
+            try {
+                drain.join(STDERR_FLUSH);
+            } catch (InterruptedException _) {
+                interrupted = true;
+            }
+        }
+        var line = tail == null ? null : tail.lastLine;
+        alertStartFailed(line == null ? message : message + "; its last stderr line: " + line.strip());
+        // Only now: the alert reads ConfigService, which can reach H2, and an interrupt closes its file channel.
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     /**
@@ -507,9 +570,9 @@ public final class LocalSidecarDaemon {
             // (the body is tiny, so this is cheap).
             var body = new String(resp.body().bytes(), StandardCharsets.UTF_8);
             if (!resp.isSuccessful()) return false;
-            if (expectedModel == null || expectedModel.isBlank()) return true;
+            if (expectedModel == null || expectedModel.isBlank()) return started();
             var served = healthModel(body);
-            if (served == null || served.equals(expectedModel)) return true;
+            if (served == null || served.equals(expectedModel)) return started();
             Logger.warn("%s: adopted sidecar serves model '%s' but config wants '%s' — evicting",
                     cfg.displayName(), served, expectedModel);
             evict();
@@ -517,6 +580,13 @@ public final class LocalSidecarDaemon {
         } catch (IOException _) {
             return false;
         }
+    }
+
+    /** Every check that finds the sidecar up ends an announced outage: a start that timed out may come up later and
+     *  be found only by a manager's fast path, which then never spawns or awaits it. */
+    private boolean started() {
+        OperatorAlerts.onStarted(cfg.displayName(), cfg.feature());
+        return true;
     }
 
     /** The "model" field of a /health JSON body, or null if unparseable. */
@@ -544,14 +614,16 @@ public final class LocalSidecarDaemon {
         }
     }
 
-    private void drain(InputStream in, boolean stderr) {
+    /** Drain {@code in}, the child's stderr when {@code stderrTail} is given, which then keeps its last non-blank line. */
+    private void drain(InputStream in, @Nullable StderrTail stderrTail) {
         try (var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = r.readLine()) != null) {
                 // The sidecar (and uv/torch/http.server) write normal operational logs to
                 // stderr by convention — it's not an error stream here — so drain stderr at
                 // INFO and stdout at DEBUG. The thread name is the attribution.
-                if (stderr) {
+                if (stderrTail != null) {
+                    if (!line.isBlank()) stderrTail.lastLine = line;
                     Logger.info("%s", line);
                 } else {
                     Logger.debug("%s", line);

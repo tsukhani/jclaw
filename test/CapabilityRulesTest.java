@@ -713,6 +713,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("services.CompressionMetrics", Set.of("callWithRebuildProbeForTest")),
             Map.entry("services.search.DirectLuceneMessageSearchRepository", Set.of("callWithBackfillPagesForTest")),
             Map.entry("services.transcription.FfmpegProcess", Set.of("callWithStandInsForTest")),
+            Map.entry("services.LocalSidecarDaemon", Set.of("callWithLaunchCommandForTest")),
             Map.entry("services.secrets.SecretProxy", Set.of("portForTest", "caForTest")),
             Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest", "callWithDisplayEnvironmentForTest")),
             Map.entry("tools.MainFenceSignalFilter", Set.of("callWithSourceForTest")));

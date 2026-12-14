@@ -31,7 +31,7 @@ public final class FetchSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/fetch", "data/fetch-sidecar", "web_scrape.impersonate", 9533, 180,
-            "scrape", "fetch-sidecar", "fetch sidecar",
+            "scrape", "fetch-sidecar", "fetch sidecar", "web fetches that pose as a browser",
             "the first launch installs curl_cffi (a few MB); it is not a model download",
             ScrapeSidecarException::new));
 

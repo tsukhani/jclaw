@@ -26,7 +26,7 @@ public final class TtsSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/tts", "data/tts-models", CONFIG_PREFIX, 9531, 300,
-            "tts", "tts-sidecar", "TTS sidecar",
+            "tts", "tts-sidecar", "TTS sidecar", "spoken replies",
             "the first launch installs the Python TTS deps (mlx-audio) via uv",
             TtsException::new));
 

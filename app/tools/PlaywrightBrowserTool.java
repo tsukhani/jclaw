@@ -19,6 +19,7 @@ import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
+import services.OperatorAlerts;
 import services.browser.BrowserSetup;
 import services.browser.PlaywrightDriverDir;
 import services.browser.PlaywrightNode;
@@ -67,6 +68,10 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * An answered lookup takes well under a second.
      */
     private static final Duration LOOKUP_BOUND = Duration.ofSeconds(5);
+
+    /** What the operator alert calls this tool's browser, and what fails while it cannot start (JF-1054). */
+    private static final String CHROMIUM = "browser tool's Chromium";
+    private static final String CHROMIUM_FEATURE = "the browser tool";
 
     // Action names dispatched in execute()
     private static final String ACTION_NAVIGATE = "navigate";
@@ -565,6 +570,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         Browser browser = null;
         Page page = null;
         BrowserScreenProxy proxy = null;
+        BrowserSession session;
         try {
             // Before the install and the driver: a browser nothing screens must not be launched, and
             // one that will be refused must not be downloaded first either.
@@ -591,7 +597,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             // waits for the tab's first response, which can land after the tool has returned.
             cdp.send("Page.enable");
             cdp.on("Page.windowOpen", _ -> log.tabOpening());
-            return new BrowserSession(playwright, driver.process(), browser, page, cdp, proxy);
+            session = new BrowserSession(playwright, driver.process(), browser, page, cdp, proxy);
         } catch (RuntimeException e) {
             // Best-effort teardown of whatever was constructed, newest first,
             // each guarded independently (mirrors destroySession).
@@ -599,8 +605,13 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             if (browser != null) { try { browser.close(); } catch (Exception _) { /* best-effort */ } }
             if (playwright != null) { try { playwright.close(); } catch (Exception _) { /* best-effort */ } }
             if (proxy != null) { try { proxy.close(); } catch (Exception _) { /* best-effort */ } }
+            var message = e.getMessage();
+            OperatorAlerts.onStartFailed(CHROMIUM, CHROMIUM_FEATURE, message != null ? message : e.toString());
             throw e;
         }
+        // Outside the guard: a failure to send must not tear down a browser that started.
+        OperatorAlerts.onStarted(CHROMIUM, CHROMIUM_FEATURE);
+        return session;
     }
 
     /**

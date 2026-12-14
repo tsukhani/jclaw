@@ -24,7 +24,7 @@ public final class DiarizeSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/diarize", "data/diarize-models", CONFIG_PREFIX, 9530, 300,
-            "transcription", "diarize-sidecar", "Diarization sidecar",
+            "transcription", "diarize-sidecar", "Diarization sidecar", "speaker labels in transcripts",
             "the first launch installs the Python diarization deps (pyannote.audio + torch) via uv "
                     + "and downloads the gated community-1 weights (needs a Hugging Face token)",
             TranscriptionException::new));

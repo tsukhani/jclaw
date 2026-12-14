@@ -299,6 +299,84 @@ class OperatorAlertsTest extends UnitTest {
         assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unreadableCredentialsAlert(count), false)), sent);
     }
 
+    // ── JF-1054: a sidecar or the browser tool's Chromium that fails to start ──
+
+    @Test
+    void aStartFailureNamesWhatFailedWhyAndTheFeatureThatFailsUntilItStarts() {
+        assertEquals("JClaw alert: the ASR sidecar failed to start: ASR sidecar script not found at /app/sidecar/asr/serve.py."
+                        + " Speech-to-text will fail until it starts.",
+                OperatorAlerts.startFailedAlert("ASR sidecar", "speech-to-text",
+                        "ASR sidecar script not found at /app/sidecar/asr/serve.py"));
+        assertEquals("JClaw alert: the browser tool's Chromium failed to start: " + "x".repeat(300) + "…."
+                        + " The browser tool will fail until it starts.",
+                OperatorAlerts.startFailedAlert("browser tool's Chromium", "the browser tool", "x".repeat(301)));
+        assertEquals("JClaw alert: the fetch sidecar failed to start: " + "x".repeat(300) + "."
+                        + " Web fetches that pose as a browser will fail until it starts.",
+                OperatorAlerts.startFailedAlert("fetch sidecar", "web fetches that pose as a browser", "x".repeat(300)));
+    }
+
+    @Test
+    void aStartFailureMasksACredentialInItsReason() {
+        assertEquals("JClaw alert: the TTS sidecar failed to start: upstream refused key [redacted]."
+                        + " Spoken replies will fail until it starts.",
+                OperatorAlerts.startFailedAlert("TTS sidecar", "spoken replies",
+                        "upstream refused key " + "sk-" + "abcdefghijklmnopqrstuvwxyz012345"));
+    }
+
+    @Test
+    void aStartRecoveryNamesTheFeatureThatWorksAgain() {
+        assertEquals("JClaw: the ASR sidecar started again; speech-to-text will no longer fail.",
+                OperatorAlerts.startedAgainAlert("ASR sidecar", "speech-to-text"));
+    }
+
+    @Test
+    void aStartOutageIsAnnouncedOnceAndItsEndOnceAndOnlyTheFailureMarksTheChat() {
+        var name = "alerts-start-" + System.nanoTime();
+
+        var sent = sentNaming(name, () -> {
+            OperatorAlerts.onStarted(name, "speech-to-text");
+            OperatorAlerts.onStartFailed(name, "speech-to-text", "exited");
+            OperatorAlerts.onStartFailed(name, "speech-to-text", "recently failed to start");
+            OperatorAlerts.onStarted(name, "speech-to-text");
+            OperatorAlerts.onStarted(name, "speech-to-text");
+            OperatorAlerts.onStartFailed(name, "speech-to-text", "timed out");
+        });
+
+        assertEquals(List.of(
+                new OperatorAlerts.Sent(OperatorAlerts.startFailedAlert(name, "speech-to-text", "exited"), true),
+                new OperatorAlerts.Sent(OperatorAlerts.startedAgainAlert(name, "speech-to-text"), false),
+                new OperatorAlerts.Sent(OperatorAlerts.startFailedAlert(name, "speech-to-text", "timed out"), true)),
+                sent);
+    }
+
+    @Test
+    void eachNameHasAnOutageOfItsOwn() {
+        var asr = "alerts-start-asr-" + System.nanoTime();
+        var tts = "alerts-start-tts-" + System.nanoTime();
+
+        var sent = sentNaming("alerts-start-", () -> {
+            OperatorAlerts.onStartFailed(asr, "speech-to-text", "exited");
+            OperatorAlerts.onStartFailed(tts, "spoken replies", "exited");
+            OperatorAlerts.onStarted(tts, "spoken replies");
+        }).stream().filter(s -> s.text().contains(asr) || s.text().contains(tts)).toList();
+
+        assertEquals(List.of(
+                new OperatorAlerts.Sent(OperatorAlerts.startFailedAlert(asr, "speech-to-text", "exited"), true),
+                new OperatorAlerts.Sent(OperatorAlerts.startFailedAlert(tts, "spoken replies", "exited"), true),
+                new OperatorAlerts.Sent(OperatorAlerts.startedAgainAlert(tts, "spoken replies"), false)), sent);
+    }
+
+    @Test
+    void withNoDestinationAStartFailureIsNeitherRecordedNorSent() {
+        var name = "alerts-start-unset-" + System.nanoTime();
+
+        var unsent = OperatorAlerts.captureSentForTest(() -> OperatorAlerts.onStartFailed(name, "speech-to-text", "exited"));
+        var sent = sentNaming(name, () -> OperatorAlerts.onStarted(name, "speech-to-text"));
+
+        assertEquals(List.of(), unsent);
+        assertEquals(List.of(), sent, "no outage was recorded, so there is no recovery to announce");
+    }
+
     /**
      * The alerts naming {@code marker} that {@code body} sends with a web destination set, the destination put back
      * after. No conversation has that id, so a send that gets as far as delivering lands nowhere.

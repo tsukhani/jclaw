@@ -24,7 +24,7 @@ public final class LocalVideoSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/video", "data/video-models", "videogen.local", 9528, 300,
-            "videogen", "video-sidecar", "video sidecar",
+            "videogen", "video-sidecar", "video sidecar", "local video generation",
             "the first launch installs ~GB of Python deps (torch/diffusers) and may pull a multi-GB model; "
                     + "pre-warm it from Settings",
             VideoGenerationException::new));

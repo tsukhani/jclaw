@@ -63,7 +63,7 @@ Together, these two actions are also the failover drill. Isolate an agent's prov
 
 Every state change is written to the event log under the `CIRCUIT_BREAKER` category. A breaker you isolated says so in the log, rather than reporting a failure rate. An operator's decision never reads back as the provider having broken. With OpenTelemetry export on, the same transitions arrive as the `jclaw.breaker.transitions` counter and a `circuit_breaker.transition` span event. Alarm on the transition to `OPEN`, not on the errors underneath it.
 
-With `alerts.delivery` set under [Settings → Alerts](/guide#settings-alerts), JClaw also messages you when a provider or MCP server breaker opens. That message says why it tripped. JClaw messages you again when the breaker recovers. Each outage is announced once. A breaker that keeps reopening announces at most once every 15 minutes. A breaker you isolate or restore by hand sends nothing. An alert that cannot be delivered is written to the event log under `OPERATOR_ALERT`.
+With `alerts.delivery` set under [Settings → Alerts](/guide#settings-alerts), JClaw also messages you when a provider or MCP server breaker opens. That message says why it tripped. JClaw messages you again when the breaker recovers. Each outage is announced once. A breaker that keeps reopening announces at most once every 15 minutes. A breaker you isolate or restore by hand sends nothing. JClaw messages you in the same way when one of its local Python sidecars, or the browser tool's Chromium, fails to start, and again when it next starts. An alert that cannot be delivered is written to the event log under `OPERATOR_ALERT`.
 
 ### Chat Performance
 

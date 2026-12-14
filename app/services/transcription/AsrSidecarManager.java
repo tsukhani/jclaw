@@ -23,7 +23,7 @@ public final class AsrSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/asr", "data/asr-models", CONFIG_PREFIX, 9529, 300,
-            "transcription", "asr-sidecar", "ASR sidecar",
+            "transcription", "asr-sidecar", "ASR sidecar", "speech-to-text",
             "the first launch installs the Python ASR deps (mlx-whisper or faster-whisper) via uv",
             TranscriptionException::new));
 

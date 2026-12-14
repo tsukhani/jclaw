@@ -32,7 +32,7 @@ public final class StealthSidecarManager {
 
     private static final LocalSidecarDaemon DAEMON = new LocalSidecarDaemon(new LocalSidecarDaemon.Config(
             "sidecar/stealth", "data/stealth-sidecar", "web_scrape.stealth", 9532, 300,
-            "scrape", "stealth-sidecar", "stealth browser sidecar",
+            "scrape", "stealth-sidecar", "stealth browser sidecar", "stealth web scraping",
             "the first launch installs Patchright and may download a Chromium build",
             ScrapeSidecarException::new));
 

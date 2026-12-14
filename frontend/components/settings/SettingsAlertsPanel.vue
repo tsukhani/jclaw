@@ -51,10 +51,14 @@ async function turnOff() {
     <h2 class="text-sm font-medium text-fg-muted">
       Alerts
     </h2>
-    <p class="text-xs text-fg-muted">
+    <p
+      class="text-xs text-fg-muted"
+      data-testid="alerts-summary"
+    >
       A message on a channel you choose when work that runs without you fails: an
-      LLM provider or MCP server stops answering, and again when it recovers, or a
-      run of a recurring task fails. Alerts are sent through the
+      LLM provider or MCP server stops answering, and again when it recovers, a
+      local sidecar or the browser fails to start, or a run of a recurring task
+      fails. Alerts are sent through the
       <span class="font-mono">main</span> agent's channel connections.
     </p>
     <div class="bg-surface-elevated border border-border px-4 py-3 space-y-3">

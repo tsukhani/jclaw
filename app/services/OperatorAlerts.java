@@ -6,6 +6,7 @@ import models.Task;
 import org.jspecify.annotations.Nullable;
 import utils.AppClock;
 import utils.CircuitBreaker;
+import utils.SecretRedactor;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,6 +19,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -26,7 +28,8 @@ import java.util.function.Consumer;
  * Messages to the operator, on a channel they chose, when unattended work fails (JCLAW-1279): a
  * circuit breaker opening or recovering, a recurring task's occurrence failing for good or pausing the
  * task after too many in a row, an MCP server moved to the handshake protocol, stored credentials that
- * do not decrypt at boot, and a persona file whose changes wait for the operator's approval.
+ * do not decrypt at boot, a persona file whose changes wait for the operator's approval, and a Python
+ * sidecar or the browser tool's Chromium failing to start, then starting again.
  *
  * <p>{@link #KEY} holds the destination as a delivery spec ({@code telegram:<chat id>}), sent
  * through the main agent's bindings. Unset, nothing is decided and nothing is sent. The decision
@@ -35,8 +38,9 @@ import java.util.function.Consumer;
  *
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
- * and an error quotes what JClaw was answered, so only the unreadable-credentials alert and a breaker
- * alert about a provider the operator configured leave the conversation unmarked.
+ * and an error quotes what JClaw was answered, so only the unreadable-credentials alert, a breaker
+ * alert about a provider the operator configured and a sidecar's or the browser's start after an
+ * outage leave the conversation unmarked.
  */
 public final class OperatorAlerts {
 
@@ -63,6 +67,9 @@ public final class OperatorAlerts {
     private static final List<Consumer<String>> PERSONA_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> TASK_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<Sent>> SENT_LISTENERS = new CopyOnWriteArrayList<>();
+
+    /** Each sidecar or browser whose failure to start was announced and that has not started since. */
+    private static final Set<String> START_OUTAGES = ConcurrentHashMap.newKeySet();
 
     /** The SHA-256 of the pending text last reported per {@code agent/file}, cleared once no change waits. */
     private static final Map<String, String> PENDING_PERSONA_FILES = new ConcurrentHashMap<>();
@@ -185,6 +192,30 @@ public final class OperatorAlerts {
     /** Test-only: the persona-file alerts any thread decides while {@code body} runs, whether or not a destination is set. */
     public static List<String> capturePersonaAlertsForTest(Runnable body) {
         return capture(PERSONA_LISTENERS, body);
+    }
+
+    /**
+     * Called each time {@code name}, a sidecar or the browser tool's Chromium, fails to start (JF-1054). Only the first
+     * failure of an outage is announced: every later one, a cooldown refusal included, belongs to the same outage.
+     */
+    public static void onStartFailed(String name, String feature, String reason) {
+        if (destination() == null || !START_OUTAGES.add(name)) return;
+        send(startFailedAlert(name, feature, reason), true);
+    }
+
+    /** Called each time {@code name} starts, so an announced outage ends with one message. */
+    public static void onStarted(String name, String feature) {
+        if (START_OUTAGES.remove(name)) send(startedAgainAlert(name, feature), false);
+    }
+
+    public static String startFailedAlert(String name, String feature, String reason) {
+        return "JClaw alert: the %s failed to start: %s. %s will fail until it starts."
+                .formatted(name, shorten(SecretRedactor.redact(reason)),
+                        Character.toUpperCase(feature.charAt(0)) + feature.substring(1));
+    }
+
+    public static String startedAgainAlert(String name, String feature) {
+        return "JClaw: the %s started again; %s will no longer fail.".formatted(name, feature);
     }
 
     /** Called once a boot when stored credentials do not decrypt under this installation's secret (JCLAW-1455). */
