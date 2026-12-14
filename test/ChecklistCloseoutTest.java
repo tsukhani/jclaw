@@ -212,11 +212,11 @@ class ChecklistCloseoutTest extends UnitTest {
     }
 
     @Test
-    void aReplyPastTheCapGoesAsItsHeadAndTail() {
-        var atCap = "a".repeat(ChecklistCloseout.REPLY_CAP);
+    void aReplyOfUpTo48000CharactersGoesWholeAndALongerOneAsItsHeadAndTail() {
+        var atCap = "a".repeat(48_000);
         assertEquals(atCap, ChecklistCloseout.capped(atCap));
 
-        var half = ChecklistCloseout.REPLY_CAP / 2;
+        var half = 24_000;
         var over = "h".repeat(half) + "x" + "t".repeat(half);
         assertEquals("h".repeat(half) + "\n\n[1 characters left out]\n\n" + "t".repeat(half),
                 ChecklistCloseout.capped(over));

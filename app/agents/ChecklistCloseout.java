@@ -41,8 +41,12 @@ public final class ChecklistCloseout {
 
     private ChecklistCloseout() {}
 
-    /** Reply characters the call carries; a longer reply goes as its head and tail, so a call's cost stays bounded. */
-    public static final int REPLY_CAP = 24_000;
+    /**
+     * Reply characters the call carries; a longer reply goes as its head and tail, so a call's cost stays bounded. Two
+     * 37,000–41,000-character reports cut to 24,000 had their finished item marked 63 times in 72 on
+     * deepseek-v4.1-flash, and sent whole 70 in 72 (JF-1023).
+     */
+    public static final int REPLY_CAP = 48_000;
 
     /**
      * Room for a reasoning model's thinking and a quote per finished item, which can be a whole section of the reply:
