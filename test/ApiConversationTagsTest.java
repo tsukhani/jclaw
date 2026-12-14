@@ -14,21 +14,25 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConversationService;
+import services.ConversationTags;
 import services.Tx;
 
+import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
- * Conversation tags over the real HTTP stack (JF-1028): the replace route and its rules, the list's {@code tag} filter
- * and row {@code tags}, the tags in use, the caller's reach, and that tags go with their conversation on every delete.
+ * Conversation tags over the real HTTP stack (JF-1028): the replace route and its rules, the add and remove routes the
+ * page edits through (JF-1034), the list's {@code tag} filter and row {@code tags}, the tags in use, the caller's reach,
+ * and that tags go with their conversation on every delete.
  */
 class ApiConversationTagsTest extends FunctionalTest {
 
@@ -230,6 +234,164 @@ class ApiConversationTagsTest extends FunctionalTest {
         assertEquals(before, Tx.run(() -> updatedAt(id)));
     }
 
+    // ── add and remove, leaving the tags not named ────────────────────
+
+    @Test
+    void anAddKeepsTheTagsAlreadyThereAndOneAlreadyCarriedIsANoOp() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-add"), "Hi"));
+        assertIsOk(putTags(id, "[\"a\", \"b\"]"));
+
+        var resp = postTags(id, "[\"  C \", \"A\"]");
+
+        assertIsOk(resp);
+        assertEquals("{\"tags\":[\"a\",\"b\",\"c\"]}", getContent(resp));
+        assertEquals(List.of("a", "b", "c"), storedTags(id));
+    }
+
+    @Test
+    void aRemoveKeepsTheOtherTagsAndOneNotCarriedIsANoOp() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-remove"), "Hi"));
+        assertIsOk(putTags(id, "[\"a\", \"b\", \"c\"]"));
+
+        var resp = deleteTags(id, "[\" B \", \"zzz\"]");
+
+        assertIsOk(resp);
+        assertEquals("{\"tags\":[\"a\",\"c\"]}", getContent(resp));
+        assertEquals(List.of("a", "c"), storedTags(id));
+    }
+
+    @Test
+    void aTagAnAgentAddedSurvivesTheOperatorsAddAndRemove() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-concurrent"), "Hi"));
+        assertIsOk(putTags(id, "[\"launch\", \"q3\"]"));
+        // What conversation_tag does while the operator's page still shows only launch and q3.
+        Tx.run(() -> ConversationTags.add(Conversation.findById(id), List.of("agent note")));
+
+        assertEquals("{\"tags\":[\"agent note\",\"beta\",\"launch\",\"q3\"]}", getContent(postTags(id, "[\"beta\"]")));
+        assertEquals("{\"tags\":[\"agent note\",\"beta\",\"launch\"]}", getContent(deleteTags(id, "[\"q3\"]")));
+        assertEquals(List.of("agent note", "beta", "launch"), storedTags(id));
+    }
+
+    @Test
+    void anAddReachingTwentyTagsLandsAndOnePastItIsRefusedStoringNothing() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-add-cap"), "Hi"));
+        assertIsOk(putTags(id, jsonArray(IntStream.rangeClosed(1, 19).mapToObj(i -> "t" + i).toList())));
+
+        assertIsOk(postTags(id, "[\"t20\"]"));
+        assertEquals(20, storedTags(id).size());
+        assertIsOk(postTags(id, "[\"t1\"]"));
+
+        var resp = postTags(id, "[\"t21\"]");
+
+        assertEquals(400, resp.status.intValue());
+        assertEquals("A conversation holds at most 20 tags; this would give it 21.", errorMessage(resp));
+        assertEquals(20, storedTags(id).size());
+        assertFalse(storedTags(id).contains("t21"));
+    }
+
+    @Test
+    void anAddBreakingATagRuleIsRefusedAndKeepsTheTagsThere() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-add-rule"), "Hi"));
+        assertIsOk(putTags(id, "[\"keep\"]"));
+
+        var resp = postTags(id, "[\"fine\", \"red, green\"]");
+
+        assertEquals(400, resp.status.intValue());
+        assertEquals("A tag cannot contain a comma: \"red, green\".", errorMessage(resp));
+        assertEquals(List.of("keep"), storedTags(id));
+    }
+
+    @Test
+    void removingATagNoRuleWouldStoreIsANoOp() {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-remove-rule"), "Hi"));
+        assertIsOk(putTags(id, "[\"keep\"]"));
+
+        var resp = deleteTags(id, "[\"red, green\", \"" + "z".repeat(41) + "\"]");
+
+        assertEquals("{\"tags\":[\"keep\"]}", getContent(resp));
+        assertEquals(List.of("keep"), storedTags(id));
+    }
+
+    @ParameterizedTest(name = "malformedBody[{0}]")
+    @ValueSource(strings = {"POST {}", "POST {\"tags\": \"launch\"}", "DELETE {}", "DELETE {\"tags\": [\"a\", 3]}"})
+    void anAddOrRemoveWithoutAnArrayOfStringsIsRefusedChangingNothing(String methodAndBody) {
+        login();
+        long id = Tx.run(() -> newConv(newAgent("tags-delta-bad-" + methodAndBody.length()), "Hi"));
+        assertIsOk(putTags(id, "[\"keep\"]"));
+        var method = methodAndBody.substring(0, methodAndBody.indexOf(' '));
+        var body = methodAndBody.substring(method.length() + 1);
+        var url = "/api/conversations/" + id + "/tags";
+
+        var resp = method.equals("POST") ? POST(url, JSON, body) : sendDelete(withSavedCookies(newRequest()), url, body);
+
+        assertEquals(400, resp.status.intValue());
+        assertEquals("A 'tags' array of strings is required.", errorMessage(resp));
+        assertEquals(List.of("keep"), storedTags(id));
+    }
+
+    @Test
+    void aSubagentsConversationTakesNoAddedTagAndHasNoneToRemove() {
+        login();
+        long childId = Tx.run(() -> {
+            var agent = newAgent("tags-delta-child");
+            Conversation parent = Conversation.findById(newConv(agent, "parent"));
+            var child = ConversationService.create(agent, "web", "child");
+            child.parentConversation = parent;
+            child.save();
+            return child.id;
+        });
+
+        var add = postTags(childId, "[\"launch\"]");
+        assertEquals(400, add.status.intValue());
+        assertEquals("Only the conversations the Conversations page lists take tags, not a subagent's.",
+                errorMessage(add));
+
+        assertEquals("{\"tags\":[]}", getContent(deleteTags(childId, "[\"launch\"]")));
+        assertEquals(List.of(), storedTags(childId));
+    }
+
+    @Test
+    void anAddOrRemoveOnAnUnknownConversationIs404() {
+        login();
+        assertEquals(404, postTags(999_999L, "[\"a\"]").status.intValue());
+        assertEquals(404, deleteTags(999_999L, "[\"a\"]").status.intValue());
+    }
+
+    @Test
+    void anAgentAddsAndRemovesOnlyOnItsOwnConversations() {
+        login();
+        long[] seeded = Tx.run(() -> {
+            var caller = newAgent("tags-delta-caller");
+            var alien = newAgent("tags-delta-alien");
+            return new long[]{caller.id, newConv(caller, "own"), newConv(alien, "alien")};
+        });
+        long callerId = seeded[0];
+        long ownId = seeded[1];
+        long alienId = seeded[2];
+        assertIsOk(putTags(ownId, "[\"mine\"]"));
+        assertIsOk(putTags(alienId, "[\"theirs\"]"));
+        clearCookies();
+        var ownUrl = "/api/conversations/" + ownId + "/tags";
+        var alienUrl = "/api/conversations/" + alienId + "/tags";
+
+        var added = asAgent(() -> POST(agentRequest(callerId), ownUrl, JSON, "{\"tags\": [\"more\"]}"));
+        assertEquals("{\"tags\":[\"mine\",\"more\"]}", getContent(added));
+        var removed = asAgent(() -> sendDelete(agentRequest(callerId), ownUrl, "{\"tags\": [\"mine\"]}"));
+        assertEquals("{\"tags\":[\"more\"]}", getContent(removed));
+
+        var alienAdd = asAgent(() -> POST(agentRequest(callerId), alienUrl, JSON, "{\"tags\": [\"hijacked\"]}"));
+        var alienRemove = asAgent(() -> sendDelete(agentRequest(callerId), alienUrl, "{\"tags\": [\"theirs\"]}"));
+        assertEquals(List.of(403, 403), List.of(alienAdd.status.intValue(), alienRemove.status.intValue()));
+        assertEquals("Conversation " + alienId + " belongs to another agent.", errorMessage(alienRemove));
+        assertEquals(List.of("theirs"), storedTags(alienId));
+    }
+
     // ── the list filter ───────────────────────────────────────────────
 
     @Test
@@ -328,6 +490,40 @@ class ApiConversationTagsTest extends FunctionalTest {
 
     private Http.Response putTags(long id, String tagsArray) {
         return PUT("/api/conversations/" + id + "/tags", JSON, "{\"tags\": " + tagsArray + "}");
+    }
+
+    private Http.Response postTags(long id, String tagsArray) {
+        return POST("/api/conversations/" + id + "/tags", JSON, "{\"tags\": " + tagsArray + "}");
+    }
+
+    private Http.Response deleteTags(long id, String tagsArray) {
+        return sendDelete(withSavedCookies(newRequest()), "/api/conversations/" + id + "/tags",
+                "{\"tags\": " + tagsArray + "}");
+    }
+
+    /** FunctionalTest's DELETE always sends an empty body; the remove route reads the tags from one. */
+    private static Http.Response sendDelete(Http.Request request, String url, String json) {
+        request.method = "DELETE";
+        request.contentType = JSON;
+        request.url = url;
+        request.path = url;
+        request.querystring = "";
+        request.body = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        return makeRequest(request);
+    }
+
+    /** The login cookie lives in FunctionalTest's private {@code savedCookies}, which only its own helpers attach. */
+    @SuppressWarnings("unchecked")
+    private static Http.Request withSavedCookies(Http.Request request) {
+        try {
+            var field = FunctionalTest.class.getDeclaredField("savedCookies");
+            field.setAccessible(true);
+            var cookies = (Map<String, Http.Cookie>) field.get(null);
+            if (cookies != null) request.cookies = cookies;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("FunctionalTest.savedCookies moved; the remove tests cannot log in", e);
+        }
+        return request;
     }
 
     private static List<String> storedTags(long id) {

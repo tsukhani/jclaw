@@ -66,6 +66,8 @@ Tags are short labels you give conversations, such as `q3 launch` or `invoices`,
 - **Remove a tag**: click the **×** on its chip while the editor is open.
 - **Close the editor**: click the tag icon again, or press Escape with nothing typed. Escape with text typed clears the text.
 
+Adding or removing a tag changes only that tag. A tag an agent added while the page was open stays, and shows as a chip after your next change.
+
 JClaw stores each tag in lowercase, with extra spaces removed, so `Q3  Launch` becomes `q3 launch`. A tag has at most 40 characters and cannot contain a comma. A conversation has at most 20 tags. If JClaw refuses a tag, the reason shows under the editor and nothing changes. A subagent run's transcript takes no tags.
 
 Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)).

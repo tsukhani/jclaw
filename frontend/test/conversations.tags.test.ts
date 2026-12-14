@@ -47,8 +47,10 @@ let listRows: unknown[] = []
 let detail: Record<string, unknown> = convo()
 let tagsInUse: unknown[] = []
 let capturedQueries: Record<string, unknown>[] = []
-let putBodies: unknown[] = []
-let putReply: Reply = body => ({ tags: [...body.tags].sort() })
+/** The server's own copy of conversation 101's tags, which an agent can change behind the page's back. */
+let serverTags: string[] = []
+let tagRequests: { method: string, tags: string[] }[] = []
+let refusal: Reply | null = null
 let deleteBody: Record<string, unknown> | null = null
 
 registerEndpoint('/api/agents', () => [
@@ -72,14 +74,20 @@ registerEndpoint('/api/conversations', {
   },
 })
 registerEndpoint('/api/conversations/tags', () => tagsInUse)
-registerEndpoint('/api/conversations/101/tags', {
-  method: 'PUT',
-  handler: async (event: H3Event) => {
-    const body = await readBody(event) as { tags: string[] }
-    putBodies.push(body)
-    return putReply(body, event)
-  },
-})
+for (const method of ['PUT', 'POST', 'DELETE'] as const) {
+  registerEndpoint('/api/conversations/101/tags', {
+    method,
+    handler: async (event: H3Event) => {
+      const body = await readBody(event) as { tags: string[] }
+      tagRequests.push({ method, tags: body.tags })
+      if (refusal) return refusal(body, event)
+      if (method === 'PUT') serverTags = [...body.tags]
+      else if (method === 'POST') serverTags = [...new Set([...serverTags, ...body.tags])]
+      else serverTags = serverTags.filter(t => !body.tags.includes(t))
+      return { tags: [...serverTags].sort() }
+    },
+  })
+}
 registerEndpoint('/api/conversations/101', () => detail)
 registerEndpoint('/api/conversations/101/messages', () => [])
 registerEndpoint('/api/conversations/101/compactions', () => [])
@@ -102,8 +110,9 @@ beforeEach(() => {
   detail = convo({ tags: ['launch'] })
   tagsInUse = []
   capturedQueries = []
-  putBodies = []
-  putReply = body => ({ tags: [...body.tags].sort() })
+  serverTags = ['launch']
+  tagRequests = []
+  refusal = null
   deleteBody = null
 })
 
@@ -180,17 +189,17 @@ describe('Conversations list — tag chips', () => {
 })
 
 describe('Conversations list — editing a row\'s tags', () => {
-  it('adds a typed tag on Enter, sending the whole set, and shows the tags the server stored', async () => {
+  it('adds a typed tag on Enter, sending only that tag, and shows the tags the server stored', async () => {
     const c = await mountListEditing()
 
     await type(c, 'Beta', 'Enter')
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
-    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+    expect(tagRequests).toEqual([{ method: 'POST', tags: ['beta'] }])
     expect((tagInput(c).element as HTMLInputElement).value).toBe('')
   })
 
-  it('adds on a comma as on Enter, and a pasted list of several as one save', async () => {
+  it('adds on a comma as on Enter, and a pasted list of several as one add', async () => {
     const c = await mountListEditing()
 
     await type(c, 'beta', ',')
@@ -198,7 +207,7 @@ describe('Conversations list — editing a row\'s tags', () => {
     await type(c, ' Q3   Launch, retro ,', 'Enter')
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch', 'q3 launch', 'retro']))
-    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }, { tags: ['beta', 'launch', 'q3 launch', 'retro'] }])
+    expect(tagRequests).toEqual([{ method: 'POST', tags: ['beta'] }, { method: 'POST', tags: ['q3 launch', 'retro'] }])
   })
 
   it('sends nothing for a tag the row already carries, in any case or spacing, and clears the input', async () => {
@@ -207,22 +216,44 @@ describe('Conversations list — editing a row\'s tags', () => {
     await type(c, '  LAUNCH ', 'Enter')
     await settle()
 
-    expect(putBodies).toEqual([])
+    expect(tagRequests).toEqual([])
     expect((tagInput(c).element as HTMLInputElement).value).toBe('')
   })
 
   it('removes a tag with its ×', async () => {
     listRows = [convo({ tags: ['launch', 'q3'] })]
+    serverTags = ['launch', 'q3']
     const c = await mountListEditing()
 
     await c.find('button[aria-label="Remove tag launch"]').trigger('click')
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['q3']))
-    expect(putBodies).toEqual([{ tags: ['q3'] }])
+    expect(tagRequests).toEqual([{ method: 'DELETE', tags: ['launch'] }])
+  })
+
+  it('keeps a tag an agent added after the page loaded when the operator adds one', async () => {
+    serverTags = ['agent-note', 'launch']
+    const c = await mountListEditing()
+
+    await type(c, 'beta', 'Enter')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['agent-note', 'beta', 'launch']))
+    expect([...serverTags].sort()).toEqual(['agent-note', 'beta', 'launch'])
+  })
+
+  it('keeps a tag an agent added after the page loaded when the operator removes one', async () => {
+    listRows = [convo({ tags: ['launch', 'q3'] })]
+    serverTags = ['agent-note', 'launch', 'q3']
+    const c = await mountListEditing()
+
+    await c.find('button[aria-label="Remove tag q3"]').trigger('click')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['agent-note', 'launch']))
+    expect([...serverTags].sort()).toEqual(['agent-note', 'launch'])
   })
 
   it('shows the server\'s reason for a refused tag, and keeps the chips and the typed text', async () => {
-    putReply = refuse('A tag is at most 40 characters: "a very long tag" has 41.')
+    refusal = refuse('A tag is at most 40 characters: "a very long tag" has 41.')
     const c = await mountListEditing()
 
     await type(c, 'a very long tag', 'Enter')
@@ -244,7 +275,7 @@ describe('Conversations list — editing a row\'s tags', () => {
     await tagInput(c).trigger('keydown', { key: 'Escape' })
     await settle()
     expect(tagInput(c).exists()).toBe(false)
-    expect(putBodies).toEqual([])
+    expect(tagRequests).toEqual([])
   })
 })
 
@@ -275,7 +306,7 @@ describe('Conversations list — suggestions from tags in use', () => {
     await c.find('button[aria-label="Add tag legal"]').trigger('click')
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['launch', 'legal']))
-    expect(putBodies).toEqual([{ tags: ['launch', 'legal'] }])
+    expect(tagRequests).toEqual([{ method: 'POST', tags: ['legal'] }])
   })
 })
 
@@ -321,7 +352,7 @@ describe('Conversations list — the tag filter', () => {
     await c.find('button[aria-label="Remove tag launch"]').trigger('click')
 
     await vi.waitFor(() => expect(listQueries().map(q => q.tag)).toEqual(['Launch']))
-    expect(putBodies).toEqual([{ tags: [] }])
+    expect(tagRequests).toEqual([{ method: 'DELETE', tags: ['launch'] }])
     expect(tagInput(c).exists()).toBe(false)
   })
 
@@ -337,7 +368,7 @@ describe('Conversations list — the tag filter', () => {
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
     await settle()
-    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+    expect(tagRequests).toEqual([{ method: 'POST', tags: ['beta'] }])
     expect(capturedQueries).toEqual([])
   })
 
@@ -373,7 +404,7 @@ describe('Conversation details — tags', () => {
     await type(c, 'Beta', 'Enter')
 
     await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
-    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+    expect(tagRequests).toEqual([{ method: 'POST', tags: ['beta'] }])
   })
 
   it('removes a tag with its ×', async () => {
@@ -383,11 +414,11 @@ describe('Conversation details — tags', () => {
     await c.find('button[aria-label="Remove tag launch"]').trigger('click')
 
     await vi.waitFor(() => expect(chips(c)).toEqual([]))
-    expect(putBodies).toEqual([{ tags: [] }])
+    expect(tagRequests).toEqual([{ method: 'DELETE', tags: ['launch'] }])
   })
 
   it('shows the server\'s reason for a refused tag', async () => {
-    putReply = refuse('A conversation holds at most 20 tags; this would give it 21.')
+    refusal = refuse('A conversation holds at most 20 tags; this would give it 21.')
     const c = await mountSuspended(ConversationDetail)
     await flushPromises()
 

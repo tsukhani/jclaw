@@ -48,11 +48,13 @@ const suggestions = computed(() => {
   return inUse.value.filter(t => t.startsWith(prefix) && !props.tags.includes(t)).slice(0, MAX_SUGGESTIONS)
 })
 
-async function save(next: string[]): Promise<boolean> {
+// Adds and removes name only the tags they change: a whole set built from the tags this page loaded would delete any
+// an agent added since.
+async function save(method: 'POST' | 'DELETE', tags: string[]): Promise<boolean> {
   rejected.value = null
   const res = await mutate<{ tags: string[] }>(`/api/conversations/${props.conversationId}/tags`, {
-    method: 'PUT',
-    body: { tags: next },
+    method,
+    body: { tags },
   })
   if (res === null) {
     rejected.value = errorDetails.value?.message ?? 'Could not save the tags.'
@@ -70,12 +72,12 @@ async function add(raw: string) {
     draft.value = ''
     return
   }
-  if (await save([...props.tags, ...fresh])) draft.value = ''
+  if (await save('POST', fresh)) draft.value = ''
 }
 
 function remove(tag: string) {
   if (loading.value) return
-  void save(props.tags.filter(t => t !== tag))
+  void save('DELETE', [tag])
 }
 
 function onKeydown(e: KeyboardEvent) {

@@ -58,11 +58,13 @@ import utils.Strings;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -1586,15 +1588,46 @@ public class ApiConversationsController extends Controller {
     /**
      * PUT /api/conversations/{id}/tags — replace the conversation's tags with the body's {@code tags}. Each is trimmed,
      * lowercased and its whitespace collapsed; one that is then empty, over 40 characters or holds a comma, or a set
-     * over 20, is a 400 naming the rule and stores nothing.
+     * over 20, is a 400 naming the rule and stores nothing. A client editing one tag at a time adds and removes
+     * instead: a replace built from tags it read earlier deletes any an agent added since.
      */
-    @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = TagsRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TagsResponse.class)))
     @Operation(summary = "Replace a conversation's tags; answers them normalized and sorted")
     @AgentAccess(value = OWN_ONLY,
             reason = "conversation metadata, reversible in one call, like rename, star and pin")
     public static void setConversationTags(Long id) {
+        editTags(id, ConversationTags::replace);
+    }
+
+    /**
+     * POST /api/conversations/{id}/tags — add the body's {@code tags} to the conversation's, leaving the rest; one it
+     * already carries is a no-op. The rules and the 400s are the replace's, the cap counted on the result.
+     */
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = TagsRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TagsResponse.class)))
+    @Operation(summary = "Add tags to a conversation, keeping the others; answers them all normalized and sorted")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "conversation metadata, reversible in one call, like rename, star and pin")
+    public static void addConversationTags(Long id) {
+        editTags(id, ConversationTags::add);
+    }
+
+    /**
+     * DELETE /api/conversations/{id}/tags — take the body's {@code tags} off the conversation, leaving the rest; one
+     * it does not carry is a no-op, so a tag no rule would store is one too.
+     */
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = TagsRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TagsResponse.class)))
+    @Operation(summary = "Remove tags from a conversation, keeping the others; answers the rest normalized and sorted")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "conversation metadata, reversible in one call, like rename, star and pin")
+    public static void removeConversationTags(Long id) {
+        editTags(id, ConversationTags::remove);
+    }
+
+    @SuppressWarnings("java:S2259")
+    private static void editTags(Long id, BiFunction<Conversation, Collection<String>, List<String>> edit) {
         Conversation conversation = requireConversation(id);
         var body = JsonBodyReader.readJsonBody();
         var raw = body == null ? null : stringArrayField(body, "tags");
@@ -1604,7 +1637,7 @@ public class ApiConversationsController extends Controller {
         }
         List<String> stored;
         try {
-            stored = ConversationTags.replace(conversation, raw);
+            stored = edit.apply(conversation, raw);
         } catch (ConversationTags.TagRuleException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, e.rule());
             return;

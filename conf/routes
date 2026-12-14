@@ -344,6 +344,8 @@ PUT     /api/conversations/{id}/thinking-override ApiConversationsController.set
 DELETE  /api/conversations/{id}/thinking-override ApiConversationsController.clearThinkingOverride
 PUT     /api/conversations/{id}/name            ApiConversationsController.renameConversation
 PUT     /api/conversations/{id}/tags            ApiConversationsController.setConversationTags
+POST    /api/conversations/{id}/tags            ApiConversationsController.addConversationTags
+DELETE  /api/conversations/{id}/tags            ApiConversationsController.removeConversationTags
 PUT     /api/conversations/{id}/links/{otherId} ApiConversationsController.linkConversation
 DELETE  /api/conversations/{id}/links/{otherId} ApiConversationsController.unlinkConversation
 PUT     /api/conversations/{id}/star            ApiConversationsController.starConversation
