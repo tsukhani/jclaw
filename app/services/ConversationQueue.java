@@ -1237,8 +1237,10 @@ public class ConversationQueue {
             state.holds--;
             if (state.holds > 0) return;
         }
-        var next = drain(conversationId, generation);
-        if (!next.isEmpty()) QueueDrainOrchestrator.runOwned(conversationId, generation, next);
+        var drained = drainTurn(conversationId, generation);
+        if (!drained.handed().isEmpty()) QueueDrainOrchestrator.runOwned(conversationId, generation, drained.handed());
+        // Last: the recheck can wait on an Include of any side, which the next request must not wait for.
+        if (drained.unrun() != null) SideConversations.takenOut(conversationId, List.of(drained.unrun()));
     }
 
     /**
