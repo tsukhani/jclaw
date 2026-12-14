@@ -388,6 +388,43 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     @Test
+    void aCompactionInASideQuotesTheRequestsItCopiedFromTheParentInTheOperatorsWordsAtTheTimesTheyWereSent()
+            throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        var summaries = new CopyOnWriteArrayList<JsonObject>();
+        // Long replies, so that the side's own rows reach /compact's summary minimum as the parent's do.
+        try (var model = summarizing(turns, summaries, LONG_REPLY)) {
+            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
+            // An hour back, so a copied request dated at the side's own time would show another minute in the quote.
+            var chat = compactedParent(model, Clock.offset(SUB_MICROSECOND, Duration.ofHours(-1)));
+            var parentAck = loaded(chat.conversationId()).getLast();
+            var side = new Seeded(chat.agentId(), startSide(chat));
+            nextTurn(side);
+            var ack = json(POST("/api/chat/turn", "application/json", turnBody(side, "/compact"))).get("content")
+                    .getAsString();
+            assertTrue(ack.startsWith("> Conversation Compacted"), "test precondition: " + ack);
+            nextTurn(side);
+
+            assertEquals(2, summaries.size(), "the parent's summary call, then the side's");
+            var sideCompaction = summaries.get(1);
+            var steered = ConversationQueue.SteerForm.ASK.content(MAY);
+            var copied = quoted(chat, ASKED, ASKED) + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n"
+                    + quoted(chat, steered, MAY);
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copied, quote(system(sideCompaction)),
+                    "the side's compaction sends its turn's prompt, which quotes the requests it copied from the parent "
+                            + "in the operator's own words, at the times they were sent there");
+            var sent = wire(sideCompaction);
+            assertEquals(List.of("user " + KEPT, "assistant Moved.", parentAck, "user " + PROMPT,
+                            "assistant " + LONG_REPLY), sent.subList(1, sent.size() - 1),
+                    "and summarizes the side's own rows up to its latest request, none of the copied ones");
+            assertEquals(3, turns.size(), "the side's first turn, its second, then the one after its compaction");
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copied + "\n\n" + quoted(chat, KEPT, KEPT)
+                            + "\n\n" + quoted(side, PROMPT, PROMPT), quote(system(turns.getLast())),
+                    "the side's next turn still quotes the copied requests, then the ones of its own it summarized");
+        }
+    }
+
+    @Test
     void aSideOfAParentCompactedWithNoQuoteBudgetCarriesNoSummarizedRowAndQuotesNothing() throws Exception {
         var turns = new CopyOnWriteArrayList<JsonObject>();
         try (var model = summarizing(turns)) {
@@ -1017,12 +1054,19 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     /** A model answering a summary call with a summary and any other with {@link #SIDE_REPLY}, recorded in {@code turns}. */
     private static HeldModel summarizing(List<JsonObject> turns) throws IOException {
+        return summarizing(turns, new CopyOnWriteArrayList<>(), SIDE_REPLY);
+    }
+
+    /** {@link #summarizing(List)} recording the summary calls in {@code summaries} and answering the others {@code reply}. */
+    private static HeldModel summarizing(List<JsonObject> turns, List<JsonObject> summaries, String reply)
+            throws IOException {
         return HeldModel.replying(request -> {
             if (request.toString().contains(SummaryFixture.SUMMARY_REQUEST_MARK)) {
+                summaries.add(request);
                 return completion(SummaryFixture.asSummary("Move the rest of the year."));
             }
             turns.add(request);
-            return completion(SIDE_REPLY);
+            return completion(reply);
         });
     }
 
@@ -1032,7 +1076,12 @@ class ApiSideConversationsTest extends FunctionalTest {
      * then {@code /compact}, which, keeping no tail, summarizes every row before the latest request.
      */
     private Seeded compactedParent(HeldModel model) {
-        var chat = AppClock.callWith(SUB_MICROSECOND, () -> {
+        return compactedParent(model, SUB_MICROSECOND);
+    }
+
+    /** {@link #compactedParent(HeldModel)} with its rows saved at {@code clock}'s time. */
+    private Seeded compactedParent(HeldModel model, Clock clock) {
+        var chat = AppClock.callWith(clock, () -> {
             var seeded = seed(model);
             Tx.run(() -> {
                 Conversation conversation = Conversation.findById(seeded.conversationId());
@@ -1078,8 +1127,8 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     /**
-     * A request of {@code chat}'s parent as a quote shows it: the minute its row holding {@code content} was saved at,
-     * read back, then each line of {@code words} behind "> ", an empty one as ">" alone.
+     * A request of {@code chat}'s conversation as a quote shows it: the minute its row holding {@code content} was saved
+     * at, read back, then each line of {@code words} behind "> ", an empty one as ">" alone.
      */
     private static String quoted(Seeded chat, String content, String words) {
         var savedAt = Tx.run(() -> {
