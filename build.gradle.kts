@@ -352,6 +352,17 @@ dependencyLocking {
     ignoredDependencies.add("com.k2fsa.sherpa.onnx:sherpa-onnx-native-lib-*")
 }
 
+// POI publishes no BOM, so a virtual platform aligns its modules to the highest version any of them
+// resolves at (Gradle's documented fix for modules not published with Gradle module metadata).
+@CacheableRule
+abstract class PoiAlignment : ComponentMetadataRule {
+    override fun execute(ctx: ComponentMetadataContext) {
+        ctx.details.run {
+            if (id.group == "org.apache.poi") belongsTo("org.apache.poi:poi-virtual-platform:${id.version}")
+        }
+    }
+}
+
 dependencies {
     // A library framework/lib ships is never resolved here: the play1 plugin excludes it and
     // warns on a declaration (PF-192). Running another version takes play1 { appManagedLibraries }.
@@ -470,9 +481,12 @@ dependencies {
     // 6,063 and 5.4 MB smaller in the bundle. Tika reads Office files with SAX and loaded none
     // across a 613-file corpus; DocumentWriter's 125 are all in -lite. A document needing a
     // class -lite lacks fails with NoClassDefFoundError, which DocumentsTool.readDocument and
-    // WebExtraction report as unreadable. Must stay on the same version as the poi/poi-ooxml
-    // that Tika resolves — xmlbeans-generated schemas and poi-ooxml are a matched pair.
-    implementation("org.apache.poi:poi-ooxml-lite:6.0.0")
+    // WebExtraction report as unreadable. xmlbeans-generated schemas and poi-ooxml are a matched
+    // pair, so PoiAlignment holds every POI module on one version: this one can run ahead of the
+    // POI Tika pins, within that major (renovate.json5), and Tika's poi, poi-ooxml and poi-scratchpad
+    // follow it.
+    implementation("org.apache.poi:poi-ooxml-lite:6.0.1")
+    components.all<PoiAlignment>()
 
     // Tika core — drop OSGi/bndlib (Ivy promoted provided→runtime) and the
     // test/lombok pulls.

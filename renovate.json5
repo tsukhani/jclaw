@@ -134,6 +134,14 @@
       matchPackageNames: ["h3"],
       allowedVersions: "<2",
     },
+    // Keep POI on the latest release of the major Tika pins: PoiAlignment in build.gradle.kts moves
+    // Tika's poi, poi-ooxml and poi-scratchpad with poi-ooxml-lite, so a POI major Tika was not built
+    // against would reach every Office file an agent reads. Raise the bound to the next major once the
+    // latest tika-parent pom's poi.version is on it.
+    {
+      matchPackageNames: ["org.apache.poi:*"],
+      allowedVersions: "<7",
+    },
     {
       groupName: "eslint",
       matchManagers: ["npm"],
