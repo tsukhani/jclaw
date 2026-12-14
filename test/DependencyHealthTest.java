@@ -2,9 +2,12 @@ import agents.ToolRegistry;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
+import memory.MemoryReranker;
 import memory.MemoryVectorSettings;
 import models.Agent;
 import models.AgentToolConfig;
+import models.Task;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -24,6 +27,7 @@ import services.EventLogger;
 import services.FetchSidecarManager;
 import services.OcrHealthProbe;
 import services.OperatorAlerts;
+import services.ProviderModelReferences;
 import services.StealthSidecarManager;
 import services.TailscaleFunnel;
 import services.Tx;
@@ -42,12 +46,15 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -65,6 +72,9 @@ class DependencyHealthTest extends UnitTest {
     private static final boolean MAC = OS.contains("mac") || OS.contains("darwin");
     private static final boolean LINUX = OS.contains("linux");
     private static final String BWRAP_REFUSAL = "bwrap: No permissions to create new namespace";
+    private static final String OLLAMA_LOCAL = "ollama-local";
+    /** A chat list that makes the router available without naming a provider the test checks. */
+    private static final String REMOTE_CHAT_LIST = "[{\"provider\":\"dep-health-remote\",\"model\":\"m\"}]";
 
     @TempDir
     Path dir;
@@ -417,6 +427,8 @@ class DependencyHealthTest extends UnitTest {
         customAgent("dep-health-user", provider, false);
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, provider);
+        register(provider);
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), REMOTE_CHAT_LIST);
         ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, provider);
         ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "classifier");
         var up = new boolean[] {true};
@@ -449,6 +461,8 @@ class DependencyHealthTest extends UnitTest {
         ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, provider);
         assertFalse(ids().contains("provider-" + provider), "a classifier provider with no model is not in use");
         ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "classifier");
+        assertFalse(ids().contains("provider-" + provider), "with no chat list the router never classifies");
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), REMOTE_CHAT_LIST);
         assertEquals(DependencyHealth.CLASSIFIER_FEATURE, feature("provider-" + provider));
 
         ConfigService.set("provider." + provider + ".enabled", "false");
@@ -469,6 +483,7 @@ class DependencyHealthTest extends UnitTest {
         var autocapture = localProvider();
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "false");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, embeddings);
+        register(embeddings);
         var disabled = customAgent("dep-health-disabled", ofADisabledAgent, false);
         Tx.run(() -> {
             Agent a = Agent.findById(disabled.id);
@@ -656,6 +671,210 @@ class DependencyHealthTest extends UnitTest {
 
         assertEquals(List.of(), sent.stream().filter(s -> s.text().contains(provider)).toList());
         assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
+    }
+
+    // ----- every use of a local provider -----
+
+    @Test
+    void aLiveTaskPinnedToALocalProviderIsAUseOfItsOwn() {
+        var owner = customAgent("dep-health-task-owner", "dep-health-remote", false);
+        var providers = new ArrayList<String>();
+        for (var status : List.of(Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.RUNNING, Task.Status.LOST)) {
+            var provider = localProvider();
+            providers.add(provider);
+            pinnedTask(owner, status, provider, "model");
+        }
+
+        assertEquals(Collections.nCopies(4, DependencyHealth.TASKS_FEATURE),
+                providers.stream().map(p -> feature("provider-" + p)).toList());
+    }
+
+    @Test
+    void aFinishedTaskPinnedToALocalProviderIsNoUse() {
+        var owner = customAgent("dep-health-finished-owner", "dep-health-remote", false);
+        var providers = new ArrayList<String>();
+        var tasks = new ArrayList<Long>();
+        for (var status : List.of(Task.Status.COMPLETED, Task.Status.FAILED, Task.Status.CANCELLED)) {
+            var provider = localProvider();
+            providers.add(provider);
+            tasks.add(pinnedTask(owner, status, provider, "model"));
+        }
+
+        assertEquals(List.of(), providerIds(providers));
+        setTask(tasks.getFirst(), t -> t.status = Task.Status.PENDING);
+        assertEquals(List.of("provider-" + providers.getFirst()), providerIds(providers),
+                "control: the same pin counts once its task is revived");
+    }
+
+    @Test
+    void aHalfSetPinIsNoUse() {
+        var owner = customAgent("dep-health-half-pin-owner", "dep-health-remote", false);
+        var blankModel = localProvider();
+        var noModel = localProvider();
+        var blankTask = pinnedTask(owner, Task.Status.PENDING, blankModel, "  ");
+        pinnedTask(owner, Task.Status.PENDING, noModel, null);
+
+        assertEquals(List.of(), providerIds(List.of(blankModel, noModel)));
+        setTask(blankTask, t -> t.modelId = "model");
+        assertEquals(DependencyHealth.TASKS_FEATURE, feature("provider-" + blankModel), "control: the pin set in full");
+    }
+
+    @Test
+    void aLocalProviderOnlyImageCaptioningUsesIsAnnouncedNamingImageCaptioning() {
+        var provider = ollamaLocal();
+        ConfigService.set("caption.provider", provider);
+        ConfigService.set("caption.model", "captioner");
+        var up = new boolean[] {true};
+        var http = client(chain -> up[0] ? reply(chain, 200, "{\"data\":[]}") : reply(chain, 503, "down"));
+
+        var sent = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            up[0] = false;
+            check("provider-" + provider);
+            check("provider-" + provider);
+            return null;
+        }));
+
+        assertEquals(List.of("JClaw alert: local provider '" + provider + "' stopped working: GET "
+                + "http://127.0.0.1:1/v1/models returned HTTP 503. Image captioning will fail until it is fixed."),
+                texts(sent));
+    }
+
+    @Test
+    void aCaptionProviderCaptioningCannotCallIsNoUse() {
+        var unusable = localProvider();
+        ConfigService.set("caption.provider", unusable);
+        ConfigService.set("caption.model", "captioner");
+
+        assertFalse(ids().contains("provider-" + unusable), "CaptionRouter captions nothing through it");
+        var ollama = ollamaLocal();
+        ConfigService.set("caption.provider", ollama);
+        assertEquals("image captioning", feature("provider-" + ollama));
+    }
+
+    @Test
+    void aVideoProviderIsAUseOnlyWithAModelAndOnlyWhereVideoInterpretationCallsIt() {
+        var unusable = localProvider();
+        ConfigService.set("video.provider", unusable);
+        ConfigService.set("video.model", "watcher");
+
+        assertFalse(ids().contains("provider-" + unusable), "video interpretation calls no provider by that name");
+        var ollama = ollamaLocal();
+        ConfigService.set("video.provider", ollama);
+        ConfigService.delete("video.model");
+        assertFalse(ids().contains("provider-" + ollama), "a video provider with no model");
+        ConfigService.set("video.model", "watcher");
+        assertEquals(DependencyHealth.VIDEO_FEATURE, feature("provider-" + ollama));
+    }
+
+    @Test
+    void memoryEmbeddingsWithNoConfiguredProviderOfTheirOwnUseThePrimary() {
+        var primary = localProvider();
+        ConfigService.set(ProviderRegistry.PRIMARY_PROVIDER_KEY, primary);
+        register(primary);
+
+        assertFalse(ids().contains("provider-" + primary), "vector search is off");
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        assertEquals(DependencyHealth.EMBEDDINGS_FEATURE, feature("provider-" + primary), "no provider set for them");
+        ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, "dep-health-unconfigured");
+        assertEquals(DependencyHealth.EMBEDDINGS_FEATURE, feature("provider-" + primary), "one that is not configured");
+    }
+
+    @Test
+    void anAgentAndTwentyLiveTasksOnOneLocalProviderMakeOneCheckNamingBoth() {
+        var provider = localProvider();
+        var agent = customAgent("dep-health-agent-and-tasks", provider, false);
+        for (int i = 0; i < 20; i++) pinnedTask(agent, Task.Status.ACTIVE, provider, "model");
+
+        assertEquals(List.of("provider-" + provider), providerIds(List.of(provider)));
+        assertEquals("the agents that use it and tasks pinned to it", feature("provider-" + provider));
+    }
+
+    @Test
+    void aProviderInTheRoutersListsIsUsedOnlyWhileTheRouterHasAChatList() {
+        var provider = localProvider();
+        var listed = "[{\"provider\":\"" + provider + "\",\"model\":\"m\"}]";
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.CODING), listed);
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.REASONING), listed);
+
+        assertFalse(ids().contains("provider-" + provider), "with no chat list the router routes nothing");
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), REMOTE_CHAT_LIST);
+        assertEquals(DependencyHealth.ROUTER_FEATURE, feature("provider-" + provider));
+    }
+
+    @Test
+    void theRerankersProviderIsUsedOnlyWhileRerankingAndVectorSearchAreOnWithAModel() {
+        var provider = localProvider();
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        ConfigService.set(MemoryReranker.KEY_ENABLED, "true");
+        ConfigService.set(MemoryReranker.KEY_PROVIDER, provider);
+
+        assertFalse(ids().contains("provider-" + provider), "a reranker with no model is not in use");
+        ConfigService.set(MemoryReranker.KEY_MODEL, "reranker");
+        ConfigService.set(MemoryReranker.KEY_ENABLED, "false");
+        assertFalse(ids().contains("provider-" + provider), "reranking is off");
+        ConfigService.set(MemoryReranker.KEY_ENABLED, "true");
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "false");
+        assertFalse(ids().contains("provider-" + provider), "reranking runs only while vector search is on");
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        assertEquals(DependencyHealth.RERANK_FEATURE, feature("provider-" + provider));
+    }
+
+    @Test
+    void eachProviderModelSettingIsAUseNamedForWhatItServes() throws Exception {
+        var texts = Map.of(
+                "subagent.modelProvider", "subagents",
+                "subagent.acp.modelProvider", "coding-agent runs",
+                "caption.provider", "image captioning",
+                "chromeBridge.find.provider", "finding page elements in Chrome",
+                "skillsPromotion.provider", "skill promotion",
+                "transcription.diarization.provider", "speaker labels in transcripts");
+        var pairs = settingPairs();
+
+        assertEquals(texts.keySet(), pairs.stream().map(Map.Entry::getKey).collect(Collectors.toSet()),
+                "every ProviderModelReferences setting has a feature text");
+        var countedWithNoModel = new ArrayList<String>();
+        for (var pair : pairs) {
+            var provider = "caption.provider".equals(pair.getKey()) ? ollamaLocal() : localProvider();
+            ConfigService.set(pair.getKey(), provider);
+            if (ids().contains("provider-" + provider)) {
+                countedWithNoModel.add(pair.getKey() + ": " + feature("provider-" + provider));
+            }
+            ConfigService.set(pair.getValue(), "model");
+            assertEquals(texts.get(pair.getKey()), feature("provider-" + provider), pair.getKey());
+            ConfigService.delete(pair.getKey());
+            ConfigService.delete(pair.getValue());
+        }
+        assertEquals(List.of("skillsPromotion.provider: skill promotion"), countedWithNoModel,
+                "skill promotion alone runs main's model id on its provider");
+    }
+
+    @Test
+    void everyUseOfOneLocalProviderIsNamedInOneCheckInItsOrder() throws Exception {
+        var provider = ollamaLocal();
+        for (var pair : settingPairs()) {
+            ConfigService.set(pair.getKey(), provider);
+            ConfigService.set(pair.getValue(), "model");
+        }
+        ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, provider);
+        ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "classifier");
+        ConfigService.set(MemoryReranker.KEY_ENABLED, "true");
+        ConfigService.set(MemoryReranker.KEY_PROVIDER, provider);
+        ConfigService.set(MemoryReranker.KEY_MODEL, "reranker");
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, provider);
+        register(provider);
+        ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), "[{\"provider\":\"" + provider + "\",\"model\":\"m\"}]");
+        ConfigService.set("video.provider", provider);
+        ConfigService.set("video.model", "watcher");
+        var agent = customAgent("dep-health-every-use", provider, false);
+        pinnedTask(agent, Task.Status.PENDING, provider, "model");
+
+        assertEquals(List.of("provider-" + provider), providerIds(List.of(provider)));
+        assertEquals("the agents that use it, tasks pinned to it, turns the router sends to it, memory embeddings, "
+                + "memory reranking, the router's classifier, subagents, coding-agent runs, image captioning, finding "
+                + "page elements in Chrome, skill promotion, speaker labels in transcripts and video interpretation",
+                feature("provider-" + provider));
     }
 
     // ----- a probe that throws -----
@@ -893,7 +1112,21 @@ class DependencyHealthTest extends UnitTest {
 
     /** A provider of this test's own, marked local, at an address nothing listens on. */
     private static String localProvider() {
-        var name = "dep-health-llm-" + System.nanoTime();
+        return localProvider("dep-health-llm-" + System.nanoTime());
+    }
+
+    /**
+     * {@code ollama-local} marked local, since captioning and video interpretation call no other local name. Its
+     * breaker is process-wide, so one an earlier class left open is dropped now, and again after the test.
+     */
+    private String ollamaLocal() {
+        var breaker = LlmResilience.breakerName(OLLAMA_LOCAL);
+        CircuitBreakers.remove(breaker);
+        breakers.add(breaker);
+        return localProvider(OLLAMA_LOCAL);
+    }
+
+    private static String localProvider(String name) {
         ConfigService.set("provider." + name + ".local", "true");
         ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:1/v1/");
         return name;
@@ -916,6 +1149,49 @@ class DependencyHealthTest extends UnitTest {
         });
         ToolRegistry.invalidateDisabledToolsCache(agent);
         return agent;
+    }
+
+    /** Give {@code provider} the key the registry needs to list it, and list it now rather than within a minute. */
+    private static void register(String provider) {
+        ConfigService.set("provider." + provider + ".apiKey", "dep-health-key");
+        ProviderRegistry.refresh();
+    }
+
+    /** The checks on now of {@code providers}, in the order they run. */
+    private static List<String> providerIds(List<String> providers) {
+        return ids().stream().filter(id -> providers.stream().anyMatch(p -> id.equals("provider-" + p))).toList();
+    }
+
+    /** A task of {@code owner}'s in {@code status}, its fires pinned to {@code provider} and {@code modelId}. */
+    private static Long pinnedTask(Agent owner, Task.Status status, String provider, String modelId) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = Agent.findById(owner.id);
+            task.name = "dep-health-task-" + System.nanoTime();
+            task.description = "a task pinned to " + provider;
+            task.type = Task.Type.IMMEDIATE;
+            task.status = status;
+            task.modelProvider = provider;
+            task.modelId = modelId;
+            task.save();
+            return task.id;
+        });
+    }
+
+    private static void setTask(Long id, Consumer<Task> change) {
+        Tx.run(() -> {
+            Task task = Task.findById(id);
+            change.accept(task);
+            task.save();
+        });
+    }
+
+    /** {@code ProviderModelReferences.SETTINGS}, which stays package-private so it is defined in one place. */
+    @SuppressWarnings("unchecked")
+    private static List<Map.Entry<String, String>> settingPairs() throws ReflectiveOperationException {
+        var field = ProviderModelReferences.class.getDeclaredField("SETTINGS");
+        field.setAccessible(true);
+        return (List<Map.Entry<String, String>>) field.get(null);
     }
 
     private static void wireGuardOn(String url) {

@@ -4,15 +4,22 @@ import agents.ToolRegistry;
 import llm.LlmResilience;
 import llm.ProviderLocality;
 import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
+import memory.JpaMemoryStore;
+import memory.MemoryReranker;
 import memory.MemoryVectorSettings;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.caption.CaptionRouter;
 import services.transcription.FfmpegProbe;
 import services.tts.TtsEngine;
+import services.video.VideoInterpretationRouter;
+import tools.ChromeFinder;
 import tools.DiarizeAudioTool;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
+import tools.SubagentSpawnTool;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 import utils.Strings;
@@ -68,8 +75,24 @@ public final class DependencyHealth {
     public static final String FUNNEL_FEATURE = "webhooks through Tailscale Funnel";
     public static final String WIREGUARD_FEATURE = "webhooks through WireGuard";
     public static final String AGENTS_FEATURE = "the agents that use it";
+    public static final String TASKS_FEATURE = "tasks pinned to it";
+    public static final String ROUTER_FEATURE = "turns the router sends to it";
     public static final String EMBEDDINGS_FEATURE = "memory embeddings";
+    public static final String RERANK_FEATURE = "memory reranking";
     public static final String CLASSIFIER_FEATURE = "the router's classifier";
+    public static final String VIDEO_FEATURE = "video interpretation";
+
+    private static final String CAPTION_PROVIDER = "caption.provider";
+    private static final String SKILLS_PROMOTION_PROVIDER = "skillsPromotion.provider";
+
+    /** What fails without the provider each {@link ProviderModelReferences#SETTINGS} pair names, by its provider key. */
+    private static final Map<String, String> SETTING_FEATURES = Map.of(
+            SubagentSpawnTool.CFG_SUBAGENT_PROVIDER, "subagents",
+            SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY, "coding-agent runs",
+            CAPTION_PROVIDER, "image captioning",
+            ChromeFinder.PROVIDER_KEY, "finding page elements in Chrome",
+            SKILLS_PROMOTION_PROVIDER, "skill promotion",
+            DiarizeAudioTool.PROVIDER_KEY, "speaker labels in transcripts");
 
     /** The WireGuard address {@code alerts.dependency.wireguard.state} belongs to, so a restart keeps the pairing. */
     private static final String WIREGUARD_ADDRESS_KEY = STATE_KEY_PREFIX + WIREGUARD + ".address";
@@ -260,22 +283,52 @@ public final class DependencyHealth {
     }
 
     /**
-     * A check for each provider the operator marked local that an agent, the memory embeddings or the router's
-     * classifier uses. One whose breaker is not closed is left out: the breaker announces that outage itself.
+     * A check for each provider the operator marked local that something in use calls: an enabled agent's model slot,
+     * a live task's pin, the router's model lists, memory embeddings or reranking, the router's classifier, a
+     * {@link ProviderModelReferences#SETTINGS} pair, or video interpretation. One whose breaker is not closed is left
+     * out: the breaker announces that outage itself.
      */
     private static List<Check> localProviderChecks() {
         var uses = new LinkedHashMap<String, List<String>>();
-        for (var provider : Tx.run(DependencyHealth::agentProviders)) {
-            uses.computeIfAbsent(provider, _ -> new ArrayList<>()).add(AGENTS_FEATURE);
+        for (var provider : Tx.run(DependencyHealth::agentProviders)) use(uses, provider, AGENTS_FEATURE);
+        for (var provider : Tx.run(DependencyHealth::taskProviders)) use(uses, provider, TASKS_FEATURE);
+        var policy = RouterPolicy.load();
+        if (policy.available()) {
+            for (var taskClass : TaskClass.values()) {
+                for (var candidate : policy.classes().getOrDefault(taskClass, List.of())) {
+                    use(uses, candidate.provider(), ROUTER_FEATURE);
+                }
+            }
         }
-        var embeddings = MemoryVectorSettings.provider();
-        if (MemoryVectorSettings.enabled() && !embeddings.isEmpty()) {
-            uses.computeIfAbsent(embeddings, _ -> new ArrayList<>()).add(EMBEDDINGS_FEATURE);
+        if (MemoryVectorSettings.enabled()) {
+            var embedder = JpaMemoryStore.embeddingProviderFor(MemoryVectorSettings.provider());
+            if (embedder != null) use(uses, embedder.config().name(), EMBEDDINGS_FEATURE);
+            // Reranking runs only on the vector path. Not MemoryReranker.active(), which a test's override turns on.
+            if (ConfigService.getBoolean(MemoryReranker.KEY_ENABLED, false)) {
+                use(uses, pairProvider(ConfigService.get(MemoryReranker.KEY_PROVIDER),
+                        ConfigService.get(MemoryReranker.KEY_MODEL)), RERANK_FEATURE);
+            }
         }
-        var classifier = ConfigService.get(RouterPolicy.CLASSIFIER_PROVIDER);
-        var classifierModel = ConfigService.get(RouterPolicy.CLASSIFIER_MODEL);
-        if (classifier != null && !classifier.isBlank() && classifierModel != null && !classifierModel.isBlank()) {
-            uses.computeIfAbsent(classifier.strip(), _ -> new ArrayList<>()).add(CLASSIFIER_FEATURE);
+        // ModelRouter.route never classifies while the router is unavailable.
+        if (policy.available()) {
+            use(uses, pairProvider(ConfigService.get(RouterPolicy.CLASSIFIER_PROVIDER),
+                    ConfigService.get(RouterPolicy.CLASSIFIER_MODEL)), CLASSIFIER_FEATURE);
+        }
+        for (var pair : ProviderModelReferences.SETTINGS) {
+            var feature = SETTING_FEATURES.get(pair.getKey());
+            // DependencyHealthTest fails a pair with no text; leaving it unchecked keeps the rest of the round running.
+            if (feature == null) continue;
+            var provider = ConfigService.get(pair.getKey());
+            if (CAPTION_PROVIDER.equals(pair.getKey()) && (provider == null || !CaptionRouter.dispatches(provider))) {
+                continue;
+            }
+            // With no model of its own, skill promotion runs main's model id on this provider (SkillSanitizer).
+            use(uses, SKILLS_PROMOTION_PROVIDER.equals(pair.getKey()) ? nonBlank(provider)
+                    : pairProvider(provider, ConfigService.get(pair.getValue())), feature);
+        }
+        var video = ConfigService.get("video.provider");
+        if (video != null && VideoInterpretationRouter.wireModeFor(video).isPresent()) {
+            use(uses, pairProvider(video, ConfigService.get("video.model")), VIDEO_FEATURE);
         }
         var checks = new ArrayList<Check>();
         uses.forEach((name, parts) -> {
@@ -315,5 +368,35 @@ public final class DependencyHealth {
             }
         }
         return out;
+    }
+
+    /** The providers that live tasks pin with both the provider and the model set. */
+    private static List<String> taskProviders() {
+        var out = new ArrayList<String>();
+        var pins = JPA.em().createQuery("SELECT DISTINCT t.modelProvider, t.modelId FROM Task t WHERE t.status IN :live "
+                        + "AND t.modelProvider IS NOT NULL AND t.modelId IS NOT NULL "
+                        + "ORDER BY t.modelProvider, t.modelId", Object[].class)
+                .setParameter("live", ProviderModelReferences.LIVE).getResultList();
+        for (var pin : pins) {
+            var provider = pairProvider((String) pin[0], (String) pin[1]);
+            if (provider != null && !out.contains(provider)) out.add(provider);
+        }
+        return out;
+    }
+
+    /** {@code provider} stripped, or null unless both halves of the pair are set. */
+    private static @Nullable String pairProvider(@Nullable String provider, @Nullable String model) {
+        return model == null || model.isBlank() ? null : nonBlank(provider);
+    }
+
+    private static @Nullable String nonBlank(@Nullable String provider) {
+        return provider == null || provider.isBlank() ? null : provider.strip();
+    }
+
+    /** Add {@code feature} to what uses {@code provider}, once; a null provider is no use. */
+    private static void use(Map<String, List<String>> uses, @Nullable String provider, String feature) {
+        if (provider == null) return;
+        var features = uses.computeIfAbsent(provider, _ -> new ArrayList<>());
+        if (!features.contains(feature)) features.add(feature);
     }
 }

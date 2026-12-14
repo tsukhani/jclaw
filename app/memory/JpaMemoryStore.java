@@ -1088,17 +1088,21 @@ public class JpaMemoryStore implements MemoryStore {
      * models are chosen independently; this lets them be.
      */
     private @Nullable LlmProvider embeddingProvider() {
-        if (vectorProvider.isBlank()) {
-            return ProviderRegistry.getPrimary();
-        }
-        var named = ProviderRegistry.get(vectorProvider);
-        if (named == null) {
+        if (!vectorProvider.isBlank() && ProviderRegistry.get(vectorProvider) == null) {
             EventLogger.warn(EVENT_CATEGORY_MEMORY,
                     "memory.jpa.vector.provider=%s is not a configured provider — falling back to the primary"
                             .formatted(vectorProvider));
-            return ProviderRegistry.getPrimary();
         }
-        return named;
+        return embeddingProviderFor(vectorProvider);
+    }
+
+    /**
+     * The provider embeddings use when {@code memory.jpa.vector.provider} is {@code vectorProvider}: the one it names,
+     * or the registry primary when it is blank or names no configured provider.
+     */
+    public static @Nullable LlmProvider embeddingProviderFor(String vectorProvider) {
+        var named = vectorProvider.isBlank() ? null : ProviderRegistry.get(vectorProvider);
+        return named != null ? named : ProviderRegistry.getPrimary();
     }
 
     /** Cache-key component: the resolved provider's name, or a marker when none. */

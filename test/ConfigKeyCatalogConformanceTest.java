@@ -82,9 +82,12 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "services/PricingRefreshService.java: set(configKey",
             "services/ProviderModelLists.java: get(key(provider)",
             "services/ProviderModelLists.java: setWithSideEffects(key(provider)",
-            // The six provider/model setting pairs ProviderModelReferences.SETTINGS names, each key cataloged.
+            // The six provider/model setting pairs ProviderModelReferences.SETTINGS names, each key cataloged, read
+            // there and by DependencyHealth's local-provider checks.
             "services/ProviderModelReferences.java: get(pair.getKey()",
             "services/ProviderModelReferences.java: get(pair.getValue()",
+            "services/DependencyHealth.java: get(pair.getKey()",
+            "services/DependencyHealth.java: get(pair.getValue()",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(baseUrlKey",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(apiKeyKey",
             "services/tts/TtsReferenceVoice.java: get(configKey(engine)",

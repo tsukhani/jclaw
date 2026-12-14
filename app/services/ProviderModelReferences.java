@@ -11,9 +11,9 @@ import tools.DiarizeAudioTool;
 import tools.SubagentSpawnTool;
 
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What still names one of a provider's models, so taking it off the provider's list would leave that name pointing at
@@ -34,7 +34,8 @@ public final class ProviderModelReferences {
     // The provider/model setting pairs whose Settings picker draws from the provider's saved list. The memory
     // embedding and reranker pairs stay out: their pickers read the live catalog first, and refusing a delete over
     // them would push the caller to change the embedding model, which re-embeds every memory.
-    private static final List<Map.Entry<String, String>> SETTINGS = List.of(
+    // DependencyHealth also counts each pair set as a use of its provider, named by its SETTING_FEATURES.
+    static final List<Map.Entry<String, String>> SETTINGS = List.of(
             Map.entry(SubagentSpawnTool.CFG_SUBAGENT_PROVIDER, SubagentSpawnTool.CFG_SUBAGENT_MODEL),
             Map.entry(SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY, SubagentSpawnTool.ACP_MODEL_ID_KEY),
             Map.entry("caption.provider", "caption.model"),
@@ -43,8 +44,8 @@ public final class ProviderModelReferences {
             Map.entry(DiarizeAudioTool.PROVIDER_KEY, DiarizeAudioTool.MODEL_KEY));
 
     // A completed, canceled or failed task fires again only once someone revives it.
-    private static final EnumSet<Task.Status> LIVE =
-            EnumSet.of(Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.RUNNING, Task.Status.LOST);
+    static final Set<Task.Status> LIVE =
+            Set.of(Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.RUNNING, Task.Status.LOST);
 
     /** Every agent slot, live task and setting naming {@code provider}'s {@code modelId}, in that order. */
     public static List<Reference> find(String provider, String modelId) {

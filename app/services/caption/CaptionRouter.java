@@ -30,6 +30,15 @@ public final class CaptionRouter {
     public static Optional<ImageCaptionService> configuredService() {
         var provider = ConfigService.get("caption.provider");
         if (provider == null || provider.isBlank()) return Optional.empty();
+        return serviceFor(provider);
+    }
+
+    /** Whether a {@code caption.provider} of {@code provider} captions anything; any other name captions nothing. */
+    public static boolean dispatches(String provider) {
+        return serviceFor(provider).isPresent();
+    }
+
+    private static Optional<ImageCaptionService> serviceFor(String provider) {
         return switch (provider) {
             case "openrouter" -> Optional.of(new OpenRouterImageCaptionClient());
             case "openai" -> Optional.of(new OpenAiImageCaptionClient());
