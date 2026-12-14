@@ -8,6 +8,7 @@ import { fetchConversationMessages, fetchSideAnswerUsage } from '~/utils/convers
 import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, summaryMarkdown } from '~/utils/summary-markers'
 import ConversationReply from '~/components/ConversationReply.vue'
 import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vue'
+import ConversationTags from '~/components/ConversationTags.vue'
 import { computeUsageCostBreakdown, type MessageUsage } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
@@ -231,6 +232,15 @@ function exportConversation() {
               <span class="mx-1.5">·</span>
               <span>{{ conversation.channelType }}</span>
             </p>
+            <!-- A subagent's conversation takes no tags: the server refuses them. -->
+            <ConversationTags
+              v-if="conversation.parentConversationId == null"
+              class="mt-2"
+              :conversation-id="id"
+              :tags="conversation.tags ?? []"
+              editing
+              @update:tags="tags => { if (conversation) conversation.tags = tags }"
+            />
           </div>
           <div class="flex items-center gap-1 shrink-0">
             <NuxtLink

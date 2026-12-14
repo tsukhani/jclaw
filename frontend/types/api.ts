@@ -182,6 +182,12 @@ export interface SideParent {
 }
 
 /** A conversation between a user and an agent. */
+/** A tag on the caller's conversations and how many carry it (`GET /api/conversations/tags`, most used first). */
+export interface ConversationTagCount {
+  tag: string
+  count: number
+}
+
 export interface Conversation {
   id: number
   agentId: number
@@ -222,6 +228,8 @@ export interface Conversation {
    *  post-compaction prefix (and how many times the conversation has been
    *  compacted). Optional for backwards-compat; absent → treat as 0. */
   compactionCount?: number
+  /** JF-1028: the conversation's tags, normalized and sorted. Absent on rows from before tags → none. */
+  tags?: string[]
   /** Rows actually saved for the conversation; `messageCount` is a stored counter that misses tool rounds. Absent → 0. */
   messageRowCount?: number
   /** Rows the operator sent (role user), shown beside `messageRowCount` in the context meter. Absent → 0. */

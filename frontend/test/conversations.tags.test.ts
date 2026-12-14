@@ -1,0 +1,408 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mountSuspended, mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { flushPromises, type DOMWrapper } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
+import { clearNuxtData } from '#app'
+import { getQuery, readBody, setResponseStatus, type H3Event } from 'h3'
+import Conversations from '~/pages/conversations/index.vue'
+import ConversationDetail from '~/pages/conversations/[id].vue'
+import ConfirmDialog from '~/components/ConfirmDialog.vue'
+
+/**
+ * Conversation tags on the Conversations list and the details page (JF-1031), driven as the operator uses them:
+ * chips under the name, the editor's adds and removes and the server's refusal, suggestions for a typed prefix,
+ * and the `tag` filter in the list, the delete-all scope and a saved view.
+ */
+
+const { navigateToMock } = vi.hoisted(() => ({ navigateToMock: vi.fn().mockResolvedValue(undefined) }))
+mockNuxtImport('navigateTo', () => navigateToMock)
+mockNuxtImport('useRoute', () => () => ({
+  params: { id: '101' }, query: {}, path: '/conversations/101', fullPath: '/conversations/101',
+  hash: '', name: 'conversations-id', meta: {}, matched: [],
+}))
+
+const Harness = defineComponent({
+  setup: () => () => h('div', [h(Conversations), h(ConfirmDialog)]),
+})
+
+function convo(over: Record<string, unknown> = {}) {
+  return {
+    id: 101,
+    agentId: 1,
+    agentName: 'main',
+    channelType: 'web',
+    peerId: 'admin',
+    messageCount: 2,
+    preview: 'Launch plan',
+    parentConversationId: null,
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-01T10:05:00Z',
+    ...over,
+  }
+}
+
+type Reply = (body: { tags: string[] }, event: H3Event) => unknown
+
+let listRows: unknown[] = []
+let detail: Record<string, unknown> = convo()
+let tagsInUse: unknown[] = []
+let capturedQueries: Record<string, unknown>[] = []
+let putBodies: unknown[] = []
+let putReply: Reply = body => ({ tags: [...body.tags].sort() })
+let deleteBody: Record<string, unknown> | null = null
+
+registerEndpoint('/api/agents', () => [
+  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openai', modelId: 'gpt-4.1' },
+])
+registerEndpoint('/api/conversations', {
+  method: 'GET',
+  handler: (event: H3Event) => {
+    const query = { ...getQuery(event) }
+    capturedQueries.push(query)
+    if (query.pinned === 'true') return []
+    event.node.res.setHeader('x-total-count', String(listRows.length))
+    return listRows
+  },
+})
+registerEndpoint('/api/conversations', {
+  method: 'DELETE',
+  handler: async (event: H3Event) => {
+    deleteBody = await readBody(event) as Record<string, unknown>
+    return { deleted: 1 }
+  },
+})
+registerEndpoint('/api/conversations/tags', () => tagsInUse)
+registerEndpoint('/api/conversations/101/tags', {
+  method: 'PUT',
+  handler: async (event: H3Event) => {
+    const body = await readBody(event) as { tags: string[] }
+    putBodies.push(body)
+    return putReply(body, event)
+  },
+})
+registerEndpoint('/api/conversations/101', () => detail)
+registerEndpoint('/api/conversations/101/messages', () => [])
+registerEndpoint('/api/conversations/101/compactions', () => [])
+registerEndpoint('/api/conversations/101/btw/usage', () => [])
+registerEndpoint('/api/config', () => ({ entries: [] }))
+
+/** The server's 400: its message names the rule broken. */
+function refuse(message: string): Reply {
+  return (_body, event) => {
+    setResponseStatus(event, 400)
+    return { code: 'invalid_request', message, template: null }
+  }
+}
+
+beforeEach(() => {
+  clearNuxtData()
+  localStorage.clear()
+  navigateToMock.mockClear()
+  listRows = [convo({ tags: ['launch'] })]
+  detail = convo({ tags: ['launch'] })
+  tagsInUse = []
+  capturedQueries = []
+  putBodies = []
+  putReply = body => ({ tags: [...body.tags].sort() })
+  deleteBody = null
+})
+
+afterEach(() => {
+  document.body.querySelectorAll('[role="dialog"]').forEach(el => el.remove())
+})
+
+type Mounted = Awaited<ReturnType<typeof mountSuspended>>
+
+function chips(scope: Pick<Mounted, 'findAll'>): string[] {
+  return scope.findAll('[data-testid="tag-chip"] > span').map((chip: DOMWrapper<Element>) => chip.text())
+}
+
+function tagInput(c: Mounted) {
+  return c.find('input[aria-label="Add a tag"]')
+}
+
+async function type(c: Mounted, text: string, key: string) {
+  await tagInput(c).setValue(text)
+  await tagInput(c).trigger('keydown', { key })
+}
+
+/** A mocked request answers a few macrotasks after it is sent, so an assertion that nothing was sent waits them out. */
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await flushPromises()
+  }
+}
+
+async function mountListEditing(): Promise<Mounted> {
+  const c = await mountSuspended(Conversations)
+  await flushPromises()
+  await c.find('[data-testid="tags-button"]').trigger('click')
+  await flushPromises()
+  return c
+}
+
+async function commitFilter(c: Mounted, query: string) {
+  const input = c.find('input[aria-label="Filter query"]')
+  await input.setValue(query)
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+}
+
+function listQueries(): Record<string, unknown>[] {
+  return capturedQueries.filter(q => q.pinned !== 'true')
+}
+
+describe('Conversations list — tag chips', () => {
+  it('shows each row\'s tags as chips under its name, with no editor until asked, and none on an untagged row', async () => {
+    listRows = [convo({ tags: ['launch', 'q3'] }), convo({ id: 102, preview: 'Other', tags: [] })]
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+
+    const rows = c.findAll('tbody tr')
+    expect(chips(rows[0]!)).toEqual(['launch', 'q3'])
+    expect(chips(rows[1]!)).toEqual([])
+    expect(c.find('button[aria-label^="Remove tag"]').exists()).toBe(false)
+    expect(tagInput(c).exists()).toBe(false)
+  })
+
+  it('opens the row\'s editor from its Tags button without opening the conversation, and closes it on a second press', async () => {
+    const c = await mountListEditing()
+
+    expect(tagInput(c).exists()).toBe(true)
+    expect(c.find('[data-testid="tags-button"]').attributes('aria-pressed')).toBe('true')
+    await tagInput(c).trigger('click')
+    expect(navigateToMock).not.toHaveBeenCalled()
+
+    await c.find('[data-testid="tags-button"]').trigger('click')
+    expect(tagInput(c).exists()).toBe(false)
+  })
+})
+
+describe('Conversations list — editing a row\'s tags', () => {
+  it('adds a typed tag on Enter, sending the whole set, and shows the tags the server stored', async () => {
+    const c = await mountListEditing()
+
+    await type(c, 'Beta', 'Enter')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
+    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+    expect((tagInput(c).element as HTMLInputElement).value).toBe('')
+  })
+
+  it('adds on a comma as on Enter, and a pasted list of several as one save', async () => {
+    const c = await mountListEditing()
+
+    await type(c, 'beta', ',')
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
+    await type(c, ' Q3   Launch, retro ,', 'Enter')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch', 'q3 launch', 'retro']))
+    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }, { tags: ['beta', 'launch', 'q3 launch', 'retro'] }])
+  })
+
+  it('sends nothing for a tag the row already carries, in any case or spacing, and clears the input', async () => {
+    const c = await mountListEditing()
+
+    await type(c, '  LAUNCH ', 'Enter')
+    await settle()
+
+    expect(putBodies).toEqual([])
+    expect((tagInput(c).element as HTMLInputElement).value).toBe('')
+  })
+
+  it('removes a tag with its ×', async () => {
+    listRows = [convo({ tags: ['launch', 'q3'] })]
+    const c = await mountListEditing()
+
+    await c.find('button[aria-label="Remove tag launch"]').trigger('click')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['q3']))
+    expect(putBodies).toEqual([{ tags: ['q3'] }])
+  })
+
+  it('shows the server\'s reason for a refused tag, and keeps the chips and the typed text', async () => {
+    putReply = refuse('A tag is at most 40 characters: "a very long tag" has 41.')
+    const c = await mountListEditing()
+
+    await type(c, 'a very long tag', 'Enter')
+
+    await vi.waitFor(() => expect(c.find('[role="alert"]').exists()).toBe(true))
+    expect(c.find('[role="alert"]').text()).toBe('A tag is at most 40 characters: "a very long tag" has 41.')
+    expect(chips(c)).toEqual(['launch'])
+    expect((tagInput(c).element as HTMLInputElement).value).toBe('a very long tag')
+  })
+
+  it('clears a typed tag on Escape, and closes the editor on a second Escape', async () => {
+    const c = await mountListEditing()
+
+    await type(c, 'half typed', 'Escape')
+    await flushPromises()
+    expect((tagInput(c).element as HTMLInputElement).value).toBe('')
+    expect(tagInput(c).exists()).toBe(true)
+
+    await tagInput(c).trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(tagInput(c).exists()).toBe(false)
+    expect(putBodies).toEqual([])
+  })
+})
+
+describe('Conversations list — suggestions from tags in use', () => {
+  beforeEach(() => {
+    tagsInUse = [
+      { tag: 'launch', count: 4 }, { tag: 'legal', count: 3 }, { tag: 'beta', count: 2 }, { tag: 'lunch', count: 1 },
+    ]
+  })
+
+  it('suggests the tags in use that start with what was typed, most used first, leaving out the row\'s own', async () => {
+    const c = await mountListEditing()
+    expect(c.find('[aria-label="Suggested tags"]').exists()).toBe(false)
+
+    await tagInput(c).setValue('L')
+    await vi.waitFor(() =>
+      expect(c.findAll('[aria-label="Suggested tags"] button').map((b: DOMWrapper<Element>) => b.text())).toEqual(['legal', 'lunch']))
+
+    await tagInput(c).setValue('le')
+    expect(c.findAll('[aria-label="Suggested tags"] button').map((b: DOMWrapper<Element>) => b.text())).toEqual(['legal'])
+  })
+
+  it('adds a suggestion when it is clicked', async () => {
+    const c = await mountListEditing()
+    await tagInput(c).setValue('le')
+    await vi.waitFor(() => expect(c.find('button[aria-label="Add tag legal"]').exists()).toBe(true))
+
+    await c.find('button[aria-label="Add tag legal"]').trigger('click')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['launch', 'legal']))
+    expect(putBodies).toEqual([{ tags: ['launch', 'legal'] }])
+  })
+})
+
+describe('Conversations list — the tag filter', () => {
+  it('narrows both lists by the tag, shows it as a chip, and carries it into the delete-all payload', async () => {
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    capturedQueries = []
+
+    await commitFilter(c, 'tag:"Q3 Launch"')
+
+    expect(capturedQueries.filter(q => q.tag === 'Q3 Launch').map(q => q.pinned).sort()).toEqual(['false', 'true'])
+    expect(c.find('[aria-label="Filter: tag is Q3 Launch"]').exists()).toBe(true)
+
+    await c.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
+    await flushPromises()
+    const gate = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!
+    gate.value = 'delete'
+    gate.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(b => (b.textContent ?? '').trim() === 'Delete 1')!.click()
+    await vi.waitFor(() => expect(deleteBody).not.toBeNull())
+
+    expect(deleteBody!.filter).toEqual({ tag: 'Q3 Launch' })
+  })
+
+  it('sends no tag without the chip', async () => {
+    await mountSuspended(Conversations)
+    await flushPromises()
+
+    expect(listQueries().at(-1)!.tag).toBeUndefined()
+  })
+
+  it('refetches when an edit takes the filtered tag off a row, which has then left the list', async () => {
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    await commitFilter(c, 'tag:Launch')
+    await c.find('[data-testid="tags-button"]').trigger('click')
+    await flushPromises()
+    capturedQueries = []
+
+    await c.find('button[aria-label="Remove tag launch"]').trigger('click')
+
+    await vi.waitFor(() => expect(listQueries().map(q => q.tag)).toEqual(['Launch']))
+    expect(putBodies).toEqual([{ tags: [] }])
+    expect(tagInput(c).exists()).toBe(false)
+  })
+
+  it('refetches nothing when an edit keeps the filtered tag', async () => {
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    await commitFilter(c, 'tag:launch')
+    await c.find('[data-testid="tags-button"]').trigger('click')
+    await flushPromises()
+    capturedQueries = []
+
+    await type(c, 'beta', 'Enter')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
+    await settle()
+    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+    expect(capturedQueries).toEqual([])
+  })
+
+  it('keeps the tag in a saved view, which brings the filter back', async () => {
+    const c = await mountSuspended(Conversations)
+    await flushPromises()
+    await commitFilter(c, 'tag:launch')
+
+    await c.find('[title="Saved views"]').trigger('click')
+    await c.findAll('button').find(b => b.text() === 'Save current view...')!.trigger('click')
+    const name = c.find('input[aria-label="Saved view name"]')
+    await name.setValue('Launch work')
+    await name.trigger('keydown', { key: 'Enter' })
+    await c.find('[title="Clear all filters"]').trigger('click')
+    await flushPromises()
+    expect(listQueries().at(-1)!.tag).toBeUndefined()
+
+    // Saving leaves the views list open, and Clear leaves it so.
+    await c.findAll('[role="button"]').find(v => v.text().includes('Launch work'))!.trigger('click')
+    await flushPromises()
+
+    expect(listQueries().at(-1)!.tag).toBe('launch')
+    expect(c.find('[aria-label="Filter: tag is launch"]').exists()).toBe(true)
+  })
+})
+
+describe('Conversation details — tags', () => {
+  it('shows the tags with the editor open, and adds a typed tag', async () => {
+    const c = await mountSuspended(ConversationDetail)
+    await flushPromises()
+    expect(chips(c)).toEqual(['launch'])
+
+    await type(c, 'Beta', 'Enter')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual(['beta', 'launch']))
+    expect(putBodies).toEqual([{ tags: ['launch', 'beta'] }])
+  })
+
+  it('removes a tag with its ×', async () => {
+    const c = await mountSuspended(ConversationDetail)
+    await flushPromises()
+
+    await c.find('button[aria-label="Remove tag launch"]').trigger('click')
+
+    await vi.waitFor(() => expect(chips(c)).toEqual([]))
+    expect(putBodies).toEqual([{ tags: [] }])
+  })
+
+  it('shows the server\'s reason for a refused tag', async () => {
+    putReply = refuse('A conversation holds at most 20 tags; this would give it 21.')
+    const c = await mountSuspended(ConversationDetail)
+    await flushPromises()
+
+    await type(c, 'one more', 'Enter')
+
+    await vi.waitFor(() => expect(c.find('[role="alert"]').exists()).toBe(true))
+    expect(c.find('[role="alert"]').text()).toBe('A conversation holds at most 20 tags; this would give it 21.')
+    expect(chips(c)).toEqual(['launch'])
+  })
+
+  it('offers no tags on a subagent\'s conversation, which takes none', async () => {
+    detail = convo({ tags: [], parentConversationId: 55 })
+    const c = await mountSuspended(ConversationDetail)
+    await flushPromises()
+
+    expect(c.find('[data-testid="conversation-tags"]').exists()).toBe(false)
+  })
+})

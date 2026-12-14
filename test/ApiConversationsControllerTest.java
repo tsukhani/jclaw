@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
@@ -362,7 +363,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // listing/filter exclusion drops the child). Returned count is
         // the number of top-level rows the filter resolved to — 1.
         Integer deletedCount = Tx.run(() ->
-                ConversationService.deleteByFilter(null, null, null, "delete-filter-test", null, null, null));
+                ConversationService.deleteByFilter(null, null, null, "delete-filter-test", null, null, null, null));
         assertEquals(Integer.valueOf(1), deletedCount,
                 "expected deletedCount=1 (parent only — child not directly matched by filter)");
 
@@ -581,6 +582,28 @@ class ApiConversationsControllerTest extends FunctionalTest {
                     "keep-agent row must survive");
             return null;
         });
+    }
+
+    /** "Delete all N matching" with a tag filter: the count the page quotes is the tagged rows, so only they go. */
+    @Test
+    void deleteByFilterWithATagDeletesOnlyTheConversationsCarryingIt() {
+        login();
+        long[] ids = Tx.run(() -> {
+            var agent = AgentService.create("tag-delete-agent", "openrouter", "gpt-4.1");
+            return new long[]{ConversationService.create(agent, "web", "tag-delete-a").id,
+                    ConversationService.create(agent, "web", "tag-delete-b").id,
+                    ConversationService.create(agent, "web", "tag-delete-c").id};
+        });
+        assertIsOk(PUT("/api/conversations/" + ids[0] + "/tags", "application/json", "{\"tags\":[\"q3 launch\"]}"));
+        assertIsOk(PUT("/api/conversations/" + ids[1] + "/tags", "application/json", "{\"tags\":[\"retro\"]}"));
+
+        var resp = deleteWithJsonBody("/api/conversations",
+                "{\"filter\":{\"peer\":\"tag-delete-\",\"tag\":\"  Q3   Launch \"}}");
+
+        assertIsOk(resp);
+        assertEquals("{\"deleted\":1}", getContent(resp));
+        assertEquals(List.of(false, true, true), Tx.run(() -> List.of(Conversation.findById(ids[0]) != null,
+                Conversation.findById(ids[1]) != null, Conversation.findById(ids[2]) != null)));
     }
 
     /**

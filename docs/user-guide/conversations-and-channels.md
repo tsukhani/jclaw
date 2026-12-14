@@ -24,6 +24,7 @@ The filter bar at the top of the page accepts free-text keywords and typed keys:
 | `peer:`      | `peer:123456789`       | The chat the thread belongs to: a Telegram user or group chat id, a Slack DM or channel id, a WhatsApp number or group id, an app's slug, or your username for web chat. |
 | `starred:`   | `starred:true`         | Only starred conversations. `starred:false` shows only unstarred ones.  |
 | `side:`      | `side:true`            | Only side conversations started with `/side`. `side:false` leaves them out. |
+| `tag:`       | `tag:"q3 launch"`      | Conversations that carry this tag. It matches the whole tag, and case and extra spaces do not matter. Put a tag with a space in quotes. |
 
 Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversations from the scrum-bot agent whose messages mention "retro". Clear a filter chip with the **×** on it, or remove the token from the bar.
 
@@ -31,17 +32,17 @@ Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversation
 
 | Column                | Meaning                                                                              |
 |-----------------------|--------------------------------------------------------------------------------------|
-| **Name**              | The conversation's name: its first user message (truncated) until you rename it. A side conversation also says "Side of" and the conversation it started from, with "(deleted)" once that one is deleted. |
+| **Name**              | The conversation's name: its first user message (truncated) until you rename it. A side conversation also says "Side of" and the conversation it started from, with "(deleted)" once that one is deleted. The conversation's tags show under the name. |
 | **Channel**           | Where it came in from.                                                               |
 | **Agent**             | Which agent answered.                                                                |
 | **Peer**              | The chat the thread belongs to. See `peer:` above.                                   |
 | **Messages**          | How many messages are in the thread.                                                 |
 | **Last Activity**     | When the thread last changed.                                                        |
-| **Actions**           | Rename, Pin, **View details** (a read-only page for the thread), and **Quick preview**. |
+| **Actions**           | **Edit tags**, Rename, Pin, **View details** (a read-only page for the thread), and **Quick preview**. |
 
 Click any row to open the conversation in [Chat](/chat). It is read-only if it came from a subagent run. It is fully editable if it is your own thread.
 
-**View details** opens a read-only page for the thread: its channel, agent, peer, message count and dates, token totals (input, cached, output, average speed, cost, and cache savings), then every message. The totals include the conversation's `/btw` side answers, and **Side answers** says how many there were. Assistant replies render as Markdown, math included, the same as in Chat, and name the model that answered. A routed reply adds `(auto: <class>)`. User and tool messages show as raw text. **Open in Chat** and **Export conversation as Markdown** sit in the page header.
+**View details** opens a read-only page for the thread: its channel, agent, peer, message count and dates, token totals (input, cached, output, average speed, cost, and cache savings), then every message. The totals include the conversation's `/btw` side answers, and **Side answers** says how many there were. Assistant replies render as Markdown, math included, the same as in Chat, and name the model that answered. A routed reply adds `(auto: <class>)`. User and tool messages show as raw text. **Open in Chat** and **Export conversation as Markdown** sit in the page header. The thread's tags show under its name, and you can add and remove them there as on the list.
 
 Every summary JClaw stored for the thread shows as a dashed marker after the last message it covers, for example **Summary 2 · 24 earlier messages summarized**, numbered in the order they were written. Its label says whether the agent still reads it: **In use**, **Merged into summary 3** when a later summary took its place, or **Set aside by /reset**. Click a marker to read the summary itself, which model wrote it and when, the messages it covers, and the summaries it merged. A summary divider in [Chat](/guide#chat) opens this page at its marker, already open. The Markdown export includes each summary as a quoted block in the same place.
 
@@ -55,6 +56,18 @@ Three per-row actions help you organize the archive as it grows:
 
 Starring and pinning are independent. A conversation can be either, both, or neither.
 
+### Tags
+
+Tags are short labels you give conversations, such as `q3 launch` or `invoices`, so you can find related threads later. A conversation's tags show as chips under its name.
+
+- **Add a tag**: click the tag icon in the row's **Actions**. Type a tag and press Enter or a comma. Several tags separated by commas are added together. As you type, JClaw suggests tags you already use, the most used first. Click one to add it.
+- **Remove a tag**: click the **×** on its chip while the editor is open.
+- **Close the editor**: click the tag icon again, or press Escape with nothing typed. Escape with text typed clears the text.
+
+JClaw stores each tag in lowercase, with extra spaces removed, so `Q3  Launch` becomes `q3 launch`. A tag has at most 40 characters and cannot contain a comma. A conversation has at most 20 tags. If JClaw refuses a tag, the reason shows under the editor and nothing changes. A subagent run's transcript takes no tags.
+
+Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)).
+
 ### Exporting
 
 The **Export** button in the filter bar downloads `conversations.csv`: the pinned conversations plus the rows on the current page of results. It is useful for audit, sharing, or feeding into another tool.
@@ -63,7 +76,7 @@ The **Export** button in the filter bar downloads `conversations.csv`: the pinne
 
 Select one or more rows and click **Delete N** to delete them. Deletion removes the thread and all its messages permanently. There is no undo.
 
-**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of. To delete a pinned conversation, unpin it first.
+**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of, a `tag:` filter included. To delete a pinned conversation, unpin it first.
 
 :::gotcha Cascade
 Deleting a conversation cascade-deletes every subagent run spawned from it. That removes both the child transcripts and their audit rows on the [Subagents](/subagents) page. If you want to keep a child transcript, open it from [Subagents](/subagents) and use [Chat](/chat) → **Export as Markdown** *before* you delete the parent. The file holds only the messages' text, and only the messages the page has loaded. Click **Load earlier messages** first to include older ones.

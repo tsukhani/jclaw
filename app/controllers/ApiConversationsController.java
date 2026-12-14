@@ -282,6 +282,7 @@ public class ApiConversationsController extends Controller {
     @Operation(summary = "List conversations with optional channel, agent, name, peer, tag, starred, pinned, side, linked, and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
+    @SuppressWarnings("java:S107") // Play binds each query parameter of the list to an argument
     public static void listConversations(String channel, Long agentId, String name, String peer,
                                           String q, Boolean starred, Boolean pinned, Boolean side, String tag,
                                           Boolean linked, String sort, String dir, Integer limit, Integer offset) {
@@ -359,6 +360,7 @@ public class ApiConversationsController extends Controller {
      * The list's filters as one WHERE over alias {@code c}, shared by the paged list and the groups; null when a filter
      * already rules out every row.
      */
+    @SuppressWarnings("java:S107") // one argument per filter the list's query string carries
     private static @Nullable ListScope listScope(String channel, Long agentId, String name, String peer, String q,
                                                  Boolean starred, Boolean pinned, Boolean side, String tag,
                                                  @Nullable Boolean linked) {
@@ -1297,6 +1299,7 @@ public class ApiConversationsController extends Controller {
             Boolean starred = booleanField(f, STARRED);
             Boolean side = booleanField(f, "side");
             String q = stringField(f, "q");
+            String tag = stringField(f, "tag");
             List<Long> ftsIds = null;
             if (q != null) {
                 try {
@@ -1313,7 +1316,7 @@ public class ApiConversationsController extends Controller {
                 }
             }
             int deleted = ConversationService.deleteByFilter(channel, agentId, name, peer,
-                    starred, side, ftsIds);
+                    starred, side, tag == null ? null : ConversationTags.normalize(tag), ftsIds);
             renderJSON(gson.toJson(new DeletedCountResponse(deleted)));
             return;
         }

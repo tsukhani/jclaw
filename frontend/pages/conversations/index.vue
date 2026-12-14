@@ -8,7 +8,9 @@ import { fetchConversationMessages } from '~/utils/conversation-messages'
 import { steeredOf, wordsOf } from '~/utils/steered-message'
 import { includedLabel, includedOf } from '~/utils/included-answer'
 import { agentIdForFilter } from '~/utils/agent-filter'
-import { ChatBubbleLeftRightIcon, PencilSquareIcon, StarIcon as StarOutlineIcon } from '@heroicons/vue/24/outline'
+import { normalizeTag } from '~/utils/conversation-tags'
+import ConversationTags from '~/components/ConversationTags.vue'
+import { ChatBubbleLeftRightIcon, PencilSquareIcon, StarIcon as StarOutlineIcon, TagIcon } from '@heroicons/vue/24/outline'
 import { StarIcon as StarSolidIcon } from '@heroicons/vue/24/solid'
 
 const { confirm } = useConfirm()
@@ -36,6 +38,9 @@ const { mutate } = useApiMutation()
 // Id of the row whose Name cell is currently an input. Null = nothing is being
 // renamed; only one row at a time.
 const renamingId = ref<number | null>(null)
+
+// Id of the row whose tag editor is open; one row at a time, like renaming.
+const taggingId = ref<number | null>(null)
 
 // Active filters from FilterBar — maps filter keys to API params
 const activeFilters = ref<Filter[]>([])
@@ -105,6 +110,8 @@ function filterParams(): URLSearchParams {
   if (starred !== undefined) params.set('starred', String(starred))
   const side = getFilterFlag('side')
   if (side !== undefined) params.set('side', String(side))
+  const tag = getFilterValue('tag')
+  if (tag) params.set('tag', tag)
   if (sortState.value.length) {
     params.set('sort', sortState.value[0]!.id)
     params.set('dir', sortState.value[0]!.desc ? 'desc' : 'asc')
@@ -276,6 +283,7 @@ interface DeleteFilterPayload {
   peer?: string
   starred?: boolean
   side?: boolean
+  tag?: string
   q?: string
 }
 
@@ -303,6 +311,8 @@ function activeFilterPayload(): DeleteFilterPayload {
   if (starred !== undefined) out.starred = starred
   const side = getFilterFlag('side')
   if (side !== undefined) out.side = side
+  const tag = getFilterValue('tag')
+  if (tag) out.tag = tag
   if (filterAgentId.value != null) out.agentId = filterAgentId.value
   return out
 }
@@ -394,6 +404,26 @@ async function commitRename(convo: Conversation, value: string) {
     return
   }
   await reload()
+}
+
+function toggleTagging(convo: Conversation) {
+  actionNotice.value = null
+  taggingId.value = taggingId.value === convo.id ? null : convo.id
+}
+
+/**
+ * Patched in place so the open editor keeps its focus. A row that no longer carries the tag the list is filtered by
+ * has left the set the count describes, so then both halves refetch.
+ */
+function onTagsSaved(id: number, tags: string[]) {
+  const patch = (rows: Conversation[]) => rows.map(c => (c.id === id ? { ...c, tags } : c))
+  conversations.value = patch(conversations.value)
+  pinnedConversations.value = patch(pinnedConversations.value)
+  const filtered = getFilterValue('tag')
+  if (filtered && !tags.includes(normalizeTag(filtered))) {
+    taggingId.value = null
+    void reload()
+  }
 }
 
 const peekOpen = ref(false)
@@ -514,7 +544,17 @@ const columns: DataTableColumn<Conversation>[] = [
           }, 'subagent'),
         )
       }
-      return h('span', { class: 'inline-flex items-center gap-1.5' }, children)
+      const nameLine = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
+      const editing = taggingId.value === convo.id
+      if (!convo.tags?.length && !editing) return nameLine
+      return h('div', { class: 'flex flex-col gap-1' }, [nameLine, h(ConversationTags, {
+        'conversationId': convo.id,
+        'tags': convo.tags ?? [],
+        editing,
+        'autofocus': true,
+        'onUpdate:tags': (tags: string[]) => onTagsSaved(convo.id, tags),
+        'onDone': () => { taggingId.value = null },
+      })])
     },
   },
   {
@@ -547,8 +587,22 @@ const columns: DataTableColumn<Conversation>[] = [
     // Right-aligned to sit over the justify-end buttons below, as on the Subagents and Tasks lists.
     header: () => h('div', { class: 'w-full text-right' }, 'Actions'),
     enableSorting: false,
-    size: 148,
+    size: 172,
     cell: ({ row }) => h('div', { class: 'flex items-center justify-end gap-0.5' }, [
+      h('button', {
+        'type': 'button',
+        'class': taggingId.value === row.original.id
+          ? 'p-1 text-fg-strong transition-colors'
+          : 'p-1 text-fg-muted hover:text-fg-strong transition-colors',
+        'title': 'Edit tags',
+        'aria-label': 'Edit this conversation\'s tags',
+        'aria-pressed': taggingId.value === row.original.id,
+        'data-testid': 'tags-button',
+        'onClick': (e: Event) => {
+          e.stopPropagation()
+          toggleTagging(row.original)
+        },
+      }, [h(TagIcon, { class: 'w-4 h-4' })]),
       h('button', {
         'type': 'button',
         'class': 'p-1 text-fg-muted hover:text-fg-strong transition-colors',
@@ -723,7 +777,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         <FilterBar
           storage-key="conversations"
           placeholder="Filter... (e.g., q:morning agent:main starred:true)"
-          :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'starred', 'side']"
+          :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'tag', 'starred', 'side']"
           @update:filters="onFiltersChanged"
           @export="exportAllConversations"
         />
