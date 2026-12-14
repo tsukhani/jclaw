@@ -1697,6 +1697,81 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertEquals(List.of("d", "a", "c", "b"), titles(parent));
     }
 
+    /** A side's own turn that read its row before a move and saves it after leaves the side where it was moved. */
+    @Test
+    void aSidesTurnSavingItsRowAcrossAMoveLeavesTheSideWhereItWasMoved() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
+        var b = seedSide(parent, "b", "user Is it down?", "assistant It is not.");
+        var c = seedSide(parent, "c", "user Is it slow?", "assistant It is fast.");
+
+        whileASidesTurnHoldsItsRow(c, "Is it still slow?",
+                () -> assertBody("{\"result\":\"done\"}", move(parent, c, 2, c, b, a)));
+
+        assertEquals(List.of("b", "a", "c"), titles(parent));
+    }
+
+    /** A side's own turn that read its row before an Include and saves it after leaves the side marked included. */
+    @Test
+    void aSidesTurnSavingItsRowAcrossAnIncludeLeavesTheIncludesMark() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        var answer = savedRow(side.id(), ANSWER).get("id").getAsLong();
+        var marked = new AtomicReference<List<Object>>();
+
+        whileASidesTurnHoldsItsRow(side, "Check the deploy folder too.", () -> {
+            assertBody("{\"result\":\"queued\"}", include(parent, side));
+            marked.set(includeMark(side));
+        });
+
+        assertEquals(answer, marked.get().getFirst(), "test precondition: the Include marked the answer");
+        assertEquals(marked.get(), includeMark(side));
+    }
+
+    /**
+     * An Include still running when releaseRow's wait ends fails the test naming the stall, and its trigger stays: a
+     * DROP TRIGGER while the held update is inside it would throw into that update, which reads as NOT_MARKED.
+     */
+    @Test
+    void releasingAHeldRowWhoseIncludeNeverEndsFailsNamingTheStallAndKeepsTheTrigger() throws Exception {
+        var parent = seedParent("no-such-provider");
+        var gate = holdRow(parent.id);
+        var stall = new Semaphore(0);
+        var include = Thread.ofPlatform().start(stall::acquireUninterruptibly);
+        try {
+            var failure = assertThrows(AssertionError.class, () -> releaseRow(gate, include, Duration.ofMillis(100)));
+            assertEquals("the Include never ended ==> expected: <true> but was: <false>", failure.getMessage());
+            assertEquals(1L, triggers("JF692_ROW_GATE"));
+        } finally {
+            stall.release();
+            releaseRow(gate, include);
+        }
+        assertEquals(0L, triggers("JF692_ROW_GATE"), "dropped once the Include ended");
+    }
+
+    /** As releaseRow does: a read still held when releaseRead's wait ends fails naming the stall and keeps the trigger. */
+    @Test
+    void releasingAHeldReadWhoseReaderNeverEndsFailsNamingTheStallAndKeepsTheTrigger() throws Exception {
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TABLE IF NOT EXISTS jf983_unread (id INT)").executeUpdate());
+        try {
+            var gate = holdRead("jf983_unread", 0);
+            var stall = new Semaphore(0);
+            var reader = Thread.ofPlatform().start(stall::acquireUninterruptibly);
+            try {
+                var failure = assertThrows(AssertionError.class, () -> releaseRead(gate, reader, Duration.ofMillis(100)));
+                assertEquals("the read never ended ==> expected: <true> but was: <false>", failure.getMessage());
+                assertEquals(1L, triggers("JF955_READ_GATE"));
+            } finally {
+                stall.release();
+                releaseRead(gate, reader);
+            }
+            assertEquals(0L, triggers("JF955_READ_GATE"), "dropped once the read ended");
+        } finally {
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TABLE IF EXISTS jf983_unread").executeUpdate());
+        }
+    }
+
     @Test
     void aMoveTheListCannotTakeIsRefusedAndChangesNothing() {
         var parent = seedParent("no-such-provider");
@@ -1799,6 +1874,51 @@ class ApiSideIncludeTest extends FunctionalTest {
             var again = savedRow(parent.id, FRAMED);
             assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(again));
         }
+    }
+
+    /**
+     * Runs {@code meanwhile} while a turn of {@code side} holds its transaction open between reading the side's row and
+     * saving it with {@code request}, as a turn that read the row before {@code meanwhile} and saves after it does.
+     */
+    private static void whileASidesTurnHoldsItsRow(Side side, String request, Runnable meanwhile) throws Exception {
+        var read = new CountDownLatch(1);
+        var save = new Semaphore(0);
+        var failed = new AtomicReference<RuntimeException>();
+        var turn = Thread.ofPlatform().start(() -> {
+            try {
+                Tx.run(() -> {
+                    Conversation row = Conversation.findById(side.id());
+                    read.countDown();
+                    save.acquireUninterruptibly();
+                    ConversationService.appendUserMessage(row, request);
+                });
+            } catch (RuntimeException e) {
+                failed.set(e);
+            }
+        });
+        try {
+            assertTrue(read.await(30, TimeUnit.SECONDS), "test precondition: the turn read the side's row");
+            meanwhile.run();
+        } finally {
+            save.release();
+        }
+        assertTrue(turn.join(Duration.ofSeconds(30)), "the side's turn never saved its row");
+        if (failed.get() != null) throw failed.get();
+    }
+
+    /** The side's Include mark as stored: the answer it marks and when. */
+    private static List<Object> includeMark(Side side) {
+        return Tx.run(() -> {
+            Conversation row = Conversation.findById(side.id());
+            return Arrays.asList(row.sideIncludedThrough, row.sideIncludedAt);
+        });
+    }
+
+    /** How many triggers named {@code name} the test database holds. */
+    private static long triggers(String name) {
+        return Tx.run(() -> ((Number) JPA.em().createNativeQuery(
+                        "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_NAME = ?1")
+                .setParameter(1, name).getSingleResult()).longValue());
     }
 
     /**
@@ -2245,14 +2365,20 @@ class ApiSideIncludeTest extends FunctionalTest {
         return gate;
     }
 
+    private static void releaseRow(CountDownLatch[] gate, @Nullable Thread include) throws InterruptedException {
+        releaseRow(gate, include, Duration.ofSeconds(30));
+    }
+
     /**
      * Lets the held update go, and drops the trigger only once {@code include} has ended: H2 iterates the table's
      * trigger list around each row it fires on, so a DROP TRIGGER while the update is still inside it throws a
-     * {@code ConcurrentModificationException} into that update, which the Include reports as NOT_MARKED.
+     * {@code ConcurrentModificationException} into that update, which the Include reports as NOT_MARKED. An Include
+     * still running after {@code wait} fails the test as a stall and leaves the trigger.
      */
-    private static void releaseRow(CountDownLatch[] gate, @Nullable Thread include) throws InterruptedException {
+    private static void releaseRow(CountDownLatch[] gate, @Nullable Thread include, Duration wait)
+            throws InterruptedException {
         gate[1].countDown();
-        if (include != null) include.join(TimeUnit.SECONDS.toMillis(30));
+        if (include != null) assertTrue(include.join(wait), "the Include never ended");
         RowGate.disarm();
         Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf692_row_gate").executeUpdate());
     }
@@ -2322,10 +2448,18 @@ class ApiSideIncludeTest extends FunctionalTest {
         return gate;
     }
 
-    /** Lets the held read go, and drops the trigger once {@code reader} has ended, as {@link #releaseRow} does. */
     private static void releaseRead(CountDownLatch[] gate, @Nullable Thread reader) throws InterruptedException {
+        releaseRead(gate, reader, Duration.ofSeconds(30));
+    }
+
+    /**
+     * Lets the held read go, and drops the trigger only once {@code reader} has ended, as
+     * {@link #releaseRow(CountDownLatch[], Thread, Duration)} does.
+     */
+    private static void releaseRead(CountDownLatch[] gate, @Nullable Thread reader, Duration wait)
+            throws InterruptedException {
         gate[1].countDown();
-        if (reader != null) reader.join(TimeUnit.SECONDS.toMillis(30));
+        if (reader != null) assertTrue(reader.join(wait), "the read never ended");
         ReadGate.disarm();
         Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf955_read_gate").executeUpdate());
     }

@@ -9,6 +9,7 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.ColumnDefault;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 
@@ -23,6 +24,9 @@ import java.util.List;
         @Index(name = "idx_conversation_pinned", columnList = "pinned"),
         @Index(name = "idx_conversation_side_of", columnList = "side_of_id")
 })
+// JF-983: an update writes only the columns it changed. A side's turn saves its row while a move or an Include writes
+// side_order or the Include mark alone, and a full update would put back the values the turn loaded.
+@DynamicUpdate
 public class Conversation extends TimestampedModel {
 
     @ManyToOne(optional = false)
