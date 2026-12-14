@@ -2297,6 +2297,89 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * Hosts an inventory lists before its first group, which Ansible puts in its {@code ungrouped} group, are hosts as a
+     * group's are, with an extension or none: a password JClaw can replace is replaced in place, and one it cannot, as
+     * one of several words unquoted is, takes the inventory to the vault whole, its hosts and groups with it.
+     */
+    @Test
+    void anInventorysHostsBeforeItsFirstGroupAreReadAsAGroupsHostsAre() throws Exception {
+        var ini = "mail.example.com\nweb1.example.com ansible_port=2222\n\n[web]\nweb2.example.com\n\n"
+                + "[all:vars]\nansible_become_password=correct horse staple\n";
+        var hosts = "web1.example.com ansible_password=\"%s\"\nmail.example.com\n\n[db]\ndb1.example.com\n";
+        var staging = "mail.example.com\n\n[web]\nweb1.example.com\n\n[web:vars]\nansible_password=correct horse battery\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts", hosts.formatted("correct horse battery"),
+                "tools/hosts.ini", ini, "tools/staging", staging);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts.ini (the whole file)"),
+                new Declared("STAGING", SECRET, "tools/staging (the whole file)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/hosts (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts.ini", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/staging", "removed", List.of("STAGING"), null),
+                new ValueFile("tools/hosts", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
+                + "STAGING=   # From tools/staging (the whole file)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/hosts (line 1)\n```\n",
+                "tools/hosts", hosts.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A file with no extension that lists hosts before its first group is an inventory, used as it is from tools/,
+     * when it reads as Ansible's: a host line sets variables, or a group's header names its vars or children. Bare
+     * words over a section setting a value could as well be a README's contents as an inventory's hosts, and prose
+     * reads as no inventory line: each stays a document, in references/.
+     */
+    @Test
+    void aFileWithNoExtensionListingHostsBeforeItsFirstGroupIsAnInventoryWhenItReadsAsOne() throws Exception {
+        var staging = "mail.example.com\nweb1.example.com ansible_port=2222\n\n[web]\nweb2.example.com\n";
+        var production = "mail.example.com\n\n[web]\nweb1.example.com\n\n[web:vars]\nansible_port=2222\n";
+        var readme = "Overview\n\n[link]\nSee the playbook for what each host runs.\n";
+        var contents = "Installation\nUsage\n\n[extra]\nmode=fast\n";
+        var dir = skill("SKILL.md", HEAD, "staging", staging, "production", production, "README", readme,
+                "contents", contents);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("README", "references/README.md", 1, false, null),
+                new Moved("contents", "references/contents.md", 1, false, null),
+                new Moved("production", "tools/production", 1, false, null),
+                new Moved("staging", "tools/staging", 1, false, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/staging", staging, "tools/production", production,
+                "references/README.md", readme, "references/contents.md", contents), written(converted));
+    }
+
+    /**
+     * A MySQL option file or another INI file with a bare word before its first section is no inventory, however its
+     * sections read: nothing in it reads as Ansible's, so it stays a file that holds more than values, its password
+     * replaced in place where JClaw can find it.
+     */
+    @Test
+    void anOptionOrIniFileWithABareWordBeforeItsFirstSectionIsNoInventory() throws Exception {
+        var my = "quick\n[client]\nuser = ops\npassword = %s\n";
+        var app = "debug\n\n[db]\nhost = db1.example.com\npassword = %s\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.ini", app.formatted("Tr0ub4dor3app"),
+                "tools/my.cnf", my.formatted("Tr0ub4dor3cnf"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.ini (line 5)"),
+                new Declared("PASSWORD_2", SECRET, "tools/my.cnf (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.ini", "keys-replaced", List.of("PASSWORD"), null),
+                new ValueFile("tools/my.cnf", "keys-replaced", List.of("PASSWORD_2"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/app.ini (line 5)\n"
+                + "PASSWORD_2=   # From tools/my.cnf (line 4)\n```\n",
+                "tools/app.ini", app.formatted("$PASSWORD"), "tools/my.cnf", my.formatted("$PASSWORD_2")),
+                written(converted));
+    }
+
+    /**
      * A host written as a range, as {@code web[01:03]}, {@code db-[a:f]} or {@code app[01:10:2]} is, and a host line
      * written indented, since Ansible strips each line it reads, are host lines as a plain name is: a quoted password
      * of several words on one is replaced in place, and one of one word takes the inventory to the vault whole.
