@@ -870,9 +870,11 @@ class JClawApiToolTest extends TransactionalUnitTest {
     @Test
     void theCallableApiSurfaceIsExactlyTheseRoutes() {
         var expected = new TreeSet<>(List.of("""
+            DELETE /api/conversations/{id}/links/{otherId}
             DELETE /api/conversations/{id}/model-override
             DELETE /api/conversations/{id}/pin
             DELETE /api/conversations/{id}/star
+            DELETE /api/conversations/{id}/tags
             DELETE /api/conversations/{id}/thinking-override
             DELETE /api/mcp-servers/{id}
             DELETE /api/prompts/{id}
@@ -903,6 +905,8 @@ class JClawApiToolTest extends TransactionalUnitTest {
             GET /api/config/{key}
             GET /api/conversations
             GET /api/conversations/channels
+            GET /api/conversations/groups
+            GET /api/conversations/tags
             GET /api/conversations/{id}
             GET /api/conversations/{id}/background-work
             GET /api/conversations/{id}/messages
@@ -991,6 +995,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             GET /api/workspace/stats
             PATCH /api/tasks/{id}
             POST /api/agents
+            POST /api/conversations/{id}/tags
             POST /api/mcp-servers
             POST /api/mcp-servers/{id}/test
             POST /api/notifications/{id}/ack
@@ -1016,15 +1021,18 @@ class JClawApiToolTest extends TransactionalUnitTest {
             POST /api/tasks/{id}/retry
             POST /api/tasks/{id}/run
             PUT /api/agents/{id}
+            PUT /api/conversations/{id}/links/{otherId}
             PUT /api/conversations/{id}/model-override
             PUT /api/conversations/{id}/name
             PUT /api/conversations/{id}/pin
             PUT /api/conversations/{id}/star
+            PUT /api/conversations/{id}/tags
             PUT /api/conversations/{id}/thinking-override
             PUT /api/mcp-servers/{id}
             PUT /api/prompts/{id}
             PUT /api/providers/{name}/models/{<.+>modelId}
             PUT /api/router/models/{taskClass}
+            WS /api/voice
             WS /api/voice""".split("\n")));
 
         assertEquals(expected, callableSurface(),
