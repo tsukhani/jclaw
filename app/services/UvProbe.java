@@ -2,17 +2,17 @@ package services;
 
 
 /**
- * Detect whether {@code uv} (the Astral Python package/venv manager) is on PATH.
+ * Detect whether {@code uv} (the Astral Python package/venv manager) runs.
  * jclaw's local image and video sidecars are both launched with {@code uv run
  * serve.py}, and {@code uv} bootstraps the Python interpreter and the isolated
  * venv (torch/diffusers) — so {@code uv} is the single shared prerequisite jclaw
  * needs to verify, mirroring {@link services.transcription.FfmpegProbe}'s role for
  * ffmpeg.
  *
- * <p>Probe lazily on first call and cache the result; the binary doesn't appear
- * or disappear at runtime in any realistic single-process scenario. The Settings
- * UI reads {@link #lastResult} to surface a "uv missing" banner, and the sidecar
- * managers ({@link services.imagegen.LocalImageSidecarManager},
+ * <p>Probe lazily on first use and cache the result. A failure is probed again
+ * after {@link ProbeCache#RETRY_FAILED_AFTER}, so installing or repairing uv needs
+ * no restart. The Settings UI reads {@link #current} to surface a "uv missing"
+ * banner, and the sidecar managers ({@link services.imagegen.LocalImageSidecarManager},
  * {@link services.videogen.LocalVideoSidecarManager}) read it to fail fast with a
  * clear error before attempting to spawn a daemon.
  */
@@ -25,11 +25,9 @@ public final class UvProbe {
 
     private UvProbe() {}
 
-    /** Run the probe (idempotent), update cache, return result. */
+    /** Run the probe, update cache, return result. */
     public static ProbeResult probe() {
-        var r = ExecutableProbeSupport.probeOnPath("uv", "--version", "UvProbe",
-                " — install uv to enable the local sidecars");
-        return CACHE.set(new ProbeResult(r.available(), r.reason()));
+        return CACHE.set(run());
     }
 
     /** Most recent probe result; returns the unrun sentinel until {@link #probe} has been called. */
@@ -37,17 +35,22 @@ public final class UvProbe {
         return CACHE.get();
     }
 
-    /**
-     * Cached probe — runs once on first call. Threadsafe via the cache;
-     * concurrent callers may both run the probe but they return the same answer.
-     */
+    /** The cached result, probed on first use and again for a failure once its retry window has passed. */
+    public static ProbeResult current() {
+        return CACHE.currentOrProbe(UvProbe::run, ProbeResult::available);
+    }
+
     public static boolean isAvailable() {
-        var cached = CACHE.get();
-        if (CACHE.isUnrun(cached)) cached = probe();
-        return cached.available();
+        return current().available();
     }
 
     public static void setForTest(ProbeResult forced) {
         CACHE.setForTest(forced);
+    }
+
+    private static ProbeResult run() {
+        var r = ExecutableProbeSupport.probeOnPath("uv", "--version", "UvProbe",
+                " — install uv to enable the local sidecars");
+        return new ProbeResult(r.available(), r.reason());
     }
 }

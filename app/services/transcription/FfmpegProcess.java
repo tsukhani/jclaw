@@ -13,8 +13,8 @@ import java.util.Map;
  * guest's included: the child gets JClaw's environment without what {@link SubprocessEnv#isSensitive} names, so a
  * parser defect a crafted file reaches finds no {@code PLAY_SECRET} or {@code JCLAW_ADMIN_PASSWORD} to leak. The
  * {@code shell.sandbox} wrap hides {@code certs/} but hands its child whatever environment it was started with. The
- * {@code ffmpeg -version} probe ({@link FfmpegProbe}) starts through {@link services.ExecutableProbeSupport} instead,
- * which applies the same filter.
+ * {@code ffmpeg -version} probe ({@link FfmpegProbe}) takes its builder from here too, and
+ * {@link services.ExecutableProbeSupport} starts it.
  */
 public final class FfmpegProcess {
 

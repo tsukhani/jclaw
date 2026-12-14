@@ -9,7 +9,7 @@ import services.transcription.FfmpegProbe;
 /**
  * Primes the ffmpeg and uv caches so the Settings pages can show a "missing" banner without paying the probe on the
  * first load (JCLAW-163, JCLAW-226). Off the boot thread (JF-270): the two probes held the port closed for about
- * 130 ms, and every reader that comes first probes through {@code isAvailable} or {@code probe} itself.
+ * 130 ms, and every reader that comes first probes through {@code current} itself.
  */
 @OnApplicationStart(async = true)
 @NoTransaction

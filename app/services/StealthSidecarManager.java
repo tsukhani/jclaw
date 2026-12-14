@@ -60,9 +60,10 @@ public final class StealthSidecarManager {
         if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new ScrapeSidecarException(
-                        "the stealth sidecar requires 'uv' on PATH: " + UvProbe.lastResult().reason(), null);
+                        "the stealth sidecar requires 'uv' on PATH: " + uv.reason(), null);
             }
             DAEMON.spawn(IDENTITY);
             DAEMON.awaitHealthy();

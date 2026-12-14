@@ -39,9 +39,10 @@ public final class AsrModelStore extends ModelPrefetchStore<AsrModelStore.Status
      */
     public static Map<String, Status> statusAll() {
         var out = new ConcurrentHashMap<String, Status>();
-        if (!UvProbe.isAvailable()) {
+        var uv = UvProbe.current();
+        if (!uv.available()) {
             var reason = "ASR requires the 'uv' launcher on PATH: "
-                    + UvProbe.lastResult().reason();
+                    + uv.reason();
             for (var m : AsrModel.values()) {
                 out.put(m.id(), new Status(State.UNAVAILABLE, 0, 0, null, reason));
             }

@@ -50,11 +50,7 @@ public final class SidecarCapabilityProbe {
 
     /** Snapshot for the Settings UI. Reports UNAVAILABLE when {@code uv} (the sidecar prerequisite) is absent. */
     public Snapshot snapshot() {
-        var uv = UvProbe.lastResult();
-        // Force one probe if the cache is still on the UNRUN sentinel (mirrors the controller state path).
-        if (!uv.available() && uv.reason() != null && uv.reason().startsWith("uv probe has not run")) {
-            uv = UvProbe.probe();
-        }
+        var uv = UvProbe.current();
         var st = uv.available() ? state : State.UNAVAILABLE;
         return new Snapshot(uv.available(), uv.reason(), st, capability, error);
     }

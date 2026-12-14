@@ -74,14 +74,7 @@ public class ApiTranscriptionController extends Controller {
     @Operation(summary = "Snapshot transcription config, ffmpeg availability, and per-ASR-model download status")
     @AgentAccess(OPEN)
     public static void state() {
-        var ffmpeg = FfmpegProbe.lastResult();
-        // Force one probe if the cache is still on the UNRUN sentinel —
-        // ToolBinaryProbeJob primes it off the boot thread, so a request can
-        // arrive before it has run.
-        if (!ffmpeg.available() && ffmpeg.reason() != null
-                && ffmpeg.reason().startsWith("ffmpeg probe has not run")) {
-            ffmpeg = FfmpegProbe.probe();
-        }
+        var ffmpeg = FfmpegProbe.current();
 
         // JCLAW-650: status comes from the sidecar's HOST engine (mlx on
         // Apple silicon, faster-whisper CT2 elsewhere) — the artifact the

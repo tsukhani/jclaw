@@ -731,7 +731,7 @@ JClaw offers a master toggle, then a backend radio group:
 - **OpenAI**: reuses your OpenAI key from LLM Providers; renders with `gpt-image-1`.
 - **Replicate**: hosted models. Set the Replicate key **in this panel** (it is shared with [Video Generation](#settings-video-generation)). The model dropdown is live-discovered from Replicate's curated text-to-image collection, split into **Image-to-image (style transfer)** and **Text-to-image** groups; leave it on *Provider default* (`black-forest-labs/flux-schnell`), the model JClaw uses when none is picked.
 - **Self-Hosted (Flux 2 Klein)**: runs the local image sidecar on your own GPU, no API key. Three runtime gates must clear, each shown inline:
-  1. **uv on PATH**: the sidecar runs under [uv](https://astral.sh/uv); install it and restart if the panel reports it missing.
+  1. **uv on PATH**: the sidecar runs under [uv](https://astral.sh/uv); if the panel reports it missing, install it and open the panel again. The panel checks again after 10 seconds, so you don't need to restart JClaw.
   2. **GPU capability**: click **detect GPU** to probe VRAM. The verdict (runnable, free/total VRAM, and a reason) decides whether the radio is selectable.
   3. **Model download**: pull `black-forest-labs/FLUX.2-klein-4B` (~13 GB, Apache-2.0) with a progress bar; weights land under `data/image-models/` and are recognized across restarts.
 

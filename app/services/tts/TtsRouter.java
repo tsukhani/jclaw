@@ -139,13 +139,15 @@ public final class TtsRouter {
             case SIDECAR -> {
                 // Without uv the sidecar cannot start, but the client discovers that only
                 // after minutes of building the environment and pulling weights — holding
-                // the JVM-wide sidecar lock throughout. The probe is cached, so checking it
-                // first costs nothing and turns that stall into the same actionable reason
+                // the JVM-wide sidecar lock throughout. The probe is cached, and a failure is
+                // run again at most once per ProbeCache.RETRY_FAILED_AFTER, so checking it
+                // first costs little and turns that stall into the same actionable reason
                 // Settings already displays. It also lets synthesizeForVoice reach its JVM
                 // fallback while the turn is still worth saving, which is the entire point
                 // of having a fallback (JCLAW-885).
-                if (!UvProbe.isAvailable()) {
-                    throw new TtsException("TTS sidecar needs 'uv' on PATH: " + UvProbe.lastResult().reason());
+                var uv = UvProbe.current();
+                if (!uv.available()) {
+                    throw new TtsException("TTS sidecar needs 'uv' on PATH: " + uv.reason());
                 }
                 yield SIDECAR.synthesize(text, model, voice, "wav", refAudioFor(engine));
             }

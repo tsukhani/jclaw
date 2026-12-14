@@ -78,9 +78,9 @@ public final class VoiceNoteEncoder {
      */
     public static Encoded forChannel(byte[] wavBytes, @Nullable String channel) {
         if (wavBytes == null || wavBytes.length == 0) return wav(wavBytes);
-        if (!FfmpegProbe.isAvailable()) {
-            Logger.debug("VoiceNoteEncoder: ffmpeg unavailable (%s) — sending WAV",
-                    FfmpegProbe.lastResult().reason());
+        var ffmpeg = FfmpegProbe.current();
+        if (!ffmpeg.available()) {
+            Logger.debug("VoiceNoteEncoder: ffmpeg unavailable (%s) — sending WAV", ffmpeg.reason());
             return wav(wavBytes);
         }
         boolean voiceNote = channel != null && VOICE_NOTE_CHANNELS.contains(channel);

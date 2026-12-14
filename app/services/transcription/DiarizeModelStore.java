@@ -72,9 +72,10 @@ public final class DiarizeModelStore extends ModelPrefetchStore<DiarizeModelStor
         repos.add(PYANNOTE_REPO);
         repos.add(serRepo);
         var out = new LinkedHashMap<String, Status>();
-        if (!UvProbe.isAvailable()) {
+        var uv = UvProbe.current();
+        if (!uv.available()) {
             var reason = "on-device diarization requires the 'uv' launcher on PATH: "
-                    + UvProbe.lastResult().reason();
+                    + uv.reason();
             for (var r : repos) out.put(r, new Status(State.UNAVAILABLE, 0, null, reason));
             return out;
         }

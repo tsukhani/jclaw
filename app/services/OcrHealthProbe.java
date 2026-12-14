@@ -68,22 +68,20 @@ public class OcrHealthProbe {
      * first line is surfaced.
      */
     public static ProbeResult probe() {
-        var r = ExecutableProbeSupport.probeCapturing(tesseractCommand(), "--version", "");
-        if (r.available()) {
-            var firstLine = r.resolvedOutput().lines().findFirst().orElse("(no version output)").trim();
-            return CACHE.set(new ProbeResult(true, firstLine, null));
-        }
-        return CACHE.set(new ProbeResult(false, null, r.reason()));
+        return CACHE.set(run());
     }
 
     public static ProbeResult lastResult() {
         return CACHE.get();
     }
 
-    /** The boot probe's result, probing now if it has not run: it runs off the boot thread, and a document can come first. */
+    /**
+     * The boot probe's result, probing now if it has not run (it runs off the boot thread, and a document can come
+     * first), and again for a failure once {@link ProbeCache#RETRY_FAILED_AFTER} has passed, so installing tesseract
+     * needs no restart.
+     */
     public static ProbeResult current() {
-        var cached = CACHE.get();
-        return CACHE.isUnrun(cached) ? probe() : cached;
+        return CACHE.currentOrProbe(OcrHealthProbe::run, ProbeResult::available);
     }
 
     /**
@@ -111,7 +109,16 @@ public class OcrHealthProbe {
      * binary is actually installed (and vice versa).
      */
     public static void setForTest(ProbeResult forced) {
-        PINNED_FOR_TEST.set(forced != null);
+        PINNED_FOR_TEST.set(forced != null && !CACHE.isUnrun(forced));
         CACHE.setForTest(forced);
+    }
+
+    private static ProbeResult run() {
+        var r = ExecutableProbeSupport.probeCapturing(tesseractCommand(), "--version", "");
+        if (r.available()) {
+            var firstLine = r.resolvedOutput().lines().findFirst().orElse("(no version output)").trim();
+            return new ProbeResult(true, firstLine, null);
+        }
+        return new ProbeResult(false, null, r.reason());
     }
 }

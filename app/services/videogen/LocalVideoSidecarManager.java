@@ -49,9 +49,10 @@ public final class LocalVideoSidecarManager {
         if (model.equals(runningModel) && DAEMON.isHealthy()) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (model.equals(runningModel) && DAEMON.isHealthy()) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new VideoGenerationException(
-                        "local video generation requires 'uv' on PATH: " + UvProbe.lastResult().reason());
+                        "local video generation requires 'uv' on PATH: " + uv.reason());
             }
             if (DAEMON.hasProcess()) { // switching engine, or stale -> restart
                 DAEMON.stop();

@@ -60,9 +60,10 @@ public final class FetchSidecarManager {
         if (DAEMON.isHealthy(profile)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (DAEMON.isHealthy(profile)) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new ScrapeSidecarException(
-                        "the fetch sidecar requires 'uv' on PATH: " + UvProbe.lastResult().reason(), null);
+                        "the fetch sidecar requires 'uv' on PATH: " + uv.reason(), null);
             }
             DAEMON.spawn(profile);
             DAEMON.awaitHealthy();

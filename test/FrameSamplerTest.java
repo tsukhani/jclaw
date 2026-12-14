@@ -6,14 +6,19 @@ import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
+import services.transcription.FfmpegProcess;
 import services.video.FrameSampler;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -67,6 +72,40 @@ class FrameSamplerTest extends TransactionalUnitTest {
 
         setConfig("video.secondsPerFrame", "1000");                              // above max → clamps to 60
         assertEquals(2, FrameSampler.frameCountFor(120), "60 s/frame: 120 s → round(2)=2");
+    }
+
+    @Test
+    void aSampleRefusedBecauseFfmpegCannotRunNamesTheFault(@TempDir Path dir) throws Exception {
+        var crashing = dir.resolve("ffmpeg");
+        Files.writeString(crashing, "#!/bin/sh\nexit 134\n");
+        Files.setPosixFilePermissions(crashing, PosixFilePermissions.fromString("rwx------"));
+        var absent = dir.resolve("absent");
+        try {
+            FfmpegProbe.setForTest(null);
+            assertEquals("ffmpeg cannot run: ffmpeg -version exited 134", refusalWith(crashing));
+
+            FfmpegProbe.setForTest(null);
+            assertEquals("ffmpeg cannot run: ffmpeg not found on PATH (" + launchFailure(absent) + ")",
+                    refusalWith(absent));
+        } finally {
+            FfmpegProbe.setForTest(null);
+        }
+    }
+
+    /** The JDK's own text for a program that cannot start, which differs between macOS and Linux. */
+    private static String launchFailure(Path program) {
+        try {
+            new ProcessBuilder(program.toString(), "-version").start().destroyForcibly();
+            throw new AssertionError(program + " started");
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
+
+    private static String refusalWith(Path ffmpeg) {
+        return FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), Map.of(),
+                () -> assertThrows(FrameSampler.FrameSamplingException.class,
+                        () -> FrameSampler.sample(new MessageAttachment())).getMessage());
     }
 
     // --- end-to-end: real ffmpeg/ffprobe over a generated clip (guarded on ffmpeg present) ---

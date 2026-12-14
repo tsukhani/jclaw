@@ -42,10 +42,11 @@ public final class DiarizeSidecarManager {
         if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new TranscriptionException(
                         "the diarization sidecar requires 'uv' on PATH: "
-                                + UvProbe.lastResult().reason());
+                                + uv.reason());
             }
             DAEMON.spawn(IDENTITY, resolveHfToken());
             DAEMON.awaitHealthy();

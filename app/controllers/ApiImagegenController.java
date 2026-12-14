@@ -61,12 +61,7 @@ public class ApiImagegenController extends Controller {
     @Operation(summary = "Snapshot local image-gen config, uv availability, and the local image model download status")
     @AgentAccess(OPEN)
     public static void state() {
-        var uv = UvProbe.lastResult();
-        // Force one probe if the cache is still on the UNRUN sentinel — ToolBinaryProbeJob
-        // primes it off the boot thread, so a request can arrive before it has run.
-        if (!uv.available() && uv.reason() != null && uv.reason().startsWith("uv probe has not run")) {
-            uv = UvProbe.probe();
-        }
+        var uv = UvProbe.current();
 
         var model = ImageModelManager.configuredModel();
         var status = ImageModelManager.status(model);

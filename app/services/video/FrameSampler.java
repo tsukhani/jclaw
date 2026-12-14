@@ -259,9 +259,9 @@ public final class FrameSampler {
     }
 
     private static void requireFfmpeg() {
-        if (!FfmpegProbe.isAvailable()) {
-            throw new FrameSamplingException(
-                    "ffmpeg is not available on PATH: " + FfmpegProbe.lastResult().reason());
+        var ffmpeg = FfmpegProbe.current();
+        if (!ffmpeg.available()) {
+            throw new FrameSamplingException("ffmpeg cannot run: " + ffmpeg.reason());
         }
     }
 

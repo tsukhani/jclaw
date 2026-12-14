@@ -53,10 +53,11 @@ public final class WhisperTranscriber {
         // host-relevant (mlx-whisper on Apple silicon, faster-whisper on
         // CUDA/CPU) and its only prerequisite is uv — whisper weights are
         // NOT gated, unlike the diarization model.
-        if (!UvProbe.isAvailable()) {
+        var uv = UvProbe.current();
+        if (!uv.available()) {
             throw new TranscriptionException(
                     "transcription requires the 'uv' launcher on PATH (it runs the GPU ASR sidecar; "
-                            + "./jclaw.sh setup installs it): " + UvProbe.lastResult().reason());
+                            + "./jclaw.sh setup installs it): " + uv.reason());
         }
         return new AsrSidecarClient().transcribe(audioFile, model.id(), language);
     }

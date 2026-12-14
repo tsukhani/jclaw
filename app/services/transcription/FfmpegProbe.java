@@ -3,15 +3,18 @@ package services.transcription;
 import services.ExecutableProbeSupport;
 import services.ProbeCache;
 
+import java.util.List;
+
 /**
- * Detect whether {@code ffmpeg} is on PATH. Video frame sampling and
- * voice-note encoding shell out to it.
+ * Detect whether {@code ffmpeg} runs. Video frame sampling and voice-note
+ * encoding shell out to it.
  *
- * <p>Probe lazily on first call and cache the result; the binary doesn't
- * appear or disappear at runtime in any realistic single-process scenario.
- * The Settings UI (separate story) reads {@link #lastResult} to surface a
- * "ffmpeg missing" banner; {@code FrameSampler} and {@code VoiceNoteEncoder}
- * read it before spawning the process.
+ * <p>Probe lazily on first use and cache the result. A failure is probed again
+ * after {@link ProbeCache#RETRY_FAILED_AFTER}, so a repair made while JClaw runs,
+ * such as a Homebrew upgrade of a library ffmpeg links against, needs no restart.
+ * A success is kept: an ffmpeg that breaks later fails in the run itself. The Settings UI
+ * reads {@link #current} to surface an "ffmpeg missing" banner; {@code FrameSampler}
+ * and {@code VoiceNoteEncoder} read it before spawning the process.
  */
 public final class FfmpegProbe {
 
@@ -22,10 +25,9 @@ public final class FfmpegProbe {
 
     private FfmpegProbe() {}
 
-    /** Run the probe (idempotent), update cache, return result. */
+    /** Run the probe, update cache, return result. */
     public static ProbeResult probe() {
-        var r = ExecutableProbeSupport.probeOnPath("ffmpeg", "-version", "FfmpegProbe", "");
-        return CACHE.set(new ProbeResult(r.available(), r.reason()));
+        return CACHE.set(run());
     }
 
     /** Most recent probe result; returns the unrun sentinel until {@link #probe} has been called. */
@@ -33,18 +35,22 @@ public final class FfmpegProbe {
         return CACHE.get();
     }
 
-    /**
-     * Cached probe — runs once on first call. Threadsafe via the cache;
-     * concurrent callers may both run the probe but the winner's result wins,
-     * which is fine because both probes return the same answer.
-     */
+    /** The cached result, probed on first use and again for a failure once its retry window has passed. */
+    public static ProbeResult current() {
+        return CACHE.currentOrProbe(FfmpegProbe::run, ProbeResult::available);
+    }
+
     public static boolean isAvailable() {
-        var cached = CACHE.get();
-        if (CACHE.isUnrun(cached)) cached = probe();
-        return cached.available();
+        return current().available();
     }
 
     public static void setForTest(ProbeResult forced) {
         CACHE.setForTest(forced);
+    }
+
+    private static ProbeResult run() {
+        var r = ExecutableProbeSupport.probeOnPath(FfmpegProcess.builder(List.of("ffmpeg", "-version")),
+                "ffmpeg", "-version", "FfmpegProbe", "");
+        return new ProbeResult(r.available(), r.reason());
     }
 }

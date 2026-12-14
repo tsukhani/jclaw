@@ -103,15 +103,15 @@ public class ApiTtsController extends Controller {
     }
 
     private static TtsEngineEntry sidecarEntry() {
-        boolean uv = UvProbe.isAvailable();
+        var uv = UvProbe.current();
         boolean running = TtsSidecarManager.isRunning();
         String status;
         if (running) {
             status = "running";
-        } else if (uv) {
+        } else if (uv.available()) {
             status = "ready — starts on first use";
         } else {
-            status = "needs 'uv' on PATH: " + UvProbe.lastResult().reason();
+            status = "needs 'uv' on PATH: " + uv.reason();
         }
         var models = new ArrayList<TtsModelEntry>();
         for (var m : TtsModel.forEngine(TtsEngine.SIDECAR)) {
@@ -121,7 +121,7 @@ public class ApiTtsController extends Controller {
                     TtsVoiceCatalog.voicesFor(m.id()), m.supportsCloning()));
         }
         return new TtsEngineEntry(TtsEngine.SIDECAR.id(), TtsEngine.SIDECAR.displayName(),
-                uv, status, TtsRouter.modelFor(TtsEngine.SIDECAR), models);
+                uv.available(), status, TtsRouter.modelFor(TtsEngine.SIDECAR), models);
     }
 
     private static TtsEngineEntry jvmEntry() {

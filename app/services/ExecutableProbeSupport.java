@@ -123,8 +123,17 @@ public final class ExecutableProbeSupport {
      *                     when the binary is absent (empty string for none)
      */
     public static Result probeOnPath(String binary, String versionArg, String logLabel, String notFoundHint) {
+        return probeOnPath(new ProcessBuilder(binary, versionArg), binary, versionArg, logLabel, notFoundHint);
+    }
+
+    /**
+     * As {@link #probeOnPath(String, String, String, String)}, starting {@code pb}, a builder for
+     * {@code binary versionArg} that its caller made: {@link services.transcription.FfmpegProbe} takes one from
+     * {@link services.transcription.FfmpegProcess}, so a test's stand-in ffmpeg answers the probe too.
+     */
+    public static Result probeOnPath(ProcessBuilder pb, String binary, String versionArg, String logLabel,
+            String notFoundHint) {
         try {
-            var pb = new ProcessBuilder(binary, versionArg);
             SubprocessEnv.apply(pb);
             pb.redirectErrorStream(true);
             var p = pb.start();

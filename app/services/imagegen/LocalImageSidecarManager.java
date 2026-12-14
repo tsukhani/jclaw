@@ -63,10 +63,11 @@ public final class LocalImageSidecarManager {
         if (DAEMON.isHealthy()) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (DAEMON.isHealthy()) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new ImageGenerationException(
                         "local image generation requires 'uv' on PATH: "
-                                + UvProbe.lastResult().reason());
+                                + uv.reason());
             }
             DAEMON.spawn(ConfigService.get("imagegen.local.model", DEFAULT_MODEL));
             DAEMON.awaitHealthy();

@@ -45,9 +45,10 @@ public final class TtsSidecarManager {
         if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
         return DAEMON.singleFlight(() -> {
             if (DAEMON.isHealthy(IDENTITY)) return DAEMON.baseUrl();
-            if (!UvProbe.isAvailable()) {
+            var uv = UvProbe.current();
+            if (!uv.available()) {
                 throw new TtsException(
-                        "the TTS sidecar requires 'uv' on PATH: " + UvProbe.lastResult().reason());
+                        "the TTS sidecar requires 'uv' on PATH: " + uv.reason());
             }
             DAEMON.spawn(IDENTITY, null);
             DAEMON.awaitHealthy();
