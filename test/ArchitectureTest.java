@@ -16,6 +16,11 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
+import static com.tngtech.archunit.core.domain.JavaCall.Predicates.target;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.properties.HasName.Predicates.name;
+import static com.tngtech.archunit.core.domain.properties.HasOwner.Predicates.With.owner;
+import static com.tngtech.archunit.core.domain.properties.HasParameterTypes.Predicates.rawParameterTypes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
@@ -258,12 +263,15 @@ class ArchitectureTest extends UnitTest {
     /**
      * JF-894: a turn's thread waits on its model call for as long as the call runs, and every streamed turn is a
      * virtual thread, so a timed wait there parks many virtual threads timed at once (JDK-8373224). The timed
-     * overload stays for tests; app code waits untimed and ends the wait by ending the call.
+     * overload stays for tests; app code waits untimed and ends the wait by ending the call. javac names a call made
+     * through a subclass after the subclass, so the rule matches every class assignable to the accumulator (JF-1042).
      */
     @Test
     void noAppCodeWaitsOnAModelCallWithATimeout() {
         ArchRule rule = noClasses()
-                .should().callMethod("llm.LlmStreamCarriers$StreamAccumulator", "awaitCompletion", "long")
+                .should().callMethodWhere(target(owner(assignableTo("llm.LlmStreamCarriers$StreamAccumulator")))
+                        .and(target(name("awaitCompletion")))
+                        .and(target(rawParameterTypes(long.class))))
                 .because("a timed park on many virtual threads is JDK-8373224: call awaitCompletion() and end the wait "
                         + "through the call's cancel, as CancellationManager.awaitAccumulatorOrCancel does (JF-894)");
         rule.check(APP_CLASSES);
