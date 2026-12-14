@@ -31,6 +31,7 @@ import utils.LatencyStats;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -193,6 +195,55 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         assertEquals(countBefore + 1, prologueRewrite("count"));
         long rewriteMs = prologueRewrite("sum_ms") - rewriteBefore;
         assertTrue(rewriteMs < 50, "the next turn's prologue_rewrite took " + rewriteMs + " ms");
+    }
+
+    /**
+     * A turn that read the conversation's row before a background summary was stored, and saves its reply after, leaves
+     * the summary's boundary in place: the next turn starts on the summary, not on the whole chat summarized again.
+     */
+    @Test
+    void aReplySavedAcrossTheSummarysWriteLeavesTheNextTurnStartingOnTheSummary() throws Exception {
+        var agent = createAgent();
+        var convo = conversation(agent);
+        seed(convo, 26, 1200);
+        commit();
+        var read = new CountDownLatch(1);
+        var save = new Semaphore(0);
+        var failed = new AtomicReference<RuntimeException>();
+        var turn = Thread.ofPlatform().start(() -> {
+            try {
+                Tx.run(() -> {
+                    Conversation row = Conversation.findById(convo.id);
+                    read.countDown();
+                    save.acquireUninterruptibly();
+                    ConversationService.appendAssistantMessage(row, "Reply 1", null);
+                });
+            } catch (RuntimeException e) {
+                failed.set(e);
+            }
+        });
+        Instant boundary;
+        try {
+            assertTrue(read.await(30, TimeUnit.SECONDS), "test precondition: the turn read the conversation's row");
+            var compaction = CompletableFuture.supplyAsync(() -> SessionCompactor.compact(convo.id, provider + "/" + MODEL,
+                    messages -> SummaryFixture.asSummary("SUMMARY 1")), r -> Thread.ofPlatform().start(r));
+            var result = compaction.get(30, TimeUnit.SECONDS);
+            assertTrue(result.compacted(), "test precondition: the summary was stored, but " + result);
+            boundary = compactionSince(convo.id);
+            assertNotNull(boundary, "test precondition: the summary set the boundary");
+        } finally {
+            save.release();
+        }
+        assertTrue(turn.join(Duration.ofSeconds(30)), "the turn never saved its reply");
+        if (failed.get() != null) throw failed.get();
+
+        assertEquals(boundary, compactionSince(convo.id));
+        var stored = latestCompaction(convo.id);
+        var next = CompactionGate.nextTurnRequest(agent, convo.id);
+        assertNotNull(next);
+        assertTrue(((String) next.messages().getFirst().content()).endsWith(SessionCompactor.PRIOR_SUMMARY_HEADER
+                + "\n\n" + SessionCompactor.segmentLabel(stored) + "\n\n" + SummaryFixture.asSummary("SUMMARY 1")),
+                "the next turn starts on the stored summary");
     }
 
     @Test
@@ -573,6 +624,11 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         var latest = Tx.run(() -> SessionCompaction.findLatest(Conversation.findById(conversationId)));
         assertNotNull(latest, "a summary was stored");
         return latest;
+    }
+
+    private static Instant compactionSince(Long conversationId) {
+        JPA.em().clear();
+        return Tx.run(() -> Conversation.<Conversation>findById(conversationId).compactionSince);
     }
 
     private static long compactionCount(Long conversationId) {

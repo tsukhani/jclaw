@@ -24,8 +24,9 @@ import java.util.List;
         @Index(name = "idx_conversation_pinned", columnList = "pinned"),
         @Index(name = "idx_conversation_side_of", columnList = "side_of_id")
 })
-// JF-983: an update writes only the columns it changed. A side's turn saves its row while a move or an Include writes
-// side_order or the Include mark alone, and a full update would put back the values the turn loaded.
+// An update writes only the columns it changed (JF-983, JF-1038). A turn's append saves this row while a compaction
+// writes compaction_since, or a side's move or Include writes side_order or the Include mark, and a full update would
+// put back the values the turn loaded: a lost compaction_since has the next turn summarize the chat again.
 @DynamicUpdate
 public class Conversation extends TimestampedModel {
 
