@@ -1049,11 +1049,13 @@ public class ConversationService {
      * commits, a side conversation's answer the row held, the parent keeping
      * no other copy, is offered for Include again (JF-955), so the caller must
      * hold no transaction, which would commit the delete only after that read.
+     * Its attachments' files go once the delete commits.
      */
     public static void deleteMessage(Long messageId) {
         var deleted = Tx.run(() -> {
             Message message = Message.findById(messageId);
             if (message == null) return null;
+            AttachmentService.deleteFilesAfterCommit(MessageAttachment.findByMessage(message));
             var kept = message.conversation == null || message.messageKind == null ? null
                     : new KindedRow(message.conversation.id, new Message.Kind(message.messageKind, message.metadata));
             message.delete();

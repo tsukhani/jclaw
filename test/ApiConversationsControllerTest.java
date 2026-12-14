@@ -1295,6 +1295,123 @@ class ApiConversationsControllerTest extends FunctionalTest {
         assertTrue(gone, "message must be deleted from DB");
     }
 
+    @Test
+    void deletingAMessageDeletesItsVideosFileTranscodeAndFramesAndNoOtherMessagesFile() throws Exception {
+        login();
+        var seeded = seedVideoMessages("delete-msg-video");
+        try {
+            var resp = DELETE("/api/conversations/" + seeded.conversationId() + "/messages/" + seeded.messageId());
+
+            assertIsOk(resp);
+            assertEquals(List.of(false, false, false, true), seeded.present());
+        } finally {
+            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-video"));
+        }
+    }
+
+    @Test
+    void aMessageDeleteWhoseVideosNameIsALinkToAnotherWorkspaceFileRemovesTheLinkAndLeavesThatFile() throws Exception {
+        login();
+        var seeded = seedVideoMessages("delete-msg-link");
+        try {
+            var video = seeded.files().getFirst();
+            var other = seeded.files().getLast();
+            java.nio.file.Files.delete(video);
+            java.nio.file.Files.createSymbolicLink(video, other);
+
+            assertIsOk(DELETE("/api/conversations/" + seeded.conversationId() + "/messages/" + seeded.messageId()));
+
+            assertEquals(List.of(false, false, false, true), seeded.present());
+            assertEquals("notes", java.nio.file.Files.readString(other));
+        } finally {
+            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-link"));
+        }
+    }
+
+    @Test
+    void filesHandedToDeleteFilesAfterCommitStayWhenTheTransactionRollsBack() throws Exception {
+        var seeded = seedVideoMessages("delete-msg-rollback");
+        try {
+            var rolledBack = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+                Message message = Message.findById(seeded.messageId());
+                AttachmentService.deleteFilesAfterCommit(message.attachments);
+                message.delete();
+                throw new IllegalStateException("rolled back");
+            }));
+
+            assertEquals("rolled back", rolledBack.getMessage());
+            assertEquals(List.of(true, true, true, true), seeded.present());
+            assertTrue(Tx.run(() -> Message.findById(seeded.messageId()) != null), "the row stays too");
+        } finally {
+            services.AtomicDirSwap.deleteRecursive(AgentService.workspacePath("delete-msg-rollback"));
+        }
+    }
+
+    /**
+     * The ids of a message carrying a video, and the video's file, transcode and sampled frames beside the file of
+     * another message's upload.
+     */
+    private record VideoMessages(long conversationId, long messageId, List<java.nio.file.Path> files) {
+        /** Whether each of the video's three files, then the other upload's file, is on disk. */
+        List<Boolean> present() {
+            return files.stream().map(java.nio.file.Files::exists).toList();
+        }
+    }
+
+    private static VideoMessages seedVideoMessages(String agentName) throws Exception {
+        var videoUuid = UUID.randomUUID().toString();
+        var otherUuid = UUID.randomUUID().toString();
+        var ids = Tx.run(() -> {
+            Agent agent = new Agent();
+            agent.name = agentName;
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.save();
+            var c = ConversationService.create(agent, "web", "u1");
+            var kept = new Message();
+            kept.conversation = c;
+            kept.role = "user";
+            kept.content = "keep me";
+            kept.createdAt = Instant.now();
+            kept.save();
+            var message = new Message();
+            message.conversation = c;
+            message.role = "user";
+            message.content = "what happens in this clip?";
+            message.createdAt = Instant.now();
+            message.save();
+            seedFile(kept, otherUuid, "notes.txt", "text/plain", MessageAttachment.KIND_FILE);
+            seedFile(message, videoUuid, "clip.mp4", "video/mp4", MessageAttachment.KIND_VIDEO);
+            return new long[] {c.id, message.id};
+        });
+        var folder = AgentService.acquireWorkspacePath(agentName, "attachments/" + ids[0]);
+        java.nio.file.Files.createDirectories(folder.resolve(videoUuid + ".mp4.frames/2"));
+        var video = folder.resolve(videoUuid + ".mp4");
+        var transcode = folder.resolve(videoUuid + ".mp4.llm.mp3");
+        var frames = folder.resolve(videoUuid + ".mp4.frames");
+        var other = folder.resolve(otherUuid + ".txt");
+        java.nio.file.Files.write(video, new byte[] {0, 0, 0, 24});
+        java.nio.file.Files.write(transcode, new byte[] {1});
+        java.nio.file.Files.writeString(frames.resolve("duration"), "4.0");
+        java.nio.file.Files.write(frames.resolve("2/0.jpg"), new byte[] {(byte) 0xFF, (byte) 0xD8});
+        java.nio.file.Files.writeString(other, "notes");
+        return new VideoMessages(ids[0], ids[1], List.of(video, transcode, frames, other));
+    }
+
+    /** An attachment row of {@code message} whose file is {@code uuid} with the extension of {@code filename}. */
+    private static void seedFile(Message message, String uuid, String filename, String mime, String kind) {
+        var att = new MessageAttachment();
+        att.message = message;
+        att.uuid = uuid;
+        att.originalFilename = filename;
+        att.storagePath = message.conversation.agent.name + "/attachments/" + message.conversation.id + "/" + uuid
+                + filename.substring(filename.lastIndexOf('.'));
+        att.mimeType = mime;
+        att.sizeBytes = 4;
+        att.kind = kind;
+        att.save();
+    }
+
     // --- setModelOverride tests (PUT /api/conversations/{id}/model-override) ---
 
     @Test

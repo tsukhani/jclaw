@@ -36,6 +36,9 @@ import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import utils.AppClock;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -656,6 +659,64 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertError(404, "not_found", "No message of this conversation has that id: it was sent again or deleted.",
                     requeue(parent, included));
         }
+    }
+
+    @Test
+    void anIncludedAnswerSentAgainDeletesTheFilesOfTheVideosInTheRowsItTookOutAndNoOtherUpload() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var above = upload(parent, "Is the hook fixed?", "notes.txt");
+            var included = seedIncluded(parent, side);
+            var after = Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(parent.id),
+                    "And this clip?").id);
+            var video = upload(parent, after, "clip.mp4");
+            var transcode = video.resolveSibling(video.getFileName() + ".llm.mp3");
+            var frames = video.resolveSibling(video.getFileName() + ".frames");
+            Files.write(transcode, new byte[] {1});
+            Files.createDirectories(frames.resolve("2"));
+            Files.writeString(frames.resolve("duration"), "4.0");
+            Files.write(frames.resolve("2/0.jpg"), new byte[] {(byte) 0xFF, (byte) 0xD8});
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            awaitIdle(parent.id);
+
+            assertEquals(List.of(false, false, false, true),
+                    List.of(Files.exists(video), Files.exists(transcode), Files.exists(frames), Files.exists(above)));
+        }
+    }
+
+    /** An upload of {@code filename}, with a file of its own, on the parent's first row holding {@code content}. */
+    private static Path upload(Conversation parent, String content, String filename) throws IOException {
+        long row = Tx.run(() -> {
+            Message message = Message.find("conversation.id = ?1 AND content = ?2 ORDER BY id", parent.id, content)
+                    .first();
+            return message.id;
+        });
+        return upload(parent, row, filename);
+    }
+
+    /** An upload of {@code filename}, with a file of its own, on the row {@code messageId}; its file. */
+    private static Path upload(Conversation parent, long messageId, String filename) throws IOException {
+        var uuid = UUID.randomUUID().toString();
+        var leaf = uuid + filename.substring(filename.lastIndexOf('.'));
+        var agentName = Tx.run(() -> {
+            Message message = Message.findById(messageId);
+            var file = new MessageAttachment();
+            file.message = message;
+            file.uuid = uuid;
+            file.originalFilename = filename;
+            file.storagePath = message.conversation.agent.name + "/attachments/" + parent.id + "/" + leaf;
+            file.mimeType = filename.endsWith(".mp4") ? "video/mp4" : "text/plain";
+            file.sizeBytes = 4;
+            file.kind = MessageAttachment.kindForMime(file.mimeType);
+            file.save();
+            return message.conversation.agent.name;
+        });
+        var path = AgentService.acquireWorkspacePath(agentName, "attachments/" + parent.id + "/" + leaf);
+        Files.createDirectories(path.getParent());
+        Files.write(path, new byte[] {0, 0, 0, 24});
+        return path;
     }
 
     @Test

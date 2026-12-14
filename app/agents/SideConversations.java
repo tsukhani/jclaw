@@ -5,6 +5,7 @@ import models.Agent;
 import models.ChannelType;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.MessageRole;
 import models.SessionCompaction;
 import org.jspecify.annotations.Nullable;
@@ -478,9 +479,9 @@ public final class SideConversations {
 
     /**
      * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them; what it
-     * deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs four
+     * deleted, none when it is gone. In the caller's transaction, under the parent's line lock, so it runs five
      * statements however many rows follow; a bulk delete leaves the search index, and the sides whose answers it took
-     * out, to the caller once it commits.
+     * out, to the caller once it commits, and the attachments' files to that commit.
      */
     private static Rewound rewindTo(long parentId, long messageId) {
         var em = JPA.em();
@@ -494,6 +495,9 @@ public final class SideConversations {
                 .setParameter("kinds", answerKinds()).getResultList()) {
             answers.add(new Message.Kind((String) row[0], (String) row[1]));
         }
+        AttachmentService.deleteFilesAfterCommit(em.createQuery("SELECT a FROM MessageAttachment a JOIN FETCH a.message m"
+                        + " JOIN FETCH m.conversation c JOIN FETCH c.agent WHERE c.id = :parent AND m.id >= :from",
+                MessageAttachment.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList());
         // Its own statement, not the database's cascade: a JPQL delete evicts the cached attachments too.
         em.createQuery("DELETE FROM MessageAttachment a WHERE a.message.id IN (SELECT m.id FROM Message m"
                         + " WHERE m.conversation.id = :parent AND m.id >= :from)")

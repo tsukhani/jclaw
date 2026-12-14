@@ -942,10 +942,15 @@ class ConversationServiceTest extends TransactionalUnitTest {
             var dir = AgentService.acquireWorkspacePath(agent.name, "attachments/" + conv.id);
             assertTrue(java.nio.file.Files.isDirectory(dir), "precondition: attachment dir must exist");
             assertArrayEquals(bytes, AttachmentService.readBytes(att), "precondition: bytes on disk");
+            var file = AgentService.workspaceRoot().resolve(att.storagePath);
+            var frames = file.resolveSibling(file.getFileName() + ".frames");
+            java.nio.file.Files.createDirectories(frames.resolve("2"));
+            java.nio.file.Files.write(frames.resolve("2/0.jpg"), new byte[]{(byte) 0xFF, (byte) 0xD8});
 
             ConversationService.deleteByIds(List.of(conv.id));
 
             // Both the on-disk directory and the rows are gone.
+            assertFalse(java.nio.file.Files.exists(frames), "frames sampled from an attachment go with it");
             assertFalse(java.nio.file.Files.exists(dir), "attachment directory must be swept from disk");
             assertEquals(0L, MessageAttachment.count("uuid = ?1", att.uuid), "attachment row must be swept");
             assertEquals(0L, Conversation.count("id = ?1", conv.id), "conversation row must be deleted");

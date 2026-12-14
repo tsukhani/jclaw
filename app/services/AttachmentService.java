@@ -7,6 +7,7 @@ import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.transcription.LlmAudio;
+import services.video.FrameSampler;
 import utils.AppClock;
 import utils.NoFollowWrite;
 import utils.TikaHolder;
@@ -24,6 +25,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -309,14 +311,61 @@ public final class AttachmentService {
      */
     public static void deleteImageFile(MessageAttachment att) {
         try {
-            var file = resolveOnDisk(att);
-            Files.deleteIfExists(file);
-            // Kind-agnostic despite the name: audio leaves a transcoded sibling
-            // (JCLAW-654), and freeing only the original left a playable copy.
-            Files.deleteIfExists(LlmAudio.cachePath(file));
-        } catch (IOException | SecurityException e) {
+            deleteFiles(ownName(att));
+        } catch (IOException | UncheckedIOException | SecurityException e) {
             Logger.warn("Failed to delete attachment file %s: %s", att.uuid, e.getMessage());
         }
+    }
+
+    /**
+     * Deletes the files of {@code attachments}, rows the caller's transaction deletes, once it commits, so a delete that
+     * rolls back keeps them. Call it while the rows still resolve: each path is found now. Best-effort, as
+     * {@link #deleteImageFile} is. A row whose path lies outside its agent's prefix is skipped: its agent was renamed
+     * since (JCLAW-1476), its folder moved with the workspace, and resolving the old path would name another file.
+     */
+    public static void deleteFilesAfterCommit(Collection<MessageAttachment> attachments) {
+        var files = new ArrayList<Path>();
+        for (var att : attachments) {
+            if (!att.storagePath.startsWith(att.message.conversation.agent.name + "/")) continue;
+            try {
+                files.add(ownName(att));
+            } catch (SecurityException e) {
+                Logger.warn("Failed to delete attachment file %s: %s", att.uuid, e.getMessage());
+            }
+        }
+        if (files.isEmpty()) return;
+        Tx.afterCommit(() -> files.forEach(file -> {
+            try {
+                deleteFiles(file);
+            } catch (IOException | UncheckedIOException e) {
+                Logger.warn("Failed to delete attachment file %s: %s", file.getFileName(), e.getMessage());
+            }
+        }));
+    }
+
+    /**
+     * The attachment's own name in its folder, the folder resolved through the workspace guard. Unlike
+     * {@link #resolveOnDisk}, a name that is a link stays the link, so a delete removes the link, not what it names.
+     */
+    private static Path ownName(MessageAttachment att) {
+        var agentName = att.message.conversation.agent.name;
+        var relative = att.storagePath.substring(agentName.length() + 1);
+        var slash = relative.lastIndexOf('/');
+        var folder = AgentService.acquireWorkspacePath(agentName, slash < 0 ? "" : relative.substring(0, slash));
+        return folder.resolve(relative.substring(slash + 1));
+    }
+
+    /**
+     * {@code file}, an attachment's own name, and what was made from it beside it, kind-agnostic: audio leaves a
+     * transcoded sibling (JCLAW-654), and freeing only the original left a playable copy; a video leaves its sampled
+     * frames. Each goes by name: a link is deleted as a link.
+     */
+    private static void deleteFiles(Path file) throws IOException {
+        Files.deleteIfExists(file);
+        Files.deleteIfExists(LlmAudio.cachePath(file));
+        var frames = FrameSampler.framesFolder(file);
+        if (Files.isDirectory(frames, LinkOption.NOFOLLOW_LINKS)) AtomicDirSwap.deleteRecursive(frames);
+        else Files.deleteIfExists(frames);
     }
 
     /**
@@ -405,9 +454,8 @@ public final class AttachmentService {
     }
 
     /**
-     * Locate the staged file for a given uuid. Scans the staging directory
-     * for the first entry whose filename starts with {@code uuid + "."} —
-     * the on-disk layout written by {@code ApiChatController.uploadChatFiles}.
+     * Locate the staged file for a given uuid: the entry named {@code uuid}, or {@code uuid + "." + ext}, the layout every
+     * stager writes ({@code UploadStaging} and the channel downloaders take {@code ext} from after a name's last dot).
      */
     private static Optional<Path> findStagedFile(Path stagingDir, String uuid) {
         if (!Files.isDirectory(stagingDir)) return Optional.empty();
@@ -420,7 +468,9 @@ public final class AttachmentService {
 
     private static boolean isStagedAs(Path file, String uuid) {
         var name = file.getFileName().toString();
-        return name.equals(uuid) || name.startsWith(uuid + ".");
+        if (name.equals(uuid)) return true;
+        // A dot past the extension's names what was made beside the file, its <file>.llm.mp3 or <file>.frames.
+        return name.startsWith(uuid + ".") && name.indexOf('.', uuid.length() + 1) < 0;
     }
 
     /**
@@ -530,6 +580,8 @@ public final class AttachmentService {
         copy.transcript = source.transcript;
         copy.caption = source.caption;
         copy.videoSummary = source.videoSummary;
+        copy.videoInterpretation = source.videoInterpretation;
+        copy.videoInterpretationModel = source.videoInterpretationModel;
         copy.generated = source.generated;
         copy.generationMetadata = source.generationMetadata;
         // A job still running finds its row by this id and fills that one only, so the copy keeps none.

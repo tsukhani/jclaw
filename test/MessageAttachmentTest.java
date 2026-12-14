@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 
+import java.util.List;
 import java.util.UUID;
 
 class MessageAttachmentTest extends TransactionalUnitTest {
@@ -178,6 +179,27 @@ class MessageAttachmentTest extends TransactionalUnitTest {
         // videoSummary is independent of caption and transcript (a video could carry all three).
         assertNull(found.caption);
         assertNull(found.transcript);
+    }
+
+    @Test
+    void persistsAndReadsAVideoInterpretationWithTheModelThatWroteIt() {
+        var att = persist("clip.mp4", MessageAttachment.KIND_VIDEO);
+        att.em().flush();
+        att.em().clear();
+        var unset = MessageAttachment.findByUuid(att.uuid);
+        assertEquals(java.util.Arrays.asList(null, null),
+                java.util.Arrays.asList(unset.videoInterpretation, unset.videoInterpretationModel));
+
+        unset.videoInterpretation = "A waterfall cascades into a green pool.";
+        unset.videoInterpretationModel = "openrouter/google/gemini-2.5-flash";
+        unset.save();
+        unset.em().flush();
+        unset.em().clear();
+
+        var found = MessageAttachment.findByUuid(att.uuid);
+        assertEquals(List.of("A waterfall cascades into a green pool.", "openrouter/google/gemini-2.5-flash"),
+                List.of(found.videoInterpretation, found.videoInterpretationModel));
+        assertNull(found.videoSummary, "kept apart from the captioned-frames summary");
     }
 
     @Test

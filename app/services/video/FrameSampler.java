@@ -1,16 +1,20 @@
 package services.video;
 
 import models.MessageAttachment;
+import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +38,12 @@ import java.util.concurrent.TimeUnit;
  * PATH ⇒ {@link FrameSamplingException}; the orchestrator above catches it and
  * degrades gracefully (the video simply carries no visual summary), mirroring how
  * a missing whisper model leaves a NULL transcript.
+ *
+ * <p>Chat sends a conversation's videos again on every turn, so a sample is kept beside the video
+ * (JF-1041), in {@link #framesFolder}: {@code duration} from a real ffprobe result only, and
+ * {@code <n>/<i>.jpg} for each frame count sampled. A later sample reads them and runs neither
+ * program. A set appears whole, renamed into place from a finished temporary folder, and a sample
+ * whose duration was guessed or whose ffmpeg failed keeps nothing.
  */
 public final class FrameSampler {
 
@@ -73,6 +83,12 @@ public final class FrameSampler {
 
     /** Duration ffprobe falls back to when it can't read the container's metadata. */
     static final double FALLBACK_DURATION_SECONDS = 60.0;
+
+    private static final String DURATION_FILE = "duration";
+    private static final String PARTIAL_PREFIX = ".partial-";
+    // The agent can write the kept files, and each is read whole: a larger one is not a kept sample.
+    private static final long MAX_KEPT_DURATION_BYTES = 64;
+    private static final long MAX_KEPT_FRAME_BYTES = 32L * 1024 * 1024;
 
     private static final int FFMPEG_FRAME_TIMEOUT_SECONDS = 30;
     private static final int FFPROBE_TIMEOUT_SECONDS = 15;
@@ -130,9 +146,27 @@ public final class FrameSampler {
         if (!Files.isReadable(path)) {
             throw new FrameSamplingException("video file is not readable: " + path);
         }
-        double duration = probeDurationSeconds(path);
+        var kept = keptFolder(path);
+        var keptDuration = kept == null ? null : keptDuration(kept);
+        var known = keptDuration != null ? keptDuration : probeDurationSeconds(path);
+        double duration = known != null ? known : FALLBACK_DURATION_SECONDS;
         int n = Math.clamp(frameCountFor(duration), MIN_FRAMES, maxFrames);
-        return new SampleResult(sampleFrames(path, duration, n), duration);
+        if (kept == null || known == null || !isKeepable(duration)) {
+            return new SampleResult(sampleFrames(path, duration, n), duration);
+        }
+        var keptFrames = keptFrames(kept, duration, n);
+        if (keptFrames != null) return new SampleResult(keptFrames, duration);
+        var frames = sampleFrames(path, duration, n);
+        keep(path, kept, keptDuration == null ? duration : null, n, frames);
+        return new SampleResult(frames, duration);
+    }
+
+    /**
+     * The folder beside {@code video} its sampled frames are kept in. Public because anything freeing an attachment's
+     * bytes must delete it too.
+     */
+    public static Path framesFolder(Path video) {
+        return video.resolveSibling(video.getFileName() + ".frames");
     }
 
     /**
@@ -144,10 +178,91 @@ public final class FrameSampler {
     static List<Frame> sampleFrames(Path videoFile, double duration, int frameCount) {
         var frames = new ArrayList<Frame>(frameCount);
         for (int i = 0; i < frameCount; i++) {
-            double ts = duration * (i + 0.5) / frameCount;
+            double ts = timestamp(duration, i, frameCount);
             frames.add(new Frame(extractFrame(videoFile, ts), ts));
         }
         return frames;
+    }
+
+    private static double timestamp(double duration, int i, int frameCount) {
+        return duration * (i + 0.5) / frameCount;
+    }
+
+    private static boolean isKeepable(double duration) {
+        return duration > 0 && Double.isFinite(duration);
+    }
+
+    /**
+     * {@code video}'s {@link #framesFolder}, canonical; null when a link puts it outside the video's own folder, since
+     * the agent can write there.
+     */
+    private static @Nullable Path keptFolder(Path video) {
+        var folder = video.getParent();
+        if (folder == null) return null;
+        try {
+            return AgentService.acquireContained(folder, framesFolder(video).getFileName().toString());
+        } catch (SecurityException _) {
+            return null;
+        }
+    }
+
+    private static @Nullable Double keptDuration(Path kept) {
+        try {
+            var file = AgentService.acquireContained(kept, DURATION_FILE);
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_KEPT_DURATION_BYTES) return null;
+            var duration = Double.parseDouble(Files.readString(file).trim());
+            return isKeepable(duration) ? duration : null;
+        } catch (IOException | SecurityException | NumberFormatException _) {
+            return null;
+        }
+    }
+
+    /** The {@code n} frames kept for this count, at the timestamps a sample takes them at; null unless all are there. */
+    private static @Nullable List<Frame> keptFrames(Path kept, double duration, int n) {
+        var frames = new ArrayList<Frame>(n);
+        try {
+            for (int i = 0; i < n; i++) {
+                var file = AgentService.acquireContained(kept, n + "/" + i + ".jpg");
+                if (!Files.isRegularFile(file) || Files.size(file) > MAX_KEPT_FRAME_BYTES) return null;
+                var jpeg = Files.readAllBytes(file);
+                if (jpeg.length == 0) return null;
+                frames.add(new Frame(jpeg, timestamp(duration, i, n)));
+            }
+        } catch (IOException | SecurityException _) {
+            return null;
+        }
+        return frames;
+    }
+
+    /** Keeps {@code frames} as count {@code n}, and {@code duration} when not kept yet. Best-effort. */
+    private static void keep(Path video, Path kept, @Nullable Double duration, int n, List<Frame> frames) {
+        // ffmpeg ran for seconds since kept was acquired: a link put at its name since then is not written through.
+        if (!kept.equals(keptFolder(video))) return;
+        try {
+            Files.createDirectories(kept);
+            if (duration != null) {
+                var partial = Files.createTempFile(kept, PARTIAL_PREFIX, null);
+                try {
+                    Files.writeString(partial, Double.toString(duration));
+                    Files.move(partial, kept.resolve(DURATION_FILE), StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    Files.deleteIfExists(partial);
+                }
+            }
+            var partial = Files.createTempDirectory(kept, PARTIAL_PREFIX);
+            var set = kept.resolve(Integer.toString(n));
+            try {
+                for (int i = 0; i < frames.size(); i++) Files.write(partial.resolve(i + ".jpg"), frames.get(i).jpeg());
+                Files.move(partial, set, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                AtomicDirSwap.deleteRecursive(partial);
+                // Another turn kept this count first: rename(2) onto its set fails with ENOTEMPTY, which the JDK
+                // throws as a plain FileSystemException.
+                if (!Files.isDirectory(set)) throw e;
+            }
+        } catch (IOException | UncheckedIOException e) {
+            Logger.warn("FrameSampler: the frames sampled from %s were not kept: %s", kept.getFileName(), e.getMessage());
+        }
     }
 
     /** One fast input-seek to {@code timestampSeconds}, one frame out as JPEG bytes. */
@@ -206,12 +321,12 @@ public final class FrameSampler {
     }
 
     /**
-     * Read the container duration in seconds via {@code ffprobe}. Returns
-     * {@link #FALLBACK_DURATION_SECONDS} when ffprobe is absent, errors, or emits an
+     * Read the container duration in seconds via {@code ffprobe}. Null, for the caller to use
+     * {@link #FALLBACK_DURATION_SECONDS}, when ffprobe is absent, errors, or emits an
      * unparseable value — the sampler still produces a (fixed-count) result rather
      * than failing the whole interpretation on a missing duration tag.
      */
-    static double probeDurationSeconds(Path videoFile) {
+    static @Nullable Double probeDurationSeconds(Path videoFile) {
         try {
             var stderrFile = Files.createTempFile("ffprobe-stderr", ".log");
             try {
@@ -233,13 +348,13 @@ public final class FrameSampler {
                 if (!exited) {
                     proc.destroyForcibly();
                     Logger.warn("FrameSampler: ffprobe timed out; using fallback duration " + FALLBACK_DURATION_SECONDS + "s");
-                    return FALLBACK_DURATION_SECONDS;
+                    return null;
                 }
                 int rc = proc.exitValue();
                 if (rc != 0 || out.isEmpty() || "N/A".equalsIgnoreCase(out)) {
                     Logger.warn("FrameSampler: ffprobe gave no usable duration (rc=" + rc + ", out='" + out
                             + "'); using fallback " + FALLBACK_DURATION_SECONDS + "s");
-                    return FALLBACK_DURATION_SECONDS;
+                    return null;
                 }
                 return Double.parseDouble(out);
             } finally {
@@ -247,14 +362,14 @@ public final class FrameSampler {
             }
         } catch (NumberFormatException _) {
             Logger.warn("FrameSampler: unparseable ffprobe duration; using fallback " + FALLBACK_DURATION_SECONDS + "s");
-            return FALLBACK_DURATION_SECONDS;
+            return null;
         } catch (IOException e) {
             Logger.warn("FrameSampler: ffprobe invocation failed (" + e.getMessage()
                     + "); using fallback " + FALLBACK_DURATION_SECONDS + "s");
-            return FALLBACK_DURATION_SECONDS;
+            return null;
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-            return FALLBACK_DURATION_SECONDS;
+            return null;
         }
     }
 

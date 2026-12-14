@@ -8,6 +8,7 @@ import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
+import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
 import services.ConfigService;
 import utils.GsonHolder;
@@ -99,6 +100,15 @@ public class VideoInterpretationClient {
     /** The wire format this client uses, per its provider. */
     public WireMode wireMode() {
         return wireMode;
+    }
+
+    /**
+     * {@code provider/model}, the model {@link #interpret} asks now, as
+     * {@link MessageAttachment#videoInterpretationModel} records it; null while {@code video.model} is unset.
+     */
+    public @Nullable String modelKey() {
+        var model = ConfigService.get("video.model");
+        return model == null || model.isBlank() ? null : providerName + "/" + model;
     }
 
     /**

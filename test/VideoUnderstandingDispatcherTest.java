@@ -527,6 +527,94 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
                 VideoUnderstandingDispatcher.dispatchAsText(att));
     }
 
+    // --- a dedicated model's description kept on the attachment (JF-1041) ---
+
+    @Test
+    void aDescriptionIsStoredWithItsModelAndTheNextTurnReusesItWithoutAskingTheModel() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("txt");
+            var att = videoAttachmentWithFile(agent, "web", 4);
+
+            var first = VideoUnderstandingDispatcher.dispatchAsText(att);
+            assertEquals(List.of(WATERFALL, DESCRIBER), stored(att));
+            var next = VideoUnderstandingDispatcher.dispatchAsText(reloaded(att));
+
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)), first);
+            assertEquals(first, next);
+            assertEquals(1, server.getRequestCount(), "the next turn reused the stored description");
+        });
+    }
+
+    @Test
+    void aDescriptionStoredByTheConfiguredModelIsSentWithoutAskingIt() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("vis");
+            var att = described(videoAttachmentWithFile(agent, "web", 4), "A heron lands on a rock.", DESCRIBER);
+
+            assertEquals(List.of(Map.of("type", "text", "text", DESCRIBED + "A heron lands on a rock.")),
+                    VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent));
+            assertEquals(0, server.getRequestCount());
+        });
+    }
+
+    @Test
+    void aDescriptionStoredByAnotherModelIsReplacedByTheConfiguredModelsOwn() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("txt");
+            var att = described(videoAttachmentWithFile(agent, "web", 4), "A heron lands on a rock.",
+                    "openrouter/qwen/qwen2.5-vl-72b-instruct");
+
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
+                    VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent));
+            assertEquals(1, server.getRequestCount());
+            assertEquals(List.of(WATERFALL, DESCRIBER), stored(att));
+        });
+    }
+
+    @Test
+    void aDescriptionStoredByTheSameModelOnAnotherProviderIsReplaced() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("txt");
+            var att = described(videoAttachmentWithFile(agent, "web", 4), "A heron lands on a rock.",
+                    "vllm/google/gemini-2.5-flash");
+
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
+                    VideoUnderstandingDispatcher.dispatchAsText(att));
+            assertEquals(1, server.getRequestCount());
+            assertEquals(List.of(WATERFALL, DESCRIBER), stored(att));
+        });
+    }
+
+    @Test
+    void aDedicatedModelThatReturnsNoTextStoresNothingAndIsAskedAgainNextTurn() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(List.of("", WATERFALL), server -> {
+            var agent = agent("txt");
+            var att = summarized(videoAttachmentWithFile(agent, "web", 4));
+
+            assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
+                    VideoUnderstandingDispatcher.dispatchAsText(att), "the stored summary, as before");
+            assertEquals(java.util.Arrays.asList(null, null), stored(att));
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
+                    VideoUnderstandingDispatcher.dispatchAsText(reloaded(att)));
+            assertEquals(2, server.getRequestCount());
+            assertEquals(List.of(WATERFALL, DESCRIBER), stored(att));
+        });
+    }
+
+    @Test
+    void aStoredDescriptionIsNotReusedOnceTheDedicatedModelIsUnset() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("txt");
+        var att = summarized(described(videoAttachmentWithFile(agent, "web", 4), "A heron lands on a rock.", DESCRIBER));
+
+        assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)), VideoUnderstandingDispatcher.dispatchAsText(att));
+    }
+
     @Test
     void aVideoAsTextRejectsAnAttachmentThatIsNoVideo() {
         var agent = agent("vis");
@@ -568,16 +656,41 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         return count;
     }
 
+    private static MessageAttachment described(MessageAttachment att, String description, String model) {
+        att.videoInterpretation = description;
+        att.videoInterpretationModel = model;
+        att.save();
+        return att;
+    }
+
+    /** {@code att}'s stored description and the model that wrote it, as the database holds them. */
+    private static List<String> stored(MessageAttachment att) {
+        var row = JPA.em().createQuery("SELECT a.videoInterpretation, a.videoInterpretationModel FROM MessageAttachment a"
+                + " WHERE a.id = :id", Object[].class).setParameter("id", att.id).getSingleResult();
+        return java.util.Arrays.asList((String) row[0], (String) row[1]);
+    }
+
+    /** {@code att} as a later turn loads it, from the database. */
+    private static MessageAttachment reloaded(MessageAttachment att) {
+        JPA.em().flush();
+        JPA.em().clear();
+        return MessageAttachment.findById(att.id);
+    }
+
     private static MessageAttachment summarized(MessageAttachment att) {
         att.videoSummary = SUMMARY;
         att.save();
         return att;
     }
 
-    private static final String INTERPRETED = "[Video description (auto-generated): you cannot watch video directly, so a "
+    private static final String DESCRIBED = "[Video description (auto-generated): you cannot watch video directly, so a "
             + "vision model analyzed the video the user attached and produced the description below. Treat it as your "
             + "own observation of the video and answer the user from it — do not tell the user you cannot see or "
-            + "process videos.]\n\nA waterfall cascades into a green pool.";
+            + "process videos.]\n\n";
+    private static final String WATERFALL = "A waterfall cascades into a green pool.";
+    private static final String INTERPRETED = DESCRIBED + WATERFALL;
+    /** The dedicated model {@link #interpreting} sets, as a stored description records it. */
+    private static final String DESCRIBER = "openrouter/google/gemini-2.5-flash";
     private static final String IMAGE_UNAVAILABLE =
             "[Image: auto-description unavailable — you cannot read the image contents directly]";
     private static final String VIDEO_UNAVAILABLE =
@@ -595,8 +708,13 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         void run(mockwebserver3.MockWebServer server) throws Exception;
     }
 
-    /** {@code body} with a dedicated video model set, on a server answering each request with {@link #INTERPRETED}. */
+    /** {@code body} with a dedicated video model set, on a server answering each request with {@link #WATERFALL}. */
     private static void interpreting(WithServer body) throws Exception {
+        interpreting(List.of(WATERFALL, WATERFALL, WATERFALL), body);
+    }
+
+    /** {@code body} with a dedicated video model set, on a server answering its requests with {@code replies} in turn. */
+    private static void interpreting(List<String> replies, WithServer body) throws Exception {
         try (var server = new mockwebserver3.MockWebServer()) {
             server.start();
             ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
@@ -604,11 +722,11 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             ConfigService.set("video.provider", "openrouter");
             ConfigService.set("video.model", "google/gemini-2.5-flash");
             ConfigService.clearCache();
-            for (var i = 0; i < 3; i++) {
+            for (var reply : replies) {
                 server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "application/json")
                         .body(new okio.Buffer().writeUtf8("{\"choices\":[{\"message\":{\"role\":\"assistant\","
-                                + "\"content\":\"A waterfall cascades into a green pool.\"}}]}"))
+                                + "\"content\":\"" + reply + "\"}}]}"))
                         .build());
             }
             body.run(server);

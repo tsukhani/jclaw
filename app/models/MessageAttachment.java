@@ -93,6 +93,17 @@ public class MessageAttachment extends Model {
     @Column(columnDefinition = "TEXT")
     public String videoSummary;
 
+    /** JF-1041: the dedicated video model's description of this clip, written by the model
+     *  {@link #videoInterpretationModel} names. A turn reuses it only while that equals the configured
+     *  {@code video.provider}/{@code video.model}; under another it interprets the clip again and overwrites both.
+     *  A failed interpretation stores nothing. Nullable. */
+    @Column(columnDefinition = "TEXT")
+    public String videoInterpretation;
+
+    /** JF-1041: {@code provider/model} that wrote {@link #videoInterpretation}; null while that is. */
+    @Column(length = 512)
+    public String videoInterpretationModel;
+
     /** JCLAW-227: true when this image was produced by the {@code generate_image} tool (image-generation
      *  epic) rather than uploaded by the user. Lets the chat UI badge generated images and keeps
      *  generated/uploaded provenance distinguishable. {@code @ColumnDefault} keeps the ALTER safe on a

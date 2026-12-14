@@ -41,6 +41,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import services.transcription.FfmpegProbe;
+import services.transcription.FfmpegProcess;
 import services.transcription.PendingTranscripts;
 import services.video.FrameSampler;
 import services.video.MultiImageVideoAdapter;
@@ -57,12 +58,14 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -83,6 +86,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * turn asks the router for vision. JF-836: an audio part reaches the model, the tool row and the log as one line.
  * JF-838, JF-852: a fallback gets the turn's images, audio and whole clips only as its model takes them. JF-866: a
  * conversation picked to another model gets its clips as that model takes them, not as the agent's own model would.
+ * JF-1041: the next turn gets a clip as the turn before did, without asking the dedicated video model or running ffprobe
+ * or ffmpeg again.
  */
 class ToolImageTurnTest extends UnitTest {
 
@@ -115,6 +120,12 @@ class ToolImageTurnTest extends UnitTest {
     private static final String RECORDING_QUESTION = "What is said in this recording?";
     private static final byte[] RECORDING = {1, 2, 3, 4, 5};
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
+    private static final String VIDEO_MODEL = "jf1041/describer";
+    private static final String WATERFALL = "A waterfall cascades into a green pool.";
+    private static final String DESCRIBED = "[Video description (auto-generated): you cannot watch video directly, so a "
+            + "vision model analyzed the video the user attached and produced the description below. Treat it as your "
+            + "own observation of the video and answer the user from it — do not tell the user you cannot see or "
+            + "process videos.]\n\n";
     private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
 
     private interface Responder {
@@ -1069,6 +1080,101 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(List.of("text", "image_url", "video_url"),
                 partTypes(primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content")));
         assertEquals(primary, messages(bodies.get(1)));
+    }
+
+    // --- a clip's interpretation kept for the turns after (JF-1041) ---
+
+    @Test
+    void aClipTheDedicatedModelDescribedIsSentTheSameDescriptionNextTurnWithoutAskingItAgain() throws Exception {
+        var videoRequests = videoModelServer();
+        script.add(json(reply("A bicycle, then a waterfall.")));
+        var convo = seedConversation(blindProvider);
+        var picture = seedPicture(convo);
+        var clip = addClip(convo, CLIP, null);
+
+        var replies = withVideoModel(() -> List.of(AgentRunner.run(convo.agent, convo, ASK).response(),
+                AgentRunner.run(convo.agent, convo, ASK).response()));
+
+        assertEquals(List.of("A bicycle, then a waterfall.", "A bicycle, then a waterfall."), replies);
+        assertEquals(1, videoRequests.size(), "the second turn reused the first one's description");
+        assertEquals(2, bodies.size());
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
+                .get("text").getAsString() + "\n\n" + DESCRIBED + WATERFALL);
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.get(0)));
+        assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
+        assertEquals(List.of(WATERFALL, "openrouter/" + VIDEO_MODEL), Tx.run(() -> {
+            MessageAttachment att = MessageAttachment.findById(clip);
+            return java.util.Arrays.asList(att.videoInterpretation, att.videoInterpretationModel);
+        }));
+    }
+
+    @Test
+    void aClipSentAsFramesIsSentTheSameFramesNextTurnWithoutRunningFfprobeOrFfmpegAgain() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        script.add(json(reply("A bicycle, then a test pattern.")));
+        var convo = seedConversation(provider);
+        var picture = seedPicture(convo);
+        var clip = addClip(convo, null);
+
+        var runs = new ArrayList<List<String>>();
+        for (var turn = 0; turn < 2; turn++) {
+            runs.add(mediaRuns(() -> AgentRunner.run(convo.agent, convo, ASK)));
+        }
+
+        assertEquals(List.of(List.of("ffprobe", "ffmpeg", "ffmpeg"), List.of()), runs,
+                "the first turn sampled the clip's two frames and the second ran neither program");
+        assertEquals(2, bodies.size());
+        var frames = pictureAsPixels(picture).getAsJsonArray("content").deepCopy();
+        framesOf(clip).forEach(frames::add);
+        var question = new JsonObject();
+        question.addProperty("role", "user");
+        question.add("content", frames);
+        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.get(0)));
+        assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
+    }
+
+    /** A dedicated video model on {@link #llmServer} answering {@link #WATERFALL}; the requests it took, in order. */
+    private List<String> videoModelServer() {
+        var videoRequests = new CopyOnWriteArrayList<String>();
+        llmServer.createContext("/video/chat/completions", exchange -> {
+            videoRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var reply = ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + WATERFALL + "\"}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, reply.length);
+            exchange.getResponseBody().write(reply);
+            exchange.close();
+        });
+        return videoRequests;
+    }
+
+    /** {@code body} with {@link #videoModelServer} set in Settings as the dedicated video model. */
+    private <T> T withVideoModel(Supplier<T> body) {
+        var videoBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/video";
+        return withConfig("video.provider", "openrouter", () -> withConfig("video.model", VIDEO_MODEL,
+                () -> withConfig("provider.openrouter.baseUrl", videoBase,
+                        () -> withConfig("provider.openrouter.apiKey", "sk-test", body))));
+    }
+
+    /** Each ffprobe and ffmpeg run {@code body} started, in order, each run by the real program on the PATH. */
+    private static List<String> mediaRuns(Supplier<?> body) throws IOException {
+        var dir = Files.createTempDirectory("jf1041-media-");
+        try {
+            var log = dir.resolve("runs.log");
+            var programs = new LinkedHashMap<String, Path>();
+            for (var name : List.of("ffprobe", "ffmpeg")) {
+                var script = dir.resolve(name);
+                Files.writeString(script, "#!/bin/sh\necho " + name + " >> '" + log + "'\nexec " + name + " \"$@\"\n");
+                Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"));
+                programs.put(name, script);
+            }
+            FfmpegProcess.callWithStandInsForTest(programs, Map.of(), body::get);
+            return Files.exists(log) ? Files.readAllLines(log) : List.of();
+        } finally {
+            deleteDir(dir);
+        }
     }
 
     // --- a conversation picked to another model (JF-866) ---

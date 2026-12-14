@@ -736,6 +736,30 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
+    void queueAgainOfAClipWithSampledFramesAndATranscodeBesideItStagesTheClipsOwnBytes() throws IOException {
+        var convo = seed("jf1041-requeue-clip", "web");
+        noUploads(convo.agent.name);
+        var id = "17171717-1111-2222-3333-444444444444";
+        var clip = conversationFolder(convo).resolve(id + ".mp4");
+        Files.createDirectories(clip.getParent());
+        Files.writeString(clip, "the clip");
+        Files.writeString(clip.resolveSibling(id + ".mp4.llm.mp3"), "the transcode");
+        var frame = clip.resolveSibling(id + ".mp4.frames").resolve("2/0.jpg");
+        Files.createDirectories(frame.getParent());
+        Files.writeString(frame, "a frame");
+        stopWithItsFiles(convo, new AttachmentService.Input(id, "clip.mp4", "video/mp4", 8, "video"));
+
+        assertBody("{\"result\":\"queued\"}",
+                POST(interruptedPath(convo, "with files") + "/requeue", "application/json", "{}"));
+
+        var staged = stagedFiles(convo.agent.name);
+        assertEquals(1, staged.size());
+        assertTrue(staged.getFirst().endsWith(".mp4"), staged.getFirst());
+        assertEquals("the clip", Files.readString(
+                AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging").resolve(staged.getFirst())));
+    }
+
+    @Test
     void aRefusedQueueAgainDeletesTheCopiesItMadeAndKeepsTheFilesItWasSentWith() throws IOException {
         var convo = seed("jf689-requeue-full-files", "web");
         noUploads(convo.agent.name);

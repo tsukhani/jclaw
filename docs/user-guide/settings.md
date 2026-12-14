@@ -759,6 +759,8 @@ Two knobs govern frame sampling, for the fallbacks (strategies 3 and 4) and for 
 
 The effective frame count is `clamp(round(duration ÷ secondsPerFrame), 2, sampleFrames)`; a captioned summary (strategy 4) also stops at `video.textSummaryMaxFrames` (default 8, no row in the panel). A status line shows which strategy your current main-agent model would use: watch, summarize, sample, or caption. If none apply, the video comes through with a note telling you to enable one of the above.
 
+JClaw describes or samples each clip once and reuses the result on later turns, so a clip sent earlier in a conversation is not processed again every time you write. A clip the dedicated model already described is described again only after you change the video provider or model. When a change to the sampling settings gives a clip a different number of frames, the clip is sampled again at the new number. Sampled frames are kept next to the clip in the agent's workspace until the clip, its message or its conversation is deleted.
+
 ## Video Generation
 
 Backend for the agent's `generate_video` tool (off per-agent by default). Like image generation, the tool is hidden from agents until you pick a backend; `videogen.provider` is unset by default. Video generation is **asynchronous**: the chat shows a placeholder and polls job status until the clip is ready.

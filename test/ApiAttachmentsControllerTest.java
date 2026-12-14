@@ -424,6 +424,26 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void deletingAVideoDeletesItsTranscodeAndSampledFramesWithIt() throws Exception {
+        login();
+        var uuid = java.util.UUID.randomUUID().toString();
+        seedAttachment("att-agent-del-video", uuid, "clip.mp4", "video/mp4", MessageAttachment.KIND_VIDEO,
+                new byte[]{0, 0, 0, 24}, true);
+        var file = Tx.run(() -> AgentService.workspaceRoot().resolve(MessageAttachment.findByUuid(uuid).storagePath));
+        var transcode = file.resolveSibling(file.getFileName() + ".llm.mp3");
+        var frames = file.resolveSibling(file.getFileName() + ".frames");
+        Files.write(transcode, new byte[]{1});
+        Files.createDirectories(frames.resolve("2"));
+        Files.writeString(frames.resolve("duration"), "4.0");
+        Files.write(frames.resolve("2/0.jpg"), new byte[]{(byte) 0xFF, (byte) 0xD8});
+
+        assertIsOk(DELETE("/api/attachments/" + uuid));
+
+        assertEquals(List.of(false, false, false),
+                List.of(Files.exists(file), Files.exists(transcode), Files.exists(frames)));
+    }
+
+    @Test
     void deleteIsIdempotent() throws Exception {
         login();
         var uuid = seedAttachment("att-agent-del2", java.util.UUID.randomUUID().toString(),

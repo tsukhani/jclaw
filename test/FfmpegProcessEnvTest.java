@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.AgentService;
+import services.AtomicDirSwap;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
@@ -241,8 +242,7 @@ class FfmpegProcessEnvTest extends UnitTest {
                     HOST_VARIABLES, () -> FrameSampler.sample(attachment));
         } finally {
             FfmpegProbe.setForTest(previous);
-            Files.deleteIfExists(video);
-            Files.deleteIfExists(video.getParent());
+            AtomicDirSwap.deleteRecursive(video.getParent());
         }
     }
 

@@ -192,6 +192,12 @@ class ApiSideConversationsTest extends FunctionalTest {
             var chat = seed(model);
             var summary = "They rotated the bot token and registered the webhook again.";
             var upload = seedSummaryAndUpload(chat, summary);
+            Tx.run(() -> {
+                var parentUpload = MessageAttachment.findByUuid(upload.uuid());
+                parentUpload.videoInterpretation = "A terminal scrolls through the nginx configs.";
+                parentUpload.videoInterpretationModel = "openrouter/jf1041/describer";
+                parentUpload.save();
+            });
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
@@ -230,6 +236,9 @@ class ApiSideConversationsTest extends FunctionalTest {
             assertEquals(agentName + "/attachments/" + sideId + "/" + copy.uuid + ".txt", copy.storagePath);
             assertEquals(List.of("notes.txt", "text/plain", "FILE", "false"),
                     List.of(copy.originalFilename, copy.mimeType, copy.kind, String.valueOf(copy.deleted)));
+            assertEquals(List.of("A terminal scrolls through the nginx configs.", "openrouter/jf1041/describer"),
+                    List.of(copy.videoInterpretation, copy.videoInterpretationModel),
+                    "a dedicated model's description comes with the copy, still marked with its model");
             var sideFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + sideId);
             assertEquals("the nginx configs", Files.readString(sideFolder.resolve(copy.uuid + ".txt")));
             var parentFolder = AgentService.acquireWorkspacePath(agentName, "attachments/" + chat.conversationId());

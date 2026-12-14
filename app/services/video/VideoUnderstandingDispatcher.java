@@ -6,6 +6,7 @@ import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
+import services.Tx;
 import services.video.FrameSampler.FrameSamplingException;
 
 import java.util.LinkedHashMap;
@@ -145,17 +146,59 @@ public final class VideoUnderstandingDispatcher {
         }
     }
 
-    /** Interpret the whole video with the dedicated model and wrap its prose as a single text part. */
+    /**
+     * The dedicated model's prose for the whole video as a single text part: the description stored on the attachment
+     * when the configured {@code video.provider}/{@code video.model} wrote it, else a new interpretation, stored with the
+     * model that wrote it over any earlier one (JF-1041).
+     */
     private static List<Map<String, Object>> dedicatedInterpretation(MessageAttachment video, VideoInterpretationClient client) {
+        var model = client.modelKey();
+        var stored = storedInterpretation(video.id, model);
+        if (stored != null) {
+            EventLogger.info(EVENT_CATEGORY, "dedicated-video: stored %d chars reused, attachment=%s"
+                    .formatted(stored.length(), video.uuid));
+            return interpretationPart(stored);
+        }
         var text = client.interpret(video);
         if (text == null || text.isBlank()) {
             throw new VideoAdapterException("dedicated video model returned no text");
         }
         EventLogger.info(EVENT_CATEGORY, "dedicated-video: %d chars, attachment=%s".formatted(text.length(), video.uuid));
+        // A Settings change during the call leaves it unknown which model wrote the text.
+        if (model != null && model.equals(client.modelKey())) storeInterpretation(video, text, model);
+        return interpretationPart(text);
+    }
+
+    private static List<Map<String, Object>> interpretationPart(String text) {
         var part = new LinkedHashMap<String, Object>();
         part.put("type", "text");
         part.put("text", DEDICATED_INTERPRETATION_PREFIX + text);
         return List.of(part);
+    }
+
+    private static @Nullable String storedInterpretation(Long attId, @Nullable String model) {
+        if (model == null) return null;
+        return Tx.run(() -> {
+            var att = (MessageAttachment) MessageAttachment.findById(attId);
+            return att != null && model.equals(att.videoInterpretationModel) && att.videoInterpretation != null
+                    && !att.videoInterpretation.isBlank() ? att.videoInterpretation : null;
+        });
+    }
+
+    /** Best-effort: a description that cannot be stored is still sent, and asked for again next turn. */
+    private static void storeInterpretation(MessageAttachment video, String text, String model) {
+        try {
+            Tx.run(() -> {
+                var att = (MessageAttachment) MessageAttachment.findById(video.id);
+                if (att == null) return;
+                att.videoInterpretation = text;
+                att.videoInterpretationModel = model;
+                att.save();
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn(EVENT_CATEGORY, "dedicated video description of attachment %s was not stored: %s"
+                    .formatted(video.uuid, e.getMessage()));
+        }
     }
 
     /**
