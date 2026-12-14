@@ -490,4 +490,42 @@ class ConversationSearchToolTest extends UnitTest {
         assertEquals("Error: others read this task's replies, so conversation_search searches only the conversation "
                 + "in progress, and a task runs in none.", searchAs(false, agentId, null, "{\"query\":\"" + token + "\"}"));
     }
+
+    @Test
+    void aHelperStartedFromTheWebChatSearchesEveryConversationOfItsAgent() {
+        var token = "convsearchhelperwebtoken";
+        var seeded = Tx.run(() -> {
+            var parent = newAgent("cs-helper-web-parent", null);
+            var helper = newAgent("cs-helper-web", parent);
+            var webChat = ConversationService.create(parent, "web", "web-" + System.nanoTime());
+            var earlier = writtenAt(helperConversation(helper, webChat), 0, "an earlier finding " + token);
+            return List.of(helper.id, helperConversation(helper, webChat).id, matches(token, earlier));
+        });
+
+        assertEquals(seeded.get(2), searchAs(false, (Long) seeded.get(0), (Long) seeded.get(1),
+                "{\"query\":\"" + token + "\"}"));
+    }
+
+    @Test
+    void aHelperStartedFromAGuestsChatSearchesOnlyItsOwnConversation() {
+        var token = "convsearchhelperguesttoken";
+        var seeded = Tx.run(() -> {
+            var parent = newAgent("cs-helper-guest-parent", null);
+            var helper = newAgent("cs-helper-guest", parent);
+            var guestChat = ConversationService.create(parent, "telegram", "4242");
+            writtenAt(helperConversation(helper, guestChat), 0, "an earlier finding " + token);
+            return List.of(helper.id, helperConversation(helper, guestChat).id);
+        });
+
+        assertEquals("No messages matched \"" + token + "\".",
+                searchAs(false, seeded.get(0), seeded.get(1), "{\"query\":\"" + token + "\"}"));
+    }
+
+    /** A helper's conversation as {@code SubagentChildBootstrap} makes it: the parent chat's channel and peer. */
+    private static Conversation helperConversation(Agent helper, Conversation parentChat) {
+        var c = ConversationService.create(helper, parentChat.channelType, parentChat.peerId);
+        c.parentConversation = parentChat;
+        c.save();
+        return c;
+    }
 }
