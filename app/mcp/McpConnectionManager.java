@@ -16,6 +16,7 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import play.db.jpa.JPA;
 import services.BreakerAlarms;
+import services.ConfigService;
 import services.EventLogger;
 import services.OperatorAlerts;
 import services.Tx;
@@ -64,10 +65,10 @@ import java.util.function.Consumer;
  * memory note (jdk25 vt_thread_sleep) calls this out — the timer pool
  * stays platform-only and only schedules work onto the VT pool.
  *
- * <p><b>Backoff schedule.</b> {@code min(2^(attempts-1), ceiling) seconds},
- * reset on successful connect. Defaults to 30s ceiling per the AC ("max
- * 1 attempt per 30s") with a 1s initial. Configurable via the
- * {@code backoff*} setters for tests.
+ * <p><b>Backoff schedule.</b> {@link Backoff}: 1 s doubling to 30 s for the
+ * first ten attempts in a row, then 5, 15 and 60 minutes, reset on a
+ * successful connect. A server that fails {@value #STOP_AFTER_KEY} connects
+ * in a row is turned off once the operator has been alerted (JF-1063).
  *
  * <p><b>Two independent guards.</b> The backoff/watchdog loop above is
  * per-connection and reacts to a transport that died. The JCLAW-1168
@@ -88,8 +89,11 @@ public final class McpConnectionManager {
     private static final String BREAKER_PREFIX = "mcp:";
     private static final String TIMESTAMP_LAST_DISCONNECTED = "lastDisconnectedAt";
 
-    private static volatile long backoffInitialMillis = 1_000L;
-    private static volatile long backoffCeilingMillis = 30_000L;
+    /** Failed connects in a row after which a server is turned off; 0 never turns one off. Unseeded. */
+    public static final String STOP_AFTER_KEY = "mcp.stopAfterFailedConnects";
+    public static final int STOP_AFTER_DEFAULT = 20;
+
+    private static volatile Backoff backoff = Backoff.DEFAULT;
 
     /** JCLAW-288: per-request timeout used on the very first connect attempt
      *  for an entry. Cold-cache uvx / npx / pipx subprocesses typically need
@@ -267,14 +271,17 @@ public final class McpConnectionManager {
      *  rows from prior crashes or pre-restart state. */
     public static void stop(String serverName) {
         var entry = connections.remove(serverName);
-        if (entry != null) {
-            var client = detach(entry);
-            if (client != null) {
-                try { client.close(); } catch (RuntimeException _) { /* best effort */ }
-            }
-            release(serverName, entry);
-        }
+        if (entry != null) retire(serverName, entry);
         forget(serverName);
+    }
+
+    /** Closes a removed entry's client and lets go of its retry, its first-attempt waiter and its tools. */
+    private static void retire(String serverName, Entry entry) {
+        var client = detach(entry);
+        if (client != null) {
+            try { client.close(); } catch (RuntimeException _) { /* best effort */ }
+        }
+        release(serverName, entry);
     }
 
     /** Cancels a removed entry's retry, so nothing reconnects it, and hands back its client to close. */
@@ -680,8 +687,36 @@ public final class McpConnectionManager {
     // ==================== test hooks ====================
 
     public static void setBackoff(long initialMillis, long ceilingMillis) {
-        backoffInitialMillis = initialMillis;
-        backoffCeilingMillis = ceilingMillis;
+        backoff = new Backoff(initialMillis, ceilingMillis, backoff.slowStepsMillis());
+    }
+
+    public static void setBackoff(Backoff schedule) {
+        backoff = schedule;
+    }
+
+    /**
+     * How long connect attempt {@code attempt}, counted from 0, waits: doubling from {@code initialMillis} to
+     * {@code ceilingMillis} for the first {@link #FAST_ATTEMPTS} attempts, then each of {@code slowStepsMillis} in
+     * turn, the last one repeating, so a server that is gone for good is not started every 30 s all day (JF-1063).
+     */
+    public record Backoff(long initialMillis, long ceilingMillis, List<Long> slowStepsMillis) {
+        public static final int FAST_ATTEMPTS = 10;
+        public static final Backoff DEFAULT = new Backoff(1_000, 30_000, List.of(
+                TimeUnit.MINUTES.toMillis(5), TimeUnit.MINUTES.toMillis(15), TimeUnit.MINUTES.toMillis(60)));
+
+        public Backoff {
+            slowStepsMillis = List.copyOf(slowStepsMillis);
+        }
+
+        public long delayMillis(int attempt) {
+            if (attempt < FAST_ATTEMPTS || slowStepsMillis.isEmpty()) return fastDelayMillis(attempt);
+            return slowStepsMillis.get(Math.min(attempt - FAST_ATTEMPTS, slowStepsMillis.size() - 1));
+        }
+
+        long fastDelayMillis(int attempt) {
+            if (attempt <= 0) return 0;
+            return Math.min(initialMillis << Math.min(attempt - 1, 30), ceilingMillis);  // capped shift: no overflow
+        }
     }
 
     /** JCLAW-288: shrink (or restore) the first-attempt handshake timeout
@@ -718,7 +753,7 @@ public final class McpConnectionManager {
     // ==================== internals ====================
 
     private static void scheduleConnect(Entry entry, McpServer server, int attempt) {
-        var delay = backoffDelay(attempt);
+        var delay = backoff.delayMillis(attempt);
         if (delay == 0) {
             launchConnect(entry, server, attempt);
             return;
@@ -787,6 +822,7 @@ public final class McpConnectionManager {
             entry.status = McpServer.Status.CONNECTED;
             entry.lastError = null;
             entry.attempts = 0;
+            entry.failedConnects = 0;
             entry.listenAttempts.set(0);
             entry.listenAckedAtNanos = null;
             // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
@@ -840,11 +876,13 @@ public final class McpConnectionManager {
                 if (sched == null) return;
                 var ackedAt = entry.listenAckedAtNanos;
                 entry.listenAckedAtNanos = null;
+                var schedule = backoff;
                 if (ackedAt != null && System.nanoTime() - ackedAt
-                        >= TimeUnit.MILLISECONDS.toNanos(backoffCeilingMillis)) {
+                        >= TimeUnit.MILLISECONDS.toNanos(schedule.ceilingMillis())) {
                     entry.listenAttempts.set(0);
                 }
-                var delay = backoffDelay(entry.listenAttempts.incrementAndGet());
+                // The connection is up, so a dropped stream never waits the slow steps a dead server does.
+                var delay = schedule.fastDelayMillis(entry.listenAttempts.incrementAndGet());
                 entry.listenReopenDelayMillis = delay;
                 sched.schedule(() -> Thread.ofVirtual().name("mcp-listen-" + server.name)
                                 .start(() -> openListen(entry, server, client)),
@@ -996,7 +1034,48 @@ public final class McpConnectionManager {
                     "MCP server '%s' connect attempt %d failed: %s".formatted(
                             server.name, attempt + 1, oneLine(error)));
         }
+        int failures = entry.failedConnects + 1;
+        entry.failedConnects = failures;
+        if (reachedStopLimit(failures) && turnOff(entry, server, failures, error)) return;
         scheduleConnect(entry, server, attempt + 1);
+    }
+
+    private static boolean reachedStopLimit(int failures) {
+        int limit = ConfigService.getInt(STOP_AFTER_KEY, STOP_AFTER_DEFAULT);
+        return limit > 0 && failures >= limit;
+    }
+
+    /**
+     * Turns off a server that has failed {@code failures} connects in a row, as the operator would on the MCP Servers
+     * page, and keeps why in its lastError. Only a delivered alert, or none to deliver, turns it off: an outage that
+     * fails every server needing the network can cut the alert's destination off too, and a server turned off then
+     * would stay off with no one told. Until an alert is delivered the server keeps retrying, and each failure sends
+     * it again.
+     *
+     * @return whether the entry is done with, turned off or replaced, so that no retry is scheduled
+     */
+    private static boolean turnOff(Entry entry, McpServer server, int failures, @Nullable String error) {
+        var reason = error == null || error.isBlank() ? "no error was given" : error;
+        if (!OperatorAlerts.onMcpServerTurnedOff(server.name, failures, reason)) return false;
+        // Turned back on or changed while the alert was out: the replacement counts its own failures.
+        if (!connections.remove(server.name, entry)) return true;
+        var pending = entry.firstAttemptFuture;
+        if (pending != null) pending.complete(null);  // resolved by this failure, not canceled by the turn-off
+        retire(server.name, entry);
+        forget(server.name);
+        persistTurnedOff(server.id, withEnd(
+                "JClaw turned this server off after it failed %s. The last one failed:"
+                        .formatted(OperatorAlerts.failedConnects(failures)),
+                reason, McpServer.LAST_ERROR_MAX_CHARS));
+        EventLogger.warn(CATEGORY_CONNECT, "MCP server '%s' failed %s, so JClaw turned it off"
+                .formatted(server.name, OperatorAlerts.failedConnects(failures)));
+        return true;
+    }
+
+    /** {@code head}, a line break and {@code tail}, its start cut to fit {@code max}: a STDIO error ends in why. */
+    private static String withEnd(String head, String tail, int max) {
+        int room = max - head.length() - 1;
+        return tail.length() <= room ? head + "\n" + tail : head + "\n…" + tail.substring(tail.length() - (room - 1));
     }
 
     /**
@@ -1057,12 +1136,6 @@ public final class McpConnectionManager {
             EventLogger.warn("MCP_TOOL_UNREGISTER",
                     "Failed to clear allowlist for '%s': %s".formatted(serverName, e.getMessage()));
         }
-    }
-
-    private static long backoffDelay(int attempt) {
-        if (attempt <= 0) return 0;
-        long delay = backoffInitialMillis << Math.min(attempt - 1, 30);  // 2^(attempt-1) * initial, capped to avoid overflow
-        return Math.min(delay, backoffCeilingMillis);
     }
 
     // Suppressed in the body only: MustBeClosed does not treat a `yield` from a switch
@@ -1138,6 +1211,23 @@ public final class McpConnectionManager {
      *  nothing is concatenated into the query and an unknown column is rejected, so even a
      *  tainted caller value has no injection surface. Best-effort like its siblings: swallows
      *  persistence failures and an unsupported column alike. */
+    private static void persistTurnedOff(Long serverId, String lastError) {
+        if (serverId == null) return;
+        try {
+            Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.enabled = false, s.status = :status,"
+                            + " s.lastError = :err, s.lastDisconnectedAt = :now, s.updatedAt = :now WHERE s.id = :id")
+                    .setParameter("status", McpServer.Status.ERROR)
+                    .setParameter("err", lastError)
+                    .setParameter("now", AppClock.now())
+                    .setParameter("id", serverId)
+                    .executeUpdate());
+        } catch (RuntimeException e) {
+            // Off in memory but not on disk: the next start connects it again, and its failures count afresh.
+            EventLogger.warn(CATEGORY_CONNECT, "Could not save MCP server %d as turned off: %s".formatted(serverId,
+                    e.getMessage()));
+        }
+    }
+
     private static void persistTimestamp(Long serverId, String column) {
         if (serverId == null) return;
         try {
@@ -1207,6 +1297,8 @@ public final class McpConnectionManager {
         volatile McpServer.Status status = McpServer.Status.DISCONNECTED;
         volatile @Nullable String lastError;
         volatile int attempts;
+        /** Connects failed in a row, the stop limit's count; a disconnect is not one. Written by one connect at a time. */
+        volatile int failedConnects;
         /** Consecutive drops of the tools/list_changed stream since one last stayed up. */
         final AtomicInteger listenAttempts = new AtomicInteger();
         /** The backoff the last reopen of that stream waited. */

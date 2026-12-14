@@ -19,6 +19,7 @@ import llm.routing.ClassifierHealth;
 import llm.routing.ModelRouter;
 import llm.routing.RouterClassifier;
 import llm.routing.RouterPolicy;
+import mcp.McpConnectionManager;
 import memory.JpaMemoryStore;
 import memory.MemoryAutoCapture;
 import memory.MemoryClusters;
@@ -411,6 +412,8 @@ public class ConfigService {
             atLeast(TaskFireDeadline.MAX_DURATION_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(TaskFireDeadline.IDLE_KEY, 0, " must be a whole number of seconds; 0 turns the limit off."),
             atLeast(JClawFailureHandler.PAUSE_AFTER_KEY, 0, " must be a whole number of failed runs; 0 turns pausing off."),
+            atLeast(McpConnectionManager.STOP_AFTER_KEY, 0,
+                    " must be a whole number of failed connects; 0 never turns a server off."),
             atLeast(BackgroundProcesses.LIFETIME_KEY, 0, " must be a whole number of hours; 0 never stops a process."),
             atLeast(ScriptNode.HEAP_KEY, ScriptNode.MIN_HEAP_MB,
                     " must be a whole number of megabytes, at least " + ScriptNode.MIN_HEAP_MB + "."),

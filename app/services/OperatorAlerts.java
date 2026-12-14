@@ -143,8 +143,37 @@ public final class OperatorAlerts {
     }
 
     /**
-     * Test-only: the protocol-switch alerts any thread decides while {@code body} runs, whether or
-     * not a destination is set. Listener-based, so a connect thread's alert is seen.
+     * Called when an MCP server has failed {@code failedConnects} connects in a row, the limit at which JClaw turns it
+     * off (JF-1063). Unlike the other alerts, this one is delivered before its caller acts, since the server is turned
+     * off only once the operator has been told.
+     *
+     * @return whether the server may be turned off: the alert was delivered, or no destination is set
+     */
+    public static boolean onMcpServerTurnedOff(String serverName, int failedConnects, String error) {
+        var text = mcpServerTurnedOffAlert(serverName, failedConnects, error);
+        for (var listener : LISTENERS) listener.accept(text);
+        var spec = destination();
+        if (spec == null) return true;
+        var alert = new Sent(text, true);
+        for (var listener : SENT_LISTENERS) listener.accept(alert);
+        return deliverThroughMain(spec, alert);
+    }
+
+    /** The end of {@code error} is kept: a STDIO server's ends in the lines it wrote to stderr (JF-1061). */
+    public static String mcpServerTurnedOffAlert(String serverName, int failedConnects, String error) {
+        var shown = error.length() > MAX_ERROR_CHARS ? "…" + error.substring(error.length() - MAX_ERROR_CHARS) : error;
+        return ("JClaw alert: MCP server '%s' failed %s (last error: %s), so it is turned off until it is turned back"
+                + " on on the MCP Servers page.").formatted(serverName, failedConnects(failedConnects), shown);
+    }
+
+    /** "1 connect", or "20 connects in a row". */
+    public static String failedConnects(int count) {
+        return count == 1 ? "1 connect" : count + " connects in a row";
+    }
+
+    /**
+     * Test-only: the MCP alerts, protocol switches and servers turned off, that any thread decides while {@code body}
+     * runs, whether or not a destination is set. Listener-based, so a connect thread's alert is seen.
      */
     public static List<String> captureMcpAlertsForTest(Runnable body) {
         return capture(LISTENERS, body);
@@ -349,14 +378,17 @@ public final class OperatorAlerts {
         // The listeners get the very value the send delivers, so a test of what they saw covers the delivery too.
         var alert = new Sent(text, carriesOutsideOrAgentText);
         for (var listener : SENT_LISTENERS) listener.accept(alert);
-        Thread.ofVirtual().name("operator-alert").inheritInheritableThreadLocals(false).start(() -> {
-            var main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
-            if (main == null) {
-                EventLogger.warn(CATEGORY, "Operator alert not delivered: there is no main agent to send it through.");
-                return;
-            }
-            deliver(main, spec, alert);
-        });
+        Thread.ofVirtual().name("operator-alert").inheritInheritableThreadLocals(false)
+                .start(() -> deliverThroughMain(spec, alert));
+    }
+
+    private static boolean deliverThroughMain(String spec, Sent alert) {
+        var main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
+        if (main == null) {
+            EventLogger.warn(CATEGORY, "Operator alert not delivered: there is no main agent to send it through.");
+            return false;
+        }
+        return deliver(main, spec, alert).ok();
     }
 
     private static String sha256(String content) {

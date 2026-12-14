@@ -66,6 +66,8 @@ let testedId: number | null = null
 let detailReads = 0
 let detailFails = false
 let testReply: Record<string, unknown> | null = null
+let configEntries: { key: string, value: string }[] = []
+let postedConfig: Record<string, unknown>[] = []
 
 function setupApi(rows: unknown[]) {
   posted = null
@@ -75,6 +77,18 @@ function setupApi(rows: unknown[]) {
   detailReads = 0
   detailFails = false
   testReply = null
+  configEntries = []
+  postedConfig = []
+  registerEndpoint('/api/providers', () => [])
+  registerEndpoint('/api/config', { method: 'GET', handler: () => ({ entries: configEntries }) })
+  registerEndpoint('/api/config', {
+    method: 'POST',
+    handler: async (event) => {
+      const { readBody } = await import('h3')
+      postedConfig.push(await readBody(event) as Record<string, unknown>)
+      return { ok: true }
+    },
+  })
   registerEndpoint('/api/mcp-servers', {
     handler: async (event) => {
       if (event.method === 'POST') {
@@ -601,6 +615,31 @@ describe('MCP Servers page', () => {
     await clickLabel(c, 'Test connection to github')
     expect(c.text()).toContain('Connected over MCP v1')
     expect(c.text()).toContain('The server offers MCP v2.')
+  })
+
+  it('shows the reconnect limit at its default of 20 while it is unset, and saves a new one (JF-1063)', async () => {
+    setupApi([server()])
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+
+    const row = c.get('[data-testid="mcp-server-defaults"] [data-testid="config-field-mcp.stopAfterFailedConnects"]')
+    expect(row.find('span.flex-1').text()).toBe('20')
+    await row.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    await row.find('input').setValue('5')
+    await row.find('button[title="Save"]').trigger('click')
+    await flushPromises()
+
+    expect(postedConfig).toEqual([{ key: 'mcp.stopAfterFailedConnects', value: '5' }])
+  })
+
+  it('shows the reconnect limit the operator set', async () => {
+    setupApi([server()])
+    configEntries = [{ key: 'mcp.stopAfterFailedConnects', value: '0' }]
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+
+    expect(c.get('[data-testid="config-field-mcp.stopAfterFailedConnects"] span.flex-1').text()).toBe('0')
   })
 
   it('shows a failed connection test\'s error on the lines the server wrote it, as the status badge\'s hover does (JF-1061)', async () => {

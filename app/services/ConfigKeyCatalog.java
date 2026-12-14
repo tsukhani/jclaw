@@ -107,6 +107,7 @@ public final class ConfigKeyCatalog {
             llm.primaryProvider
             logging.level.*
             logs.retentionDays
+            mcp.stopAfterFailedConnects
             memory.autocapture.dedup.containmentThreshold
             memory.autocapture.dedup.cosineThreshold
             memory.autocapture.dedup.minLengthRatio
@@ -388,6 +389,8 @@ public final class ConfigKeyCatalog {
             imagegen.local
             io.opentelemetry.javaagent.bootstrap.AgentClassLoader
             llm.retry.backoff-percent
+            mcp.elicitation
+            mcp.elicitation.closed
             ocr.tesseract.path
             ollama.com
             ollama.keepAlive

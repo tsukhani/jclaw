@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ApiErrorDetails, Breaker, McpServer, McpServerSummary, McpTestResult, McpToolInfo } from '~/types/api'
 import { isSensitiveKey } from '~/utils/secrets'
+import McpServerDefaults from '~/components/McpServerDefaults.vue'
 import { ArrowPathIcon, BeakerIcon, BoltIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 
 const { data: servers, refresh } = await useFetch<McpServerSummary[]>('/api/mcp-servers')
@@ -1356,5 +1357,7 @@ function removeHeaderRow(i: number) {
         No MCP servers configured. Use "Add server" to connect one.
       </div>
     </div>
+
+    <McpServerDefaults />
   </div>
 </template>
