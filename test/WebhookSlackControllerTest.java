@@ -373,7 +373,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
                 + "\"channel\":\"C123\",\"channel_type\":\"channel\",\"user\":\"U456\",\"text\":\"hello team\"}}";
         var sig = hmac(body, ts);
 
-        assertEquals(List.of("Message from U456 in C123 (channel) dropped by access policy"),
+        assertEquals(List.of("Message from U456 in C123 (channel) dropped by access policy (main=false)"),
                 accessLines("U456", () -> assertEquals(200, postWithSlackHeaders(id, body, ts, sig).status.intValue())));
     }
 
@@ -402,7 +402,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
                 + "\"channel\":\"D123\",\"channel_type\":\"im\",\"user\":\"U_INTRUDER\",\"text\":\"hi\"}}";
         var sig = hmac(body, ts);
 
-        assertEquals(List.of("Message from U_INTRUDER in D123 (im) dropped by access policy"),
+        assertEquals(List.of("Message from U_INTRUDER in D123 (im) dropped by access policy (main=true)"),
                 accessLines("U_INTRUDER", () -> assertEquals(200, postWithSlackHeaders(id, body, ts, sig).status.intValue())));
     }
 
