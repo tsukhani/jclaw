@@ -1,3 +1,5 @@
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -5,6 +7,8 @@ import models.Conversation;
 import models.Message;
 import models.MessageRole;
 import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -224,6 +228,60 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
         assertTrue(toolRow.get("tool_results").getAsString().contains("call_1"));
     }
 
+    // ──────── turns others read (JF-1033) ────────
+
+    @Test
+    void onAGuestsTurnOnlyARunStartedFromTheirChatIsReadable() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var fromGuest = runStartedFrom(guestChat, null, "work for the guest");
+        var fromWeb = runStartedFrom(parentConv, null, "work for the owner");
+
+        assertEquals("work for the guest", said(invokeTool(parentAgent.id, runArgs(fromGuest), false, guestChat.id, null)));
+        assertEquals(refusal(fromWeb), invokeTool(parentAgent.id, runArgs(fromWeb), false, guestChat.id, null));
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelReadsARunStartedElsewhere() throws Exception {
+        var ownerDm = ConversationService.create(parentAgent, "telegram", "4242");
+        var fromWeb = runStartedFrom(parentConv, null, "work for the owner");
+
+        assertEquals("work for the owner", said(invokeTool(parentAgent.id, runArgs(fromWeb), true, ownerDm.id, null)));
+    }
+
+    @Test
+    void inAGroupTheOwnerSpeaksInOnlyTheGroupsRunsAreReadable() throws Exception {
+        var group = ConversationService.create(parentAgent, "telegram", "-100777");
+        var fromGroup = runStartedFrom(group, null, "work for the group");
+        var fromWeb = runStartedFrom(parentConv, null, "work for the owner");
+
+        assertEquals("work for the group", said(invokeTool(parentAgent.id, runArgs(fromGroup), true, group.id, null)));
+        assertEquals(refusal(fromWeb), invokeTool(parentAgent.id, runArgs(fromWeb), true, group.id, null));
+    }
+
+    @Test
+    void aTaskOthersReadReadsOnlyTheRunsOfItsOwnFire() throws Exception {
+        var thisFire = fire(false);
+        var otherFire = fire(false);
+        var fromThisFire = runStartedFrom(null, thisFire, "work of this fire");
+        var fromOtherFire = runStartedFrom(null, otherFire, "work of another fire");
+        var fromWeb = runStartedFrom(parentConv, null, "work for the owner");
+
+        assertEquals("work of this fire",
+                said(invokeTool(parentAgent.id, runArgs(fromThisFire), false, null, thisFire.id)));
+        assertEquals(refusal(fromOtherFire),
+                invokeTool(parentAgent.id, runArgs(fromOtherFire), false, null, thisFire.id));
+        assertEquals(refusal(fromWeb), invokeTool(parentAgent.id, runArgs(fromWeb), false, null, thisFire.id));
+    }
+
+    @Test
+    void aTaskTheOwnerReadsAloneReadsEveryRunOfItsAgent() throws Exception {
+        var ownersFire = fire(true);
+        var fromWeb = runStartedFrom(parentConv, null, "work for the owner");
+
+        assertEquals("work for the owner",
+                said(invokeTool(parentAgent.id, runArgs(fromWeb), false, null, ownersFire.id)));
+    }
+
     // ──────── helpers ────────
 
     private SubagentRun seedRun() {
@@ -239,6 +297,65 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
             run.save();
             return run;
         });
+    }
+
+    /** A completed run of {@link #parentAgent} started from chat {@code from} or task run {@code fire}. */
+    private SubagentRun runStartedFrom(Conversation from, TaskRun fire, String childSays) {
+        return Tx.run(() -> {
+            var child = ConversationService.create(childAgent, "subagent", null);
+            child.parentConversation = from;
+            child.save();
+            seedMessage(child, MessageRole.ASSISTANT, childSays, null);
+            var run = new SubagentRun();
+            run.parentAgent = parentAgent;
+            run.childAgent = childAgent;
+            run.parentConversation = from;
+            run.parentTaskRun = fire;
+            run.childConversation = child;
+            run.status = SubagentRun.Status.COMPLETED;
+            run.endedAt = Instant.now();
+            run.outcome = "test ok";
+            run.save();
+            return run;
+        });
+    }
+
+    /** A finished fire of a task of {@link #parentAgent}, whose replies only its owner reads or not. */
+    private TaskRun fire(boolean ownerReadsAlone) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = parentAgent;
+            task.name = "hist-fire-" + System.nanoTime();
+            task.description = "a fire";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
+            task.ownerReadsAlone = ownerReadsAlone;
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.status = TaskRun.Status.COMPLETED;
+            run.completedAt = Instant.now();
+            run.durationMs = 1L;
+            run.save();
+            return run;
+        });
+    }
+
+    private static String runArgs(SubagentRun run) {
+        return "{\"runId\":\"" + run.id + "\"}";
+    }
+
+    /** The one message of a transcript {@link #runStartedFrom} seeded. */
+    private static String said(String json) {
+        var messages = JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("messages");
+        assertEquals(1, messages.size(), json);
+        return messages.get(0).getAsJsonObject().get("content").getAsString();
+    }
+
+    private static String refusal(SubagentRun run) {
+        return "Error: others read this turn, so conversation_history reads only a run started from its conversation "
+                + "or task, and runId " + run.id + " was not.";
     }
 
     private Message seedMessage(Conversation conv, MessageRole role, String content, String toolCalls) {
@@ -262,6 +379,15 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
      *  its own JPA tx + entity-manager) and return the result string.
      *  Commits any pending setup-thread work first so the VT sees it. */
     private String invokeTool(Long callerAgentId, String argsJson) throws Exception {
+        return invokeTool(callerAgentId, argsJson, true, null, null);
+    }
+
+    /**
+     * {@link #invokeTool(Long, String)} on a turn the binding owner did or did not send, inside conversation
+     * {@code conversationId} or task run {@code taskRunId}; with neither, a task fire.
+     */
+    private String invokeTool(Long callerAgentId, String argsJson, boolean ownerInitiated, Long conversationId,
+                              Long taskRunId) throws Exception {
         commitAndReopen();
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
@@ -269,7 +395,8 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
                 var tool = new ConversationHistoryTool();
-                resultRef.set(tool.execute(argsJson, caller));
+                resultRef.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withScope(
+                        conversationId, taskRunId, () -> tool.execute(argsJson, caller))));
             } catch (Exception e) {
                 errorRef.set(e);
             }

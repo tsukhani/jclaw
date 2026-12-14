@@ -34,7 +34,8 @@ import java.util.Objects;
  * still its own. It reaches no other agent's: a second top-level agent's history is
  * invisible, and so is a sibling's. The boundary is a subtree-ownership predicate
  * applied in SQL against {@code callingAgent}, which the runtime supplies; no tool
- * argument takes part in it.
+ * argument takes part in it. On a turn the owner does not read alone it narrows to
+ * the conversation in progress ({@link ConversationToolReach#ownerTurn}).
  */
 public class ConversationSearchTool implements ToolRegistry.Tool {
 
@@ -57,14 +58,19 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
     /**
      * The permission boundary and the self-exclusion, as one query. Every value is bound;
      * nothing is concatenated at runtime, so there is no shape here for a reader — or a
-     * scanner — to mistake for an injection site.
+     * scanner — to mistake for an injection site. On a turn others read, the boundary is
+     * the conversation in progress alone (JF-1033): the caller's own conversations hold
+     * every guest's chat.
      */
     private static final String READABLE_JPQL = """
             SELECT m FROM Message m
              WHERE m.id IN :ids
                AND m.conversation.agent.id IN :agentIds
+               AND (:anyConversation = true OR m.conversation.id = :onlyId)
                AND (m.conversation.id <> :excludedId OR m.createdAt < :historyStart)
             """;
+    private static final String NO_CONVERSATION_IN_PROGRESS = "Error: others read this task's replies, so "
+            + "conversation_search searches only the conversation in progress, and a task runs in none.";
     static final int DEFAULT_LIMIT = 20;
     static final int MAX_LIMIT = 50;
 
@@ -115,8 +121,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
                 Search conversation history by keyword. Returns matching messages with their \
                 conversation id, timestamp, role and a content snippet, best match first. Use \
                 this to recall what was actually said in an earlier conversation when you do \
-                not know which conversation it was — then pass the conversation id to \
-                conversation_history for the full transcript. \
+                not know which conversation it was. \
                 Required: `query` (keywords; matching is whole-word, not substring). \
                 Optional: `limit` (1-%d, default %d); `includeCurrent` (true to search all of \
                 the conversation you are in as well, for messages a notice says were left out \
@@ -124,7 +129,9 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
                 Scope: your own conversations and those of any subagent beneath you. Of the \
                 conversation you are in, it finds only the messages you no longer see, those \
                 summarized or older than your history reaches, unless `includeCurrent` is \
-                true. It does not reach conversations belonging to any other agent. \
+                true. It does not reach conversations belonging to any other agent. In a chat \
+                others read, such as a guest's or a group's, it searches only the conversation \
+                you are in. \
                 Timestamps are already the user's local wall-clock time in the named zone: \
                 repeat them as given, and do not convert or re-express them in UTC. The \
                 timestamp beside a result is when that message was written; any time \
@@ -177,6 +184,9 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
         }
         var include = args.get(PARAM_INCLUDE_CURRENT);
         boolean includeCurrent = include != null && include.isJsonPrimitive() && include.getAsBoolean();
+        var current = ToolContext.conversationId();
+        var ownerTurn = ConversationToolReach.ownerTurn();
+        if (!ownerTurn && current == null) return NO_CONVERSATION_IN_PROGRESS;
 
         List<Long> hitIds;
         try {
@@ -188,7 +198,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
 
         final var agentId = callingAgent.id;
         final int cap = limit;
-        return Tx.run(() -> render(query, readable(hitIds, agentId, includeCurrent), hitIds, cap));
+        return Tx.run(() -> render(query, readable(hitIds, agentId, current, includeCurrent, ownerTurn), hitIds, cap));
     }
 
     /**
@@ -203,21 +213,26 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
      * context-window trim leaves out of one request cannot be known here, since the trim
      * decides per request; {@code includeCurrent} reaches them by taking in the whole
      * conversation.
+     *
+     * <p>On a turn others read ({@code ownerTurn} false), only rows of {@code current} take part.
      */
-    private static List<Message> readable(List<Long> hitIds, Long agentId, boolean includeCurrent) {
+    private static List<Message> readable(List<Long> hitIds, Long agentId, @Nullable Long current,
+                                          boolean includeCurrent, boolean ownerTurn) {
         // The caller's own question is already in this conversation and was indexed
         // before the tool ran, so without this the top hit is always the turn that
         // asked — "which conversation discussed X" answers "this one". Excluding the
         // whole conversation in view, not just that message, keeps a long thread from
         // crowding out the older ones the caller is actually looking for.
-        var current = includeCurrent ? null : ToolContext.conversationId();
-        var conversation = current != null ? ConversationService.findById(current) : null;
+        var excluded = includeCurrent ? null : current;
+        var conversation = excluded != null ? ConversationService.findById(excluded) : null;
         var historyStart = conversation != null ? ConversationService.historyStart(conversation) : null;
         @SuppressWarnings("unchecked")
         List<Message> rows = JPA.em().createQuery(READABLE_JPQL)
                 .setParameter("ids", hitIds)
                 .setParameter("agentIds", AgentService.subtreeIds(agentId))
-                .setParameter("excludedId", current != null ? current : NO_CONVERSATION)
+                .setParameter("anyConversation", ownerTurn)
+                .setParameter("onlyId", current != null ? current : NO_CONVERSATION)
+                .setParameter("excludedId", excluded != null ? excluded : NO_CONVERSATION)
                 .setParameter("historyStart", historyStart != null ? historyStart : NO_HISTORY_START)
                 .getResultList();
         return rows;

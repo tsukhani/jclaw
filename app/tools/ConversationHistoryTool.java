@@ -1,6 +1,7 @@
 package tools;
 
 import agents.ToolAction;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -33,7 +34,10 @@ import java.util.Map;
  * {@link SubagentRun#parentAgent} — a subagent transcript is readable only by the
  * parent agent that spawned it. JClaw is single-operator: there is
  * no operator-role / RBAC / multi-user concept, so this parent-agent equality is the
- * whole gate (a tool call is always made by a concrete agent context).
+ * gate (a tool call is always made by a concrete agent context). On a turn the owner
+ * does not read alone ({@link ConversationToolReach#ownerTurn}), the run must also have
+ * started from the conversation in progress, or for a task fire from that fire, since
+ * the agent's runs include those it started for the operator (JF-1033).
  *
  * <p><b>Size + pagination.</b> The message <em>count</em> is bounded, not
  * per-message content: the child's messages already obey JClaw's other caps
@@ -88,7 +92,9 @@ public class ConversationHistoryTool implements ToolRegistry.Tool {
                 Required: `runId` (the run id returned from subagent_spawn). \
                 Optional: `limit` (1-200, default 50), `beforeMessageId` (cursor — return only \
                 messages with id < this value; use to page back through long transcripts). \
-                Permission: the calling agent must be the run's parent agent.""";
+                Permission: the calling agent must be the run's parent agent. In a chat others \
+                read, such as a guest's or a group's, only a run started from that chat is \
+                readable.""";
     }
 
     @Override
@@ -141,6 +147,9 @@ public class ConversationHistoryTool implements ToolRegistry.Tool {
         final var limit = parsed.limit();
         final var beforeId = parsed.beforeMessageId();
         final var callingAgentId = callingAgent.id;
+        var ownerTurn = ConversationToolReach.ownerTurn();
+        var conversationId = ToolContext.conversationId();
+        var taskRunId = ToolContext.taskRunId();
         return Tx.run(() -> {
             var run = (SubagentRun) SubagentRun.findById(runId);
             if (run == null) {
@@ -150,12 +159,23 @@ public class ConversationHistoryTool implements ToolRegistry.Tool {
             if (run.parentAgent == null || !callingAgentId.equals(run.parentAgent.id)) {
                 return "Error: runId " + runId + " is not owned by the calling agent.";
             }
+            if (!ownerTurn && !startedHere(run, conversationId, taskRunId)) {
+                return "Error: others read this turn, so conversation_history reads only a run started from its "
+                        + "conversation or task, and runId " + runId + " was not.";
+            }
             var childConv = run.childConversation;
             if (childConv == null) {
                 return "Error: runId " + runId + " has no child conversation (audit row is malformed).";
             }
             return renderHistoryJson(run, childConv, limit, beforeId);
         });
+    }
+
+    private static boolean startedHere(SubagentRun run, @Nullable Long conversationId, @Nullable Long taskRunId) {
+        if (conversationId != null) {
+            return run.parentConversation != null && conversationId.equals(run.parentConversation.id);
+        }
+        return taskRunId != null && run.parentTaskRun != null && taskRunId.equals(run.parentTaskRun.id);
     }
 
     /** Parsed-args bundle. {@code error} non-null short-circuits execute. */

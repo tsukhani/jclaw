@@ -1,3 +1,4 @@
+import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import models.Agent;
@@ -21,6 +22,7 @@ import tools.ConversationSearchTool;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -64,8 +66,23 @@ class ConversationSearchToolTest extends UnitTest {
         return a;
     }
 
+    /** A search on a turn its owner sends, or with no conversation, a task fire that owner reads alone. */
     private static String search(ConversationSearchTool tool, Agent caller, String query) {
-        return tool.execute("{\"query\":\"" + query + "\"}", caller);
+        return DangerousActionGate.withOwnerInitiated(true,
+                () -> tool.execute("{\"query\":\"" + query + "\"}", caller));
+    }
+
+    /** {@code args} searched in conversation {@code conversationId}, or with none as a task fire. */
+    private static String searchAs(boolean ownerInitiated, long agentId, Long conversationId, String args) {
+        var caller = Tx.run(() -> Agent.<Agent>findById(agentId));
+        return DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withConversation(
+                conversationId, () -> new ConversationSearchTool().execute(args, caller)));
+    }
+
+    private static List<String> sortedLines(String out) {
+        var lines = new ArrayList<>(List.of(out.split("\n")));
+        lines.sort(null);
+        return lines;
     }
 
     @Test
@@ -406,5 +423,71 @@ class ConversationSearchToolTest extends UnitTest {
         assertTrue(Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(agentId)))
                         .contains(ConversationSearchTool.TOOL_NAME),
                 "a non-main agent must be granted conversation_search explicitly");
+    }
+
+    // ─── turns others read (JF-1033) ───────────────────────────────────────
+
+    @Test
+    void onAGuestsTurnItSearchesOnlyTheConversationInProgress() {
+        var token = "convsearchguesttoken";
+        var query = "{\"query\":\"" + token + "\"}";
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("cs-guest", null);
+            var guest = ConversationService.create(agent, "telegram", "4242");
+            var summarized = writtenAt(guest, 0, "the guest asked " + token);
+            var inView = writtenAt(guest, 20, "still in view " + token);
+            guest.compactionSince = T0.plusSeconds(60L * 10);
+            guest.save();
+            writtenAt(ConversationService.create(agent, "web", "web-" + System.nanoTime()), 5, "the owner's plan " + token);
+            return List.of(agent.id, guest.id, matches(token, summarized), matches(token, summarized, inView));
+        });
+        long agentId = (Long) seeded.get(0);
+        long guestId = (Long) seeded.get(1);
+
+        assertEquals(seeded.get(2), searchAs(false, agentId, guestId, query));
+        assertEquals(sortedLines((String) seeded.get(3)), sortedLines(searchAs(false, agentId, guestId,
+                "{\"query\":\"" + token + "\",\"includeCurrent\":true}")));
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelSearchesEveryConversation() {
+        var token = "convsearchownerdmtoken";
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("cs-owner-dm", null);
+            var dm = ConversationService.create(agent, "telegram", "4242");
+            var web = writtenAt(ConversationService.create(agent, "web", "web-" + System.nanoTime()), 5,
+                    "the owner's plan " + token);
+            return List.of(agent.id, dm.id, matches(token, web));
+        });
+
+        assertEquals(seeded.get(2), searchAs(true, (Long) seeded.get(0), (Long) seeded.get(1),
+                "{\"query\":\"" + token + "\"}"));
+    }
+
+    @Test
+    void inAGroupTheOwnerSpeaksInItSearchesOnlyTheGroupsConversation() {
+        var token = "convsearchgrouptoken";
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("cs-group", null);
+            var group = ConversationService.create(agent, "telegram", "-100777");
+            writtenAt(ConversationService.create(agent, "web", "web-" + System.nanoTime()), 5, "the owner's plan " + token);
+            return List.of(agent.id, group.id);
+        });
+
+        assertEquals("No messages matched \"" + token + "\".",
+                searchAs(true, seeded.get(0), seeded.get(1), "{\"query\":\"" + token + "\"}"));
+    }
+
+    @Test
+    void aTaskOthersReadSearchesNothing() {
+        var token = "convsearchguestfiretoken";
+        long agentId = Tx.run(() -> {
+            var agent = newAgent("cs-guest-fire", null);
+            writtenAt(ConversationService.create(agent, "web", "web-" + System.nanoTime()), 5, "the owner's plan " + token);
+            return agent.id;
+        });
+
+        assertEquals("Error: others read this task's replies, so conversation_search searches only the conversation "
+                + "in progress, and a task runs in none.", searchAs(false, agentId, null, "{\"query\":\"" + token + "\"}"));
     }
 }

@@ -332,7 +332,7 @@ The replies to `/subagent info` and `/subagent history` hold words the child age
 
 ### 4. The `conversation_history` tool
 
-The parent agent itself uses this to recall what a previous child did. Given the run id, this returns the full message list (role, content, tool calls and results, timestamps) for a child conversation. It is useful when the parent wants to summarize across multiple historical runs, debug its own delegation pattern, or splice intermediate results into a follow-up turn. The calling agent must be the run's parent.
+The parent agent itself uses this to recall what a previous child did. Given the run id, this returns the full message list (role, content, tool calls and results, timestamps) for a child conversation. It is useful when the parent wants to summarize across multiple historical runs, debug its own delegation pattern, or splice intermediate results into a follow-up turn. The calling agent must be the run's parent. In a chat that other people read, such as a guest's Telegram chat or a group, it reads only a run started from that chat.
 
 ### 5. The Background section (in [Chat](/chat))
 

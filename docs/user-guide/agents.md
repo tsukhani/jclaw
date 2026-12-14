@@ -86,6 +86,8 @@ A new agent starts with most tools on. A few are off until you switch them on: t
 
 `conversation_tag` lets an agent add, remove and read the tags on its conversations. `conversation_link` lets it link related conversations, list a conversation's links, and find conversations by name. Both reach only the agent's own conversations and those of the helper copies it started. This holds for the Main Agent too: neither tool tags, links or finds another agent's conversations. In a chat that other people read, such as a guest's Telegram chat or a group, an agent is not offered `conversation_link`, and `conversation_tag` reaches only the conversation of that chat.
 
+`conversation_search` lets an agent search its own conversations and those of the helper copies it started. In a chat that other people read, it searches only the conversation of that chat.
+
 `jclaw_api` lets an agent call JClaw's own API. Only you can switch it on: no agent can switch it on for itself or for another agent. Among the MCP servers, an agent other than the Main Agent sees only the ones you switched on for it. What the tool lets each agent do is in [What jclaw_api lets each agent do](/guide#agents-jclaw-api-permissions).
 
 Tools that need extra setup (an API key, a workspace path, a shell allowlist entry) are configured under the matching [Settings](/guide#settings) section.
