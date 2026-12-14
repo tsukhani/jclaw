@@ -923,15 +923,19 @@ public class ToolRegistry {
     private static final String CONVERSATION_TAG_TOOL = "conversation_tag";
     private static final String CONVERSATION_LINK_TOOL = "conversation_link";
 
+    /** The shell. Off for every agent but main until the operator switches it on (JF-288). */
+    public static final String EXEC_TOOL = "exec";
+
     /**
      * JF-148: tools a turn is offered only where the owner reads the reply alone, whatever the agent was
      * granted. {@code jclaw_api} reaches JClaw's whole agent-callable API, and only its writes wait for
      * approval, so a guest's message could otherwise drive its reads, and a group would read the result.
      * {@code conversation_link} lists and finds the agent's other conversations by name, a guest's among
-     * them (JF-1030).
+     * them (JF-1030). Each {@code exec} call on such a turn put a command a guest chose in front of the owner
+     * to approve, and a group reads what it prints (JF-1058).
      */
     private static final Set<String> OPERATOR_TURN_ONLY = Set.of(JCLAW_API_TOOL, CHROME_CONTROL_TOOL, CHROME_SCRIPT_TOOL, CHROME_UPLOAD_TOOL,
-            AGENT_SPAWN_TOOL, CONVERSATION_LINK_TOOL);
+            AGENT_SPAWN_TOOL, CONVERSATION_LINK_TOOL, EXEC_TOOL);
 
     private static Set<String> computeDisabledTools(Agent agent) {
         var configs = AgentToolConfig.findByAgent(agent);
@@ -982,9 +986,6 @@ public class ToolRegistry {
     private static final List<String> OPT_IN_FOR_EVERY_AGENT = List.of(
             GENERATE_IMAGE_TOOL, GENERATE_VIDEO_TOOL, GENERATE_AUDIO_TOOL, PRINTER_TOOL, SKILL_READ_TOOL,
             CHROME_CONTROL_TOOL, CHROME_SCRIPT_TOOL, CHROME_UPLOAD_TOOL);
-
-    /** The shell. Off for every agent but main until the operator switches it on (JF-288). */
-    public static final String EXEC_TOOL = "exec";
 
     /**
      * Tools main holds by default and every other agent has to be granted. The split is

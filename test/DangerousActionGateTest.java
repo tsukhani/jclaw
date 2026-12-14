@@ -12,6 +12,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.TelegramBinding;
 import models.ToolApprovalGrant;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -81,7 +83,7 @@ class DangerousActionGateTest extends UnitTest {
         ToolRegistryFixture.canonicalForTest();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL, true), stubTool(SAFE_TOOL, false),
                 new tools.JClawApiTool(), new tools.ChromeControlTool(), new tools.ChromeUploadTool(),
-                new tools.ChromeScriptTool()));
+                new tools.ChromeScriptTool(), new tools.ShellExecTool()));
     }
 
     @AfterEach
@@ -733,10 +735,14 @@ class DangerousActionGateTest extends UnitTest {
      * operator surface, which {@code deny} then aborts.
      */
     private Decision guardAsOwnerUnderDeny(Agent agent, Long convId) {
+        return guardAsOwnerUnderDeny(agent, convId, DANGEROUS_TOOL);
+    }
+
+    private Decision guardAsOwnerUnderDeny(Agent agent, Long convId, String tool) {
         ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny");
         try {
             return DangerousActionGate.withOwnerInitiated(true,
-                    () -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"ls -la\"}"));
+                    () -> DangerousActionGate.guard(agent, convId, tool, "{\"command\":\"ls -la\"}"));
         }
         finally {
             ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "allow");
@@ -1017,17 +1023,81 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), offered.get(5, TimeUnit.SECONDS));
     }
 
+    // ── JF-1058: a turn the owner does not read alone is offered no shell, so a stray call asks nobody. ──
+
+    @Test
+    void aStrayExecCallOnATurnTheOwnerDoesNotReadAloneIsRefusedAndAsksTheOwnerNothing() throws Exception {
+        var agent = boundAgent("gate-exec-not-offered");
+        Tx.run(() -> {
+            var row = new AgentToolConfig();
+            row.agent = Agent.findById(agent.id);
+            row.toolName = ToolRegistry.EXEC_TOOL;
+            row.enabled = true;
+            row.save();
+        });
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+        // The owner's standing grant: their own turns spend it, and it must not carry a stray call through.
+        Tx.run(() -> { ToolApprovalGrant.upsert(agent, ToolRegistry.EXEC_TOOL, "telegram", TG_USER); return null; });
+        var ownersDm = telegramConvId(agent);
+        var group = conversationId(agent, "telegram", "-100300");
+        var whatsapp = whatsappConvId(agent);
+
+        var withShell = Set.of(DANGEROUS_TOOL, SAFE_TOOL, ToolRegistry.EXEC_TOOL);
+        var withoutShell = Set.of(DANGEROUS_TOOL, SAFE_TOOL);
+        assertEquals(withShell, offeredOnTurn(agent, ownersDm, true), "control: the owner's DM is offered the shell");
+        assertEquals(List.of(withoutShell, withoutShell, withoutShell), List.of(offeredOnTurn(agent, group, false),
+                offeredOnTurn(agent, group, true), offeredOnTurn(agent, whatsapp, false)),
+                "a guest in a group, the owner in a group, a WhatsApp sender");
+
+        var refusal = "Error: Tool 'exec' is not enabled for this agent. Do not retry it — "
+                + "use only the tools listed in your request.";
+        var stray = "{\"command\":\"echo stray\"}";
+        assertEquals(List.of(refusal, refusal, refusal), List.of(
+                dispatch(agent, group, false, ToolRegistry.EXEC_TOOL, stray, offeredOnTurn(agent, group, false))
+                        .get(5, TimeUnit.SECONDS),
+                dispatch(agent, group, true, ToolRegistry.EXEC_TOOL, stray, offeredOnTurn(agent, group, true))
+                        .get(5, TimeUnit.SECONDS),
+                dispatch(agent, whatsapp, false, ToolRegistry.EXEC_TOOL, stray, offeredOnTurn(agent, whatsapp, false))
+                        .get(5, TimeUnit.SECONDS)));
+        assertEquals(0, server.countRequests("sendMessage"), "the owner must not be asked about a call the turn never had");
+
+        assertEquals(Decision.PROCEED, guardAsOwnerUnderDeny(agent, ownersDm, ToolRegistry.EXEC_TOOL),
+                "control: the owner's DM still spends the standing grant, with no prompt");
+        assertEquals(0, server.countRequests("sendMessage"));
+    }
+
+    /** The tool names a turn on {@code convId} sends the model, as {@code AgentPromptPreparer.turnTools} builds them. */
+    private static Set<String> offeredOnTurn(Agent agent, Long convId, boolean ownerInitiated) {
+        return DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> Tx.run(() -> {
+            Conversation conv = Conversation.findById(convId);
+            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
+            var names = new TreeSet<String>();
+            ToolRegistry.forTurn(ToolRegistry.getToolDefsForAgent(agent, conv), ownerReadsAlone)
+                    .forEach(d -> names.add(d.function().name()));
+            return names;
+        }));
+    }
+
+    private static Long conversationId(Agent agent, String channel, String peerId) {
+        return Tx.run(() -> ConversationService.create((Agent) Agent.findById(agent.id), channel, peerId).id);
+    }
+
     /** One {@code danger_tool} call dispatched as a guest's turn does it, offered {@code offered}; the tool message's text. */
     private CompletableFuture<String> dispatchAsGuest(Agent agent, Long convId, Set<String> offered) {
+        return dispatch(agent, convId, false, DANGEROUS_TOOL, "{\"command\":\"echo guest\"}", offered);
+    }
+
+    /** One {@code tool} call dispatched on a turn the owner did or did not send, offered {@code offered}; the tool message's text. */
+    private CompletableFuture<String> dispatch(Agent agent, Long convId, boolean ownerInitiated, String tool, String args,
+                                               Set<String> offered) {
         var reply = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try {
                 var conversation = Tx.run(() -> (Conversation) Conversation.findById(convId));
                 var messages = new ArrayList<ChatMessage>();
-                DangerousActionGate.withOwnerInitiated(false, () -> {
+                DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
                     ParallelToolExecutor.executeToolsParallel(
-                            List.of(new ToolCall("c1", "function",
-                                    new FunctionCall(DANGEROUS_TOOL, "{\"command\":\"echo guest\"}"))),
+                            List.of(new ToolCall("c1", "function", new FunctionCall(tool, args))),
                             agent, convId, messages, null, null, null, new AtomicBoolean(false),
                             new ConversationSink(conversation), offered);
                     return null;

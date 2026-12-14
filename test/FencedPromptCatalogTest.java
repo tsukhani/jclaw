@@ -48,8 +48,9 @@ import java.util.regex.Pattern;
  * subagent named, and tried, tools it could not call. Read off the request the model is sent.
  *
  * <p>JF-148: an operator-only tool is offered, and named in the catalog, only on a turn the owner started. The cases
- * follow {@code agent_spawn} (JF-164) and {@code jclaw_api}, both of which a custom agent has only once the operator
- * grants them (JF-288, JF-293): the fixture's agent is granted the first in setup and the second by each case.
+ * follow {@code agent_spawn} (JF-164), {@code exec} (JF-1058) and {@code jclaw_api}, each of which a custom agent has
+ * only once the operator grants it (JF-288, JF-293): the fixture's agent is granted the first two in setup and
+ * {@code jclaw_api} by each case.
  *
  * <p>Starts from the canonical registry through {@link ToolRegistryFixture}: what is checked is what the native
  * registry offers.
@@ -63,12 +64,16 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
     private static final Pattern CATALOG_ROW = Pattern.compile("(?m)^\\| `([A-Za-z0-9_.-]+)` \\|");
     private static final String JCLAW_API = "jclaw_api";
     private static final String OPERATOR_TOOL = "agent_spawn";
+    private static final String EXEC = "exec";
     /** The operator-only tools the fixture's agent holds once granted: the Chrome tools are opt-in and it is granted none. */
-    private static final Set<String> OPERATOR_ONLY = Set.of(JCLAW_API, OPERATOR_TOOL);
+    private static final Set<String> OPERATOR_ONLY = Set.of(JCLAW_API, OPERATOR_TOOL, EXEC);
     private static final String JCLAW_API_SKILL = "jclaw-api";
     private static final String OPERATOR_SKILL = "hand-off";
+    private static final String SHELL_SKILL = "shell-only";
+    /** Needs the shell and {@code web_fetch}, which every turn is offered. */
+    private static final String SHELL_AND_WEB_SKILL = "shell-and-web";
     /** The skills that need nothing but one of {@link #OPERATOR_ONLY}. */
-    private static final Set<String> OPERATOR_SKILLS = Set.of(JCLAW_API_SKILL, OPERATOR_SKILL);
+    private static final Set<String> OPERATOR_SKILLS = Set.of(JCLAW_API_SKILL, OPERATOR_SKILL, SHELL_SKILL);
     private static final Pattern SKILL_NAME = Pattern.compile("<name>([^<]+)</name>");
 
     // Own provider name: breakers are keyed by provider in a process-global registry.
@@ -107,11 +112,13 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         agent.enabled = true;
         agent.save();
         agentId = agent.id;
-        var handOff = new AgentToolConfig();
-        handOff.agent = agent;
-        handOff.toolName = OPERATOR_TOOL;
-        handOff.enabled = true;
-        handOff.save();
+        for (var granted : List.of(OPERATOR_TOOL, EXEC)) {
+            var row = new AgentToolConfig();
+            row.agent = agent;
+            row.toolName = granted;
+            row.enabled = true;
+            row.save();
+        }
         // The catalog section is written only for an agent that has a skill to check against it.
         var skill = AgentService.workspacePath(agent.name).resolve("skills").resolve("notes");
         Files.createDirectories(skill);
@@ -149,6 +156,8 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
                 # JClaw API
                 Call jclaw_api.
                 """);
+        writeSkill(agent.name, SHELL_SKILL, "exec");
+        writeSkill(agent.name, SHELL_AND_WEB_SKILL, "exec web_fetch");
         SkillLoader.clearCache();
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
@@ -347,6 +356,20 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         assertEquals(Set.of(), intersection(drained.catalog(), OPERATOR_ONLY));
     }
 
+    // ── JF-1058: a skill that needs the shell leaves a guest's turn only when it needs nothing else ──
+
+    @Test
+    void aSkillNeedingOnlyTheShellLeavesAGuestsPromptAndOneAlsoNeedingAnOfferedToolStays() throws Exception {
+        var shellSkills = Set.of(SHELL_SKILL, SHELL_AND_WEB_SKILL);
+
+        var web = syncTurn("web", null);
+        var guest = streamedTurn("telegram", "-100300", false);
+
+        assertEquals(shellSkills, intersection(web.skills(), shellSkills), "control: the operator's own chat lists both");
+        assertEquals(Set.of(SHELL_AND_WEB_SKILL), intersection(guest.skills(), shellSkills));
+        assertEquals(Set.of(), intersection(guest.offered(), Set.of(EXEC)), "while the turn is not offered the shell");
+    }
+
     /** What one turn put in front of the model: the request's tools, the prompt's Tool Catalog and its skills. */
     private record Turn(Set<String> offered, Set<String> catalog, Set<String> skills) {}
 
@@ -392,6 +415,21 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         agents.ToolRegistry.invalidateDisabledToolsCache(Tx.run(() -> (Agent) Agent.findById(agentId)));
         // The skill list is cached with the agent's tool grants applied.
         SkillLoader.clearCache();
+    }
+
+    /** A skill in {@code agentName}'s workspace that declares it needs {@code tools}. */
+    private static void writeSkill(String agentName, String name, String tools) throws java.io.IOException {
+        var folder = AgentService.workspacePath(agentName).resolve("skills").resolve(name);
+        Files.createDirectories(folder);
+        Files.writeString(folder.resolve("SKILL.md"), """
+                ---
+                name: %s
+                description: Needs %s
+                metadata:
+                  jclaw-tools: %s
+                ---
+                # %s
+                """.formatted(name, tools, tools, name));
     }
 
     private Long conversation(String channel, String peerId) {
