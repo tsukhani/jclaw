@@ -19,6 +19,7 @@ import play.data.Upload;
 import play.db.jpa.NoTransaction;
 import play.mvc.Controller;
 import play.mvc.SseStream;
+import play.mvc.Util;
 import play.mvc.With;
 import services.AgentService;
 import services.AttachmentService;
@@ -63,6 +64,22 @@ public class ApiChatController extends Controller {
 
     /** A token stream re-arms the inactivity timer at most this often. */
     private static final Duration CHAT_STREAM_REARM_MIN = Duration.ofSeconds(5);
+
+    /** {@link #heartbeatChatStreamsEveryForTest}'s interval in milliseconds; 0 outside a test. */
+    private static volatile long heartbeatMillisForTest;
+
+    /**
+     * Test-only: heartbeat each chat stream opened from now on every {@code interval} in place of 15 s, so a test
+     * whose client drops sees the server notice within a few intervals, as a stream notices a drop only when a write
+     * fails (JF-1046). Process-global, since the stream opens on the request's thread, which no binding of the test's
+     * reaches. Returns the handle that puts back 15 s. {@code @Util} keeps Play from serving it as an action through
+     * the routes' {@code /{controller}/{action}} catch-all.
+     */
+    @Util
+    public static Runnable heartbeatChatStreamsEveryForTest(Duration interval) {
+        heartbeatMillisForTest = interval.toMillis();
+        return () -> heartbeatMillisForTest = 0;
+    }
 
     /**
      * How long one chat stream may go without a frame before it is closed. Derived from the
@@ -445,7 +462,8 @@ public class ApiChatController extends Controller {
 
         // Heartbeat well inside the fork's 30 s QUIC idle window, so an HTTP/3 connection
         // survives a silent tool call (JCLAW-1204).
-        SseStream sse = openSSE().heartbeat(Duration.ofSeconds(15));
+        long forTest = heartbeatMillisForTest;
+        SseStream sse = openSSE().heartbeat(forTest > 0 ? Duration.ofMillis(forTest) : Duration.ofSeconds(15));
         var close = new StreamCloseState(new AtomicBoolean(false), new AtomicBoolean(false));
         var idle = InactivityTimer.start(chatStreamTimeout(), CHAT_STREAM_REARM_MIN, () -> {
             close.idleTimedOut().set(true);
