@@ -5,6 +5,7 @@ import channels.SlackChannel;
 import channels.TelegramChannel;
 import channels.WhatsAppCloudApiParser;
 import com.google.gson.JsonParser;
+import jobs.DefaultConfigJob;
 import models.AgentBinding;
 import models.Task;
 import org.junit.jupiter.api.AfterAll;
@@ -28,7 +29,7 @@ class IntegrationTest extends TransactionalUnitTest {
 
     private static final String[] TEST_AGENTS = {
             "telegram-bot", "slack-bot", "wa-bot", "web-agent", "tool-agent",
-            "memory-agent", "skill-agent", "main", "test-support"
+            "memory-agent", "skill-agent", "test-support"
     };
 
     @BeforeEach
@@ -279,9 +280,8 @@ class IntegrationTest extends TransactionalUnitTest {
     // --- Multi-agent routing ---
 
     @Test
-    void aPeerAgentBindingTakesItsPeerAndOtherPeersFallToMain() {
-        var mainAgent = AgentService.create("main", "openrouter", "gpt-4.1");
-        mainAgent.enabled = true; mainAgent.save();
+    void aPeerAgentBindingTakesItsPeerAndOtherPeersFallToMain() throws ReflectiveOperationException {
+        provisionMainAgent();
         var supportAgent = AgentService.create("test-support", "ollama-cloud", "qwen3.5");
         supportAgent.enabled = true; supportAgent.save();
 
@@ -330,6 +330,13 @@ class IntegrationTest extends TransactionalUnitTest {
     }
 
     // --- Helpers ---
+
+    /** Brings back the main agent {@code Fixtures.deleteDatabase()} wiped, as boot provisions it. */
+    private static void provisionMainAgent() throws ReflectiveOperationException {
+        var seed = DefaultConfigJob.class.getDeclaredMethod("seedDefaultAgent");
+        seed.setAccessible(true);
+        seed.invoke(new DefaultConfigJob());
+    }
 
     private static void cleanupTestAgents() {
         for (var name : TEST_AGENTS) {
