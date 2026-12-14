@@ -68,8 +68,8 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
             assertEquals(EXCHANGES_PER_CONVERSATION, body.get("userPromptCount").getAsInt());
         });
 
-        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.startsWith("select count(") && sql.endsWith("role=?")),
-                plans.toString());
+        // The details page builds its row as the list does, so its prompt count is the list's grouped count.
+        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("sum(")), plans.toString());
     }
 
     @Test
