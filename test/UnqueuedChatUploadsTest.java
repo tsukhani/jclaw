@@ -9,11 +9,13 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.MessageAttachment;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.Play;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -31,8 +33,14 @@ import slash.Commands;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.HttpCookie;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -199,10 +207,36 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
             case "/api/chat/stream" -> assertEquals(List.of(genericErrorFrame()),
                     frames(getContent(POST(route, "application/json", body))));
             // The sync send lets the turn's failure propagate: a test request receives the exception, and an HTTP
-            // caller a 500, not the 404 a request naming a conversation already gone gets (JF-1012).
+            // caller the 500 the test below pins, not the 404 a request naming a conversation already gone gets
+            // (JF-1012).
             default -> assertEquals("Conversation not found",
                     assertThrows(RuntimeException.class, () -> POST(route, "application/json", body)).getMessage());
         }
+        assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
+        awaitIdle(doomed);
+    }
+
+    @Test
+    void aSyncSendOverHttpWhoseConversationIsDeletedBeforeItsTurnSavesItAnswers500() throws Exception {
+        var agent = agent();
+        var busy = busy(agent);
+        var doomed = conversation(agent);
+        var first = upload(doomed, "first.txt");
+        var second = upload(doomed, "second.txt");
+        var deleted = deletedBeforeItsRequestIsSaved(doomed);
+
+        var response = postOverHttp("/api/chat/send", send(doomed, "hello", first, second));
+
+        // The body of the dev mode the test server runs in, which names the exception; a prod install's is Play's
+        // generic one (errors/500.json).
+        var expected = new JsonObject();
+        expected.addProperty("type", "play.exceptions.JavaExecutionException");
+        expected.addProperty("message", "Conversation not found");
+        assertEquals(500, response.statusCode());
+        assertEquals("application/json", response.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals(expected, JsonParser.parseString(response.body()));
         assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
         assertEquals(busy.leaves(), staged(busy.convo()));
         assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
@@ -832,6 +866,35 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
             }
         }));
         return deleted;
+    }
+
+    /**
+     * {@code body} POSTed to {@code path} over a real connection to this JVM's test server by a JSON caller signed in as
+     * the operator: a test request receives what the action throws, where this caller gets what Play answers it with.
+     */
+    private static HttpResponse<String> postOverHttp(String path, String body) throws IOException, InterruptedException {
+        var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port");
+        try (var client = HttpClient.newHttpClient()) {
+            var login = client.send(jsonPost(base + "/api/auth/login",
+                    "{\"username\": \"admin\", \"password\": \"changeme\"}", null), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, login.statusCode(), login.body());
+            // The session cookie is Secure, which the JDK's cookie store withholds from a plain http connection.
+            var session = login.headers().allValues("Set-Cookie").stream()
+                    .flatMap(header -> HttpCookie.parse(header).stream())
+                    .filter(cookie -> "PLAY_SESSION".equals(cookie.getName()))
+                    .findFirst().orElseThrow();
+            return client.send(jsonPost(base + path, body, session), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    private static HttpRequest jsonPost(String url, String body, @Nullable HttpCookie session) {
+        var request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (session != null) request.header("Cookie", session.getName() + "=" + session.getValue());
+        return request.build();
     }
 
     /** The generic error frame, whose advice to send the message again cannot help once the conversation is gone. */
