@@ -159,6 +159,11 @@ You need:
 
 The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
+To use the bot in a group, add it to the group. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
+
+- Make the bot an admin of the group. It needs no admin rights: you can switch every right off.
+- Or turn privacy mode off in BotFather with `/setprivacy`. Telegram applies this only to groups the bot joins afterwards, so remove the bot from the group and add it again.
+
 Each binding also picks a **transport**: **Polling** (the default; JClaw pulls updates from Telegram, so nothing to expose) or **Webhook**, which needs an HTTPS **Public URL**. The URL comes pre-filled from whichever **Public access** card is on, or from the page's own origin when that is already public. The webhook path is fixed: `/api/webhooks/telegram/{bindingId}`. The secret is generated for you and checked from Telegram's `X-Telegram-Bot-Api-Secret-Token` header. So the base URL is the only part you enter.
 
 Below the bindings, **Channel defaults** set how every Telegram binding behaves:
@@ -225,7 +230,7 @@ Each binding decides who reaches its agent. Any other message is dropped without
 
 | Binding | Direct messages | Groups and channels |
 |---|---|---|
-| Telegram | Only the owner (**telegramUserId**). | Any member who addresses the bot: an @mention, a reply to one of its messages, or a wake word (**mentionPatterns** in **Channel defaults**). |
+| Telegram | Only the owner (**telegramUserId**). | Any member who addresses the bot: an @mention, a reply to one of its messages, or a wake word (**mentionPatterns** in **Channel defaults**). Telegram sends the bot @mentions and wake words only when the bot is an admin of the group or its privacy mode is off (see [Telegram](/guide#conversations-and-channels-telegram)); otherwise only a reply to one of its messages reaches it. |
 | Slack, owner user id set | Only the owner. | Only the owner, with an @mention. |
 | Slack, no owner | Anyone in the workspace, except on a Main Agent binding. That binding answers no one until an owner is set. | Any member, with an @mention; on a Main Agent binding, no one. |
 | WhatsApp Cloud API | Anyone. | None; the Cloud API has no groups. |
