@@ -2,6 +2,7 @@ package agents;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import io.opentelemetry.context.Context;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
@@ -41,17 +42,23 @@ public final class ChecklistCloseout {
     /** Reply characters the call carries; a longer reply goes as its head and tail, so a call's cost stays bounded. */
     public static final int REPLY_CAP = 24_000;
 
-    /** Room for a reasoning model's thinking before its one-line answer; a call is billed for what it generates. */
-    private static final int MAX_OUTPUT = 1_024;
+    /**
+     * Room for a reasoning model's thinking and a quote per finished item, which can run to a whole section of the
+     * reply (546 tokens for six items, JF-1023); a call is billed for what it generates.
+     */
+    private static final int MAX_OUTPUT = 4_096;
 
     private static final String CATEGORY = "checklist";
 
     public static final String SYSTEM_PROMPT = """
-            An agent kept a checklist while it worked, and the reply below ended its turn, so nothing else will \
-            update the list. Name each open item, one not marked completed, that the reply itself does or reports \
-            as done. Leave out an item the reply only starts, plans, puts off to a later turn or asks the operator \
-            about. Answer with only a JSON object: {"finished": [3, 4]} names items 3 and 4, and {"finished": []} \
-            names none.""";
+            An agent kept a checklist while it worked, and the reply below ended its turn, so nothing else will update \
+            the list. Name each open item, one not marked completed, that the reply itself does in full or reports as \
+            done. An item that sets a number, a length or a scope, such as five facts, four lines or every file, is \
+            done only when the reply meets it, so count: a part of it is not done, however the reply presents it. A \
+            summary, outline or gist of what an item asks for is not that thing. Leave out an item the reply only \
+            starts, plans, puts off to a later turn or asks the operator about. For each item you name, quote the \
+            words of the reply that finish it. Answer with only a JSON object: {"finished": [{"item": 3, "quote": "the \
+            words that finish item 3"}]} names item 3, and {"finished": []} names none.""";
 
     /**
      * A close-out due: the list as stored when the turn ended and when it was stored, the reply, and the model the
@@ -177,19 +184,31 @@ public final class ChecklistCloseout {
                 "Checklist:\n" + CheckListTool.numbered(items) + "\nReply:\n<reply>\n" + capped(reply) + "\n</reply>"));
     }
 
-    /** The numbers {@code answer} names that are open items of {@code items}; anything else in it is ignored. */
+    /**
+     * The open items of {@code items} that {@code answer} names finished, each with the words of the reply that finish
+     * it; anything else in it is ignored.
+     */
     public static Set<Integer> finished(@Nullable String answer, JsonArray items) {
         var out = new TreeSet<Integer>();
         var named = ReplyJson.lenientObject(answer).map(o -> o.get("finished")).orElse(null);
         if (named == null || !named.isJsonArray()) return out;
         for (JsonElement el : named.getAsJsonArray()) {
-            if (!el.isJsonPrimitive()) continue;
-            var text = el.getAsJsonPrimitive().getAsString().trim();
+            if (!el.isJsonObject() || !hasQuote(el.getAsJsonObject())) continue;
+            var item = el.getAsJsonObject().get("item");
+            if (item == null || !item.isJsonPrimitive()) continue;
+            var text = item.getAsJsonPrimitive().getAsString().trim();
             if (!text.matches("\\d{1,4}")) continue;
             int n = Integer.parseInt(text);
             if (n >= 1 && n <= items.size() && CheckListTool.isOpen(items.get(n - 1))) out.add(n);
         }
         return out;
+    }
+
+    // The prompt asks for the words that finish each item as the judge's evidence; one named without them is a guess.
+    private static boolean hasQuote(JsonObject entry) {
+        var quote = entry.get("quote");
+        return quote != null && quote.isJsonPrimitive() && quote.getAsJsonPrimitive().isString()
+                && !quote.getAsString().isBlank();
     }
 
     /** {@code reply} as the call carries it: whole up to {@link #REPLY_CAP}, else its head and tail. */

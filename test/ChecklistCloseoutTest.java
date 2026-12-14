@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 
 /**
  * JF-974: after a reply, the turn's model names the open checklist items the reply finished, and only those are
@@ -55,7 +56,7 @@ class ChecklistCloseoutTest extends UnitTest {
 
         var closed = ChecklistCloseout.closeOut(request(convo), messages -> {
             asked.add(messages);
-            return "{\"finished\": [3, 4]}";
+            return finishing(3, 4);
         });
 
         var expected = withStatuses("completed", "completed", "completed", "completed");
@@ -79,14 +80,14 @@ class ChecklistCloseoutTest extends UnitTest {
     void anItemTheReplyLeavesForLaterStaysOpen() {
         var convo = conversationWithList(LIST, 1);
 
-        ChecklistCloseout.closeOut(request(convo), _ -> "{\"finished\": [3]}");
+        ChecklistCloseout.closeOut(request(convo), _ -> finishing(3));
 
         assertEquals(withStatuses("completed", "completed", "completed", "pending"), stored(convo));
     }
 
     @Test
     void anAnswerNamingNoOpenItemLeavesTheListAsItWas() {
-        for (var answer : new String[] {"{\"finished\": []}", "{\"finished\": [0, 1, 2, 5]}", "Items 3 and 4.",
+        for (var answer : new String[] {"{\"finished\": []}", finishing(0, 1, 2, 5), "Items 3 and 4.",
                 "{\"finished\": \"3\"}", null}) {
             var convo = conversationWithList(LIST, 1);
             var before = Tx.run(() -> ConversationService.findById(convo.id).checklistUpdatedAt);
@@ -101,12 +102,37 @@ class ChecklistCloseoutTest extends UnitTest {
     }
 
     @Test
-    void theNumbersAnAnswerNamesCountOnlyForOpenItemsInRange() {
+    void theItemsAnAnswerNamesCountOnlyForOpenItemsInRange() {
         var items = JsonParser.parseString(LIST).getAsJsonArray();
 
-        assertEquals(List.of(3, 4), List.copyOf(ChecklistCloseout.finished("{\"finished\": [4, \"3\", 2, 0, 5, 3]}", items)));
-        assertEquals(List.of(4), List.copyOf(ChecklistCloseout.finished("Done.\n```json\n{\"finished\": [4]}\n```", items)));
-        assertEquals(List.of(), List.copyOf(ChecklistCloseout.finished("{\"finished\": [3.5, -3, true]}", items)));
+        assertEquals(List.of(3, 4), List.copyOf(ChecklistCloseout.finished(
+                "{\"finished\": [" + quoted("4") + ", " + quoted("\"3\"") + ", " + quoted("2") + ", " + quoted("0") + ", "
+                        + quoted("5") + ", " + quoted("3") + "]}", items)));
+        assertEquals(List.of(4), List.copyOf(ChecklistCloseout.finished("Done.\n```json\n" + finishing(4) + "\n```", items)));
+        assertEquals(List.of(), List.copyOf(ChecklistCloseout.finished(
+                "{\"finished\": [" + quoted("3.5") + ", " + quoted("-3") + ", " + quoted("true") + "]}", items)));
+    }
+
+    @Test
+    void anItemNamedWithoutTheWordsThatFinishItIsNotCounted() {
+        var items = JsonParser.parseString(LIST).getAsJsonArray();
+
+        for (var answer : new String[] {"{\"finished\": [3, 4]}", "{\"finished\": [{\"item\": 3}]}",
+                "{\"finished\": [{\"item\": 3, \"quote\": \"  \"}]}", "{\"finished\": [{\"item\": 3, \"quote\": 7}]}",
+                "{\"finished\": [{\"item\": 3, \"quote\": null}]}", "{\"finished\": [{\"quote\": \"## Six scenarios\"}]}"}) {
+            assertEquals(List.of(), List.copyOf(ChecklistCloseout.finished(answer, items)), "answer " + answer);
+        }
+        assertEquals(List.of(4), List.copyOf(ChecklistCloseout.finished(
+                "{\"finished\": [{\"item\": 3}, " + quoted("4") + "]}", items)));
+    }
+
+    @Test
+    void theAnswerThePromptShowsIsOneTheCloseOutReads() {
+        var example = Pattern.compile("\\{\"finished\": \\[\\{.*?}]}").matcher(ChecklistCloseout.SYSTEM_PROMPT);
+        assertTrue(example.find(), ChecklistCloseout.SYSTEM_PROMPT);
+
+        assertEquals(List.of(3), List.copyOf(ChecklistCloseout.finished(example.group(),
+                JsonParser.parseString(LIST).getAsJsonArray())));
     }
 
     @Test
@@ -122,7 +148,7 @@ class ChecklistCloseoutTest extends UnitTest {
                 c.checklistUpdatedAt = c.checklistUpdatedAt.plusSeconds(5);
                 c.save();
             });
-            return "{\"finished\": [3, 4]}";
+            return finishing(3, 4);
         });
 
         assertNull(closed);
@@ -234,6 +260,17 @@ class ChecklistCloseoutTest extends UnitTest {
             if (id.equals(convo.id)) cues.add(new String(json, java.nio.charset.StandardCharsets.UTF_8));
         }));
         return cues;
+    }
+
+    /** An answer naming {@code numbers} finished, each with words of the reply, as the prompt asks for. */
+    private static String finishing(int... numbers) {
+        var entries = new ArrayList<String>();
+        for (int n : numbers) entries.add(quoted(Integer.toString(n)));
+        return "{\"finished\": [" + String.join(", ", entries) + "]}";
+    }
+
+    private static String quoted(String item) {
+        return "{\"item\": " + item + ", \"quote\": \"## Six scenarios\"}";
     }
 
     private static void deleteDir(Path dir) {
