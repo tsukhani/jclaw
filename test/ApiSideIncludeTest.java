@@ -1317,6 +1317,42 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void aHoldThatLeftAnIncludeUnrunHandsOnTheNextRequestBeforeItWaitsOnAnotherSidesInclude() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            busyWith(parent, 0);
+            assertBody("{\"result\":\"queued\"}", include(parent, side));
+            var copy = handOverUnrun(parent).getFirst();
+            // Ends the copy's turn unrun and rechecks nothing, so the hold below owes the recheck.
+            var unrun = ConversationQueue.drainTurn(parent.id, ConversationQueue.currentGeneration(parent.id)).unrun();
+            assertEquals(copy.kind(), unrun, "test precondition: the copy left unrun");
+            long held = ConversationQueue.holdForNotice(parent.id);
+            ConversationQueue.tryAcquire(parent.id, request(parent, "Msg 1"));
+            assertTrue(ConversationQueue.leaveUnrunOnHoldForTest(parent.id, held, unrun),
+                    "test precondition: the hold took the copy");
+            Thread handOn;
+            List<String> whileHeld;
+
+            // As an Include of another side holds it while that side's row is locked.
+            synchronized (markLock()) {
+                handOn = Thread.ofPlatform().start(() -> ConversationQueue.handOn(parent.id, held));
+                assertTrue(model.called.await(30, TimeUnit.SECONDS), "the request behind the hold never ran");
+                awaitBlockedIn(handOn, SideConversations.class, "releaseUnheld");
+                whileHeld = states(parent);
+            }
+            handOn.join(TimeUnit.SECONDS.toMillis(30));
+            awaitIdle(parent.id);
+
+            assertFalse(handOn.isAlive(), "the hand-on never ended");
+            assertEquals(List.of("included"), whileHeld, "test precondition: the recheck waited on the lock");
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user Msg 1",
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+            assertEquals(answered(side), sides(parent));
+        }
+    }
+
+    @Test
     void aStopLandingAfterAnIncludesRowWasRefusedListsNothingAndLeavesItsSideAnswered() throws Exception {
         try (var model = HeldModel.answering()) {
             var parent = seedParent(model.provider);

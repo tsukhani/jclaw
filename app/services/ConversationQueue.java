@@ -1226,6 +1226,22 @@ public class ConversationQueue {
     }
 
     /**
+     * Leaves {@code kind} on the hold at {@code generation} as a request it gave up unrun, which no hold does yet: a stop
+     * takes its turn's before it holds. Tests only.
+     *
+     * @return whether a hold at {@code generation} took it
+     */
+    public static boolean leaveUnrunOnHoldForTest(Long conversationId, long generation, Message.Kind kind) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            if (state.generation != generation || state.holds == 0) return false;
+            state.droppedKind = kind;
+            return true;
+        }
+    }
+
+    /**
      * One of what the stop that left {@code conversationId} owned by no turn at {@code generation} owed is done. The
      * last hands the conversation to what is queued, or releases it.
      */
