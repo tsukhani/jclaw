@@ -79,6 +79,20 @@ class McpStdioEofReportTest extends UnitTest {
     }
 
     @Test
+    void anEnvValueTheServerPrintsUrlEncodedIsMasked() throws Exception {
+        assertEquals(HEAD + "\nGET https://h.example/[redacted]/items failed",
+                reportOf("echo 'GET https://h.example/abc%2Bdef%2Fghi%3Djkl/items failed' >&2; exit 1",
+                        Map.of(), List.of("abc+def/ghi=jkl")));
+    }
+
+    @Test
+    void anEnvValueTheServerPrintsJsonEscapedIsMasked() throws Exception {
+        assertEquals(HEAD + "\n{\"auth\":\"[redacted]\"}",
+                reportOf("printf '%s\\n' '{\"auth\":\"pa\\\"ss\\\\word12\"}' >&2; exit 1",
+                        Map.of(), List.of("pa\"ss\\word12")));
+    }
+
+    @Test
     void aKeyShapeInStderrIsMaskedThoughNoEnvValueNamesIt() throws Exception {
         var key = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";
         assertEquals(HEAD + "\npushed with [redacted]",

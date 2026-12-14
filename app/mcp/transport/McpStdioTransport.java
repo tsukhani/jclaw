@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Collection;
@@ -24,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * MCP stdio transport: spawn a subprocess and exchange line-delimited JSON-RPC
@@ -74,7 +76,8 @@ public final class McpStdioTransport implements McpTransport {
 
     /**
      * @param maskedValues values masked wherever stderr is logged or reported, such as the server's configured
-     *        {@code env}; one shorter than {@link CredentialMask#MIN_CHARS} is left alone, as it is there
+     *        {@code env}, URL-encoded and JSON-escaped too; one shorter than {@link CredentialMask#MIN_CHARS} is left
+     *        alone, as it is there
      */
     @MustBeClosed
     public McpStdioTransport(String name, List<String> command, Map<String, String> env,
@@ -87,6 +90,9 @@ public final class McpStdioTransport implements McpTransport {
         this.env = env == null ? Map.of() : Map.copyOf(env);
         this.maskedValues = maskedValues.stream()
                 .filter(v -> v != null && v.length() >= CredentialMask.MIN_CHARS)
+                // A server can print a value as it sent it, inside a URL or a JSON string.
+                .flatMap(v -> Stream.of(v, URLEncoder.encode(v, StandardCharsets.UTF_8),
+                        v.replace("\\", "\\\\").replace("\"", "\\\"")))
                 .distinct()
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .toList();
