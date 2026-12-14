@@ -9,7 +9,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The message an operator replies to, carried into the user turn the agent sees (JCLAW-1295).
+ * The message an operator replies to or forwards, carried into the user turn the agent sees (JCLAW-1295).
  * A task result or reminder is sent to the channel without entering the conversation, so a reply
  * to one would otherwise reach the agent missing the text it answers.
  */
@@ -56,12 +56,26 @@ public final class QuotedReply {
      * @param source what was replied to, completing "Replying to …", e.g. "a reminder this bot sent"
      */
     public static String block(String source, String quoted, boolean partial) {
+        return quoteUnder((partial ? QUOTING_PART_OF : REPLYING_TO) + source + "]", quoted);
+    }
+
+    /**
+     * A forwarded message as the user turn carries it: a bracketed line naming where it came from, then its words
+     * quoted as {@link #block} quotes a reply's, so the model never reads someone else's words as the sender's own.
+     *
+     * @param source where the message came from, completing "Forwarded from …", e.g. "the channel \"News\""
+     */
+    public static String forwardBlock(String source, String forwarded) {
+        return quoteUnder("[Forwarded from " + source + "]", forwarded);
+    }
+
+    private static String quoteUnder(String header, String quoted) {
         var body = quoted.strip();
         if (body.length() > MAX_CHARS) {
             int cut = Character.isHighSurrogate(body.charAt(MAX_CHARS - 1)) ? MAX_CHARS - 1 : MAX_CHARS;
             body = body.substring(0, cut) + "\n[truncated: the original is %d characters]".formatted(body.length());
         }
-        var sb = new StringBuilder(partial ? QUOTING_PART_OF : REPLYING_TO).append(source).append(']');
+        var sb = new StringBuilder(header);
         body.lines().forEach(line -> sb.append("\n>").append(line.isEmpty() ? "" : " " + line));
         return sb.toString();
     }

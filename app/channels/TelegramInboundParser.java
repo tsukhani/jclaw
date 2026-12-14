@@ -10,9 +10,13 @@ import org.telegram.telegrambots.meta.api.objects.MessageEntity;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.Venue;
+import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.location.Location;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
 import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOrigin;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginChannel;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginChat;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginHiddenUser;
 import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginUser;
 import org.telegram.telegrambots.meta.api.objects.stickers.Sticker;
 import services.AttachmentService;
@@ -42,6 +46,7 @@ public final class TelegramInboundParser {
     private static final ObjectMapper JACKSON = new ObjectMapper();
     private static final String LOG_CATEGORY = "channel";
     private static final String CHANNEL_NAME = "telegram";
+    private static final String UNKNOWN_SENDER = "an unknown sender";
 
     private TelegramInboundParser() {}
 
@@ -226,6 +231,10 @@ public final class TelegramInboundParser {
         // before. A reply with no body of its own (replyContext only) is not
         // actionable on its own, so it does not keep the turn alive.
         if (text.isEmpty() && attachments.isEmpty()) return null;
+        // A forwarded command still runs as the command (JF-717), and the dispatcher matches its first token.
+        if (isForwarded(msg) && !QuotedReply.isCommand(text)) {
+            text = QuotedReply.forwardBlock(forwardSource(msg.getForwardOrigin(), botUserId, senderId), text);
+        }
 
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, mediaGroupId,
@@ -474,6 +483,37 @@ public final class TelegramInboundParser {
         var author = message.getFrom();
         return userId != null && author != null && userId.equals(author.getId())
                 && (!isForwarded(message) || originIs(message.getForwardOrigin(), userId));
+    }
+
+    /**
+     * Completes "Forwarded from …" with where a forward came from, as far as Telegram names it: a forward that carries
+     * only the legacy {@code forward_date} names no one.
+     */
+    private static String forwardSource(@Nullable MessageOrigin origin, @Nullable Long botUserId,
+                                        @Nullable Long senderId) {
+        return switch (origin) {
+            case MessageOriginUser user when user.getSenderUser() != null -> {
+                var author = user.getSenderUser();
+                if (author.getId().equals(senderId)) yield "me";
+                if (author.getId().equals(botUserId)) yield "this bot";
+                yield Objects.requireNonNullElse(displayNameOf(author), UNKNOWN_SENDER);
+            }
+            case MessageOriginHiddenUser hidden when hidden.getSenderUserName() != null
+                    && !hidden.getSenderUserName().isBlank() -> hidden.getSenderUserName().strip();
+            case MessageOriginChat chat -> chatSource(chat.getSenderChat(), chat.getAuthorSignature());
+            case MessageOriginChannel channel -> chatSource(channel.getChat(), channel.getAuthorSignature());
+            case null, default -> UNKNOWN_SENDER;
+        };
+    }
+
+    /** A group or channel by its title, and the admin who signed the post when Telegram names one. */
+    private static String chatSource(@Nullable Chat chat, @Nullable String signature) {
+        var sb = new StringBuilder(chat != null && "channel".equals(chat.getType()) ? "the channel" : "the group");
+        if (chat != null && chat.getTitle() != null && !chat.getTitle().isBlank()) {
+            sb.append(" \"").append(chat.getTitle().strip()).append('"');
+        }
+        if (signature != null && !signature.isBlank()) sb.append(", signed ").append(signature.strip());
+        return sb.toString();
     }
 
     private static boolean originIs(@Nullable MessageOrigin origin, @Nullable Long userId) {

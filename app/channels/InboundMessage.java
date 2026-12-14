@@ -15,9 +15,11 @@ import java.util.List;
  *                     {@code "channel"}), read by the access policy and
  *                     recorded for structured logging. Nullable when an
  *                     update arrives without chat context.
- * @param text         message body text; empty (never null) for media-only
- *                     updates — {@code TelegramInboundParser} falls back to
- *                     the caption and then to {@code ""}
+ * @param text         message body text, a forward's inside its
+ *                     {@link QuotedReply#forwardBlock}; empty (never null) for
+ *                     media-only updates that are no forward —
+ *                     {@code TelegramInboundParser} falls back to the caption
+ *                     and then to {@code ""}
  * @param fromId          sender's Telegram user id (used for binding
  *                        authorization)
  * @param fromUsername    sender's Telegram @-handle if set
