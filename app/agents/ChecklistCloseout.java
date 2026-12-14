@@ -6,8 +6,10 @@ import com.google.gson.JsonObject;
 import io.opentelemetry.context.Context;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.ReplyJson;
+import llm.routing.ModelRouter;
 import memory.MemoryAutoCapture;
 import models.Agent;
 import models.Message;
@@ -43,10 +45,11 @@ public final class ChecklistCloseout {
     public static final int REPLY_CAP = 24_000;
 
     /**
-     * Room for a reasoning model's thinking and a quote per finished item, which can run to a whole section of the
-     * reply (546 tokens for six items, JF-1023); a call is billed for what it generates.
+     * Room for a reasoning model's thinking and a quote per finished item, which can be a whole section of the reply:
+     * kimi-k2.6 ran past 4,096 tokens quoting nine items of a 42,000-character report (JF-1023). Quotes that do not
+     * overlap stay within the {@link #REPLY_CAP} the reply is cut to, and a call is billed for what it generates.
      */
-    private static final int MAX_OUTPUT = 4_096;
+    private static final int MAX_OUTPUT = 16_384;
 
     private static final String CATEGORY = "checklist";
 
@@ -133,7 +136,17 @@ public final class ChecklistCloseout {
                 conversationId, MessageRole.USER.value).first();
     }
 
-    private static void run(Request request) {
+    /** {@link #MAX_OUTPUT}, lowered to the model's configured output limit, which a turn's own call keeps to. */
+    public static int maxOutput(String providerName, String modelId) {
+        return ModelRouter.findModel(providerName, modelId)
+                .map(ModelInfo::maxTokens)
+                .filter(limit -> limit > 0)
+                .map(limit -> Math.min(limit, MAX_OUTPUT))
+                .orElse(MAX_OUTPUT);
+    }
+
+    /** Ask the request's model which open items the reply finished, and close those. Never throws. */
+    public static void run(Request request) {
         try {
             var provider = ProviderRegistry.get(request.providerName());
             if (provider == null) {
@@ -147,9 +160,12 @@ public final class ChecklistCloseout {
                                 .formatted(request.providerName()));
                 return;
             }
-            closeOut(request, messages -> SessionCompactor.firstChoiceText(LlmProvider.chatWithFailover(provider,
-                    request.fallback(), request.modelId(), messages, List.of(), MAX_OUTPUT, null,
-                    request.channelType())));
+            int limit = maxOutput(request.providerName(), request.modelId());
+            var response = LlmProvider.chatWithFailover(provider, request.fallback(), request.modelId(),
+                    messages(request.items(), request.reply()), List.of(), limit, null, request.channelType());
+            var cutOff = !response.choices().isEmpty()
+                    && TruncationDiagnostics.isTruncationFinish(response.choices().getFirst().finishReason());
+            apply(request, SessionCompactor.firstChoiceText(response), cutOff ? limit : null);
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, request.agentName(), request.channelType(),
                     "Checklist close-out failed: %s".formatted(e.getMessage()));
@@ -161,10 +177,22 @@ public final class ChecklistCloseout {
      * Returns the list stored, or null when the answer named none or a later list was stored meanwhile.
      */
     public static @Nullable JsonArray closeOut(Request request, Judge judge) {
-        var finished = finished(judge.ask(messages(request.items(), request.reply())), request.items());
+        return apply(request, judge.ask(messages(request.items(), request.reply())), null);
+    }
+
+    // An answer cut off after its object closed still names sound items; one cut off inside it names none, which
+    // must not read as a judge that found nothing finished.
+    private static @Nullable JsonArray apply(Request request, @Nullable String answer, @Nullable Integer cutOffAt) {
+        var finished = finished(answer, request.items());
         if (finished.isEmpty()) {
-            EventLogger.info(CATEGORY, request.agentName(), request.channelType(),
-                    "Checklist close-out: the reply finished no open item");
+            if (cutOffAt != null) {
+                EventLogger.warn(CATEGORY, request.agentName(), request.channelType(),
+                        "Checklist close-out answer ran past its %d-token limit, so the list was left as it was"
+                                .formatted(cutOffAt));
+            } else {
+                EventLogger.info(CATEGORY, request.agentName(), request.channelType(),
+                        "Checklist close-out: the reply finished no open item");
+            }
             return null;
         }
         var closed = CheckListTool.completing(request.items(), finished);

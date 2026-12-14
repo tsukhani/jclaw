@@ -1,19 +1,28 @@
 import agents.ChecklistCloseout;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.EventLogger;
 import services.LoadTestRunner;
 import services.Tx;
+import utils.CircuitBreakers;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -41,6 +50,7 @@ class ChecklistCloseoutTest extends UnitTest {
 
     private final List<String> agentNames = new ArrayList<>();
     private final List<Runnable> cleanups = new ArrayList<>();
+    private final List<String> judgeBodies = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void teardown() {
@@ -217,7 +227,119 @@ class ChecklistCloseoutTest extends UnitTest {
                 ChecklistCloseout.capped(astride));
     }
 
+    @Test
+    void aWholeAnswerClosesTheListAndTheJudgeMayWriteUpTo16384Tokens() throws IOException {
+        var convo = conversationWithList(LIST, 1);
+        var judge = judgeAnswering(finishing(3), "stop", 0);
+
+        var events = checklistEvents(() -> ChecklistCloseout.run(onJudge(request(convo), judge)));
+
+        assertEquals(withStatuses("completed", "completed", "completed", "pending"), stored(convo));
+        assertEquals(List.of("INFO Checklist close-out marked items [3] completed"), events);
+        assertEquals(List.of(16_384), maxTokensSent());
+    }
+
+    @Test
+    void anAnswerCutOffAtItsLimitLeavesTheListAndSaysSo() throws IOException {
+        var convo = conversationWithList(LIST, 1);
+        var cues = cuesOf(convo);
+        var judge = judgeAnswering(
+                "{\"finished\": [{\"item\": 3, \"quote\": \"## Six scenarios\"}, {\"item\": 4, \"quote\": \"## Conf",
+                "length", 0);
+
+        var events = checklistEvents(() -> ChecklistCloseout.run(onJudge(request(convo), judge)));
+
+        assertEquals(JsonParser.parseString(LIST), stored(convo));
+        assertEquals(List.of(), cues);
+        assertEquals(List.of("WARN Checklist close-out answer ran past its 16384-token limit, so the list was left as"
+                + " it was"), events);
+    }
+
+    @Test
+    void anAnswerCutOffAfterItsObjectClosedStillClosesTheItemsItNames() throws IOException {
+        var convo = conversationWithList(LIST, 1);
+        var judge = judgeAnswering(finishing(3) + "\nItem 4 is not done, because the reply", "length", 0);
+
+        var events = checklistEvents(() -> ChecklistCloseout.run(onJudge(request(convo), judge)));
+
+        assertEquals(withStatuses("completed", "completed", "completed", "pending"), stored(convo));
+        assertEquals(List.of("INFO Checklist close-out marked items [3] completed"), events);
+    }
+
+    @Test
+    void theJudgeIsAskedForNoMoreThanItsModelsOwnOutputLimit() throws IOException {
+        var judge = judgeServing("""
+                [{"id":"unset","name":"Unset","contextWindow":100000,"maxTokens":0},
+                 {"id":"small","name":"Small","contextWindow":100000,"maxTokens":8192},
+                 {"id":"at-cap","name":"At cap","contextWindow":100000,"maxTokens":16384},
+                 {"id":"past-cap","name":"Past cap","contextWindow":100000,"maxTokens":16385}]""", "{}", "stop");
+
+        assertEquals(16_384, ChecklistCloseout.maxOutput(judge, "unset"));
+        assertEquals(8_192, ChecklistCloseout.maxOutput(judge, "small"));
+        assertEquals(16_384, ChecklistCloseout.maxOutput(judge, "at-cap"));
+        assertEquals(16_384, ChecklistCloseout.maxOutput(judge, "past-cap"));
+        assertEquals(16_384, ChecklistCloseout.maxOutput(judge, "not-listed"));
+        assertEquals(16_384, ChecklistCloseout.maxOutput("jf1023-no-such-provider", "small"));
+    }
+
     // ─── fixtures ────────────────────────────────────────────────────────────
+
+    /** A provider whose one model answers every call with {@code content}, ended for {@code finishReason}. */
+    private String judgeAnswering(String content, String finishReason, int modelMaxTokens) throws IOException {
+        return judgeServing("[{\"id\":\"" + MODEL + "\",\"name\":\"Test\",\"contextWindow\":100000,\"maxTokens\":"
+                + modelMaxTokens + "}]", content, finishReason);
+    }
+
+    private String judgeServing(String models, String content, String finishReason) throws IOException {
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", content);
+        var choice = new JsonObject();
+        choice.addProperty("index", 0);
+        choice.add("message", message);
+        choice.addProperty("finish_reason", finishReason);
+        var choices = new JsonArray();
+        choices.add(choice);
+        var completion = new JsonObject();
+        completion.add("choices", choices);
+
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            judgeBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            LlmReplyFixture.send(exchange, completion.toString());
+        });
+        server.start();
+        var name = "jf1023-judge-" + System.nanoTime();
+        cleanups.add(() -> {
+            server.stop(0);
+            for (var key : List.of("baseUrl", "apiKey", "models")) ConfigService.delete("provider." + name + "." + key);
+            ProviderRegistry.refresh();
+            CircuitBreakers.remove(LlmResilience.breakerName(name));
+        });
+        ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
+        ConfigService.set("provider." + name + ".apiKey", "sk-test");
+        ConfigService.set("provider." + name + ".models", models);
+        ProviderRegistry.refresh();
+        return name;
+    }
+
+    private static ChecklistCloseout.Request onJudge(ChecklistCloseout.Request request, String provider) {
+        return new ChecklistCloseout.Request(request.conversationId(), request.agentName(), request.items(),
+                request.storedAt(), request.reply(), provider, request.modelId(), null, request.channelType());
+    }
+
+    private static List<String> checklistEvents(Runnable body) {
+        return EventLogger.captureForTest(body).stream()
+                .filter(e -> "checklist".equals(e.category()))
+                .map(e -> e.level() + " " + e.message())
+                .toList();
+    }
+
+    private List<Integer> maxTokensSent() {
+        return judgeBodies.stream()
+                .map(body -> JsonParser.parseString(body).getAsJsonObject().get("max_tokens").getAsInt())
+                .toList();
+    }
 
     /** A conversation whose operator asked once, with {@code list} stored that many seconds after the question. */
     private Conversation conversationWithList(String list, int secondsAfterTheQuestion) {
