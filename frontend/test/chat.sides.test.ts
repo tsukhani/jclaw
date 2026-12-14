@@ -548,6 +548,52 @@ describe('An included side answer taken back out (JF-955)', () => {
     expect(writes).toEqual([`POST /api/conversations/${PARENT}/queue/62/run`])
   })
 
+  it('An Include whose waiting copy the server could not store still waits, then shows under its label with its side '
+    + 'included', async () => {
+    sides = [ANSWERED]
+    const idle = { busy: false, queueSize: 0, stoppable: false, stopDropsQueue: false, pending: [], clears: 0,
+      running: null, limit: 20, channel: 'web' }
+    let queue: object = busyWith([])
+    registerEndpoint(`/api/conversations/${PARENT}/queue`, () => queue)
+    // The server queues it from memory all the same, and says the side is included.
+    registerEndpoint(`/api/conversations/${PARENT}/sides/9306/include`, {
+      method: 'POST',
+      handler: () => {
+        writes.push(`POST /api/conversations/${PARENT}/sides/9306/include`)
+        queue = busyWith([waiting(61)])
+        sides = [INCLUDED]
+        emitBus('conversation.sides', { conversationId: PARENT })
+        return { result: 'queued' }
+      },
+    })
+    const component = await openChat(PARENT)
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 answered']), { timeout: 3000 })
+
+    await include(component).trigger('click')
+    await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 included']))
+    streamOn(PARENT).cue('queue')
+    await vi.waitFor(() => expect(component.find('[data-testid="queued-message"] [data-testid="included-link"]')
+      .exists()).toBe(true))
+    expect(include(component).exists()).toBe(false)
+
+    // Its turn saves the row with the kind the request carried in memory.
+    serveConversation(PARENT, TRANSCRIPT as never)
+    queue = idle
+    streamOn(PARENT).cue('rows')
+    streamOn(PARENT).cue('queue')
+
+    await vi.waitFor(() => expect(component.find('[data-message-id="3"] [data-testid="included-link"]').exists())
+      .toBe(true))
+    await vi.waitFor(() => expect(component.find('[data-testid="queued-message"]').exists()).toBe(false))
+    expect([words(component, '[data-message-id="3"] [data-testid="included-link"]'),
+      words(component, '[data-message-id="3"] [data-testid="included-text"]')])
+      .toEqual([`Included from side conversation “${TITLE}” (opens in a new tab)`, ANSWER])
+    expect(transcript(component)).not.toContain('From side conversation')
+    expect(sideItems(component)).toEqual(['9306 included'])
+    expect(include(component).exists()).toBe(false)
+    expect(writes).toEqual([`POST /api/conversations/${PARENT}/sides/9306/include`])
+  })
+
   it('Delete of the answer\'s row shows its side answered, with Include offered again', async () => {
     serveConversation(PARENT, TRANSCRIPT as never)
     takesTheAnswerOut('DELETE', `/api/conversations/${PARENT}/messages/3`, { status: 'deleted' })

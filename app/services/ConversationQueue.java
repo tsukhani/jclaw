@@ -319,6 +319,12 @@ public class ConversationQueue {
          * once its turn, still owning it, gave up an unsaved request no stop listed ({@link #dropUnsavedRequest}).
          */
         @Nullable QueuedMessage ownerMessage;
+        /**
+         * The kind of the unsaved request an owner gave up ({@link #dropUnsavedRequest}); null when none, or a plain
+         * request. Whatever ends that owner, its drain, release or stop, rechecks the side whose included answer it was
+         * once the line is handed on (JF-955), so a recheck waiting on an Include never holds up the next request.
+         */
+        Message.@Nullable Kind droppedKind;
         /** When the owner took the conversation; null while no turn owns it. */
         @Nullable Instant ownerStartedAt;
         /**
@@ -806,20 +812,20 @@ public class ConversationQueue {
      * deletes the files staged for it: not when a stop listed the request ({@link #stopListedRequest}). Otherwise, while
      * that turn still owns the conversation, it no longer answers the request, so no stop before its release lists it
      * with files about to go (JF-951). The answer and that change share the stop's lock. The request then leaves the
-     * conversation unrun, so the side whose included answer it was is rechecked (JF-955).
+     * conversation unrun, so the side whose included answer it was is rechecked once the turn's end has handed the
+     * conversation on ({@link QueueState#droppedKind}, JF-955).
      */
     public static boolean dropUnsavedRequest(Long conversationId, long generation) {
         var state = queues.get(conversationId);
         if (state == null) return true;
-        Message.@Nullable Kind dropped = null;
         synchronized (state) {
             if (state.listedStops.contains(generation)) return false;
             if (state.processing && state.generation == generation) {
-                dropped = unsavedRequestKind(state);
+                var dropped = unsavedRequestKind(state);
+                if (dropped != null) state.droppedKind = dropped;
                 state.ownerMessage = null;
             }
         }
-        if (dropped != null) SideConversations.takenOut(conversationId, List.of(dropped));
         return true;
     }
 
@@ -994,6 +1000,7 @@ public class ConversationQueue {
         boolean listed = false;
         boolean markerOwed;
         Message.@Nullable Kind stoppedKind;
+        Message.@Nullable Kind droppedKind;
         StopRelease release;
         synchronized (state) {
             // A stop's notice owns it with no turn behind it (decision 6): nothing runs to stop.
@@ -1040,6 +1047,9 @@ public class ConversationQueue {
             if (listed) state.listedStops.add(stoppedGeneration);
             var stoppedOwner = state.ownerMessage;
             stoppedKind = stoppedOwner == null ? null : stoppedOwner.kind();
+            // The stopped turn's end finds its generation stale, so the request it gave up is rechecked here.
+            droppedKind = state.droppedKind;
+            state.droppedKind = null;
             release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
@@ -1055,6 +1065,7 @@ public class ConversationQueue {
             // Unlisted, it never runs again; its side keeps the mark only while its row holds the answer.
             takenOut.add(stoppedKind);
         }
+        takenOut.add(droppedKind);
         if (listed) takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
         TurnCancellation.cancel(stopped);
         dropWaiters(conversationId, release.dropped());
@@ -1447,10 +1458,10 @@ public class ConversationQueue {
 
     /**
      * Called after processing completes. Returns the next message(s) to process,
-     * or empty list if the queue is empty.
+     * or none if the queue is empty.
      *
      * <p><b>Ownership semantics (JCLAW-117)</b>
-     * When this method returns non-empty, the {@code processing} flag STAYS
+     * When this method hands messages on, the {@code processing} flag STAYS
      * {@code true} — the caller inherits ownership of the conversation queue
      * and is responsible for releasing it (via {@link #releaseOwnership},
      * or by re-entering {@code drain} after their run completes; the re-entry
@@ -1473,21 +1484,22 @@ public class ConversationQueue {
      * @param generation     the generation the caller acquired with; a stale one
      *                       (the conversation was {@link #stop}ped since) only ends
      *                       {@link #stopListedRequest}'s answer for it
-     * @return the next message(s) to process, or an empty list when the
-     *         queue holds nothing runnable (in which case ownership is released)
+     * @return the next message(s) to process, or none when the queue holds nothing runnable (in which case ownership
+     *         is released), and the kind of the request the turn ended without running, whose side the caller rechecks
+     *         ({@link agents.SideConversations#takenOut}) once it has handed the conversation on
      */
-    public static List<QueuedMessage> drain(Long conversationId, long generation) {
+    public static Drained drainTurn(Long conversationId, long generation) {
         var state = queues.get(conversationId);
-        if (state == null) return List.of();
+        if (state == null) return Drained.NONE;
 
         boolean released = false;
         List<QueuedMessage> handed = List.of();
-        Message.@Nullable Kind unsaved;
+        Message.@Nullable Kind unrun;
         synchronized (state) {
             if (state.generation != generation) {
                 // The stopped turn's end, after which nothing asks whether its stop listed its request.
                 state.listedStops.remove(generation);
-                return List.of();
+                return Drained.NONE;
             }
             // A fresh flag, not a reset: a stopped channel turn still holds the old one and must stay canceled.
             if (state.cancelled.get()) state.cancelled = new AtomicBoolean(false);
@@ -1495,7 +1507,7 @@ public class ConversationQueue {
             // Its turn ended unstopped (a stop makes the generation stale, and a hold owns no message), but drain also
             // ends a turn that failed: only one that saved its reply, or the error it answered with, was answered.
             if (state.ownerReplySaved) recordAnswered(state);
-            unsaved = unsavedRequestKind(state);
+            unrun = takeUnrunKind(state);
 
             if (state.hasRunnable()) {
                 handed = handOver(state);
@@ -1505,18 +1517,45 @@ public class ConversationQueue {
             }
         }
         if (released) announceBusy(conversationId, false);
-        if (unsaved != null) SideConversations.takenOut(conversationId, List.of(unsaved));
-        return handed;
+        return new Drained(handed, unrun);
     }
 
     /**
-     * Under the state lock: the kind of the owner's request while it is unsaved; else null. Read as its turn gives it up
-     * ({@link #dropUnsavedRequest}), or ends unstopped still holding it, as one that failed before it ran does: either
-     * way it leaves the conversation without running.
+     * What {@link #drainTurn} leaves its caller.
+     *
+     * @param handed the requests the conversation is handed to, which the caller runs
+     * @param unrun  the kind of the request the ending turn never ran; null when it ran, or was a plain request
      */
+    public record Drained(List<QueuedMessage> handed, Message.@Nullable Kind unrun) {
+        static final Drained NONE = new Drained(List.of(), null);
+    }
+
+    /**
+     * {@link #drainTurn} for a caller that runs nothing it hands on, as a test: the side of a request the turn never ran
+     * is rechecked before it returns.
+     */
+    public static List<QueuedMessage> drain(Long conversationId, long generation) {
+        var drained = drainTurn(conversationId, generation);
+        if (drained.unrun() != null) SideConversations.takenOut(conversationId, List.of(drained.unrun()));
+        return drained.handed();
+    }
+
+    /** Under the state lock: the kind of the owner's request while it is unsaved; else null. */
     private static Message.@Nullable Kind unsavedRequestKind(QueueState state) {
         var owner = state.ownerMessage;
         return state.ownerRequestPending && owner != null ? owner.kind() : null;
+    }
+
+    /**
+     * Under the state lock, as an unstopped owner ends: the kind of the request it leaves without running, which its
+     * side is rechecked for. Either it still holds it unsaved, as a turn that failed before it ran does, or it gave it
+     * up ({@link #dropUnsavedRequest}).
+     */
+    private static Message.@Nullable Kind takeUnrunKind(QueueState state) {
+        var unrun = unsavedRequestKind(state);
+        if (unrun == null) unrun = state.droppedKind;
+        state.droppedKind = null;
+        return unrun;
     }
 
     /**
@@ -1591,18 +1630,18 @@ public class ConversationQueue {
         var state = queues.get(conversationId);
         if (state == null) return;
         boolean released;
-        Message.@Nullable Kind unsaved;
+        Message.@Nullable Kind unrun;
         synchronized (state) {
             if (state.generation != generation) {
                 state.listedStops.remove(generation);
                 return;
             }
             state.lastActivityMs = System.currentTimeMillis();
-            unsaved = unsavedRequestKind(state);
+            unrun = takeUnrunKind(state);
             released = state.finishProcessing();
         }
         if (released) announceBusy(conversationId, false);
-        if (unsaved != null) SideConversations.takenOut(conversationId, List.of(unsaved));
+        if (unrun != null) SideConversations.takenOut(conversationId, List.of(unrun));
     }
 
     /** Unfenced {@link #drain(Long, long)} against the current generation; tests only. */
@@ -2119,11 +2158,18 @@ public class ConversationQueue {
     /**
      * Whether {@code conversationId}'s line holds a request whose kind {@code copy} matches: waiting, the running turn's
      * before its row is saved, or a stopped turn's whose row is still being written; else what {@code saved} finds among
-     * the rows a request becomes. {@code saved} runs under the line's lock, so a request on its way from the line to its
-     * row is seen in one place or the other. Never call it holding a line's lock.
+     * the rows a request becomes. {@code saved} runs under the line's lock, so a request on its way between the line and
+     * a row is seen in one place or the other. Never call it holding a line's lock.
      */
     public static boolean holds(Long conversationId, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
-        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
+        var state = queues.get(conversationId);
+        if (state == null) {
+            // A read makes no line, which only evictIdle would take away. One made while the rows were read may have
+            // taken a copy from them, as Queue again takes an Interrupted entry, so it is read once it exists.
+            if (saved.getAsBoolean()) return true;
+            state = queues.get(conversationId);
+            if (state == null) return false;
+        }
         synchronized (state) {
             for (var waiting : state.pending) {
                 if (copy.test(waiting.message.kind())) return true;

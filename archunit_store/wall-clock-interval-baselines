@@ -26,7 +26,7 @@ Method <jobs.ShutdownJob.doJob()> calls method <java.lang.System.currentTimeMill
 Method <llm.ProviderRegistry.refreshIfNeeded()> calls method <java.lang.System.currentTimeMillis()> in (ProviderRegistry.java:96)
 Method <llm.ProviderRegistry.refreshInner()> calls method <java.lang.System.currentTimeMillis()> in (ProviderRegistry.java:153)
 Method <services.AppInvokeLimits.tryAcquire(java.lang.String, int)> calls method <java.lang.System.currentTimeMillis()> in (AppInvokeLimits.java:112)
-Method <services.ConversationQueue.drain(java.lang.Long, long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:245)
+Method <services.ConversationQueue.drainTurn(java.lang.Long, long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:245)
 Method <services.ConversationQueue.evictIdle(long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:359)
 Method <services.ConversationQueue.releaseOwnership(java.lang.Long, long)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:290)
 Method <services.ConversationQueue.tryAcquireOwnership(java.lang.Long, java.lang.String, services.ConversationQueue$QueuedMessage, java.util.concurrent.atomic.AtomicBoolean, java.util.function.Consumer, boolean)> calls method <java.lang.System.currentTimeMillis()> in (ConversationQueue.java:115)

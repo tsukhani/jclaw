@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * queued during the turn get re-processed.
  *
  * <h2>JCLAW-117 ownership-transfer invariant</h2>
- * {@link ConversationQueue#drain} returns the pending messages and
+ * {@link ConversationQueue#drainTurn} returns the pending messages and
  * <em>keeps</em> {@code processing=true} when the list is non-empty —
  * ownership transfers to the caller, who is then responsible for either
  * re-draining (which auto-releases on empty) or explicitly calling
@@ -75,7 +75,7 @@ public final class QueueDrainOrchestrator {
      * re-process any waiting messages on a virtual thread. Each drained
      * message gets a full {@link AgentRunner#runWithOwnedQueue}
      * invocation (which reuses the queue ownership transferred by this
-     * method's {@link ConversationQueue#drain} call), streamed with no reader
+     * method's {@link ConversationQueue#drainTurn} call), streamed with no reader
      * attached, so the conversation's open views get its tokens. For external
      * channels (Telegram, Slack, WhatsApp), the response is dispatched
      * back through the channel via {@link AgentRunner#dispatchToChannel}
@@ -104,9 +104,11 @@ public final class QueueDrainOrchestrator {
         // end will re-invoke processQueueDrain, and a later empty drain
         // releases) or explicitly releaseOwnership on early-exit paths
         // (findById returned null, or run threw before finally could fire).
-        var drained = ConversationQueue.drain(conversationId, generation);
-        if (drained.isEmpty()) return;
-        runOwned(conversationId, generation, drained);
+        var drained = ConversationQueue.drainTurn(conversationId, generation);
+        if (!drained.handed().isEmpty()) runOwned(conversationId, generation, drained.handed());
+        // Last: the recheck can wait on an Include of any side, which the next request must not wait for (JF-955).
+        var unrun = drained.unrun();
+        if (unrun != null) SideConversations.takenOut(conversationId, List.of(unrun));
     }
 
     /**

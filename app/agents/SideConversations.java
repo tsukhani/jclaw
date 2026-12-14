@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -195,6 +196,10 @@ public final class SideConversations {
     // taken out of the parent meanwhile must not take back a mark whose copy is about to wait in the line. Under MARKING.
     private static final Map<Long, Integer> INCLUDING = new HashMap<>();
 
+    // The sides whose recheck found an Include of theirs under way, which the last of those Includes rechecks as it ends:
+    // the copy taken out may have been that Include's own, queued and canceled before it ended. Under MARKING.
+    private static final Set<Long> RECHECK_OWED = new HashSet<>();
+
     /**
      * Starts a side of {@code parent} answering {@code prompt}, and returns it once its first turn has started; null
      * when {@code parent} was deleted first. The caller holds no transaction: the turn's thread reads the side.
@@ -330,16 +335,37 @@ public final class SideConversations {
                 default -> Include.ALREADY_INCLUDED;
             };
         }
+        @Nullable Include outcome;
         try {
-            return queueMarked(parentId, sideId, answer);
+            outcome = queueMarked(parentId, sideId, answer);
         } finally {
-            synchronized (MARKING) {
-                INCLUDING.computeIfPresent(sideId, (_, n) -> n == 1 ? null : n - 1);
-            }
+            // Before the outside-text mark's write, which waits on the parent's running turn: once queued, the answer is
+            // a copy the line holds, and a Cancel meanwhile must find the side answered at once.
+            endIncluding(parentId, sideId);
         }
+        if (outcome == Include.QUEUED || outcome == Include.STARTED) {
+            if (answer.readOutside()) persistReadOutsideContent(parentId, answer.agent());
+            EventLogger.info("queue", answer.agent().name, ChannelType.WEB.value,
+                    "Included the answer of side conversation %d in conversation %d".formatted(sideId, parentId));
+            publish(parentId);
+        }
+        return outcome;
     }
 
-    /** Queues {@code answer}, marked included, in the parent's line; puts back its earlier mark when it did not go. */
+    /** Ends an Include's hold on side {@code sideId}'s mark; the last to end runs the recheck owed meanwhile. */
+    private static void endIncluding(long parentId, long sideId) {
+        boolean owed;
+        synchronized (MARKING) {
+            boolean last = INCLUDING.computeIfPresent(sideId, (_, n) -> n == 1 ? null : n - 1) == null;
+            owed = last && RECHECK_OWED.remove(sideId);
+        }
+        if (owed) recheck(parentId, List.of(sideId));
+    }
+
+    /**
+     * Queues {@code answer}, marked included, in the parent's line; puts back its earlier mark when it did not go.
+     * Returns as soon as the line has it, or has refused it.
+     */
     private static @Nullable Include queueMarked(long parentId, long sideId, Answer answer) {
         var metadata = new LinkedHashMap<String, Object>();
         metadata.put(INCLUDED_SIDE_ID, sideId);
@@ -382,12 +408,6 @@ public final class SideConversations {
                         "Side conversation %d stays marked included though its answer was not queued in conversation %d: %s"
                                 .formatted(sideId, parentId, unmarkFailure.getMessage()));
             }
-            publish(parentId);
-        }
-        if (outcome == Include.QUEUED || outcome == Include.STARTED) {
-            if (answer.readOutside()) persistReadOutsideContent(parentId, answer.agent());
-            EventLogger.info("queue", answer.agent().name, ChannelType.WEB.value,
-                    "Included the answer of side conversation %d in conversation %d".formatted(sideId, parentId));
             publish(parentId);
         }
         return outcome;
@@ -621,6 +641,14 @@ public final class SideConversations {
             var answer = kind == null ? null : ConversationService.includedAnswer(kind.messageKind(), kind.metadata());
             if (answer != null) sideIds.add(answer.sideId());
         }
+        recheck(parentId, sideIds);
+    }
+
+    /**
+     * Takes back the mark of each of {@code sideIds} whose answer {@code parentId} holds no copy of, as
+     * {@link #takenOut} says.
+     */
+    private static void recheck(long parentId, Collection<Long> sideIds) {
         boolean released = false;
         for (long sideId : sideIds) {
             try {
@@ -636,7 +664,10 @@ public final class SideConversations {
     /** Takes back side {@code sideId}'s mark when the parent holds no copy of the answer it marks; whether it did. */
     private static boolean releaseUnheld(long parentId, long sideId) {
         synchronized (MARKING) {
-            if (INCLUDING.containsKey(sideId)) return false;
+            if (INCLUDING.containsKey(sideId)) {
+                RECHECK_OWED.add(sideId);
+                return false;
+            }
             var marked = Tx.run(() -> markedAnswer(parentId, sideId));
             if (marked == null) return false;
             Predicate<Message.@Nullable Kind> copy = kind -> {
