@@ -9,6 +9,7 @@ import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, summaryMarkdown } from '~/ut
 import ConversationReply from '~/components/ConversationReply.vue'
 import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vue'
 import ConversationTags from '~/components/ConversationTags.vue'
+import ConversationLinks from '~/components/ConversationLinks.vue'
 import { computeUsageCostBreakdown, type MessageUsage } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
@@ -317,6 +318,15 @@ function exportConversation() {
             </dd>
           </div>
         </dl>
+
+        <!-- A subagent's conversation takes no links: the server refuses them. -->
+        <ConversationLinks
+          v-if="conversation.parentConversationId == null"
+          class="p-4 border-t border-border"
+          :conversation-id="id"
+          :links="conversation.links ?? []"
+          @update:links="links => { if (conversation) conversation.links = links }"
+        />
 
         <!-- Usage zone -->
         <dl

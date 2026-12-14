@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Agent, Conversation, Message } from '~/types/api'
+import type { Agent, Conversation, ConversationGroup, Message } from '~/types/api'
 import type { Filter } from '~/components/FilterBar.vue'
 import { h } from 'vue'
 import type { SortingState } from '@tanstack/vue-table'
@@ -10,10 +10,42 @@ import { includedLabel, includedOf } from '~/utils/included-answer'
 import { agentIdForFilter } from '~/utils/agent-filter'
 import { normalizeTag } from '~/utils/conversation-tags'
 import ConversationTags from '~/components/ConversationTags.vue'
-import { ChatBubbleLeftRightIcon, PencilSquareIcon, StarIcon as StarOutlineIcon, TagIcon } from '@heroicons/vue/24/outline'
+import {
+  ChatBubbleLeftRightIcon,
+  ChevronRightIcon,
+  LinkIcon,
+  ListBulletIcon,
+  PencilSquareIcon,
+  StarIcon as StarOutlineIcon,
+  TagIcon,
+} from '@heroicons/vue/24/outline'
 import { StarIcon as StarSolidIcon } from '@heroicons/vue/24/solid'
 
 const { confirm } = useConfirm()
+
+// The list, or the linked groups above a paged Not linked list. Kept in the URL (?view=groups, the list omitted) as
+// Tasks keeps its view, so a refresh or a shared link opens the same one.
+type View = 'list' | 'groups'
+const route = useRoute()
+const router = useRouter()
+const view = computed<View>({
+  get() {
+    return route.query.view === 'groups' ? 'groups' : 'list'
+  },
+  set(v: View) {
+    router.replace({ query: { ...route.query, view: v === 'list' ? undefined : v } }).catch(() => {})
+  },
+})
+const VIEWS = [
+  { id: 'list', label: 'List', icon: ListBulletIcon },
+  { id: 'groups', label: 'Linked groups', icon: LinkIcon },
+] as const
+
+const groups = ref<ConversationGroup[]>([])
+const groupsLoading = ref(false)
+const groupsError = ref<ReturnType<typeof apiErrorDetails> | null>(null)
+// A group is open unless collapsed; keyed by its lowest member id, which a refetch keeps.
+const collapsedGroups = ref<Set<number>>(new Set())
 
 const conversations = ref<Conversation[]>([])
 const total = ref(0)
@@ -65,7 +97,7 @@ const rangeEnd = computed(() => Math.min(page.value * pageSize, total.value))
 // conversations at all".
 const hasNoData = computed(() =>
   !loading.value && !listError.value && total.value === 0 && !pinnedConversations.value.length
-  && activeFilters.value.length === 0,
+  && !groupsLoading.value && !groups.value.length && activeFilters.value.length === 0,
 )
 
 function getFilterValue(key: string): string {
@@ -134,7 +166,9 @@ async function load() {
     const params = filterParams()
     params.set('limit', String(pageSize))
     params.set('offset', String((page.value - 1) * pageSize))
-    params.set('pinned', 'false')
+    // The groups view lists every conversation once: a linked one in its group, any other here, pinned or not.
+    if (view.value === 'groups') params.set('linked', 'false')
+    else params.set('pinned', 'false')
     const res = await $fetch.raw<Conversation[]>(`/api/conversations?${params.toString()}`)
     if (!listLoads.isCurrent(request)) return
     conversations.value = res._data ?? []
@@ -158,7 +192,7 @@ async function load() {
 const pinnedLoads = useLatestRequest()
 async function loadPinned() {
   const request = pinnedLoads.begin()
-  if (filterAgentId.value === null) {
+  if (filterAgentId.value === null || view.value === 'groups') {
     pinnedConversations.value = []
     return
   }
@@ -175,10 +209,57 @@ async function loadPinned() {
   }
 }
 
-/** Refetch both halves — every mutation can move a row between them. */
-async function reload() {
-  await Promise.all([load(), loadPinned()])
+/** The linked groups the filters reach; a group is answered whole when any member matches. */
+const groupLoads = useLatestRequest()
+async function loadGroups() {
+  const request = groupLoads.begin()
+  if (view.value !== 'groups' || filterAgentId.value === null) {
+    groups.value = []
+    groupsError.value = null
+    groupsLoading.value = false
+    return
+  }
+  groupsLoading.value = true
+  try {
+    const rows = await $fetch<ConversationGroup[]>(`/api/conversations/groups?${filterParams().toString()}`)
+    if (!groupLoads.isCurrent(request)) return
+    groups.value = rows ?? []
+    groupsError.value = null
+  }
+  catch (e) {
+    if (groupLoads.isCurrent(request)) {
+      groups.value = []
+      groupsError.value = apiErrorDetails(e)
+    }
+  }
+  finally {
+    if (groupLoads.isCurrent(request)) groupsLoading.value = false
+  }
 }
+
+function groupKey(group: ConversationGroup): number {
+  return Math.min(...group.conversations.map(c => c.id))
+}
+
+function toggleGroup(group: ConversationGroup) {
+  const next = new Set(collapsedGroups.value)
+  const key = groupKey(group)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsedGroups.value = next
+}
+
+/** Refetch every section — every mutation can move a row between them. */
+async function reload() {
+  await Promise.all([load(), loadPinned(), loadGroups()])
+}
+
+watch(view, () => {
+  page.value = 1
+  selectedIds.value = new Set()
+  taggingId.value = null
+  void reload()
+})
 
 await reload()
 
@@ -201,7 +282,7 @@ function onSortChange(s: SortingState) {
 function exportAllConversations() {
   const csv = [
     ['ID', 'Name', 'Channel', 'Agent', 'Peer', 'Messages', 'Created', 'Updated'].join(','),
-    ...[...pinnedConversations.value, ...conversations.value].map(c =>
+    ...[...groups.value.flatMap(g => g.conversations), ...pinnedConversations.value, ...conversations.value].map(c =>
       [c.id, `"${(c.preview || '').replaceAll('"', '""')}"`, c.channelType, c.agentName, c.peerId || '', c.messageCount, c.createdAt, c.updatedAt].join(','),
     ),
   ].join('\n')
@@ -419,6 +500,7 @@ function onTagsSaved(id: number, tags: string[]) {
   const patch = (rows: Conversation[]) => rows.map(c => (c.id === id ? { ...c, tags } : c))
   conversations.value = patch(conversations.value)
   pinnedConversations.value = patch(pinnedConversations.value)
+  groups.value = groups.value.map(g => ({ ...g, conversations: patch(g.conversations) }))
   const filtered = getFilterValue('tag')
   if (filtered && !tags.includes(normalizeTag(filtered))) {
     taggingId.value = null
@@ -708,9 +790,36 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
 <template>
   <div>
     <div class="flex items-center justify-between mb-6">
-      <h1 class="text-lg font-semibold text-fg-strong">
-        Conversations
-      </h1>
+      <div class="flex items-center gap-3">
+        <h1 class="text-lg font-semibold text-fg-strong">
+          Conversations
+        </h1>
+        <div
+          v-if="!hasNoData"
+          class="inline-flex border border-input divide-x divide-input"
+          role="tablist"
+          aria-label="Conversation view"
+        >
+          <button
+            v-for="opt in VIEWS"
+            :key="opt.id"
+            type="button"
+            role="tab"
+            :aria-selected="view === opt.id"
+            :title="`${opt.label} view`"
+            :aria-label="`${opt.label} view`"
+            class="p-2 inline-flex items-center transition-colors"
+            :class="view === opt.id ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+            @click="view = opt.id"
+          >
+            <component
+              :is="opt.icon"
+              class="w-4 h-4"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
       <div
         v-if="!hasNoData"
         class="flex items-center gap-2"
@@ -731,8 +840,10 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           the confirm dialog echoes the filter so the user knows the scope
           before typing 'delete' to commit.
         -->
+        <!-- The groups view leaves it out: its count is the Not linked rows, and a delete beside the groups would read
+             as deleting them too. -->
         <button
-          v-if="total > 0"
+          v-if="total > 0 && view === 'list'"
           :disabled="deletingAll"
           class="px-3 py-1.5 border border-red-700 text-red-700 dark:text-red-400 text-xs font-medium hover:bg-red-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="deleteAll"
@@ -830,14 +941,67 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         />
       </section>
 
-      <!-- List view -->
+      <template v-if="view === 'groups'">
+        <ApiErrorAlert
+          :error="groupsError"
+          headline="Could not load the linked groups"
+          :retry="loadGroups"
+          class="mb-3"
+        />
+        <section
+          v-for="group in groups"
+          :key="groupKey(group)"
+          class="mb-4 bg-surface-elevated border border-border"
+          data-testid="conversation-group"
+        >
+          <h2 class="border-b border-border">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-3 px-4 py-2 text-left"
+              :aria-expanded="!collapsedGroups.has(groupKey(group))"
+              @click="toggleGroup(group)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <ChevronRightIcon
+                  class="w-3.5 h-3.5 shrink-0 text-fg-muted transition-transform"
+                  :class="collapsedGroups.has(groupKey(group)) ? '' : 'rotate-90'"
+                  aria-hidden="true"
+                />
+                <span
+                  class="truncate text-sm font-medium text-fg-strong"
+                  data-testid="group-label"
+                >{{ group.label || 'Untitled' }}</span>
+              </span>
+              <span
+                class="shrink-0 text-xs text-fg-muted"
+                data-testid="group-size"
+              >{{ group.size }} conversations</span>
+            </button>
+          </h2>
+          <DataTable
+            v-if="!collapsedGroups.has(groupKey(group))"
+            :columns="pinnedColumns"
+            :data="group.conversations"
+            @row-click="(c: Conversation) => navigateTo(`/chat?conversation=${c.id}`)"
+          />
+        </section>
+        <p
+          v-if="!groups.length && !groupsError"
+          class="mb-4 text-sm text-fg-muted"
+          data-testid="no-groups"
+        >
+          {{ activeFilters.length ? 'No linked conversations match these filters.' : 'No conversations are linked yet. Link them from a conversation\'s details page.' }}
+        </p>
+      </template>
+
+      <!-- List view, or the groups view's Not linked rows -->
       <div class="bg-surface-elevated border border-border">
         <div
-          v-if="pinnedConversations.length"
+          v-if="view === 'groups' || pinnedConversations.length"
           class="px-4 py-2 border-b border-border"
         >
           <h2 class="text-xs font-medium uppercase tracking-wide text-fg-muted">
-            All conversations
+            {{ view === 'groups' ? 'Not linked' : 'All conversations' }}
           </h2>
         </div>
         <DataTable

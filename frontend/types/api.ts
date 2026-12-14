@@ -188,6 +188,25 @@ export interface ConversationTagCount {
   count: number
 }
 
+/** One end of a conversation's link. `implicit` marks a side conversation's link to the one it started from, which
+ *  is not stored and cannot be removed. */
+export interface ConversationLink {
+  id: number
+  name: string | null
+  agentName: string
+  channel: string
+  lastActivity: string
+  implicit: boolean
+}
+
+/** A set of linked conversations (`GET /api/conversations/groups`), labelled by its oldest member's name. */
+export interface ConversationGroup {
+  label: string
+  size: number
+  lastActivity: string
+  conversations: Conversation[]
+}
+
 export interface Conversation {
   id: number
   agentId: number
@@ -230,6 +249,10 @@ export interface Conversation {
   compactionCount?: number
   /** JF-1028: the conversation's tags, normalized and sorted. Absent on rows from before tags → none. */
   tags?: string[]
+  /** JF-1029: how many conversations this one links to, its implicit side links included. */
+  linkCount?: number
+  /** JF-1029: the conversation's links, on the single-conversation read only. */
+  links?: ConversationLink[]
   /** Rows actually saved for the conversation; `messageCount` is a stored counter that misses tool rounds. Absent → 0. */
   messageRowCount?: number
   /** Rows the operator sent (role user), shown beside `messageRowCount` in the context meter. Absent → 0. */

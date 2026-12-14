@@ -11,6 +11,8 @@ JClaw separates these two concepts on purpose: a **conversation** is a thread of
 
 The [Conversations](/conversations) page is a searchable archive of every top-level thread you have ever had. It spans [Chat](/chat), Slack, Telegram, and WhatsApp, plus the threads owned by [voice-mode](/guide#chat) sessions and by [app](/guide#apps) invocations. Subagent-run transcripts belong to their parent conversation and live on the [Subagents](/subagents) page, not here.
 
+The two buttons beside the page title switch between **List**, every conversation in one list, and **Linked groups**, which shows linked conversations together (see [Linked groups](/guide#conversations-and-channels-linked-groups) below). The address keeps the choice, so a refresh or a shared link opens the same one.
+
 ### Filtering and search
 
 The filter bar at the top of the page accepts free-text keywords and typed keys:
@@ -42,7 +44,7 @@ Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversation
 
 Click any row to open the conversation in [Chat](/chat). It is read-only if it came from a subagent run. It is fully editable if it is your own thread.
 
-**View details** opens a read-only page for the thread: its channel, agent, peer, message count and dates, token totals (input, cached, output, average speed, cost, and cache savings), then every message. The totals include the conversation's `/btw` side answers, and **Side answers** says how many there were. Assistant replies render as Markdown, math included, the same as in Chat, and name the model that answered. A routed reply adds `(auto: <class>)`. User and tool messages show as raw text. **Open in Chat** and **Export conversation as Markdown** sit in the page header. The thread's tags show under its name, and you can add and remove them there as on the list.
+**View details** opens a read-only page for the thread: its channel, agent, peer, message count and dates, its links (see [Links](/guide#conversations-and-channels-links) below), token totals (input, cached, output, average speed, cost, and cache savings), then every message. The totals include the conversation's `/btw` side answers, and **Side answers** says how many there were. Assistant replies render as Markdown, math included, the same as in Chat, and name the model that answered. A routed reply adds `(auto: <class>)`. User and tool messages show as raw text. **Open in Chat** and **Export conversation as Markdown** sit in the page header. The thread's tags show under its name, and you can add and remove them there as on the list.
 
 Every summary JClaw stored for the thread shows as a dashed marker after the last message it covers, for example **Summary 2 · 24 earlier messages summarized**, numbered in the order they were written. Its label says whether the agent still reads it: **In use**, **Merged into summary 3** when a later summary took its place, or **Set aside by /reset**. Click a marker to read the summary itself, which model wrote it and when, the messages it covers, and the summaries it merged. A summary divider in [Chat](/guide#chat) opens this page at its marker, already open. The Markdown export includes each summary as a quoted block in the same place.
 
@@ -68,15 +70,33 @@ JClaw stores each tag in lowercase, with extra spaces removed, so `Q3  Launch` b
 
 Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)).
 
+### Links
+
+A link joins two conversations that belong together, such as a planning thread and its retro. Links go both ways, and they chain: when A is linked to B and B to C, all three are one group.
+
+- **Link a conversation**: open the thread's **View details** page. Under **Linked conversations**, type part of the other conversation's name, then click it in the list that appears. The list leaves out this conversation and the ones already linked.
+- **Remove a link**: click the **×** beside it.
+- **Open a linked conversation**: click its name.
+
+A side conversation started with `/side`, or with **Continue as a side conversation**, is always linked to the conversation it started from. Its link is marked **side link** and has no **×**. If JClaw refuses a link, the reason shows under the list and nothing changes. A subagent run's transcript takes no links. An agent with the `conversation_link` tool can link its own conversations too (see [Agents](/guide#agents)).
+
+### Linked groups
+
+**Linked groups** shows each group of linked conversations as its own section, the group with the newest activity first. The section's header shows the name of the group's oldest conversation and how many conversations the group holds. Click the header to fold the group away, and click it again to open it. Its rows have the same columns and actions as the list.
+
+Below the groups, **Not linked** lists every other conversation, a page at a time, pinned ones included. This view has no **Pinned** section and no **Delete all**: the groups would be left out of what it deletes. Switch to **List** to use either.
+
+The filter bar works in both parts. A group shows whole when any one of its conversations matches the filters, so you can see what a match is linked to.
+
 ### Exporting
 
-The **Export** button in the filter bar downloads `conversations.csv`: the pinned conversations plus the rows on the current page of results. It is useful for audit, sharing, or feeding into another tool.
+The **Export** button in the filter bar downloads `conversations.csv`: the pinned conversations plus the rows on the current page of results. In **Linked groups**, it holds the groups' conversations plus the **Not linked** rows on the current page. It is useful for audit, sharing, or feeding into another tool.
 
 ### Deleting
 
 Select one or more rows and click **Delete N** to delete them. Deletion removes the thread and all its messages permanently. There is no undo.
 
-**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of, a `tag:` filter included. To delete a pinned conversation, unpin it first.
+**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of, a `tag:` filter included. It is only in **List**. To delete a pinned conversation, unpin it first.
 
 :::gotcha Cascade
 Deleting a conversation cascade-deletes every subagent run spawned from it. That removes both the child transcripts and their audit rows on the [Subagents](/subagents) page. If you want to keep a child transcript, open it from [Subagents](/subagents) and use [Chat](/chat) → **Export as Markdown** *before* you delete the parent. The file holds only the messages' text, and only the messages the page has loaded. Click **Load earlier messages** first to include older ones.
