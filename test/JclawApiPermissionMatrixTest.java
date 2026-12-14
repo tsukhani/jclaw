@@ -53,7 +53,7 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
     private static final Map<String, Row> ROWS = new LinkedHashMap<>();
 
     static {
-        pin("Read, rename, star or pin conversations", "All", "Every agent's", "Its own",
+        pin("Read, rename, star, pin or tag conversations", "All", "Every agent's", "Its own",
                 "GET", "/api/conversations", null);
         pin("Change a conversation's model or thinking level", "Yes", "Yes", "No",
                 "PUT", "/api/conversations/" + NO_SUCH_ID + "/model-override", "{}");

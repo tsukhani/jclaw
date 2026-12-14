@@ -328,6 +328,13 @@ public class ConversationService {
     public static final String TOP_LEVEL = "c.parentConversation IS NULL AND NOT EXISTS "
             + "(SELECT 1 FROM SubagentRun sr WHERE sr.childConversation = c AND sr.parentConversation IS NULL)";
 
+    /** Whether the conversation is one {@link #TOP_LEVEL} admits; false for a missing id. */
+    public static boolean isTopLevel(Long conversationId) {
+        return JPA.em().createQuery("SELECT COUNT(c) FROM Conversation c WHERE c.id = :id AND " + TOP_LEVEL, Long.class)
+                .setParameter("id", conversationId)
+                .getSingleResult() > 0;
+    }
+
     public static Conversation create(@Nullable Agent agent, String channelType, @Nullable String peerId) {
         return create(agent, channelType, peerId, null);
     }

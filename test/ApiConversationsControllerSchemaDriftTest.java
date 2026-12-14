@@ -146,8 +146,9 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
         conv.sideInheritedThrough = 40L;
 
         Map<String, Object> emitted = invoke("conversationToMap",
-                new Class<?>[]{Conversation.class, long.class, long.class, long.class, SideConversations.Parent.class},
-                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false));
+                new Class<?>[]{Conversation.class, long.class, long.class, long.class, SideConversations.Parent.class,
+                        List.class},
+                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false), List.of("launch"));
 
         var allowed = componentNames(ConversationView.class);
         assertTrue(allowed.containsAll(emitted.keySet()),

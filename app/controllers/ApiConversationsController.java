@@ -34,6 +34,7 @@ import services.BackgroundWork;
 import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTags;
 import services.ConversationTopics;
 import services.ConversationTurnStream;
 import services.EventLogger;
@@ -102,7 +103,8 @@ public class ApiConversationsController extends Controller {
                                    long userPromptCount,
                                    JsonArray checklist,
                                    SideConversations.Parent sideOf,
-                                   Long sideInheritedThrough) {}
+                                   Long sideInheritedThrough,
+                                   List<String> tags) {}
 
     /**
      * Documents the {@code GET /messages} response shape. The actual emission
@@ -245,6 +247,10 @@ public class ApiConversationsController extends Controller {
 
     public record NameResponse(String name) {}
 
+    public record TagsRequest(List<String> tags) {}
+
+    public record TagsResponse(List<String> tags) {}
+
     public record ModelOverrideRequest(String modelProvider, String modelId) {}
 
     public record ModelOverrideResponse(String modelProvider, String modelId) {}
@@ -262,11 +268,11 @@ public class ApiConversationsController extends Controller {
      * not worth the unbounded fetch cost.
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
-    @Operation(summary = "List conversations with optional channel, agent, name, peer, starred, pinned, side, and full-text (q) filters, paginated")
+    @Operation(summary = "List conversations with optional channel, agent, name, peer, tag, starred, pinned, side, and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     public static void listConversations(String channel, Long agentId, String name, String peer,
-                                          String q, Boolean starred, Boolean pinned, Boolean side,
+                                          String q, Boolean starred, Boolean pinned, Boolean side, String tag,
                                           String sort, String dir, Integer limit, Integer offset) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
@@ -311,6 +317,10 @@ public class ApiConversationsController extends Controller {
                 ? ConversationService.TOP_LEVEL
                 : ConversationService.TOP_LEVEL + " AND " + dynamicWhere;
         fullWhere = fullWhere + ConversationService.sideClause(side);
+        var tagFilter = tag == null || tag.isBlank() ? null : ConversationTags.normalize(tag);
+        if (tagFilter != null) {
+            fullWhere = fullWhere + " AND EXISTS (SELECT 1 FROM ConversationTag t WHERE t.conversation = c AND t.tag = :tag)";
+        }
         if (ftsConvIds != null) {
             // Empty result set from FTS short-circuits to "no rows" —
             // the JPQL `IN (:fts)` with an empty collection would throw,
@@ -330,6 +340,7 @@ public class ApiConversationsController extends Controller {
                 .where(fullWhere)
                 .positionalParams(filter.paramList())
                 .namedParam("fts", ftsConvIds)
+                .namedParam("tag", tagFilter)
                 .orderBy(orderByClause(sort, dir))
                 .page(effectiveOffset, effectiveLimit)
                 .execute();
@@ -373,11 +384,12 @@ public class ApiConversationsController extends Controller {
         final var counts = compactionCounts;
         final var rowsByConversation = messageRows;
         var parents = SideConversations.parentsOf(convos);
+        var tags = ConversationTags.byConversation(convIds);
         var result = convos.stream()
                 .map(c -> {
                     var perRow = rowsByConversation.getOrDefault(c.id, new long[] {0L, 0L});
                     return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1],
-                            parents.get(c.id));
+                            parents.get(c.id), tags.getOrDefault(c.id, List.of()));
                 })
                 .toList();
 
@@ -454,7 +466,8 @@ public class ApiConversationsController extends Controller {
                 SessionCompaction.count("conversation = ?1", conversation),
                 Message.count("conversation = ?1", conversation),
                 Message.count("conversation = ?1 AND role = ?2", conversation, MessageRole.USER.value),
-                SideConversations.parentsOf(List.of(conversation)).get(conversation.id))));
+                SideConversations.parentsOf(List.of(conversation)).get(conversation.id),
+                ConversationTags.of(conversation.id))));
     }
 
     /**
@@ -1224,6 +1237,17 @@ public class ApiConversationsController extends Controller {
         return (s == null || s.isBlank()) ? null : s;
     }
 
+    /** The array at {@code key} when every element is a JSON string; null when it is absent or anything else. */
+    private static @Nullable List<String> stringArrayField(JsonObject obj, String key) {
+        if (!obj.has(key) || !obj.get(key).isJsonArray()) return null;
+        var out = new ArrayList<String>();
+        for (var el : obj.getAsJsonArray(key)) {
+            if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) return null;
+            out.add(el.getAsString());
+        }
+        return out;
+    }
+
     private static @Nullable Boolean booleanField(JsonObject obj, String key) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
         return obj.get(key).getAsBoolean();
@@ -1457,6 +1481,44 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new StatusResponse("unpinned")));
     }
 
+    /** GET /api/conversations/tags — the tags on the conversations the caller reaches, the page's suggestions. */
+    @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationTags.TagCount.class))))
+    @Operation(summary = "List the tags in use on conversations, each with how many carry it, most used first")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "counted over the calling agent's conversations only; main counts every agent's")
+    public static void listConversationTags() {
+        renderJSON(gson.toJson(ConversationTags.inUse(RequestPrincipal.scopedAgentId(null))));
+    }
+
+    /**
+     * PUT /api/conversations/{id}/tags — replace the conversation's tags with the body's {@code tags}. Each is trimmed,
+     * lowercased and its whitespace collapsed; one that is then empty, over 40 characters or holds a comma, or a set
+     * over 20, is a 400 naming the rule and stores nothing.
+     */
+    @SuppressWarnings("java:S2259")
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = TagsRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TagsResponse.class)))
+    @Operation(summary = "Replace a conversation's tags; answers them normalized and sorted")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "conversation metadata, reversible in one call, like rename, star and pin")
+    public static void setConversationTags(Long id) {
+        Conversation conversation = requireConversation(id);
+        var body = JsonBodyReader.readJsonBody();
+        var raw = body == null ? null : stringArrayField(body, "tags");
+        if (raw == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "A 'tags' array of strings is required.");
+            return;
+        }
+        List<String> stored;
+        try {
+            stored = ConversationTags.replace(conversation, raw);
+        } catch (ConversationTags.TagRuleException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, e.rule());
+            return;
+        }
+        renderJSON(gson.toJson(new TagsResponse(stored)));
+    }
+
     // --- Helpers ---
 
     /** JF-286: the model and thinking level an agent runs on are main's and the operator's to choose. */
@@ -1526,7 +1588,7 @@ public class ApiConversationsController extends Controller {
      */
     private static Map<String, Object> conversationToMap(Conversation c, long compactionCount, long messageRowCount,
                                                          long userPromptCount,
-                                                         SideConversations.@Nullable Parent sideOf) {
+                                                         SideConversations.@Nullable Parent sideOf, List<String> tags) {
         var map = new HashMap<String, Object>();
         map.put("id", c.id);
         map.put(AGENT_ID, c.agent.id);
@@ -1572,6 +1634,7 @@ public class ApiConversationsController extends Controller {
             map.put("sideOf", sideOf);
             map.put("sideInheritedThrough", c.sideInheritedThrough);
         }
+        map.put("tags", tags);
         return map;
     }
 

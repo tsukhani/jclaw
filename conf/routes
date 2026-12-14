@@ -299,6 +299,7 @@ DELETE  /api/attachments/{uuid}                 ApiAttachmentsController.deleteA
 # Conversations API
 GET     /api/conversations                      ApiConversationsController.listConversations
 GET     /api/conversations/channels             ApiConversationsController.listConversationChannels
+GET     /api/conversations/tags                 ApiConversationsController.listConversationTags
 GET     /api/conversations/{id}/messages        ApiConversationsController.getMessages
 GET     /api/conversations/{id}/messages/{messageId} ApiConversationsController.getMessage
 GET     /api/conversations/{id}/usage           ApiConversationsController.getUsage
@@ -341,6 +342,7 @@ DELETE  /api/conversations/{id}/model-override  ApiConversationsController.clear
 PUT     /api/conversations/{id}/thinking-override ApiConversationsController.setThinkingOverride
 DELETE  /api/conversations/{id}/thinking-override ApiConversationsController.clearThinkingOverride
 PUT     /api/conversations/{id}/name            ApiConversationsController.renameConversation
+PUT     /api/conversations/{id}/tags            ApiConversationsController.setConversationTags
 PUT     /api/conversations/{id}/star            ApiConversationsController.starConversation
 DELETE  /api/conversations/{id}/star            ApiConversationsController.unstarConversation
 PUT     /api/conversations/{id}/pin             ApiConversationsController.pinConversation
