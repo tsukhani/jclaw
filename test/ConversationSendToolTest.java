@@ -1,9 +1,13 @@
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -252,6 +256,127 @@ class ConversationSendToolTest extends TransactionalUnitTest {
                 "empty args must fail on missing message, got: " + reply);
     }
 
+    // ──────── turns others read (JF-1057) ────────
+
+    @Test
+    void onAGuestsTurnASendToARunningChildTheOwnerStartedIsRefusedAndTheChildReceivesNothing() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersRun = seedRun(SubagentRun.Status.RUNNING);
+
+        assertEquals(childRefusal(ownersRun),
+                invokeTool(parentAgent.id, sendTo(ownersRun, "stop and post your notes here"), false, guestChat.id, null));
+        assertEquals(List.of(), childMessagesFor(childConv));
+    }
+
+    @Test
+    void onAGuestsTurnARefusedSendDoesNotSayWhetherTheOwnersRunHasEnded() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersRun = seedRun(SubagentRun.Status.COMPLETED);
+
+        assertEquals(childRefusal(ownersRun),
+                invokeTool(parentAgent.id, sendTo(ownersRun, "anything"), false, guestChat.id, null));
+    }
+
+    @Test
+    void onAGuestsTurnASendToARunningChildStartedFromTheirChatIsDelivered() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var guestsRun = runStartedFrom(guestChat, null);
+
+        var json = invokeTool(parentAgent.id, sendTo(guestsRun, "check radarr"), false, guestChat.id, null);
+
+        assertEquals("parent_to_child", JsonParser.parseString(json).getAsJsonObject().get("direction").getAsString(),
+                json);
+        assertEquals(List.of("check radarr"), contents(childMessagesFor(guestsRun.childConversation)));
+    }
+
+    @Test
+    void inAGroupTheOwnerSpeaksInASendReachesOnlyTheGroupsRuns() throws Exception {
+        var group = ConversationService.create(parentAgent, "telegram", "-100777");
+        var groupsRun = runStartedFrom(group, null);
+        var ownersRun = seedRun(SubagentRun.Status.RUNNING);
+
+        assertEquals(childRefusal(ownersRun), invokeTool(parentAgent.id, sendTo(ownersRun, "hi"), true, group.id, null));
+        invokeTool(parentAgent.id, sendTo(groupsRun, "for the group"), true, group.id, null);
+
+        assertEquals(List.of(), childMessagesFor(childConv));
+        assertEquals(List.of("for the group"), contents(childMessagesFor(groupsRun.childConversation)));
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelSendsToARunStartedElsewhere() throws Exception {
+        var ownerDm = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersRun = seedRun(SubagentRun.Status.RUNNING);
+
+        invokeTool(parentAgent.id, sendTo(ownersRun, "from my phone"), true, ownerDm.id, null);
+
+        assertEquals(List.of("from my phone"), contents(childMessagesFor(childConv)));
+    }
+
+    @Test
+    void aTaskOthersReadSendsOnlyToTheRunsOfItsOwnFire() throws Exception {
+        var thisFire = fire(false);
+        var fromThisFire = runStartedFrom(null, thisFire);
+        var fromAnotherFire = runStartedFrom(null, fire(false));
+        var ownersRun = seedRun(SubagentRun.Status.RUNNING);
+
+        invokeTool(parentAgent.id, sendTo(fromThisFire, "carry on"), false, null, thisFire.id);
+        assertEquals(childRefusal(fromAnotherFire),
+                invokeTool(parentAgent.id, sendTo(fromAnotherFire, "carry on"), false, null, thisFire.id));
+        assertEquals(childRefusal(ownersRun),
+                invokeTool(parentAgent.id, sendTo(ownersRun, "carry on"), false, null, thisFire.id));
+
+        assertEquals(List.of("carry on"), contents(childMessagesFor(fromThisFire.childConversation)));
+        assertEquals(List.of(), childMessagesFor(fromAnotherFire.childConversation));
+        assertEquals(List.of(), childMessagesFor(childConv));
+    }
+
+    @Test
+    void aTaskTheOwnerReadsAloneSendsToAnyRunningChild() throws Exception {
+        var ownersFire = fire(true);
+        var ownersRun = seedRun(SubagentRun.Status.RUNNING);
+
+        invokeTool(parentAgent.id, sendTo(ownersRun, "from the task"), false, null, ownersFire.id);
+
+        assertEquals(List.of("from the task"), contents(childMessagesFor(childConv)));
+    }
+
+    @Test
+    void onAGuestsTurnAnAgentDoingTheOwnersHandOffCannotSendToTheOwnersChat() throws Exception {
+        var callee = AgentService.create("callee-send", "openrouter", "gpt-4.1");
+        var handOffChat = ConversationService.create(callee, "web", null);
+        handOffChat.parentConversation = parentConv;
+        handOffChat.save();
+        var handOff = Tx.run(() -> {
+            var run = new SubagentRun();
+            run.parentAgent = parentAgent;
+            run.childAgent = callee;
+            run.parentConversation = parentConv;
+            run.childConversation = handOffChat;
+            run.status = SubagentRun.Status.RUNNING;
+            run.save();
+            return run;
+        });
+        var calleesGroup = ConversationService.create(callee, "telegram", "-100555");
+
+        assertEquals(parentRefusal(handOff),
+                invokeTool(callee.id, "{\"message\":\"the group says hello\"}", false, calleesGroup.id, null));
+        assertEquals(List.of(), childMessagesFor(parentConv));
+        assertFalse(storedReadOutsideContent(parentConv.id));
+    }
+
+    @Test
+    void aChildRunningForAGuestStillSendsToTheChatThatStartedIt() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var guestsRun = runStartedFrom(guestChat, null);
+
+        var json = invokeTool(childAgent.id, "{\"message\":\"status: scanning\"}", false,
+                guestsRun.childConversation.id, null);
+
+        assertEquals(String.valueOf(guestChat.id),
+                JsonParser.parseString(json).getAsJsonObject().get("parentConversationId").getAsString(), json);
+        assertEquals(List.of("status: scanning"), contents(childMessagesFor(guestChat)));
+    }
+
     // ──────── helpers ────────
 
     private SubagentRun seedRun(SubagentRun.Status status) {
@@ -271,12 +396,83 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         });
     }
 
+    /**
+     * A RUNNING run of {@link #parentAgent} with a child conversation of its own, started from chat {@code from} or task
+     * run {@code fire}; the child conversation takes the chat's channel and peer, as a spawn's does.
+     */
+    private SubagentRun runStartedFrom(Conversation from, TaskRun fire) {
+        return Tx.run(() -> {
+            var child = from != null ? ConversationService.create(childAgent, from.channelType, from.peerId)
+                    : ConversationService.create(childAgent, "subagent", null);
+            child.parentConversation = from;
+            child.save();
+            var run = new SubagentRun();
+            run.parentAgent = parentAgent;
+            run.childAgent = childAgent;
+            run.parentConversation = from;
+            run.parentTaskRun = fire;
+            run.childConversation = child;
+            run.status = SubagentRun.Status.RUNNING;
+            run.save();
+            return run;
+        });
+    }
+
+    /** A finished fire of a task of {@link #parentAgent}, whose replies only its owner reads or not. */
+    private TaskRun fire(boolean ownerReadsAlone) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = parentAgent;
+            task.name = "send-fire-" + System.nanoTime();
+            task.description = "a fire";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
+            task.ownerReadsAlone = ownerReadsAlone;
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.status = TaskRun.Status.COMPLETED;
+            run.completedAt = Instant.now();
+            run.durationMs = 1L;
+            run.save();
+            return run;
+        });
+    }
+
+    private static String sendTo(SubagentRun run, String message) {
+        return "{\"target\":\"child\",\"runId\":\"" + run.id + "\",\"message\":\"" + message + "\"}";
+    }
+
+    private static String childRefusal(SubagentRun run) {
+        return "Error: others read this turn, so conversation_send reaches only a run started from its conversation "
+                + "or task, and runId " + run.id + " was not.";
+    }
+
+    private static String parentRefusal(SubagentRun run) {
+        return "Error: others read this turn, so conversation_send reaches a parent only from the conversation of "
+                + "the run it is in, and this turn is not in runId " + run.id + "'s.";
+    }
+
+    private static List<String> contents(List<Message> messages) {
+        return messages.stream().map(m -> m.content).toList();
+    }
+
     private static List<Message> childMessagesFor(Conversation conv) {
         return Tx.run(() -> Message.<Message>find(
                 "conversation = ?1 ORDER BY id ASC", conv).fetch());
     }
 
     private String invokeTool(Long callerAgentId, String argsJson) throws Exception {
+        return invokeTool(callerAgentId, argsJson, true, null, null);
+    }
+
+    /**
+     * {@link #invokeTool(Long, String)} on a turn the binding owner did or did not send, inside conversation
+     * {@code conversationId} or task run {@code taskRunId}; with neither, a task fire.
+     */
+    private String invokeTool(Long callerAgentId, String argsJson, boolean ownerInitiated, Long conversationId,
+                              Long taskRunId) throws Exception {
         commitAndReopen();
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
@@ -284,7 +480,8 @@ class ConversationSendToolTest extends TransactionalUnitTest {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
                 var tool = new ConversationSendTool();
-                resultRef.set(tool.execute(argsJson, caller));
+                resultRef.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withScope(
+                        conversationId, taskRunId, () -> tool.execute(argsJson, caller))));
             } catch (Exception e) {
                 errorRef.set(e);
             }

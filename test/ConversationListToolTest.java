@@ -1,7 +1,12 @@
+import agents.DangerousActionGate;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
 import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +21,7 @@ import tools.ConversationListTool;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -33,6 +39,7 @@ class ConversationListToolTest extends TransactionalUnitTest {
     private Agent otherParent;
     private Agent childAgentA;
     private Agent childAgentB;
+    private Instant nextStart = Instant.parse("2026-12-01T00:00:00Z");
 
     @BeforeEach
     void setup() {
@@ -239,6 +246,124 @@ class ConversationListToolTest extends TransactionalUnitTest {
         assertTrue(row.get("outcomePreview").isJsonNull(), json);
     }
 
+    // ──────── turns others read (JF-1057) ────────
+
+    @Test
+    void onAGuestsTurnOnlyTheRunsStartedFromTheirChatAreListed() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(guestChat, null, "for-the-guest-1", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+        runStartedFrom(null, fire(true), "of-the-owners-task", SubagentRun.Status.COMPLETED);
+        runStartedFrom(guestChat, null, "for-the-guest-2", SubagentRun.Status.RUNNING);
+
+        assertEquals("count 2, has_more false, [for-the-guest-2, for-the-guest-1]",
+                page(invokeTool(parentAgent.id, "{}", false, guestChat.id, null)));
+    }
+
+    @Test
+    void onAGuestsTurnAFilterNarrowsOnlyTheRunsStartedFromTheirChat() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(guestChat, null, "for-the-guest-done", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner-running", SubagentRun.Status.RUNNING);
+        runStartedFrom(guestChat, null, "for-the-guest-running", SubagentRun.Status.RUNNING);
+
+        assertEquals("count 1, has_more false, [for-the-guest-running]",
+                page(invokeTool(parentAgent.id, "{\"status\":\"RUNNING\"}", false, guestChat.id, null)));
+    }
+
+    @Test
+    void onAGuestsTurnInAChatThatStartedNoRunNoneAreListed() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.RUNNING);
+
+        assertEquals("count 0, has_more false, []", page(invokeTool(parentAgent.id, "{}", false, guestChat.id, null)));
+    }
+
+    @Test
+    void onAGuestsTurnAPageHoldingAllTheirRunsHasNoMore() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(ownersChat, null, "for-the-owner-1", SubagentRun.Status.COMPLETED);
+        runStartedFrom(guestChat, null, "for-the-guest-1", SubagentRun.Status.COMPLETED);
+        runStartedFrom(guestChat, null, "for-the-guest-2", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner-2", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 2, has_more false, [for-the-guest-2, for-the-guest-1]",
+                page(invokeTool(parentAgent.id, "{\"limit\":2}", false, guestChat.id, null)));
+    }
+
+    @Test
+    void onAGuestsTurnOneRunPastThePageHasMore() throws Exception {
+        var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(guestChat, null, "for-the-guest-1", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+        runStartedFrom(guestChat, null, "for-the-guest-2", SubagentRun.Status.COMPLETED);
+        runStartedFrom(guestChat, null, "for-the-guest-3", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 2, has_more true, [for-the-guest-3, for-the-guest-2]",
+                page(invokeTool(parentAgent.id, "{\"limit\":2}", false, guestChat.id, null)));
+        assertEquals("count 1, has_more false, [for-the-guest-1]",
+                page(invokeTool(parentAgent.id, "{\"limit\":2,\"offset\":2}", false, guestChat.id, null)));
+    }
+
+    @Test
+    void inAGroupTheOwnerSpeaksInOnlyTheGroupsRunsAreListed() throws Exception {
+        var group = ConversationService.create(parentAgent, "telegram", "-100777");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(group, null, "for-the-group", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 1, has_more false, [for-the-group]",
+                page(invokeTool(parentAgent.id, "{}", true, group.id, null)));
+    }
+
+    @Test
+    void theOwnersOwnChatOnAChannelListsEveryRun() throws Exception {
+        var ownerDm = ConversationService.create(parentAgent, "telegram", "4242");
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+        runStartedFrom(null, fire(false), "of-a-task", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownerDm, null, "from-the-dm", SubagentRun.Status.RUNNING);
+
+        assertEquals("count 3, has_more false, [from-the-dm, of-a-task, for-the-owner]",
+                page(invokeTool(parentAgent.id, "{}", true, ownerDm.id, null)));
+    }
+
+    @Test
+    void aTaskOthersReadListsOnlyTheRunsOfItsOwnFire() throws Exception {
+        var thisFire = fire(false);
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(null, thisFire, "of-this-fire", SubagentRun.Status.COMPLETED);
+        runStartedFrom(null, fire(false), "of-another-fire", SubagentRun.Status.COMPLETED);
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 1, has_more false, [of-this-fire]",
+                page(invokeTool(parentAgent.id, "{}", false, null, thisFire.id)));
+    }
+
+    @Test
+    void aTaskTheOwnerReadsAloneListsEveryRun() throws Exception {
+        var ownersFire = fire(true);
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+        runStartedFrom(null, fire(false), "of-another-fire", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 2, has_more false, [of-another-fire, for-the-owner]",
+                page(invokeTool(parentAgent.id, "{}", false, null, ownersFire.id)));
+    }
+
+    @Test
+    void aTurnOthersReadInNoConversationOrTaskListsNone() throws Exception {
+        var ownersChat = ConversationService.create(parentAgent, "web", "u-owner");
+        runStartedFrom(ownersChat, null, "for-the-owner", SubagentRun.Status.COMPLETED);
+
+        assertEquals("count 0, has_more false, []", page(invokeTool(parentAgent.id, "{}", false, null, null)));
+    }
+
     // ──────── helpers ────────
 
     private SubagentRun seedRun(Agent parent, Agent child, String label,
@@ -264,7 +389,76 @@ class ConversationListToolTest extends TransactionalUnitTest {
         });
     }
 
+    /**
+     * A run of {@link #parentAgent} labelled {@code label}, started from chat {@code from} or task run {@code fire}, each
+     * one a minute after the last so the list's newest-first order is fixed.
+     */
+    private SubagentRun runStartedFrom(Conversation from, TaskRun fire, String label, SubagentRun.Status status) {
+        var startedAt = nextStart;
+        nextStart = nextStart.plusSeconds(60);
+        return Tx.run(() -> {
+            var child = ConversationService.create(childAgentA, "subagent", null);
+            child.parentConversation = from;
+            child.save();
+            var run = new SubagentRun();
+            run.parentAgent = parentAgent;
+            run.childAgent = childAgentA;
+            run.parentConversation = from;
+            run.parentTaskRun = fire;
+            run.childConversation = child;
+            run.label = label;
+            run.status = status;
+            run.startedAt = startedAt;
+            if (status != SubagentRun.Status.RUNNING) {
+                run.endedAt = startedAt.plusSeconds(1);
+                run.outcome = "outcome of " + label;
+            }
+            run.save();
+            return run;
+        });
+    }
+
+    /** A finished fire of a task of {@link #parentAgent}, whose replies only its owner reads or not. */
+    private TaskRun fire(boolean ownerReadsAlone) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = parentAgent;
+            task.name = "list-fire-" + System.nanoTime();
+            task.description = "a fire";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
+            task.ownerReadsAlone = ownerReadsAlone;
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.status = TaskRun.Status.COMPLETED;
+            run.completedAt = Instant.now();
+            run.durationMs = 1L;
+            run.save();
+            return run;
+        });
+    }
+
+    /** A list result's {@code count}, {@code has_more} and run labels, in its order. */
+    private static String page(String json) {
+        var parsed = JsonParser.parseString(json).getAsJsonObject();
+        var labels = new ArrayList<String>();
+        parsed.getAsJsonArray("runs").forEach(run -> labels.add(run.getAsJsonObject().get("label").getAsString()));
+        return "count " + parsed.get("count").getAsInt() + ", has_more " + parsed.get("has_more").getAsBoolean()
+                + ", " + labels;
+    }
+
     private String invokeTool(Long callerAgentId, String argsJson) throws Exception {
+        return invokeTool(callerAgentId, argsJson, true, null, null);
+    }
+
+    /**
+     * {@link #invokeTool(Long, String)} on a turn the binding owner did or did not send, inside conversation
+     * {@code conversationId} or task run {@code taskRunId}; with neither, a task fire.
+     */
+    private String invokeTool(Long callerAgentId, String argsJson, boolean ownerInitiated, Long conversationId,
+                              Long taskRunId) throws Exception {
         commitAndReopen();
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
@@ -272,7 +466,8 @@ class ConversationListToolTest extends TransactionalUnitTest {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
                 var tool = new ConversationListTool();
-                resultRef.set(tool.execute(argsJson, caller));
+                resultRef.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withScope(
+                        conversationId, taskRunId, () -> tool.execute(argsJson, caller))));
             } catch (Exception e) {
                 errorRef.set(e);
             }

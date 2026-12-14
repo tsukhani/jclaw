@@ -88,6 +88,8 @@ A new agent starts with most tools on. A few are off until you switch them on: t
 
 `conversation_search` lets an agent search its own conversations and those of the helper copies it started. In a chat that other people read, it searches only the conversation of that chat.
 
+`conversation_list` lists the subagent runs an agent started, and `conversation_send` sends a message to one that is still running. In a chat that other people read, both reach only the runs started from that chat.
+
 `jclaw_api` lets an agent call JClaw's own API. Only you can switch it on: no agent can switch it on for itself or for another agent. Among the MCP servers, an agent other than the Main Agent sees only the ones you switched on for it. What the tool lets each agent do is in [What jclaw_api lets each agent do](/guide#agents-jclaw-api-permissions).
 
 Tools that need extra setup (an API key, a workspace path, a shell allowlist entry) are configured under the matching [Settings](/guide#settings) section.

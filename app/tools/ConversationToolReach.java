@@ -6,11 +6,14 @@ import agents.ToolContext;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.Conversation;
+import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.ConversationLinks;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * What {@code conversation_tag} and {@code conversation_link} reach: the caller's own conversations and those of every
@@ -18,7 +21,8 @@ import java.time.Instant;
  * The operator ruled on 2026-12-14 that no agent's tools edit or describe another agent's conversations, whatever the
  * main agent may do through the API (JF-1030). On a turn the owner does not read alone, a guest's or a group's, the
  * main agent's own conversations hold other people's words, so the operator also ruled that {@code conversation_link}
- * is withheld there and {@code conversation_tag} reaches only the conversation in progress.
+ * is withheld there and {@code conversation_tag} reaches only the conversation in progress. The tools that read or
+ * address the agent's subagent runs reach on such a turn only the runs started from it ({@link RunReach}).
  */
 final class ConversationToolReach {
 
@@ -47,6 +51,54 @@ final class ConversationToolReach {
         var conversationId = ToolContext.conversationId();
         return conversationId != null ? DangerousActionGate.ownerReadsAlone(conversationId)
                 : AgentRunner.fireOffersOwnerTools(ToolContext.taskRunId());
+    }
+
+    /**
+     * What this call's turn reaches of its agent's subagent runs: all of them on the owner's turn ({@link #ownerTurn}),
+     * and on any other only those started from its conversation, or for a task fire, which runs in none, from that
+     * fire, since the agent's runs include those it started for the operator (JF-1033). A list's query and a single
+     * run's check both go through {@link #restrict}, so the two cannot disagree.
+     */
+    static final class RunReach {
+        private static final long NO_PARENT = -1L;
+
+        private final boolean ownerTurn;
+        private final String parent;
+        private final long parentId;
+
+        private RunReach(boolean ownerTurn, String parent, long parentId) {
+            this.ownerTurn = ownerTurn;
+            this.parent = parent;
+            this.parentId = parentId;
+        }
+
+        static RunReach ofTurn() {
+            var conversationId = ToolContext.conversationId();
+            var taskRunId = ToolContext.taskRunId();
+            var owner = ConversationToolReach.ownerTurn();
+            if (conversationId != null) return new RunReach(owner, "parentConversation.id", conversationId);
+            return new RunReach(owner, "parentTaskRun.id", taskRunId != null ? taskRunId : NO_PARENT);
+        }
+
+        boolean ownerTurn() {
+            return ownerTurn;
+        }
+
+        /** Narrow a JPQL query on {@link SubagentRun} to this reach, numbering its parameter after {@code params}. */
+        void restrict(StringBuilder jpql, List<Object> params) {
+            if (ownerTurn) return;
+            params.add(parentId);
+            jpql.append(" AND ").append(parent).append(" = ?").append(params.size());
+        }
+
+        /** Whether run {@code runId} is within reach. Inside a transaction. */
+        boolean reaches(long runId) {
+            if (ownerTurn) return true;
+            var jpql = new StringBuilder("id = ?1");
+            var params = new ArrayList<Object>(List.of(runId));
+            restrict(jpql, params);
+            return SubagentRun.count(jpql.toString(), params.toArray()) > 0;
+        }
     }
 
     static ConversationLinks.Reach of(Agent caller) {

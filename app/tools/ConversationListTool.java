@@ -24,7 +24,8 @@ import java.util.Map;
  * is always scoped to the calling agent's owned rows — there is no
  * cross-agent listing path, mirroring the
  * parent-ownership gates on {@link SubagentYieldTool} and
- * {@link ConversationHistoryTool}.
+ * {@link ConversationHistoryTool}. On a turn the owner does not read alone it
+ * narrows further, before the limit, to {@link ConversationToolReach.RunReach}.
  *
  * <p>Filters (all optional, AND-combined):
  * <ul>
@@ -89,7 +90,8 @@ public class ConversationListTool implements ToolRegistry.Tool {
                 `limit` (1-100, default 20), \
                 `offset` (default 0). \
                 Returns: {count, has_more, runs: [{runId, childConversationId, childAgentId, \
-                label, status, startedAt, endedAt, outcomePreview}]}.""";
+                label, status, startedAt, endedAt, outcomePreview}]}. In a chat others read, \
+                such as a guest's or a group's, only the runs started from that chat are listed.""";
     }
 
     @Override
@@ -140,7 +142,8 @@ public class ConversationListTool implements ToolRegistry.Tool {
         var parsed = parseArgs(args);
         if (parsed.error() != null) return parsed.error();
         final var callingAgentId = callingAgent.id;
-        return Tx.run(() -> renderListJson(callingAgentId, parsed));
+        var runs = ConversationToolReach.RunReach.ofTurn();
+        return Tx.run(() -> renderListJson(callingAgentId, parsed, runs));
     }
 
     private record ParsedArgs(@Nullable String error, SubagentRun.@Nullable Status status, @Nullable String labelLike,
@@ -197,7 +200,7 @@ public class ConversationListTool implements ToolRegistry.Tool {
     }
 
     /** Build the JSON payload. Must be called inside an active Tx. */
-    private static String renderListJson(Long callingAgentId, ParsedArgs parsed) {
+    private static String renderListJson(Long callingAgentId, ParsedArgs parsed, ConversationToolReach.RunReach runs) {
         var parent = (Agent) Agent.findById(callingAgentId);
         if (parent == null) {
             return "Error: calling agent " + callingAgentId + " not found.";
@@ -209,6 +212,7 @@ public class ConversationListTool implements ToolRegistry.Tool {
         var jpql = new StringBuilder("parentAgent = ?1");
         var params = new ArrayList<Object>();
         params.add(parent);
+        runs.restrict(jpql, params);
         if (parsed.status() != null) {
             jpql.append(" AND status = ?").append(params.size() + 1);
             params.add(parsed.status());

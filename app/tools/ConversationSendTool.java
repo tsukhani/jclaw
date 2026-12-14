@@ -1,6 +1,7 @@
 package tools;
 
 import agents.ToolAction;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -54,6 +55,11 @@ import java.util.Set;
  * SYSTEM announce as its own reply. For conversation_send the calling agent's
  * intent is to deliver content the other side should see, so USER is the
  * right role for both legs.
+ *
+ * <p><b>Turns others read.</b> On a turn the owner does not read alone, a send to a
+ * child reaches only a run within {@link ConversationToolReach.RunReach}, and a send to
+ * the parent goes only from the conversation of the run it is for: an agent the operator
+ * handed work to can be answering a guest's chat at the same time.
  *
  * <p><b>{@code payloadType}.</b> Accepted and stored in metadata, but the
  * message {@code content} is the raw string verbatim — no transcoding. The
@@ -121,7 +127,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 Optional: `target` (parent|child; defaults to "parent" when the caller is a \
                 running child, "child" otherwise), `runId` (required when target="child"), \
                 `payloadType` (text|json|markdown; recorded in metadata, content is delivered \
-                verbatim).""";
+                verbatim). In a chat others read, such as a guest's or a group's, target="child" \
+                reaches only a run started from that chat.""";
     }
 
     @Override
@@ -205,8 +212,10 @@ public class ConversationSendTool implements ToolRegistry.Tool {
         final var finalExplicitTarget = explicitTarget != null ? explicitTarget.toLowerCase(Locale.ROOT) : null;
         final var finalExplicitRunId = explicitRunId;
         final var callingAgentId = callingAgent.id;
+        var runs = ConversationToolReach.RunReach.ofTurn();
+        var conversationId = ToolContext.conversationId();
         return Tx.run(() -> dispatch(callingAgentId, finalExplicitTarget, finalExplicitRunId,
-                finalMessage, finalPayloadType));
+                finalMessage, finalPayloadType, runs, conversationId));
     }
 
     /** Resolve target direction + invoke the appropriate writer. Caller-side
@@ -214,7 +223,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
      *  to {@code "parent"}; otherwise defaults to {@code "child"}. Must run
      *  inside an active Tx. */
     private static String dispatch(Long callingAgentId, @Nullable String explicitTarget, @Nullable Long explicitRunId,
-                                    String message, String payloadType) {
+                                    String message, String payloadType, ConversationToolReach.RunReach runs,
+                                    @Nullable Long conversationId) {
         SubagentRun callerAsChildRun = findCallerActiveChildRun(callingAgentId);
         String resolvedTarget;
         if (explicitTarget != null) {
@@ -229,13 +239,22 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 return "Error: target=\"parent\" requires the calling agent to be an active child "
                         + "of a running SubagentRun; this agent is not currently a child of any run.";
             }
+            if (!runs.ownerTurn() && !runsIn(callerAsChildRun, conversationId)) {
+                return "Error: others read this turn, so conversation_send reaches a parent only from the conversation "
+                        + "of the run it is in, and this turn is not in runId " + callerAsChildRun.id + "'s.";
+            }
             return sendToParent(callerAsChildRun, callingAgentId, message, payloadType);
         }
         // target == "child"
         if (explicitRunId == null) {
             return "Error: target=\"child\" requires 'runId'.";
         }
-        return sendToChild(explicitRunId, callingAgentId, message, payloadType);
+        return sendToChild(explicitRunId, callingAgentId, message, payloadType, runs);
+    }
+
+    private static boolean runsIn(SubagentRun run, @Nullable Long conversationId) {
+        return conversationId != null && run.childConversation != null
+                && conversationId.equals(run.childConversation.id);
     }
 
     /** Most-recent RUNNING SubagentRun where this agent is the child, or null
@@ -248,13 +267,17 @@ public class ConversationSendTool implements ToolRegistry.Tool {
 
     /** Parent→child: append USER message to the child conversation. */
     private static String sendToChild(Long runId, Long callingAgentId,
-                                       String message, String payloadType) {
+                                       String message, String payloadType, ConversationToolReach.RunReach runs) {
         var run = (SubagentRun) SubagentRun.findById(runId);
         if (run == null) {
             return "Error: no SubagentRun found for runId " + runId + ".";
         }
         if (run.parentAgent == null || !callingAgentId.equals(run.parentAgent.id)) {
             return ERR_RUN_ID + runId + " is not owned by the calling agent.";
+        }
+        if (!runs.reaches(runId)) {
+            return "Error: others read this turn, so conversation_send reaches only a run started from its "
+                    + "conversation or task, and runId " + runId + " was not.";
         }
         if (run.status != SubagentRun.Status.RUNNING) {
             return "Error: cannot send to child of runId " + runId + " — run is "
