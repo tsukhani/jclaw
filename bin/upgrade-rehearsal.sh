@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A candidate's upgrade rehearsal (JF-450): the last published release, installed by its own install.sh and seeded with
 # invented data, upgraded to the candidate's bundle by that release's own `jclaw.sh upgrade`, then read back. --large
-# upgrades v1.0.37 holding 400,000 messages instead, so startup work whose cost grows with an install's history shows
-# (JF-898). Usage, steps and exit codes: bin/README.md.
+# upgrades the oldest release GitHub still lists, holding 400,000 messages, instead, so startup work whose cost grows
+# with an install's history shows (JF-898). Usage, steps and exit codes: bin/README.md.
 set -euo pipefail
 
 large=false
@@ -287,7 +287,16 @@ boot_times() {
 }
 
 if $large; then
-    prev=${JCLAW_REHEARSAL_LARGE_BASE:-v1.0.37}
+    step="finding the oldest release"
+    prev=${JCLAW_REHEARSAL_LARGE_BASE:-}
+    if [[ -z "$prev" ]]; then
+        # Ordered as the RELEASE build's cleanup prunes, so this is the release it would delete last: a pinned one was
+        # deleted under the leg (JF-1039).
+        prev=$(gh release list --repo "$repo" --limit 100 --json tagName,createdAt,isDraft,isPrerelease \
+            --jq '[.[] | select((.isDraft or .isPrerelease) | not)] | sort_by(.createdAt) | .[0].tagName // empty') \
+            || fail "gh could not list the releases of $repo"
+        [[ -n "$prev" ]] || fail "$repo lists no published release to upgrade"
+    fi
 else
     prev=$(gh release view --repo "$repo" --json tagName --jq .tagName) || fail "gh could not read the latest release of $repo"
 fi

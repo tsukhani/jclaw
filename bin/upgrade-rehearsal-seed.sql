@@ -1,9 +1,11 @@
--- The large rehearsal's history (JF-898), on v1.0.37's schema. The conversations and messages are the data that
--- reproduced JF-892: 4,000 conversations of the main agent, one in five Telegram, and 400,000 messages of the sizes
--- real turns store, one user row in 2,000 opening with the quoted reply JF-892's backfill scanned for. The other tables
--- hold what a long-used install gathers beside them, in the proportions of one measured on 2026-12-08 (115,000
--- messages beside 761,000 compression metrics, 234,000 events and 97,000 latency samples), scaled to these messages.
--- Every time is within the last 5 days, inside each retention window, so no cleanup finds a row old enough to sweep.
+-- The large rehearsal's history (JF-898), written on v1.0.37's schema. It runs on the oldest release GitHub still
+-- lists (JF-1039), so a release that renames or drops a column it writes must change it. The conversations and
+-- messages are the data that reproduced JF-892: 4,000 conversations of the main agent, one in five Telegram, and
+-- 400,000 messages of the sizes real turns store, one user row in 2,000 opening with the quoted reply JF-892's
+-- backfill scanned for. The other tables hold what a long-used install gathers beside them, in the proportions of one
+-- measured on 2026-12-08 (115,000 messages beside 761,000 compression metrics, 234,000 events and 97,000 latency
+-- samples), scaled to these messages. Every time is within the last 5 days, inside each retention window, so no
+-- cleanup finds a row old enough to sweep.
 
 INSERT INTO CONVERSATION (ID, CREATED_AT, UPDATED_AT, CHANNEL_TYPE, MESSAGE_COUNT, PINNED, READ_OUTSIDE_CONTENT, STARRED,
                           AGENT_ID, PEER_ID, PREVIEW)

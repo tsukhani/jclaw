@@ -1,7 +1,7 @@
 // node --test bin/upgrade-rehearsal.test.mjs
 // The rehearsal runs against stub releases, a stub gh and a stub Java, up to the old release's first start, where the
 // release's stub jclaw.sh copies the scratch directory the rehearsal laid down and refuses to start. Nothing boots.
-// Each stub release ships this tree's install.sh, which v1.0.37 and v1.1.3 published byte for byte.
+// Each stub release ships this tree's install.sh, which v1.1.3 and v1.1.8 published byte for byte.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -46,10 +46,20 @@ case "$1" in
 esac
 `;
 
-// gh release view (the latest release's tag) and gh release download, from $RELEASES/<tag>/.
+// gh release view (the latest release's tag), gh release list (the $LISTING JSON through the caller's --jq) and gh
+// release download, from $RELEASES/<tag>/.
 const GH = `#!/bin/sh
 case "$1 $2" in
-    "release view") echo v1.1.3 ;;
+    "release view") echo v1.1.8 ;;
+    "release list")
+        [ -z "\${GH_LIST_FAILS:-}" ] || { echo "HTTP 502" >&2; exit 1; }
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --jq) expr=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        printf '%s' "$LISTING" | jq -r "$expr" ;;
     "release download")
         tag=$3
         shift 3
@@ -65,14 +75,20 @@ case "$1 $2" in
 esac
 `;
 
+// What GitHub lists today, newest first: the cleanup keeps the five newest, so v1.0.37 is gone.
+const PUBLISHED = [["v1.1.8", "2026-12-11T04:36:37Z"], ["v1.1.6", "2026-12-09T18:39:57Z"], ["v1.1.5", "2026-12-09T14:01:35Z"],
+  ["v1.1.4", "2026-12-09T07:24:05Z"], ["v1.1.3", "2026-12-08T10:18:50Z"]]
+  .map(([tagName, createdAt]) => ({ tagName, createdAt, isDraft: false, isPrerelease: false }));
+
 const confOf = (version) => `application.name=jclaw\napplication.version=${version}\ndb.url=jdbc:h2:file:data/jclaw\n`;
 
-// A scratch home holding the releases the two legs take, v1.0.37 for --large and v1.1.3 as the latest, and a candidate.
-const rehearse = (args, { javaVersion = "25.0.1", installSum, linux = false, env = {} } = {}) => {
+// A scratch home holding the releases the two legs take, v1.1.3 as the oldest listed and v1.1.8 as the latest, and a
+// candidate.
+const rehearse = (args, { javaVersion = "25.0.1", installSum, linux = false, listing = PUBLISHED, env = {} } = {}) => {
   const home = mkdtempSync(join(tmpdir(), "upgrade-rehearsal-"));
   try {
     const releases = join(home, "releases");
-    for (const version of ["1.0.37", "1.1.3"]) {
+    for (const version of ["1.1.3", "1.1.8"]) {
       const tree = join(home, "bundles", version);
       mkdirSync(join(tree, "jclaw", "conf"), { recursive: true });
       writeFileSync(join(tree, "jclaw", "conf", "application.conf"), confOf(version));
@@ -108,7 +124,7 @@ const rehearse = (args, { javaVersion = "25.0.1", installSum, linux = false, env
     const report = join(home, "report");
     const run = spawnSync("bash", [SCRIPT, ...args, join(home, "candidate.zip")], { encoding: "utf8", env: {
       PATH: `${stubs}:${process.env.PATH}`, HOME: user, TMPDIR: tmp, JAVA_HOME: javaHome, RELEASES: releases, REPORT: report,
-      ...env } });
+      LISTING: JSON.stringify(listing), ...env } });
     return { code: run.status, stdout: run.stdout, stderr: run.stderr,
       installDir: readIfThere(join(report, "install-dir"))?.trim(),
       manifest: readIfThere(join(report, "jclaw", ".jclaw-manifest")),
@@ -121,7 +137,7 @@ const rehearse = (args, { javaVersion = "25.0.1", installSum, linux = false, env
   }
 };
 
-for (const [leg, args, version] of [["the large leg", ["--large"], "1.0.37"], ["the small leg", [], "1.1.3"]]) {
+for (const [leg, args, version] of [["the large leg", ["--large"], "1.1.3"], ["the small leg", [], "1.1.8"]]) {
   test(`${leg} installs v${version} by its own install.sh, so the upgrade reads its unedited conf as unedited`, () => {
     const run = rehearse(args);
     deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr }, { code: 1,
@@ -142,7 +158,7 @@ test("install.sh checks JAVA_HOME's Java, the one jclaw.sh starts on, and a Java
   const run = rehearse(["--large"], { javaVersion: "24.0.2" });
   strictEqual(run.code, 1);
   const lines = run.stderr.split("\n");
-  strictEqual(lines[0], "[rehearsal] FAILED while installing v1.0.37: v1.0.37's install.sh exited non-zero");
+  strictEqual(lines[0], "[rehearsal] FAILED while installing v1.1.3: v1.1.3's install.sh exited non-zero");
   strictEqual(lines.includes("error: Found Java 24, but JClaw needs Java 25 or newer."), true, run.stderr);
   strictEqual(run.manifest, null, "nothing was booted");
   deepStrictEqual(run.tmp, []);
@@ -151,14 +167,48 @@ test("install.sh checks JAVA_HOME's Java, the one jclaw.sh starts on, and a Java
 test("an install.sh that does not match the release's SHA256SUMS is never run", () => {
   const run = rehearse(["--large"], { installSum: "0".repeat(64) });
   deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr, installDir: run.installDir }, { code: 1,
-    stdout: "[rehearsal] Upgrading v1.0.37, as users install it, to the candidate's 9.9.9.\n",
-    stderr: "[rehearsal] FAILED while downloading v1.0.37: v1.0.37's install.sh does not match its published SHA256SUMS\n",
+    stdout: "[rehearsal] Upgrading v1.1.3, as users install it, to the candidate's 9.9.9.\n",
+    stderr: "[rehearsal] FAILED while downloading v1.1.3: v1.1.3's install.sh does not match its published SHA256SUMS\n",
     installDir: undefined });
 });
 
 test("on Linux install.sh's offer to install bubblewrap with sudo is declined, even with JCLAW_ASSUME_YES=1 set", () => {
   const run = rehearse(["--large"], { linux: true, env: { JCLAW_ASSUME_YES: "1" } });
   deepStrictEqual({ code: run.code, stderr: run.stderr, sudo: run.sudo }, { code: 1,
-    stderr: "[rehearsal] FAILED while booting v1.0.37: jclaw.sh start exited non-zero\n", sudo: null });
-  strictEqual(run.manifest?.split("\n")[0], "version=1.0.37", "the install went on without bubblewrap");
+    stderr: "[rehearsal] FAILED while booting v1.1.3: jclaw.sh start exited non-zero\n", sudo: null });
+  strictEqual(run.manifest?.split("\n")[0], "version=1.1.3", "the install went on without bubblewrap");
 });
+
+test("the large leg upgrades the oldest published release GitHub lists, the last one the cleanup would delete", () => {
+  const draft = { tagName: "v1.1.0", createdAt: "2026-12-01T00:00:00Z", isDraft: true, isPrerelease: false };
+  const candidate = { tagName: "v1.1.1-rc.1", createdAt: "2026-12-02T00:00:00Z", isDraft: false, isPrerelease: true };
+  const run = rehearse(["--large"], { listing: [...PUBLISHED, candidate, draft] });
+  deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr }, { code: 1,
+    stdout: "[rehearsal] Upgrading v1.1.3, as users install it, to the candidate's 9.9.9.\n",
+    stderr: "[rehearsal] FAILED while booting v1.1.3: jclaw.sh start exited non-zero\n" });
+});
+
+test("JCLAW_REHEARSAL_LARGE_BASE names the large leg's release, and GitHub's list is not read", () => {
+  const run = rehearse(["--large"], { env: { JCLAW_REHEARSAL_LARGE_BASE: "v1.1.8", GH_LIST_FAILS: "1" } });
+  deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr }, { code: 1,
+    stdout: "[rehearsal] Upgrading v1.1.8, as users install it, to the candidate's 9.9.9.\n",
+    stderr: "[rehearsal] FAILED while booting v1.1.8: jclaw.sh start exited non-zero\n" });
+});
+
+test("the large leg stops, naming the repository, when gh cannot list its releases", () => {
+  const run = rehearse(["--large"], { env: { GH_LIST_FAILS: "1" } });
+  deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr, installDir: run.installDir }, { code: 1, stdout: "",
+    stderr: "HTTP 502\n[rehearsal] FAILED while finding the oldest release: gh could not list the releases of tsukhani/jclaw\n",
+    installDir: undefined });
+});
+
+for (const [what, listing] of [["no release", []], ["only a draft and a prerelease", [
+  { tagName: "v1.2.0", createdAt: "2026-12-12T00:00:00Z", isDraft: true, isPrerelease: false },
+  { tagName: "v1.2.0-rc.1", createdAt: "2026-12-13T00:00:00Z", isDraft: false, isPrerelease: true }]]]) {
+  test(`the large leg stops when GitHub lists ${what} to upgrade`, () => {
+    const run = rehearse(["--large"], { listing });
+    deepStrictEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr, installDir: run.installDir }, { code: 1, stdout: "",
+      stderr: "[rehearsal] FAILED while finding the oldest release: tsukhani/jclaw lists no published release to upgrade\n",
+      installDir: undefined });
+  });
+}

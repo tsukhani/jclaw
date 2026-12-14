@@ -44,7 +44,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `llms-full.mjs` | Writes the gitignored `docs/user-guide/llms-full.txt`, the guide's `llms.txt` followed by every page it lists: `node bin/llms-full.mjs`. Tested in `frontend/test/llms-txt.test.ts` |
 | `jacocoagent.jar`, `jacococli.jar` | JaCoCo, invoked by the coverage workflow |
 | `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage |
-| `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` v1.0.37 holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
+| `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` the oldest release GitHub still lists, holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
 | `upgrade-rehearsal.test.mjs` | Its tests, of how it installs the release, up to the release's first start: `node --test bin/upgrade-rehearsal.test.mjs` |
 | `verify-debug-stripped.sh` | Fails the Package stage when a shipped zip's classes keep a LocalVariableTable |
 
@@ -537,9 +537,12 @@ milliseconds on them, so v1.1.1 to v1.1.3 passed the rehearsal above, yet it too
 and rolled back a real install, because `jclaw.sh` gives a start 120 s to answer. The large leg upgrades that
 history (JF-898):
 
-1. **v1.0.37, always.** Not the last release, since the seed's SQL fits v1.0.37's schema and every later release must
-   upgrade from it, and on it every one-time startup step since then runs. `JCLAW_REHEARSAL_LARGE_BASE` names
-   another release. Installed as above, it boots once, which creates the schema and the main agent, and stops.
+1. **The oldest release GitHub still lists.** Not the last release, so the upgrade runs every one-time startup step
+   the releases since then added. Not a pinned one either: the RELEASE build's cleanup keeps only the five newest
+   Releases, and deleted v1.0.37's under the leg, which pinned it until JF-1039. The oldest by creation time, the
+   order the cleanup prunes by, is the one it deletes last; drafts and prereleases are skipped.
+   `JCLAW_REHEARSAL_LARGE_BASE` names another release. Installed as above, it boots once, which creates the schema
+   and the main agent, and stops.
 2. **A long-used install's data.** `upgrade-rehearsal-seed.sql` runs through H2's `RunScript`, with the Java Play
    would pick. It writes JF-892's history: 4,000 conversations of the main agent, one in five Telegram, and 400,000
    messages of the sizes real turns store. Beside it, it writes what such an install gathers, in the proportions an
@@ -558,7 +561,7 @@ history (JF-898):
 
 The proportions are one heavy operator's: 755,000 of that install's 761,000 compression metrics were its main agent's,
 8 for each of its messages, where a customer-service agent on it wrote 0.5. The seeded tables a release has not
-changed since v1.0.37 add disk and seed time, but no schema work.
+changed since the base add disk and seed time, but no schema work.
 
 The SQL writes past the search index, so the first boot also rebuilds every search scope from the database, as a
 real install does only after a hard kill left its index short, or once its index was deleted or its codec changed.

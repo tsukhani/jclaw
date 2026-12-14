@@ -189,7 +189,7 @@ test("a candidate rehearses its upgrade, small and large, and builds its image s
   strictEqual(jenkinsfile.split("stage('Upgrade Rehearsal')").length, 2, "the rehearsal runs only as a branch");
   strictEqual(jenkinsfile.split("stage('Large Upgrade Rehearsal')").length, 2, "the large rehearsal runs only as a branch");
   strictEqual(artifacts.split("sh 'bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip'").length, 2,
-    "the large branch upgrades v1.0.37's history, JF-892's failure");
+    "the large branch upgrades a long-used install's history, JF-892's failure");
   // .gitignore drops every *.sql, so a checkout would lack the seed the large branch runs.
   strictEqual(spawnSync("git", ["ls-files", "--error-unmatch", "bin/upgrade-rehearsal-seed.sql"], { cwd: ROOT }).status, 0,
     "git tracks the large branch's seed");
