@@ -3,9 +3,13 @@ import agents.SkillLoader.SkillAccess;
 import agents.SkillLoader.SkillInfo;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.SkillPromotionService;
+import services.SkillVaultConverter;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -167,6 +171,76 @@ class SkillLoaderTest extends UnitTest {
         assertTrue(SkillLoader.isTextFile("LICENSE"), "uppercase LICENSE is text");
         assertTrue(SkillLoader.isTextFile("DOCKERFILE"), "uppercase DOCKERFILE is text");
         assertTrue(SkillLoader.isTextFile("config.INI"), "uppercase .INI extension is text");
+    }
+
+    /** An Ansible inventory named staging or hosts holds text, so the skill page opens it and promotion reviews it. */
+    @Test
+    void aFileWithNoExtensionIsTextWhenItHoldsUtf8WithNoNul() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var inventory = Files.writeString(dir.resolve("staging"), "[web]\nweb1.example.com ansible_user=deploy\n");
+            var script = Files.writeString(dir.resolve("deploy"), "#!/bin/sh\necho café\n");
+            var empty = Files.write(dir.resolve("hosts"), new byte[0]);
+            var dotfile = Files.writeString(dir.resolve(".gitignore"), "*.log\n");
+            var standIn = Files.writeString(dir.resolve("hosts.example"), "web1.example.com\n");
+
+            assertTrue(SkillLoader.isTextFile("tools/staging", inventory));
+            assertTrue(SkillLoader.isTextFile("tools/deploy", script));
+            assertTrue(SkillLoader.isTextFile("tools/hosts", empty), "an empty file holds no binary byte");
+            assertTrue(SkillLoader.isTextFile(".gitignore", dotfile), "a leading dot is no extension");
+            assertTrue(SkillLoader.isTextFile("tools/hosts.example", standIn), "a stand-in reads as the name underneath");
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    @Test
+    void aFileWithNoExtensionHoldingANulOrBytesThatAreNotUtf8IsBinary() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var elf = Files.write(dir.resolve("probe"), new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0});
+            var latin1 = Files.write(dir.resolve("notes"), "café\n".getBytes(StandardCharsets.ISO_8859_1));
+
+            assertFalse(SkillLoader.isTextFile("tools/probe", elf));
+            assertFalse(SkillLoader.isTextFile("tools/notes", latin1), "Latin-1 é is no UTF-8");
+            assertFalse(SkillLoader.isTextFile("tools/gone", dir.resolve("gone")), "a file that cannot be read");
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    /** Only a file with no extension is read: an unknown extension names a type of its own, text or not. */
+    @Test
+    void aFileWithAnExtensionIsJudgedByItsNameWhateverItHolds() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var text = Files.writeString(dir.resolve("any"), "plain words\n");
+            var bytes = Files.write(dir.resolve("bytes"), new byte[] {0, 1, 2});
+
+            assertFalse(SkillLoader.isTextFile("tools/data.xyz", text));
+            assertFalse(SkillLoader.isTextFile("tools/payload.exe.example", text));
+            assertTrue(SkillLoader.isTextFile("README", bytes), "a known name stays text");
+            assertTrue(SkillLoader.isTextFile("tools/run.sh", bytes), "a text extension stays text");
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    /** A file the vault converter would not read for keys, as too large, is not read for text either. */
+    @Test
+    void aFileWithNoExtensionIsReadForTextUpToTheConvertersLimit() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var atLimit = new byte[(int) SkillVaultConverter.MAX_SCANNED_BYTES];
+            Arrays.fill(atLimit, (byte) 'a');
+            var overLimit = Arrays.copyOf(atLimit, atLimit.length + 1);
+            overLimit[atLimit.length] = 'a';
+
+            assertTrue(SkillLoader.isTextFile("tools/words", Files.write(dir.resolve("words"), atLimit)));
+            assertFalse(SkillLoader.isTextFile("tools/more", Files.write(dir.resolve("more"), overLimit)));
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
     }
 
     // ─── formatSkillsXml ─────────────────────────────────────────────────────

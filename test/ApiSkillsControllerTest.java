@@ -317,6 +317,24 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertFalse(byPath.get("tools/README.md").has("estimatedTokens"));
     }
 
+    /** An Ansible inventory named staging opens on the skill page as text; a binary with no extension stays BIN. */
+    @Test
+    void listGlobalSkillFilesMarksAFileWithNoExtensionTextByWhatItHolds() throws Exception {
+        login();
+        var dir = seedGlobalSkill("alpha-skill", "alpha", "First test skill");
+        Files.createDirectories(dir.resolve("tools"));
+        Files.writeString(dir.resolve("tools/staging"), "[web]\nweb1.example.com\n\n[web:vars]\nansible_user=deploy\n");
+        Files.write(dir.resolve("tools/probe"), new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0});
+
+        var files = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
+                .getAsJsonObject().getAsJsonArray("files");
+        var isText = new java.util.TreeMap<String, Boolean>();
+        files.forEach(f -> isText.put(f.getAsJsonObject().get("path").getAsString(),
+                f.getAsJsonObject().get("isText").getAsBoolean()));
+
+        assertEquals(java.util.Map.of("SKILL.md", true, "tools/staging", true, "tools/probe", false), isText);
+    }
+
     /**
      * {@code SkillLoader.parseSkillFile} swallows the IOException from an unreadable
      * file and answers null, so the detail endpoint has to check before handing the

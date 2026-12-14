@@ -1043,7 +1043,7 @@ The retention TTL is also shown next to the [Tasks](/tasks) page title, so auto-
 
 ## Skills Promotion
 
-LLM sanitization for the **promote-to-global** flow on the [Skills](/skills) page. Promoted skills run an LLM pass that redacts embedded secrets and personal data (API keys, tokens, passwords, webhook URLs, names, emails, phone numbers, usernames), replacing each with a placeholder such as `[API_KEY]`.
+LLM sanitization for the **promote-to-global** flow on the [Skills](/skills) page. Promoted skills run an LLM pass that redacts embedded secrets and personal data (API keys, tokens, passwords, webhook URLs, names, emails, phone numbers, usernames), replacing each with a placeholder such as `[API_KEY]`. The pass reads the skill's text files: each file whose name says it is text, such as `.md`, `.sh` or `Makefile`, and each file with no extension that holds plain text, such as an Ansible inventory named `hosts` or a script. A script keeps its permission to run. A binary file, and a `LICENSE`, `NOTICE` or `COPYING` file, is published unchanged.
 
 | Key                                | Default                    | Meaning                                                                       |
 |------------------------------------|----------------------------|-------------------------------------------------------------------------------|

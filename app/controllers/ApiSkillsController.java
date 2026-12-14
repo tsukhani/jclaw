@@ -527,7 +527,7 @@ public class ApiSkillsController extends Controller {
     }
 
     private static boolean isTextFile(Path p) {
-        return SkillLoader.isTextFile(p.getFileName().toString());
+        return SkillLoader.isTextFile(p.getFileName().toString(), p);
     }
 
     /** Format a list of scanner violations for user-facing error messages. */

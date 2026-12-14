@@ -76,7 +76,7 @@ public final class SkillVaultConverter {
     public static final String SECRET = "secret";
     public static final String SETTING = "setting";
     /** A text file larger than this is not read for keys, as a binary file is not. */
-    private static final long MAX_SCANNED_BYTES = 2L * 1024 * 1024;
+    public static final long MAX_SCANNED_BYTES = 2L * 1024 * 1024;
     /** How much of a file too large to read is looked at to tell text from binary. */
     private static final int SNIFFED_BYTES = 8192;
     private static final int MAX_DECLARED = 32;

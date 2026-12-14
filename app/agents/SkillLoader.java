@@ -10,6 +10,7 @@ import play.cache.Caches;
 import services.AgentService;
 import services.EventLogger;
 import services.SkillSecrets;
+import services.SkillVaultConverter;
 import services.Tx;
 import services.WorkspaceFiles;
 
@@ -827,20 +828,43 @@ public class SkillLoader {
         // Locale.ROOT, not the default locale: a Turkish/Azeri JVM lowercases
         // 'I' to dotless 'ı', turning LICENSE/Dockerfile/*.INI into non-matches
         // and misclassifying them as binary.
-        var lower = name.toLowerCase(Locale.ROOT);
-        // A stand-in carries the type of the name underneath it, so ".env.example" is text
-        // while "payload.exe.example" stays binary and keeps its malware scan.
-        for (var marker : STANDIN_SUFFIXES) {
-            if (lower.endsWith(marker)) {
-                lower = lower.substring(0, lower.length() - marker.length());
-                break;
-            }
-        }
+        var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
         for (var ext : TEXT_EXTENSIONS) {
             if (lower.endsWith(ext)) return true;
         }
-        var baseName = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
-        return KNOWN_TEXT_FILES.contains(baseName);
+        return KNOWN_TEXT_FILES.contains(lower.substring(lower.lastIndexOf('/') + 1));
+    }
+
+    /**
+     * True when {@code name} is text by {@link #isTextFile(String)}, or when it has no extension and {@code file} holds
+     * UTF-8 with no NUL in it, as an Ansible inventory named {@code hosts} does. The file list and promotion ask this.
+     * The malware scan and conformance go by the name alone, so no file leaves the scan, or stops being a command, by
+     * what it holds.
+     */
+    public static boolean isTextFile(String name, Path file) {
+        if (isTextFile(name)) return true;
+        var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
+        return lower.substring(lower.lastIndexOf('/') + 1).lastIndexOf('.') <= 0 && holdsText(file);
+    }
+
+    private static boolean holdsText(Path file) {
+        try {
+            return Files.size(file) <= SkillVaultConverter.MAX_SCANNED_BYTES && Files.readString(file).indexOf('\0') < 0;
+        } catch (IOException _) {
+            // Files.readString refuses bytes that are not UTF-8 with a MalformedInputException.
+            return false;
+        }
+    }
+
+    /**
+     * {@code lower} without a stand-in's suffix: a stand-in carries the type of the name underneath it, so
+     * ".env.example" is text while "payload.exe.example" stays binary and keeps its malware scan.
+     */
+    private static String withoutStandIn(String lower) {
+        for (var marker : STANDIN_SUFFIXES) {
+            if (lower.endsWith(marker)) return lower.substring(0, lower.length() - marker.length());
+        }
+        return lower;
     }
 
     /** Delegates to {@link SkillVersionManager}. */

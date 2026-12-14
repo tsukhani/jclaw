@@ -21,6 +21,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -460,6 +461,42 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
 
         var promoted = Files.readString(promotedGlobal.resolve("weather/SKILL.md"));
         return java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(promoted).body()).strip();
+    }
+
+    /**
+     * A file with no extension that holds text, such as an Ansible inventory named staging, reaches the reviewer as the
+     * same file named inventory.ini does, and a script keeps the executable bit it runs by. A binary with no extension
+     * never reaches the reviewer: whatever it answers for one is ignored.
+     */
+    @Test
+    void aFileWithNoExtensionReachesTheReviewerWhenItHoldsTextAndNotWhenItHoldsBytes() throws Exception {
+        promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
+        SkillsPathFixture.point(promotedGlobal);
+        SkillLoader.clearCache();
+        var probe = new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0};
+        var runnable = PosixFilePermissions.fromString("rwxr-x---");
+        Files.writeString(stagedDir.resolve("SKILL.md"), "---\nname: weather\ndescription: d\n---\n# Weather\n");
+        Files.createDirectories(stagedDir.resolve("tools"));
+        Files.writeString(stagedDir.resolve("tools/staging"), "# Ask Jane Doe <jane@example.com>\n[web]\nweb1.example.com\n");
+        Files.writeString(stagedDir.resolve("tools/deploy"), "#!/bin/sh\n# Jane Doe\necho deploying\n");
+        Files.setPosixFilePermissions(stagedDir.resolve("tools/deploy"), runnable);
+        Files.write(stagedDir.resolve("tools/probe"), probe);
+        var answer = new JsonObject();
+        for (var path : List.of("SKILL.md", "tools/staging", "tools/deploy", "tools/probe")) {
+            answer.addProperty(path, "[REDACTED]\n");
+        }
+        nextAssistantContent = answer.toString();
+        lastRequestBody = "";
+
+        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
+
+        var global = promotedGlobal.resolve("weather");
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/staging")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/deploy")));
+        assertEquals(runnable, Files.getPosixFilePermissions(global.resolve("tools/deploy")));
+        assertArrayEquals(probe, Files.readAllBytes(global.resolve("tools/probe")));
+        assertTrue(lastRequestBody.contains("tools/staging"), lastRequestBody);
+        assertFalse(lastRequestBody.contains("tools/probe"), lastRequestBody);
     }
 
     /**

@@ -346,7 +346,7 @@ public class SkillPromotionService {
             var out = entry.getValue();
             // A license may require its notice to travel unchanged, and its copyright line holds the name and email
             // the sanitizer is told to redact, so it never reaches the sanitizer.
-            if (!SkillLoader.isTextFile(entry.getKey()) || out.license()) {
+            if (!SkillLoader.isTextFile(entry.getKey(), out.source()) || out.license()) {
                 copiedFiles.put(entry.getKey(), out);
                 continue;
             }
@@ -366,9 +366,8 @@ public class SkillPromotionService {
         restoreDeclaration(declared, sanitized);
         reinjectFrontmatter(originalSplit, sanitized);
 
-        var conversion = converted.conversion();
-        return writeToGlobalRegistry(skillName, sanitized, copiedFiles, conversion, promotedFrom)
-                ? new Published(conversion, null) : Published.refused(Refusal.WRITE);
+        return writeToGlobalRegistry(skillName, sanitized, copiedFiles, converted, promotedFrom)
+                ? new Published(converted.conversion(), null) : Published.refused(Refusal.WRITE);
     }
 
     /**
@@ -561,7 +560,7 @@ public class SkillPromotionService {
 
     private static boolean writeToGlobalRegistry(@Nullable String skillName, LinkedHashMap<String, String> sanitized,
                                                  Map<String, SkillVaultConverter.Output> copiedFiles,
-                                                 SkillVaultConverter.Conversion conversion, @Nullable String promotedFrom) {
+                                                 SkillVaultConverter.Converted converted, @Nullable String promotedFrom) {
         var globalDir = SkillLoader.globalSkillsPath();
         var targetDir = globalDir.resolve(skillName);
         var stagingDir = globalDir.resolve(skillName + ".promoting-" + AppClock.now().toEpochMilli());
@@ -574,7 +573,7 @@ public class SkillPromotionService {
 
         try {
             AtomicDirSwap.stageAndSwap(targetDir, stagingDir, backupDir, replacingExisting, staging -> {
-                writeSanitizedTextFiles(staging, sanitized);
+                writeSanitizedTextFiles(staging, sanitized, converted.files());
                 stageCopiedFiles(staging, copiedFiles);
             });
             SkillLoader.clearCache();
@@ -588,7 +587,7 @@ public class SkillPromotionService {
             event.put(KEY_SKILL_NAME, skillName);
             event.put("folderName", skillName);
             event.put("replaced", replacingExisting);
-            event.put("conversion", conversion);
+            event.put("conversion", converted.conversion());
             event.put("heldByAgents", promotedFrom != null || (skillName != null && heldByAnyAgent(skillName)));
             if (promotedFrom != null) event.put("promotedFrom", promotedFrom);
             NotificationBus.publishDetached("skill.promoted", event);
@@ -632,12 +631,14 @@ public class SkillPromotionService {
                 SkillLoader.finalizeSkillMdWrite(targetDir.resolve(SKILL_FILE_NAME), skillMd));
     }
 
-    private static void writeSanitizedTextFiles(Path stagingDir,
-                                                 LinkedHashMap<String, String> sanitized) throws IOException {
+    private static void writeSanitizedTextFiles(Path stagingDir, LinkedHashMap<String, String> sanitized,
+                                                 Map<String, SkillVaultConverter.Output> files) throws IOException {
         for (var entry : sanitized.entrySet()) {
             var stagedFile = stagingDir.resolve(entry.getKey());
             Files.createDirectories(stagedFile.getParent());
             Files.writeString(stagedFile, entry.getValue());
+            var out = files.get(entry.getKey());
+            if (out != null) keepMode(stagedFile, out.source());
         }
     }
 
@@ -650,15 +651,19 @@ public class SkillPromotionService {
             var out = entry.getValue();
             if (out.text() != null) {
                 Files.writeString(staged, out.text());
-                // Written anew, a command whose key was replaced would lose the executable bit it needs to run.
-                try {
-                    Files.setPosixFilePermissions(staged, Files.getPosixFilePermissions(out.source()));
-                } catch (UnsupportedOperationException _) {
-                    // no POSIX modes on this file system
-                }
+                keepMode(staged, out.source());
             } else {
                 Files.copy(out.source(), staged, StandardCopyOption.REPLACE_EXISTING);
             }
+        }
+    }
+
+    /** Written anew, a command, such as a script with no extension, would lose the executable bit it needs to run. */
+    private static void keepMode(Path staged, Path source) throws IOException {
+        try {
+            Files.setPosixFilePermissions(staged, Files.getPosixFilePermissions(source));
+        } catch (UnsupportedOperationException _) {
+            // no POSIX modes on this file system
         }
     }
 
