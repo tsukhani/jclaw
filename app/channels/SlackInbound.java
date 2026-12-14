@@ -143,7 +143,7 @@ public final class SlackInbound {
     public static boolean admitted(@Nullable String ownerUserId, SlackChannel.InboundMessage message,
                                    @Nullable DeliveredMessage parent, boolean agentIsMain) {
         return SlackAccessPolicy.isAllowed(ownerUserId, message.userId(), message.channelType(),
-                message.botMentioned() || parent != null, agentIsMain);
+                message.botMentioned(), parent != null, agentIsMain);
     }
 
     /** The delivered post a thread reply sits under (JCLAW-1298), or null for any other message. */

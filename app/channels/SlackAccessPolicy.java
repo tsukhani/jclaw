@@ -23,7 +23,9 @@ import org.jspecify.annotations.Nullable;
  *       which has full filesystem / shell access): with no owner it fails
  *       <b>closed</b>, reaching no one, so a full-access agent is never open.</li>
  *   <li><b>The Main Agent</b> takes part in no channel, group or group DM, its owner's
- *       mentions included (JF-1070).</li>
+ *       mentions included (JF-1070). The one message it serves there is its owner's reply in
+ *       the thread of a post JClaw delivered, such as a task result: that continues JClaw's own
+ *       post, and no one else reaches main through it.</li>
  * </ul>
  *
  * <p>Channel kind comes from the event's {@code channel_type}. Only the three explicit
@@ -36,33 +38,42 @@ public final class SlackAccessPolicy {
 
     private SlackAccessPolicy() {}
 
+    /** {@link #isAllowed(String, String, String, boolean, boolean, boolean)} for a message that replies to no delivered post. */
+    public static boolean isAllowed(@Nullable String ownerUserId, String fromUserId, String channelType,
+                                    boolean botMentioned, boolean ownerRequired) {
+        return isAllowed(ownerUserId, fromUserId, channelType, botMentioned, false, ownerRequired);
+    }
+
     /**
-     * @param ownerUserId   the binding's owner Slack user id (null / blank = unset)
-     * @param fromUserId    the sender's Slack user id
-     * @param channelType   Slack {@code channel_type} ("im"/"channel"/"group"/"mpim"), nullable
-     * @param botMentioned  whether the bot was @mentioned in this message
-     * @param ownerRequired true for the Main Agent: no channel message is served, and with no owner
-     *                      configured it reaches no one (fail closed)
+     * @param ownerUserId        the binding's owner Slack user id (null / blank = unset)
+     * @param fromUserId         the sender's Slack user id
+     * @param channelType        Slack {@code channel_type} ("im"/"channel"/"group"/"mpim"), nullable
+     * @param botMentioned       whether the bot was @mentioned in this message
+     * @param underDeliveredPost whether the message replies in the thread of a post JClaw delivered, which
+     *                           addresses the bot as a mention does (JCLAW-1298)
+     * @param ownerRequired      true for the Main Agent: in a channel only its owner's reply under a delivered
+     *                           post is served, and with no owner configured it reaches no one (fail closed)
      * @return true to serve the message, false to silently ignore it
      */
     public static boolean isAllowed(@Nullable String ownerUserId, String fromUserId, String channelType,
-                                    boolean botMentioned, boolean ownerRequired) {
-        if (ownerRequired && isGroupLike(channelType)) {
-            return false;
-        }
+                                    boolean botMentioned, boolean underDeliveredPost, boolean ownerRequired) {
         var ownerConfigured = ownerUserId != null && !ownerUserId.isBlank();
+        if (ownerRequired && isGroupLike(channelType)) {
+            return underDeliveredPost && ownerConfigured && fromUserId.equals(ownerUserId);
+        }
+        var addressed = botMentioned || underDeliveredPost;
 
         if (ownerConfigured) {
             // Private: only the owner. A channel still needs the @mention so the bot
             // isn't triggered by every owner message.
             var fromOwner = fromUserId.equals(ownerUserId);
-            return isGroupLike(channelType) ? (botMentioned && fromOwner) : fromOwner;
+            return isGroupLike(channelType) ? (addressed && fromOwner) : fromOwner;
         }
         if (ownerRequired) {
             return false; // a full-access agent (main) must have an owner — fail closed
         }
         // Shared: DM open to anyone; channels mention-gated (any member).
-        return !isGroupLike(channelType) || botMentioned;
+        return !isGroupLike(channelType) || addressed;
     }
 
     private static boolean isGroupLike(String channelType) {

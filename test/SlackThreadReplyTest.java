@@ -53,6 +53,27 @@ class SlackThreadReplyTest extends UnitTest {
     }
 
     @Test
+    void theOwnersReplyUnderADeliveredPostReachesTheMainAgentInAChannel() {
+        var channel = deliveredPost("the briefing");
+        var ownerReply = reply(channel, "1700.000100", OWNER, "why?");
+        var guestReply = reply(channel, "1700.000100", "UOTHER", "why?");
+        var parent = SlackInbound.deliveredParent(ownerReply);
+
+        assertEquals(List.of(true, false, false), List.of(
+                        SlackInbound.admitted(OWNER, ownerReply, parent, true),
+                        SlackInbound.admitted(OWNER, guestReply, parent, true),
+                        SlackInbound.admitted(null, ownerReply, parent, true)),
+                "[the owner's reply, another member's reply, any reply with no owner set]");
+    }
+
+    @Test
+    void theMainAgentStillIgnoresItsOwnersReplyUnderAnyOtherThread() {
+        var msg = reply(deliveredPost("the briefing"), "1700.999999", OWNER, "why?");
+
+        assertFalse(SlackInbound.admitted(OWNER, msg, SlackInbound.deliveredParent(msg), true));
+    }
+
+    @Test
     void onlyTheThreadsFirstReplyCarriesThePost() {
         var parent = SlackInbound.deliveredParent(reply(deliveredPost("the briefing"), "1700.000100", OWNER, "x"));
 

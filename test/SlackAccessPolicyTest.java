@@ -2,6 +2,8 @@ import channels.SlackAccessPolicy;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.List;
+
 /**
  * Unit coverage for the JCLAW-354 access matrix in {@link SlackAccessPolicy}.
  *
@@ -35,6 +37,28 @@ class SlackAccessPolicyTest extends UnitTest {
                 "the owner still needs to @mention in a channel");
         assertFalse(SlackAccessPolicy.isAllowed(OWNER, GUEST, "mpim", true, false),
                 "group DMs are private too when an owner is set");
+    }
+
+    @Test
+    void inAChannelTheMainAgentServesOnlyItsOwnersReplyUnderADeliveredPost() {
+        for (var kind : new String[] {"channel", "group", "mpim"}) {
+            assertEquals(List.of(true, false, false, false), List.of(
+                            SlackAccessPolicy.isAllowed(OWNER, OWNER, kind, false, true, true),
+                            SlackAccessPolicy.isAllowed(OWNER, OWNER, kind, true, false, true),
+                            SlackAccessPolicy.isAllowed(OWNER, GUEST, kind, true, true, true),
+                            SlackAccessPolicy.isAllowed(null, OWNER, kind, true, true, true)),
+                    kind + ": [owner's reply under a post, owner's mention, a guest's mentioned reply, no owner set]");
+        }
+    }
+
+    @Test
+    void aReplyUnderADeliveredPostAddressesACustomAgentsBotAsAMentionDoes() {
+        assertEquals(List.of(true, false, true, true), List.of(
+                        SlackAccessPolicy.isAllowed(OWNER, OWNER, "channel", false, true, false),
+                        SlackAccessPolicy.isAllowed(OWNER, GUEST, "channel", false, true, false),
+                        SlackAccessPolicy.isAllowed(null, GUEST, "channel", false, true, false),
+                        SlackAccessPolicy.isAllowed(OWNER, OWNER, "im", false, true, true)),
+                "[owner set: the owner, a guest; no owner: any member; main's DM thread]");
     }
 
     @Test
