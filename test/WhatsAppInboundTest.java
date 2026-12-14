@@ -307,9 +307,15 @@ class WhatsAppInboundTest extends UnitTest {
     }
 
     /** What dispatching {@code msg} logged, called outside a transaction as the webhook and the socket call it. */
+    /**
+     * Leaves out the line a message logs when it waits for the one before it from its chat (JF-1024): whether it
+     * waits depends on whether that hand-off's thread has finished, and ChannelInboundOrderTest pins the wait.
+     */
     private static List<String> dispatched(WhatsAppBinding binding, WhatsAppInboundMessage msg) {
         return EventLogger.captureForTest(() -> WhatsAppInbound.dispatchMessage(binding, msg))
-                .stream().map(EventLogger.Captured::message).toList();
+                .stream().map(EventLogger.Captured::message)
+                .filter(m -> !m.equals("A message waits until the earlier one from its chat has reached the conversation"))
+                .toList();
     }
 
     private static boolean isRecorded(String id) {

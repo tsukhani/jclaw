@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1403,10 +1404,10 @@ public class AgentRunner {
      *                    virtual thread once the persisted message id is
      *                    known
      */
-    public static void processInboundForAgentStreaming(
+    public static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory) {
-        ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory);
+        return ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory);
     }
 
     /**
@@ -1427,11 +1428,11 @@ public class AgentRunner {
      * @param attachments staged file metadata to finalize against the new
      *                    user message; empty list is the text-only path
      */
-    public static void processInboundForAgentStreaming(
+    public static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments) {
-        ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
+        return ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
                 sinkFactory, attachments);
     }
 
@@ -1459,12 +1460,12 @@ public class AgentRunner {
      *                    such as a task's result quoted or forwarded into it, which marks the
      *                    conversation as having read outside content (JF-717)
      */
-    public static void processInboundForAgentStreaming(
+    public static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments,
             @Nullable String chatType, boolean carriesOutsideText) {
-        ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
+        return ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
                 sinkFactory, attachments, chatType, carriesOutsideText);
     }
 

@@ -8,6 +8,9 @@ import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import services.Tx;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
 /**
  * JCLAW-1231: the inbound Telegram turn, once. The webhook controller and the polling
  * runner each carried a copy — attachment staging, conversation keying, sender
@@ -32,15 +35,15 @@ public final class TelegramInboundTurn {
      * @param bindingAgent        the binding's default agent; a forum topic may route
      *                            the turn to an override agent instead
      */
-    public static void run(Long bindingId, String botToken, String ownerTelegramUserId,
-                           Agent bindingAgent, InboundMessage message) {
+    public static CompletionStage<?> run(Long bindingId, String botToken, String ownerTelegramUserId,
+                                         Agent bindingAgent, InboundMessage message) {
         final String chatId = message.chatId();
         try {
             // JCLAW-136: download each attachment into workspace staging. Rejections (size
             // exceeded, network failures) reply to the user rather than dropping silently.
             var inputs = TelegramChannel.prepareInboundAttachments(
                     botToken, chatId, bindingAgent, message);
-            if (inputs == null) return; // prepareInboundAttachments already replied + logged
+            if (inputs == null) return CompletableFuture.completedFuture(null); // already replied + logged
 
             final String chatType = message.chatType();
             // JCLAW-370: a DM keys off the binding owner; an allowed group/supergroup keys
@@ -64,16 +67,14 @@ public final class TelegramInboundTurn {
             // to the planner on seal; the factory defers construction until AgentRunner has
             // resolved the conversation id. JCLAW-387 B4: the chat.type stamps the new
             // conversation (plain DM vs group history caps).
-            DangerousActionGate.withOwnerInitiated(ownerInitiated,
-                    () -> DangerousActionGate.withSender(message.fromId(), () -> {
-                AgentRunner.processInboundForAgentStreaming(
-                        runAgent, CHANNEL_NAME, peerId, turn.text(),
-                        convId -> new TelegramStreamingSink(
-                                botToken, chatId, bindingAgent, convId, chatType,
-                                message.messageId(), message.messageThreadId()),
-                        inputs, chatType, turn.carriesOutsideText());
-                return null;
-            }));
+            return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                    () -> DangerousActionGate.withSender(message.fromId(),
+                            () -> AgentRunner.processInboundForAgentStreaming(
+                                    runAgent, CHANNEL_NAME, peerId, turn.text(),
+                                    convId -> new TelegramStreamingSink(
+                                            botToken, chatId, bindingAgent, convId, chatType,
+                                            message.messageId(), message.messageThreadId()),
+                                    inputs, chatType, turn.carriesOutsideText())));
         } catch (Exception e) {
             EventLogger.error(LOG_CATEGORY, Agent.nameOf(bindingAgent), CHANNEL_NAME,
                     "Error processing message for binding %d: %s".formatted(bindingId, e.getMessage()));
@@ -81,7 +82,20 @@ public final class TelegramInboundTurn {
             // only, leaving them waiting on a turn that had already died (JCLAW-1231).
             TelegramChannel.forToken(botToken).sendText(chatId,
                     "Sorry, an error occurred processing your message.");
+            return CompletableFuture.completedFuture(null);
         }
+    }
+
+    /** The chat {@code message} came from, as {@link InboundOrder} keeps it: one conversation, as a forum topic is. */
+    public static String chatKey(Long bindingId, InboundMessage message) {
+        return bindingId + ":" + message.chatId() + ":" + message.messageThreadId();
+    }
+
+    /** {@link #run} on a thread of its own, once the message its chat sent before it has been taken in. */
+    public static void runInOrder(String threadName, Long bindingId, String botToken, String ownerTelegramUserId,
+                                  Agent bindingAgent, InboundMessage message) {
+        InboundOrder.shared().submit(CHANNEL_NAME, chatKey(bindingId, message), threadName,
+                () -> run(bindingId, botToken, ownerTelegramUserId, bindingAgent, message));
     }
 
     /**

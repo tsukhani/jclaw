@@ -14,6 +14,8 @@ import slash.Commands;
 import utils.AppClock;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Shared WhatsApp inbound dispatch (JCLAW-446/450), independent of how the message
@@ -90,7 +92,8 @@ public final class WhatsAppInbound {
         EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                 "Message received from %s in %s".formatted(msg.from(), msg.chatId()));
 
-        Thread.ofVirtual().name("whatsapp-inbound").start(() -> processMessage(bindingId, msg));
+        InboundOrder.shared().submit(CHANNEL_WHATSAPP, chatKey(bindingId, msg), "whatsapp-inbound",
+                () -> processMessage(bindingId, msg));
     }
 
     /**
@@ -116,7 +119,7 @@ public final class WhatsAppInbound {
                         msg.from()));
     }
 
-    private static void processMessage(Long bindingId, WhatsAppInboundMessage msg) {
+    private static CompletionStage<?> processMessage(Long bindingId, WhatsAppInboundMessage msg) {
         try {
             // Re-resolve binding + agent on this virtual thread; bail if the binding
             // was deleted/disabled between accept and dispatch.
@@ -125,7 +128,7 @@ public final class WhatsAppInbound {
                 if (b == null || !b.enabled) return null;
                 return new ResolvedBinding(b, b.agent);
             });
-            if (resolved == null || resolved.agent() == null) return;
+            if (resolved == null || resolved.agent() == null) return CompletableFuture.completedFuture(null);
             var binding = resolved.binding();
             var agent = resolved.agent();
 
@@ -134,24 +137,27 @@ public final class WhatsAppInbound {
                 EventLogger.warn(CATEGORY_CHANNEL, agent.name, CHANNEL_WHATSAPP,
                         "No outbound channel for binding %d (transport %s) — message not processed"
                                 .formatted(bindingId, binding.transport));
-                return;
+                return CompletableFuture.completedFuture(null);
             }
 
             var attachments = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
             var peerId = conversationPeerId(msg);
             var turn = turnText(msg);
             // In a group the sender is what makes a queued message one member's (JF-237).
-            DangerousActionGate.withSender(msg.from(), () -> {
-                AgentRunner.processInboundForAgentStreaming(
-                        agent, CHANNEL_WHATSAPP, peerId, turn.text(),
-                        _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
-                        attachments, msg.chatType(), turn.carriesOutsideText());
-                return null;
-            });
+            return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
+                    agent, CHANNEL_WHATSAPP, peerId, turn.text(),
+                    _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
+                    attachments, msg.chatType(), turn.carriesOutsideText()));
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                     "Error processing message: %s".formatted(e.getMessage()));
+            return CompletableFuture.completedFuture(null);
         }
+    }
+
+    /** The chat {@code msg} came from, as {@link InboundOrder} keeps it: its conversation's peer on the binding. */
+    public static String chatKey(Long bindingId, WhatsAppInboundMessage msg) {
+        return bindingId + ":" + conversationPeerId(msg);
     }
 
     /**

@@ -631,8 +631,7 @@ public final class TelegramPollingRunner {
      */
     private static void dispatchMerged(Long bindingId, String sendToken, Agent sendAgent,
                                        String ownerKey, InboundMessage merged) {
-        Thread.ofVirtual().name("telegram-dispatch").start(() ->
-                TelegramInboundTurn.run(bindingId, sendToken, ownerKey, sendAgent, merged));
+        TelegramInboundTurn.runInOrder("telegram-dispatch", bindingId, sendToken, ownerKey, sendAgent, merged);
     }
 
     /**

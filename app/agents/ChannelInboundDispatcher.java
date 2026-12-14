@@ -2,6 +2,7 @@ package agents;
 
 import channels.ChannelRegistry;
 import channels.ChannelStreamingSink;
+import channels.InboundOrder;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
@@ -15,6 +16,8 @@ import services.Tx;
 import slash.Commands;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -99,9 +102,11 @@ final class ChannelInboundDispatcher {
      * Streaming-aware counterpart to {@link #processInboundForAgent}: wires
      * LLM tokens into a {@link ChannelStreamingSink} so the user
      * sees progressive edits rather than waiting for the full response
-     * (JCLAW-94). {@link AgentRunner#runStreaming} starts its own virtual thread, so
-     * this call returns immediately after queue acquisition; the sink is
-     * sealed asynchronously when the LLM call completes.
+     * (JCLAW-94). The turn runs on a virtual thread of its own, so this call returns
+     * before the message is taken in; the stage it returns completes once it has been,
+     * as the running turn, queued behind one, or answered as a command, which is what a
+     * chat's next message waits for (JF-1024). The sink is sealed asynchronously when
+     * the LLM call completes.
      *
      * <p>The sink receives text-only tokens (reasoning and status callbacks
      * are no-ops). On completion the full response is handed to
@@ -118,10 +123,10 @@ final class ChannelInboundDispatcher {
      *                     virtual thread once the persisted message id is
      *                     known
      */
-    static void processInboundForAgentStreaming(
+    static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory) {
-        processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory,
+        return processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory,
                 List.of(), null, false);
     }
 
@@ -143,11 +148,11 @@ final class ChannelInboundDispatcher {
      * @param attachments staged file metadata to finalize against the new
      *                    user message; empty list is the text-only path
      */
-    static void processInboundForAgentStreaming(
+    static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments) {
-        processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory,
+        return processInboundForAgentStreaming(agent, channelType, peerId, text, sinkFactory,
                 attachments, null, false);
     }
 
@@ -174,7 +179,7 @@ final class ChannelInboundDispatcher {
      * @param carriesOutsideText whether {@code text} carries words its sender did not write,
      *                    such as a task's result quoted or forwarded into it
      */
-    static void processInboundForAgentStreaming(
+    static CompletionStage<?> processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments,
@@ -210,6 +215,8 @@ final class ChannelInboundDispatcher {
             if (sideSink != null && (current == null || !ConversationQueue.isBusy(current.id))) {
                 sideSink.startTypingHeartbeat();
             }
+            // The side answer stays out of the conversation, so the chat's next message need not wait for it (JF-1024).
+            if (sideSink != null) InboundOrder.takenIn();
             var result = compactSink == null
                     ? Commands.execute(cmd, agent, channelType, peerId, current, args, ownerInitiated)
                     : ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) status -> {
@@ -228,7 +235,7 @@ final class ChannelInboundDispatcher {
             if (result.responseText() != null && !result.responseText().isEmpty()) {
                 slashSink.seal(result.responseText());
             }
-            return;
+            return CompletableFuture.completedFuture(null);
         }
         // JCLAW-430: /start always introduces the bot via the LLM. Telegram
         // auto-sends /start on first open, and a user can re-invoke it anytime.
@@ -277,9 +284,11 @@ final class ChannelInboundDispatcher {
                 sink::seal,              // onComplete — final edit / planner fallback
                 sink::errorFallback,     // onError — delete placeholder + send error
                 () -> endCancelled(sink, isCancelled));
+        var admission = new CompletableFuture<AgentRunner.TurnStart>();
         // A stop ends the sink with its notice itself (JF-197b): every sink's stop is safe from another thread.
         StreamingAgentRunner.runStreaming(agent, conversation.id, channelType, peerId, turnText,
-                isCancelled, cb, null, attachments, null, sink::stop);
+                isCancelled, cb, null, attachments, admission, sink::stop);
+        return admission;
     }
 
     /** The conversation {@code cmd} acts on: none for {@code /new}, and for a refused command only one that exists. */

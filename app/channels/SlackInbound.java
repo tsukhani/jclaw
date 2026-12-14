@@ -13,6 +13,8 @@ import slash.Commands;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Shared Slack inbound dispatch (JCLAW-351), independent of how the event arrived.
@@ -84,12 +86,10 @@ public final class SlackInbound {
         // Bound around the whole virtual thread, which is where the turn actually runs.
         final boolean ownerInitiated = binding.ownerUserId != null
                 && binding.ownerUserId.equals(message.userId());
-        Thread.ofVirtual().name("slack-inbound").start(() ->
-                DangerousActionGate.withOwnerInitiated(ownerInitiated,
-                        () -> DangerousActionGate.withSender(message.userId(), () -> {
-                            processMessage(bindingId, botToken, teamId, message, parent);
-                            return null;
-                        })));
+        InboundOrder.shared().submit(CHANNEL_SLACK, chatKey(bindingId, message), "slack-inbound",
+                () -> DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                        () -> DangerousActionGate.withSender(message.userId(),
+                                () -> processMessage(bindingId, botToken, teamId, message, parent))));
     }
 
     /**
@@ -170,8 +170,9 @@ public final class SlackInbound {
         return !peerId.startsWith("D");
     }
 
-    private static void processMessage(Long bindingId, String botToken, @Nullable String teamId,
-                                       SlackChannel.InboundMessage message, @Nullable DeliveredMessage parent) {
+    private static CompletionStage<?> processMessage(Long bindingId, String botToken, @Nullable String teamId,
+                                                     SlackChannel.InboundMessage message,
+                                                     @Nullable DeliveredMessage parent) {
         try {
             // JCLAW-83: capture the inbound thread_ts so the reply lands in-thread
             // (null for a non-threaded message → posts at channel level).
@@ -183,7 +184,7 @@ public final class SlackInbound {
                 return (b == null || !b.enabled) ? null : b.agent;
             });
             if (agent == null) {
-                return; // binding deleted/disabled between accept and dispatch
+                return CompletableFuture.completedFuture(null); // binding deleted/disabled between accept and dispatch
             }
             // JCLAW-344: download inbound files (files:read) into the agent's staging
             // dir so the runner gets a vision / transcription turn. Rejected files
@@ -200,7 +201,7 @@ public final class SlackInbound {
             // factory owns the per-binding bot token + channel/thread;
             // processInboundForAgentStreaming invokes startTypingHeartbeat before the
             // LLM. The sink streams natively in assistant threads, else posts a reply.
-            AgentRunner.processInboundForAgentStreaming(
+            return AgentRunner.processInboundForAgentStreaming(
                     agent, CHANNEL_SLACK, message.channelId(), turn.text(),
                     _ -> new SlackStreamingSink(message.channelId(), threadTs, message.userId(), botToken, teamId,
                             agent.name),
@@ -208,7 +209,13 @@ public final class SlackInbound {
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Error processing message: %s".formatted(e.getMessage()));
+            return CompletableFuture.completedFuture(null);
         }
+    }
+
+    /** The chat {@code message} came from, as {@link InboundOrder} keeps it: its channel, one conversation. */
+    public static String chatKey(Long bindingId, SlackChannel.InboundMessage message) {
+        return bindingId + ":" + message.channelId();
     }
 
     /**

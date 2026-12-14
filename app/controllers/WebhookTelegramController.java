@@ -337,18 +337,18 @@ public class WebhookTelegramController extends Controller {
         // text-reassembly lane and a forwarded photo into the media-group lane.
         if (isForward) {
             TelegramForwardCoalesceBuffer.add(message, merged ->
-                    dispatchOffThread(THREAD_NAME_PROCESS, () -> processMessage(ctx, merged)));
+                    processMessage(ctx, merged));
         } else if (TelegramInboundTextBuffer.isEligible(message)) {
             TelegramInboundTextBuffer.add(message, merged ->
-                    dispatchOffThread(THREAD_NAME_PROCESS, () -> processMessage(ctx, merged)));
+                    processMessage(ctx, merged));
         } else {
             TelegramMediaGroupBuffer.add(message, merged ->
-                    dispatchOffThread(THREAD_NAME_PROCESS, () -> processMessage(ctx, merged)));
+                    processMessage(ctx, merged));
         }
     }
 
     private static void processMessage(BindingCtx ctx, InboundMessage message) {
-        TelegramInboundTurn.run(ctx.bindingId(), ctx.botToken(), ctx.telegramUserId(),
+        TelegramInboundTurn.runInOrder(THREAD_NAME_PROCESS, ctx.bindingId(), ctx.botToken(), ctx.telegramUserId(),
                 ctx.agent(), message);
     }
 }
