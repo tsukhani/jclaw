@@ -33,9 +33,8 @@ import java.util.List;
  * <p>This class stays the single public send facade: the {@link TelegramChannel}
  * adapter holds one of these (built in its constructors) and delegates to it, so
  * external callers keep talking to {@code TelegramChannel} while the send
- * machinery lives in the collaborators. The two static text helpers
- * ({@link #chunk}, {@link #withChunkMarker}) delegate to
- * {@link TelegramMessageSender} so their outward call sites stay stable.
+ * machinery lives in the collaborators. The static {@link #withChunkMarker}
+ * delegates to {@link TelegramMessageSender} so its outward call site stays stable.
  */
 class TelegramSender {
 
@@ -343,15 +342,5 @@ class TelegramSender {
      */
     public static String withChunkMarker(String chunk, int index, int total) {
         return TelegramMessageSender.withChunkMarker(chunk, index, total);
-    }
-
-    /**
-     * Split {@code text} into chunks at most {@code maxLen} characters long, biasing
-     * breaks toward paragraph → line → word boundaries before a hard cut. Kept as a
-     * static entry point on the facade so {@link TelegramChannel#chunk} stays stable;
-     * the implementation lives in {@link TelegramMessageSender}.
-     */
-    public static List<String> chunk(String text, int maxLen) {
-        return TelegramMessageSender.chunk(text, maxLen);
     }
 }

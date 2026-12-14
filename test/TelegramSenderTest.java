@@ -25,8 +25,6 @@ import java.util.List;
  *   <li>{@code sendTextWithRetry} through {@code sendText} — the single
  *       scheduled retry after a 429 (honoring {@code retry_after}) and the
  *       exhausted-retry failure;</li>
- *   <li>the {@code chunk} boundary-bias contract (paragraph → line → word →
- *       hard cut);</li>
  *   <li>typing-action outcome mapping (401 → UNAUTHORIZED vs 5xx → FAILED);</li>
  *   <li>reply/thread/caption params riding every single-file media upload and
  *       {@code sendMediaGroup}, plus bot-sent-id cache recording;</li>
@@ -210,48 +208,6 @@ class TelegramSenderTest extends UnitTest {
         } finally {
             TelegramChannel.clearForTest(token);
         }
-    }
-
-    // ─── chunk(): boundary-bias contract ─────────────────────────────────
-
-    @Test
-    void chunk_nullAndShortInputsPassThrough() {
-        assertEquals(List.of(""), TelegramChannel.chunk(null, 10),
-                "null text normalizes to a single empty chunk");
-        assertEquals(List.of(""), TelegramChannel.chunk("", 10),
-                "empty text stays a single empty chunk");
-        assertEquals(List.of("short"), TelegramChannel.chunk("short", 10),
-                "text within the budget is returned unsplit");
-    }
-
-    @Test
-    void chunk_prefersParagraphThenLineThenWordBoundaries() {
-        String para = "A".repeat(30);
-        assertEquals(List.of(para, para),
-                TelegramChannel.chunk(para + "\n\n" + para, 40),
-                "a paragraph break inside the window wins and is consumed");
-
-        String line = "B".repeat(20);
-        assertEquals(List.of(line, line),
-                TelegramChannel.chunk(line + "\n" + line, 30),
-                "without a paragraph break, a newline is the next-best split");
-
-        assertEquals(List.of("aaaa bbbb", "cccc"),
-                TelegramChannel.chunk("aaaa bbbb cccc", 9),
-                "without any newline, the last space inside the window splits");
-    }
-
-    @Test
-    void chunk_hardCutsUnbreakableRunsWithoutLosingContent() {
-        String unbreakable = "x".repeat(25);
-        var chunks = TelegramChannel.chunk(unbreakable, 10);
-        assertEquals(List.of("x".repeat(10), "x".repeat(10), "x".repeat(5)), chunks,
-                "an unbreakable run hard-cuts at the budget");
-        for (var c : chunks) {
-            assertTrue(c.length() <= 10, "no chunk may exceed the budget: " + c.length());
-        }
-        assertEquals(unbreakable, String.join("", chunks),
-                "hard cuts must not drop characters");
     }
 
     // ─── sendPoll: bot-sent-id recording + question guard (JCLAW-387 C1) ─

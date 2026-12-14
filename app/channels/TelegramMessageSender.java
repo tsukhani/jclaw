@@ -398,31 +398,6 @@ final class TelegramMessageSender {
         return allOk;
     }
 
-    /**
-     * Split {@code text} into chunks at most {@code maxLen} characters long, biasing
-     * breaks toward paragraph → line → word boundaries before a hard cut. Markdown
-     * formatting that spans a chunk boundary may render awkwardly — acceptable for an
-     * MVP chunker; a per-channel formatter is the cleaner long-term fix.
-     */
-    static List<String> chunk(String text, int maxLen) {
-        if (text == null || text.isEmpty()) return List.of(text == null ? "" : text);
-        if (text.length() <= maxLen) return List.of(text);
-        var out = new ArrayList<String>();
-        int start = 0;
-        while (text.length() - start > maxLen) {
-            int end = start + maxLen;
-            int split = text.lastIndexOf("\n\n", end);
-            int skip = 2;
-            if (split <= start) { split = text.lastIndexOf('\n', end); skip = 1; }
-            if (split <= start) { split = text.lastIndexOf(' ', end); skip = 1; }
-            if (split <= start) { split = end; skip = 0; }
-            out.add(text.substring(start, split));
-            start = split + skip;
-        }
-        if (start < text.length()) out.add(text.substring(start));
-        return out;
-    }
-
     // ── Per-instance text send path ──
 
     SendResult trySend(String peerId, String text) {

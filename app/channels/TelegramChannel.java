@@ -423,16 +423,6 @@ public class TelegramChannel implements Channel {
     }
 
     /**
-     * Split {@code text} into chunks at most {@code maxLen} characters long, biasing
-     * breaks toward paragraph → line → word boundaries before a hard cut. Markdown
-     * formatting that spans a chunk boundary may render awkwardly — acceptable for an
-     * MVP chunker; a per-channel formatter is the cleaner long-term fix.
-     */
-    public static List<String> chunk(String text, int maxLen) {
-        return TelegramSender.chunk(text, maxLen);
-    }
-
-    /**
      * JCLAW-339: register {@code url} as the bot's webhook, passing
      * {@code secretToken} (null skips it) so Telegram echoes it back in the
      * {@code X-Telegram-Bot-Api-Secret-Token} header. Telegram stops its own
