@@ -784,6 +784,17 @@ class JClawApiToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void discoverOffersAnAgentTheTagAddAndRemoveAndNoWholeListReplace() {
+        var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/conversations/{id}/tags\"}", null)
+                .lines().filter(l -> l.startsWith("- ")).toList();
+        assertEquals(List.of(
+                "- DELETE /api/conversations/{id}/tags - Remove tags from a conversation, keeping the others; "
+                        + "answers the rest normalized and sorted  [body: tags]",
+                "- POST /api/conversations/{id}/tags - Add tags to a conversation, keeping the others; answers them "
+                        + "all normalized and sorted  [body: tags]"), lines);
+    }
+
+    @Test
     void discoverIncludesOpenEndpoints() {
         var out = asOwner("{\"action\":\"discover\"}", null);
         assertTrue(out.contains("/api/status"), "OPEN /api/status must be discovered: " + out);
@@ -1026,7 +1037,6 @@ class JClawApiToolTest extends TransactionalUnitTest {
             PUT /api/conversations/{id}/name
             PUT /api/conversations/{id}/pin
             PUT /api/conversations/{id}/star
-            PUT /api/conversations/{id}/tags
             PUT /api/conversations/{id}/thinking-override
             PUT /api/mcp-servers/{id}
             PUT /api/prompts/{id}

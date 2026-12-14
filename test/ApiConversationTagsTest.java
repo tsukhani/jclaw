@@ -429,7 +429,7 @@ class ApiConversationTagsTest extends FunctionalTest {
     }
 
     @Test
-    void anAgentSeesOnlyItsOwnTagsInUseAndTagsOnlyItsOwnConversations() {
+    void anAgentSeesOnlyItsOwnTagsInUse() {
         login();
         long[] seeded = Tx.run(() -> {
             var caller = newAgent("tags-scope-caller");
@@ -437,24 +437,34 @@ class ApiConversationTagsTest extends FunctionalTest {
             return new long[]{caller.id, newConv(caller, "own"), newConv(alien, "alien")};
         });
         long callerId = seeded[0];
-        long ownId = seeded[1];
-        long alienId = seeded[2];
-        assertIsOk(putTags(ownId, "[\"mine\"]"));
-        assertIsOk(putTags(alienId, "[\"theirs\"]"));
+        assertIsOk(putTags(seeded[1], "[\"mine\"]"));
+        assertIsOk(putTags(seeded[2], "[\"theirs\"]"));
         clearCookies();
 
         var inUse = asAgent(() -> GET(agentRequest(callerId), "/api/conversations/tags"));
         assertEquals("[{\"tag\":\"mine\",\"count\":1}]", getContent(inUse));
+    }
 
-        var own = asAgent(() -> PUT(agentRequest(callerId), "/api/conversations/" + ownId + "/tags", JSON,
-                "{\"tags\": [\"mine\", \"more\"]}"));
-        assertEquals("{\"tags\":[\"mine\",\"more\"]}", getContent(own));
+    @Test
+    void anAgentCannotReplaceATagListSoTheOperatorsTagsStayAndItAddsInstead() {
+        login();
+        long[] seeded = Tx.run(() -> {
+            var caller = newAgent("tags-replace-caller");
+            return new long[]{caller.id, newConv(caller, "own")};
+        });
+        long callerId = seeded[0];
+        long ownId = seeded[1];
+        String url = "/api/conversations/" + ownId + "/tags";
+        assertIsOk(putTags(ownId, "[\"operator note\"]"));
+        clearCookies();
 
-        var alien = asAgent(() -> PUT(agentRequest(callerId), "/api/conversations/" + alienId + "/tags", JSON,
-                "{\"tags\": [\"hijacked\"]}"));
-        assertEquals(403, alien.status.intValue());
-        assertEquals("Conversation " + alienId + " belongs to another agent.", errorMessage(alien));
-        assertEquals(List.of("theirs"), storedTags(alienId));
+        var replace = asAgent(() -> PUT(agentRequest(callerId), url, JSON, "{\"tags\": [\"agent note\"]}"));
+        assertEquals(403, replace.status.intValue());
+        assertEquals("This endpoint is operator-only; an agent principal cannot call it.", errorMessage(replace));
+        assertEquals(List.of("operator note"), storedTags(ownId));
+
+        var added = asAgent(() -> POST(agentRequest(callerId), url, JSON, "{\"tags\": [\"agent note\"]}"));
+        assertEquals("{\"tags\":[\"agent note\",\"operator note\"]}", getContent(added));
     }
 
     // ── deletes ───────────────────────────────────────────────────────

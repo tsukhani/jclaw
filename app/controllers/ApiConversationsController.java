@@ -1594,8 +1594,8 @@ public class ApiConversationsController extends Controller {
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = TagsRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = TagsResponse.class)))
     @Operation(summary = "Replace a conversation's tags; answers them normalized and sorted")
-    @AgentAccess(value = OWN_ONLY,
-            reason = "conversation metadata, reversible in one call, like rename, star and pin")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "an agent sending the tags it means to set would delete the operator's; it adds and removes")
     public static void setConversationTags(Long id) {
         editTags(id, ConversationTags::replace);
     }

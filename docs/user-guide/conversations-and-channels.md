@@ -70,7 +70,7 @@ Adding or removing a tag changes only that tag. A tag an agent added while the p
 
 JClaw stores each tag in lowercase, with extra spaces removed, so `Q3  Launch` becomes `q3 launch`. A tag has at most 40 characters and cannot contain a comma. A conversation has at most 20 tags. If JClaw refuses a tag, the reason shows under the editor and nothing changes. A subagent run's transcript takes no tags.
 
-Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)).
+Use `tag:` in the filter bar to list the conversations that carry a tag. It combines with every other filter key, and a saved view keeps it. An agent with the `conversation_tag` tool can tag its own conversations too (see [Agents](/guide#agents)). An agent, with that tool or with `jclaw_api`, adds or removes only the tags it names. It cannot replace a conversation's whole tag list, so your other tags stay.
 
 ### Links
 
