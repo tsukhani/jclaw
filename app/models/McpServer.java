@@ -6,6 +6,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Index;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.Cache;
 import org.hibernate.annotations.CacheConcurrencyStrategy;
@@ -184,6 +185,18 @@ public class McpServer extends TimestampedModel {
 
     @Column(name = "last_disconnected_at")
     public Instant lastDisconnectedAt;
+
+    /**
+     * When JClaw turned this server off for failing too many connects in a row (JF-1063): the stored status cannot
+     * say so, since turning a server off by hand writes it too. Cleared once the server is turned back on.
+     */
+    @Column(name = "turned_off_at")
+    public Instant turnedOffAt;
+
+    @PreUpdate
+    void clearTurnedOffOnceOn() {
+        if (enabled) turnedOffAt = null;
+    }
 
     /**
      * The registry tool name for {@code action} on the server named {@code serverName} —

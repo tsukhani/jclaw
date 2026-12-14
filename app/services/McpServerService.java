@@ -126,8 +126,10 @@ public final class McpServerService {
             // watchdog; the DB column lags behind by however long the
             // background persistStatus call takes to commit. For rows with
             // no in-memory entry (disabled or never connected), the manager
-            // returns DISCONNECTED naturally.
-            var liveStatus = McpConnectionManager.status(row.name).name();
+            // returns DISCONNECTED naturally, except a server JClaw turned off, which stays red until turned back on.
+            var liveStatus = !row.enabled && row.turnedOffAt != null
+                    ? McpServer.Status.ERROR.name()
+                    : McpConnectionManager.status(row.name).name();
             // JCLAW-288: same live-preferred read for lastError. Fall back to
             // the persisted column when the manager has no entry (e.g.
             // disabled rows after restart).

@@ -17,10 +17,12 @@ import services.EventLogger;
 import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -219,6 +221,64 @@ class McpConnectStopTest extends UnitTest {
     }
 
     @Test
+    void aServerJClawTurnedOffReadsAsAnErrorWithItsReason() {
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "1");
+        var server = seed(FAILS);
+
+        McpConnectionManager.connect(server);
+        await(() -> !enabled(server), "the server is turned off");
+
+        var view = McpServerService.View.of(reload(server));
+        assertEquals("ERROR", view.status());
+        assertEquals("JClaw turned this server off after it failed 1 connect. The last one failed:\n" + ERROR,
+                view.lastError());
+    }
+
+    @Test
+    void aFailingServerTurnedOffByHandReadsAsDisconnected() {
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "0");
+        var server = seed(FAILS);
+        McpConnectionManager.connect(server);
+        await(() -> reload(server).status == McpServer.Status.ERROR, "the connect fails");
+
+        turnOffByHand(server);
+
+        assertEquals("DISCONNECTED", McpServerService.View.of(reload(server)).status());
+    }
+
+    @Test
+    void turningAServerBackOnClearsTheMarkSoALaterTurnOffByHandReadsAsDisconnected() {
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "1");
+        var server = seed(FAILS);
+        McpConnectionManager.connect(server);
+        await(() -> !enabled(server), "the server is turned off");
+        assertNotNull(reload(server).turnedOffAt);
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "0");
+
+        var row = Tx.run(() -> {
+            McpServer found = McpServer.findById(server.id);
+            found.enabled = true;
+            found.save();
+            return found;
+        });
+        McpServerService.syncRuntime(row);
+        assertNull(reload(server).turnedOffAt);
+        turnOffByHand(server);
+
+        assertEquals("DISCONNECTED", McpServerService.View.of(reload(server)).status());
+    }
+
+    @Test
+    void aTurnedOffServerWithNoLiveEntryReadsAsAnErrorAsAfterARestart() {
+        var marked = seedOff(AppClock.now());
+        var byHand = seedOff(null);
+
+        assertEquals(List.of("ERROR", "DISCONNECTED"),
+                Stream.of(marked, byHand).map(s -> McpServerService.View.of(reload(s)).status()).toList());
+        assertEquals("JClaw turned this server off.", McpServerService.View.of(reload(marked)).lastError());
+    }
+
+    @Test
     void aLimitOfZeroNeverTurnsAServerOff() {
         ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "0");
         var server = seed(FAILS);
@@ -289,6 +349,30 @@ class McpConnectStopTest extends UnitTest {
             srv.configJson = cfg.toString();
             srv.save();
             return srv;
+        });
+    }
+
+    /** A disabled row with no in-memory entry, holding ERROR as a failing server's row does. */
+    private McpServer seedOff(@Nullable Instant turnedOffAt) {
+        var server = seed(FAILS);
+        return Tx.run(() -> {
+            McpServer found = McpServer.findById(server.id);
+            found.enabled = false;
+            found.status = McpServer.Status.ERROR;
+            found.lastError = "JClaw turned this server off.";
+            found.turnedOffAt = turnedOffAt;
+            found.save();
+            return found;
+        });
+    }
+
+    /** As the API does, in one transaction: save the row off, then stop its connection. */
+    private static void turnOffByHand(McpServer server) {
+        Tx.run(() -> {
+            McpServer found = McpServer.findById(server.id);
+            found.enabled = false;
+            found.save();
+            McpServerService.syncRuntime(found);
         });
     }
 

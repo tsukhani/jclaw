@@ -1207,15 +1207,12 @@ public final class McpConnectionManager {
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
-    /** Stamp a timestamp column to now(). {@code column} selects a fully-static JPQL string —
-     *  nothing is concatenated into the query and an unknown column is rejected, so even a
-     *  tainted caller value has no injection surface. Best-effort like its siblings: swallows
-     *  persistence failures and an unsupported column alike. */
     private static void persistTurnedOff(Long serverId, String lastError) {
         if (serverId == null) return;
         try {
             Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.enabled = false, s.status = :status,"
-                            + " s.lastError = :err, s.lastDisconnectedAt = :now, s.updatedAt = :now WHERE s.id = :id")
+                            + " s.lastError = :err, s.lastDisconnectedAt = :now, s.turnedOffAt = :now, s.updatedAt = :now"
+                            + " WHERE s.id = :id")
                     .setParameter("status", McpServer.Status.ERROR)
                     .setParameter("err", lastError)
                     .setParameter("now", AppClock.now())
@@ -1228,6 +1225,10 @@ public final class McpConnectionManager {
         }
     }
 
+    /** Stamp a timestamp column to now(). {@code column} selects a fully-static JPQL string —
+     *  nothing is concatenated into the query and an unknown column is rejected, so even a
+     *  tainted caller value has no injection surface. Best-effort like its siblings: swallows
+     *  persistence failures and an unsupported column alike. */
     private static void persistTimestamp(Long serverId, String column) {
         if (serverId == null) return;
         try {
