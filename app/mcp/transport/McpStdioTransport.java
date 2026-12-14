@@ -2,8 +2,11 @@ package mcp.transport;
 
 import com.google.errorprone.annotations.MustBeClosed;
 import mcp.jsonrpc.JsonRpc;
+import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import services.CredentialMask;
+import utils.SecretRedactor;
 import utils.SubprocessEnv;
 
 import java.io.BufferedWriter;
@@ -12,8 +15,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -29,7 +36,8 @@ import java.util.function.Consumer;
  *
  * <p><b>Threading.</b> Two virtual threads per connection: one reads stdout
  * and dispatches every received line as a {@link JsonRpc.Message}; one drains
- * stderr to the log. {@link #send} is guarded by a {@link ReentrantLock} (not
+ * stderr to the log and keeps its last lines, masked, for the error a closed
+ * stdout reports. {@link #send} is guarded by a {@link ReentrantLock} (not
  * {@code synchronized}) so a virtual-thread writer blocked on the subprocess
  * pipe releases its carrier instead of pinning it.
  */
@@ -37,10 +45,17 @@ public final class McpStdioTransport implements McpTransport {
 
     /** A stderr line is cut here, so a server writing without newlines cannot grow the drain's buffer. */
     private static final int STDERR_LINE_MAX_BYTES = 16 * 1024;
+    /** Stderr lines kept for the EOF report; more than {@link McpServer#LAST_ERROR_MAX_CHARS} can show. */
+    private static final int STDERR_TAIL_LINES = 64;
+    /** How long a closed stdout waits for the rest of stderr and the exit status before it is reported. */
+    private static final long EOF_SETTLE_MILLIS = 2_000;
+    private static final String EOF = "stdio EOF";
 
     private final List<String> command;
     private final Map<String, String> env;
     private final String name;
+    /** Longest first, so a secret that holds a shorter one is masked whole. */
+    private final List<String> maskedValues;
 
     private @Nullable Process process;
     private @Nullable BufferedWriter stdin;
@@ -49,15 +64,32 @@ public final class McpStdioTransport implements McpTransport {
     private Consumer<Throwable> onError = _ -> {};
     private volatile boolean closed;
     private final ReentrantLock sendLock = new ReentrantLock();
+    private final ArrayDeque<String> stderrTail = new ArrayDeque<>();
+    private final CompletableFuture<Void> stderrDrained = new CompletableFuture<>();
 
     @MustBeClosed
     public McpStdioTransport(String name, List<String> command, Map<String, String> env) {
+        this(name, command, env, List.of());
+    }
+
+    /**
+     * @param maskedValues values masked wherever stderr is logged or reported, such as the server's configured
+     *        {@code env}; one shorter than {@link CredentialMask#MIN_CHARS} is left alone, as it is there
+     */
+    @MustBeClosed
+    public McpStdioTransport(String name, List<String> command, Map<String, String> env,
+                             Collection<String> maskedValues) {
         if (command == null || command.isEmpty()) {
             throw new IllegalArgumentException("command required");
         }
         this.name = name;
         this.command = List.copyOf(command);
         this.env = env == null ? Map.of() : Map.copyOf(env);
+        this.maskedValues = maskedValues.stream()
+                .filter(v -> v != null && v.length() >= CredentialMask.MIN_CHARS)
+                .distinct()
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .toList();
     }
 
     @Override
@@ -140,10 +172,51 @@ public final class McpStdioTransport implements McpTransport {
                     Logger.warn("[mcp:%s] discarding unparseable stdio line: %s", name, e.getMessage());
                 }
             }
-            if (!closed) onError.accept(new IOException("stdio EOF"));
+            if (closed) return;
+            var report = eofReport();
+            if (!closed) onError.accept(new IOException(report));
         } catch (IOException e) {
             if (!closed) onError.accept(e);
         }
+    }
+
+    /**
+     * {@value #EOF}, the exit code once the process has exited, and the end of what it wrote to stderr: a server that
+     * dies before it answers prints why there (mcp-remote names the host it could not resolve), and nowhere else.
+     */
+    private String eofReport() {
+        var p = process;
+        var settled = p == null ? CompletableFuture.allOf(stderrDrained)
+                : CompletableFuture.allOf(stderrDrained, p.onExit());
+        // The delay runs on CompletableFuture's platform-thread delayer, so this virtual thread parks untimed
+        // (JDK-8373224).
+        settled.completeOnTimeout(null, EOF_SETTLE_MILLIS, TimeUnit.MILLISECONDS).exceptionally(_ -> null).join();
+        var head = p != null && !p.isAlive() ? "%s (exit %d)".formatted(EOF, p.exitValue()) : EOF;
+        List<String> lines;
+        synchronized (stderrTail) {
+            lines = List.copyOf(stderrTail);
+        }
+        return withTail(head, lines, McpServer.LAST_ERROR_MAX_CHARS);
+    }
+
+    /**
+     * {@code head}, then as many of the last {@code lines} as fit {@code max} characters, one per line. When not even
+     * the last one fits, its end is kept behind an ellipsis.
+     */
+    private static String withTail(String head, List<String> lines, int max) {
+        var kept = new ArrayDeque<String>();
+        int room = max - head.length();
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            var line = lines.get(i);
+            if (line.length() + 1 <= room) {
+                kept.addFirst(line);
+                room -= line.length() + 1;
+                continue;
+            }
+            if (kept.isEmpty() && room > 2) kept.addFirst("…" + line.substring(line.length() - (room - 2)));
+            break;
+        }
+        return kept.isEmpty() ? head : head + "\n" + String.join("\n", kept);
     }
 
     private void drainStderr(InputStream stderr) {
@@ -151,14 +224,36 @@ public final class McpStdioTransport implements McpTransport {
             var reader = new MessageReader(stderr);
             String line;
             while ((line = reader.next(STDERR_LINE_MAX_BYTES, null)) != null) {
+                var shown = masked(line);
                 // DEBUG (not INFO): MCP servers commonly use stderr for boot
                 // banners, framework copy, and operational chatter (FastMCP
                 // prints a 16-line ASCII art on every connect). Default
                 // visibility would drown the application log; flip on DEBUG
                 // when diagnosing a misbehaving server.
-                Logger.debug("[mcp:%s:stderr] %s", name, line);
+                Logger.debug("[mcp:%s:stderr] %s", name, shown);
+                remember(shown);
             }
-        } catch (IOException _) { /* process closed */ }
+        } catch (IOException _) {
+            /* process closed */
+        } finally {
+            stderrDrained.complete(null);
+        }
+    }
+
+    private String masked(String line) {
+        var out = line;
+        for (var value : maskedValues) out = out.replace(value, SecretRedactor.MASK);
+        return SecretRedactor.redact(out);
+    }
+
+    private void remember(String line) {
+        if (line.isBlank()) return;
+        var kept = line.length() > McpServer.LAST_ERROR_MAX_CHARS
+                ? line.substring(line.length() - McpServer.LAST_ERROR_MAX_CHARS) : line;
+        synchronized (stderrTail) {
+            stderrTail.addLast(kept);
+            if (stderrTail.size() > STDERR_TAIL_LINES) stderrTail.removeFirst();
+        }
     }
 
     /**

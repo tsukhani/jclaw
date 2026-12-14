@@ -96,6 +96,21 @@ class McpServerServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aConnectionTestOfAServerThatExitsReportsTheEndOfItsStderr() {
+        var row = new McpServer();
+        row.name = "svc-stderr";
+        row.transport = McpServer.Transport.STDIO;
+        row.configJson = "{\"command\":\"/bin/sh\",\"args\":[\"-c\","
+                + "\"echo 'getaddrinfo ENOTFOUND mcp.example.invalid' >&2; exit 1\"]}";
+
+        var result = McpServerService.testConnection(row);
+
+        assertEquals(new McpServerService.TestResult(false, 0,
+                        "stdio EOF (exit 1)\ngetaddrinfo ENOTFOUND mcp.example.invalid", List.of(), null, false),
+                result);
+    }
+
+    @Test
     void syncRuntimeConnectsAsynchronouslyOnSuccessfulRegistration() throws Exception {
         var row = seedStdio("svc-ok", OK_FIXTURE);
         var before = System.nanoTime();

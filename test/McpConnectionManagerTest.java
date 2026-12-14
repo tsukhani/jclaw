@@ -725,10 +725,39 @@ class McpConnectionManagerTest extends UnitTest {
         assertEquals(McpServer.Status.ERROR,
                 McpConnectionManager.status("await-eof"),
                 "subprocess exit must surface as ERROR");
-        var lastError = McpConnectionManager.lastError("await-eof");
-        assertNotNull(lastError, "lastError must be set on failure");
-        assertTrue(lastError.contains("EOF") || lastError.contains("stdio"),
-                "lastError must point at the EOF, got: " + lastError);
+        assertEquals("stdio EOF (exit 0)", McpConnectionManager.lastError("await-eof"));
+    }
+
+    @Test
+    void aServerThatExitsBeforeAnsweringRecordsTheEndOfItsStderr() throws Exception {
+        // No retry inside the test, so the row keeps the first attempt's error.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+        var cfg = new JsonObject();
+        cfg.addProperty("command", "/bin/sh");
+        var args = new com.google.gson.JsonArray();
+        args.add("-c");
+        args.add("echo 'getaddrinfo ENOTFOUND mcp.example.invalid' >&2; exit 1");
+        cfg.add("args", args);
+        var server = seedServer("stderr-tail", McpServer.Transport.STDIO, cfg.toString());
+        var expected = "stdio EOF (exit 1)\ngetaddrinfo ENOTFOUND mcp.example.invalid";
+
+        var events = EventLogger.captureMatchingForTest(
+                e -> e.category().equals("MCP_CONNECT") && e.message().contains("'stderr-tail' connect attempt"),
+                live -> {
+                    try {
+                        McpConnectionManager.connectAndAwait(server).get(10, TimeUnit.SECONDS);
+                        var deadline = System.currentTimeMillis() + 5_000;
+                        while (live.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(50);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+
+        assertEquals(List.of("MCP server 'stderr-tail' connect attempt 1 failed: stdio EOF (exit 1)"
+                        + "\\ngetaddrinfo ENOTFOUND mcp.example.invalid"),
+                events.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(expected, McpConnectionManager.lastError("stderr-tail"));
+        assertEquals(expected, Tx.run(() -> ((McpServer) McpServer.findById(server.id)).lastError));
     }
 
     @Test
@@ -1272,7 +1301,8 @@ class McpConnectionManagerTest extends UnitTest {
             McpConnectionManager.connect(seedStdioServer(name, DIES_ON_READ_SCRIPT));
             awaitState(name, McpServer.Status.CONNECTED, 10);
             assertTrue(McpConnectionManager.offersResources(name));
-            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.mcpConnectionFailed(name, "read", "stdio EOF")),
+            assertEquals(ToolErrorTemplates.render(
+                            ToolErrorTemplates.mcpConnectionFailed(name, "read", "stdio EOF (exit 0)")),
                     new McpServerTool(name).execute(readOf("fixture://doc"), reader));
         } finally {
             stopHttp(name);

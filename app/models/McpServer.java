@@ -154,7 +154,9 @@ public class McpServer extends TimestampedModel {
     @Column(nullable = false, length = 16)
     public Status status = Status.DISCONNECTED;
 
-    @Column(name = "last_error", length = 500)
+    public static final int LAST_ERROR_MAX_CHARS = 500;
+
+    @Column(name = "last_error", length = LAST_ERROR_MAX_CHARS)
     public String lastError;
 
     /** Null on a row from before the column existed, and read as {@link Protocol#AUTOMATIC}: see {@link #protocolSetting()}. */

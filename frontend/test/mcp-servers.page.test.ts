@@ -65,6 +65,7 @@ let deleted = false
 let testedId: number | null = null
 let detailReads = 0
 let detailFails = false
+let testReply: Record<string, unknown> | null = null
 
 function setupApi(rows: unknown[]) {
   posted = null
@@ -73,6 +74,7 @@ function setupApi(rows: unknown[]) {
   testedId = null
   detailReads = 0
   detailFails = false
+  testReply = null
   registerEndpoint('/api/mcp-servers', {
     handler: async (event) => {
       if (event.method === 'POST') {
@@ -106,6 +108,7 @@ function setupApi(rows: unknown[]) {
   })
   registerEndpoint('/api/mcp-servers/1/test', () => {
     testedId = 1
+    if (testReply) return testReply
     return { success: true, toolCount: 2, message: 'Connected over MCP v1. 2 tool(s) advertised. The server offers MCP v2.', toolNames: ['create_issue', 'list_repos'], protocolVersion: '2025-06-18', offersModern: true }
   })
 }
@@ -598,6 +601,22 @@ describe('MCP Servers page', () => {
     await clickLabel(c, 'Test connection to github')
     expect(c.text()).toContain('Connected over MCP v1')
     expect(c.text()).toContain('The server offers MCP v2.')
+  })
+
+  it('shows a failed connection test\'s error on the lines the server wrote it, as the status badge\'s hover does (JF-1061)', async () => {
+    const message = 'stdio EOF (exit 1)\ngetaddrinfo ENOTFOUND mcp.example.invalid'
+    setupApi([server({ status: 'ERROR', lastError: message })])
+    testReply = { success: false, toolCount: 0, message, toolNames: [], protocolVersion: null, offersModern: false }
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+
+    const badge = c.findAll('span').find(s => s.text() === 'ERROR')
+    expect(badge?.attributes('title')).toBe(message)
+
+    await clickLabel(c, 'Test connection to github')
+    const banner = c.get('[data-testid="mcp-test-banner"]')
+    expect(banner.element.textContent).toBe(`✗ ${message}`)
+    expect(banner.classes()).toContain('whitespace-pre-line')
   })
 
   describe('project files a save would accept on Linux (JF-797)', () => {

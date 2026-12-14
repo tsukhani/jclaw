@@ -603,7 +603,7 @@ public final class McpServerService {
                 argv.add(cfg.command());
                 argv.addAll(cfg.args());
                 var start = McpServerFence.start(row, argv, cfg.env());
-                yield new McpStdioTransport(row.name, start.argv(), start.environment());
+                yield new McpStdioTransport(row.name, start.argv(), start.environment(), cfg.env().values());
             }
             case HTTP -> new McpStreamableHttpTransport(row.name, URI.create(cfg.url()), cfg.headers());
         };

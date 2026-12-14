@@ -1293,7 +1293,10 @@ function removeHeaderRow(i: number) {
                     <div class="font-medium">
                       {{ testResult.success ? '✓ Connection successful' : '✗ Connection failed' }}
                     </div>
-                    <div class="font-mono mt-1">
+                    <div
+                      class="font-mono mt-1 whitespace-pre-line"
+                      data-testid="mcp-test-message"
+                    >
                       {{ testResult.message }}
                     </div>
                   </div>
@@ -1336,8 +1339,9 @@ function removeHeaderRow(i: number) {
             <tr v-else-if="testResult && testResultForId === server.id">
               <td
                 colspan="7"
-                class="bg-muted/30 px-4 py-2 text-xs"
+                class="bg-muted/30 px-4 py-2 text-xs whitespace-pre-line"
                 :class="testResult.success ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'"
+                data-testid="mcp-test-banner"
               >
                 {{ testResult.success ? '✓ ' : '✗ ' }}{{ testResult.message }}
               </td>

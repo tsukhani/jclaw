@@ -960,7 +960,7 @@ public final class McpConnectionManager {
         ToolRegistry.unpublishExternal(server.name);
         clearAllowlistAndAudit(server.name);
         EventLogger.warn(CATEGORY_DISCONNECT,
-                "MCP server '%s' disconnected: %s".formatted(server.name, client.lastError()));
+                "MCP server '%s' disconnected: %s".formatted(server.name, oneLine(client.lastError())));
         entry.lastError = client.lastError();
         persistStatus(server.id, McpServer.Status.DISCONNECTED, client.lastError());
         persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
@@ -989,14 +989,22 @@ public final class McpConnectionManager {
         persistStatus(server.id, McpServer.Status.ERROR, error);
         if (hadConnection) {
             EventLogger.warn(CATEGORY_DISCONNECT,
-                    "MCP server '%s' disconnected: %s".formatted(server.name, error));
+                    "MCP server '%s' disconnected: %s".formatted(server.name, oneLine(error)));
             persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
         } else {
             EventLogger.warn(CATEGORY_CONNECT,
                     "MCP server '%s' connect attempt %d failed: %s".formatted(
-                            server.name, attempt + 1, error));
+                            server.name, attempt + 1, oneLine(error)));
         }
         scheduleConnect(entry, server, attempt + 1);
+    }
+
+    /**
+     * {@code error} with its line breaks escaped: a STDIO server's error ends in what it wrote to stderr, and a line
+     * of that starting a line of its own in the log file could pass for an entry JClaw wrote.
+     */
+    private static @Nullable String oneLine(@Nullable String error) {
+        return error == null ? null : error.replace("\r", "\\r").replace("\n", "\\n");
     }
 
     private static void republishTools(String serverName, List<McpToolDef> defs) {
@@ -1068,8 +1076,9 @@ public final class McpConnectionManager {
         var cfg = JsonParser.parseString(server.configJson).getAsJsonObject();
         return switch (server.transport) {
             case STDIO -> {
-                var start = McpServerFence.start(server, stringList(cfg, "command", "args"), stringMap(cfg, "env"));
-                yield new McpStdioTransport(server.name, start.argv(), start.environment());
+                var env = stringMap(cfg, "env");
+                var start = McpServerFence.start(server, stringList(cfg, "command", "args"), env);
+                yield new McpStdioTransport(server.name, start.argv(), start.environment(), env.values());
             }
             case HTTP -> {
                 var url = cfg.get("url").getAsString();
@@ -1112,7 +1121,8 @@ public final class McpConnectionManager {
      */
     private static void persistStatus(Long serverId, McpServer.Status status, @Nullable String error) {
         if (serverId == null) return;
-        var truncated = error != null && error.length() > 500 ? error.substring(0, 500) : error;
+        var truncated = error != null && error.length() > McpServer.LAST_ERROR_MAX_CHARS
+                ? error.substring(0, McpServer.LAST_ERROR_MAX_CHARS) : error;
         try {
             Tx.run(() -> JPA.em().createQuery(
                         "UPDATE McpServer s SET s.status = :status, s.lastError = :err, s.updatedAt = :now WHERE s.id = :id")
