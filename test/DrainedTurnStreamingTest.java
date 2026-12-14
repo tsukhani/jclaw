@@ -36,7 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoField;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 /**
  * JF-679: a message drained from a conversation's queue, and one the boot sweep restores, runs on the streaming engine
@@ -73,6 +74,8 @@ class DrainedTurnStreamingTest extends UnitTest {
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** Before any row another class writes or backdates, so the boot sweep below restores this class's rows alone. */
     private static final Instant BEFORE_THE_RESTART = Instant.parse("2001-01-01T00:00:00Z");
+    private static final Pattern CLOCK_MINUTE =
+            Pattern.compile("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2}) \\(([+-]\\d{2}:\\d{2})\\)");
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -204,12 +207,12 @@ class DrainedTurnStreamingTest extends UnitTest {
                 json(thoughtReply("Done.", THOUGHT))));
         var drained = seedConversation("web");
         var sync = seedConversation(drained.agent, "web");
-        // The drained turn reads the system clock, which names the minute in its prompt: the sync turn's is set to
-        // that minute, so the local estimates of the two prompts can match.
-        var at = earlyInAMinute();
 
         runDrained(drained, ASK);
         awaitIdle(drained, 4);
+        // The agent-drain thread is outside AppClock's binding, so the drained prompt names the real minute: the sync
+        // turn runs from the start of that minute, so the local estimates of the two prompts can match.
+        var at = minuteNamedIn(bodies.getFirst());
         AppClock.runWith(Clock.offset(Clock.systemUTC(), Duration.between(AppClock.now(), at)),
                 () -> AgentRunner.run(sync.agent, sync, ASK));
 
@@ -525,13 +528,12 @@ class DrainedTurnStreamingTest extends UnitTest {
                 "the conversation is free with " + rows + " rows");
     }
 
-    /** Now, or the start of the next minute when less than 15 s of this one are left. */
-    private static Instant earlyInAMinute() throws InterruptedException {
-        var now = AppClock.now();
-        int second = now.atZone(java.time.ZoneOffset.UTC).get(ChronoField.SECOND_OF_MINUTE);
-        if (second < 45) return now;
-        Thread.sleep((60L - second) * 1_000L + 100L);
-        return AppClock.now();
+    /** The start of the minute a request's clock line names, such as {@code - Now: Monday, 2026-12-14 19:48 (+08:00)}. */
+    private static Instant minuteNamedIn(String body) {
+        var line = clockLine(body);
+        var named = CLOCK_MINUTE.matcher(line);
+        assertTrue(named.find(), "the request names its minute: " + line);
+        return OffsetDateTime.parse(named.group(1) + "T" + named.group(2) + named.group(3)).toInstant();
     }
 
     private static List<String> frames(List<ConversationTurnStreamTest.Event> events) {
