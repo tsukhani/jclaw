@@ -24,6 +24,7 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import play.db.jpa.Model;
 import services.EventLogger;
+import services.search.IdFilter;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
 import services.search.MessageSearchRepository;
@@ -472,31 +473,38 @@ public class Memory extends Model {
     }
 
     /**
-     * The agent's live rows {@code scope} must not see, for a search index to exclude before it
-     * ranks, so a top-k is a top-k of visible rows. Empty for a null scope.
+     * What a search index may return of the agent's rows in {@code scope}, applied before it ranks, so a top-k is a
+     * top-k of visible rows. Where only a chat's guest rows are visible it keeps their ids, so a row written since
+     * cannot pass; elsewhere it excludes the guest rows of other chats. No filter for a null scope.
      */
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
-    public static List<Long> hiddenIds(Long agentPk, @Nullable MemoryScope scope) {
-        if (scope == null) return List.of();
-        var live = "SELECT m.id FROM Memory m WHERE m.agent.id = :agent AND m.supersededAt IS NULL";
-        if (scope.guestRowsOnly() && !scope.admitsGuestRows()) {
-            return JPA.em().createQuery(live, Long.class).setParameter("agent", agentPk).getResultList();
+    public static IdFilter searchFilter(Long agentPk, @Nullable MemoryScope scope) {
+        if (scope == null) return IdFilter.NONE;
+        var live = "SELECT m.id FROM Memory m WHERE m.agent.id = :agent AND m.supersededAt IS NULL"
+                + " AND m.authorType = :guest";
+        if (scope.guestRowsOnly()) {
+            if (!scope.admitsGuestRows()) return IdFilter.keeping(List.of());
+            return IdFilter.keeping(JPA.em().createQuery(live
+                            + " AND m.sourceChannel = :channel AND m.sourcePeer = :peer", Long.class)
+                    .setParameter("agent", agentPk)
+                    .setParameter("guest", MemoryAuthorType.GUEST_TURN)
+                    .setParameter("channel", scope.channel())
+                    .setParameter("peer", scope.peer())
+                    .getResultList());
         }
-        var outsideChat = "m.sourceChannel IS NULL OR m.sourcePeer IS NULL"
-                + " OR m.sourceChannel <> :channel OR m.sourcePeer <> :peer";
-        String hidden;
         if (!scope.admitsGuestRows()) {
-            hidden = "m.authorType = :guest";
-        } else if (scope.guestRowsOnly()) {
-            hidden = "(m.authorType IS NULL OR m.authorType <> :guest OR " + outsideChat + ")";
-        } else {
-            hidden = "m.authorType = :guest AND (" + outsideChat + ")";
+            return IdFilter.excluding(JPA.em().createQuery(live, Long.class)
+                    .setParameter("agent", agentPk)
+                    .setParameter("guest", MemoryAuthorType.GUEST_TURN)
+                    .getResultList());
         }
-        var query = JPA.em().createQuery(live + " AND " + hidden, Long.class)
+        return IdFilter.excluding(JPA.em().createQuery(live + " AND (m.sourceChannel IS NULL OR m.sourcePeer IS NULL"
+                        + " OR m.sourceChannel <> :channel OR m.sourcePeer <> :peer)", Long.class)
                 .setParameter("agent", agentPk)
-                .setParameter("guest", MemoryAuthorType.GUEST_TURN);
-        if (scope.admitsGuestRows()) query.setParameter("channel", scope.channel()).setParameter("peer", scope.peer());
-        return query.getResultList();
+                .setParameter("guest", MemoryAuthorType.GUEST_TURN)
+                .setParameter("channel", scope.channel())
+                .setParameter("peer", scope.peer())
+                .getResultList());
     }
 
     /** Parse an agent-id string (the partition key callers pass) to its PK, or null when non-numeric. */
@@ -627,11 +635,11 @@ public class Memory extends Model {
 
     /**
      * As {@link #searchByTextScored(String, String, int, MemoryScope)}, with {@code scope}'s
-     * {@link #hiddenIds} already loaded by a caller that searches more than once; null loads them here.
+     * {@link #searchFilter} already loaded by a caller that searches more than once; null loads it here.
      */
     public static List<ScoredMemory> searchByTextScored(String agentId, String query, int limit,
                                                         @Nullable MemoryScope scope,
-                                                        @Nullable Collection<Long> hiddenIds) {
+                                                        @Nullable IdFilter filter) {
         if (query == null || query.isBlank()) return List.of();
         Long pk = parsePk(agentId);
         if (pk == null) return List.of();
@@ -646,8 +654,8 @@ public class Memory extends Model {
         }
         List<MessageSearchRepository.ScoredId> scored;
         try {
-            var hidden = hiddenIds != null ? hiddenIds : hiddenIds(pk, scope);
-            scored = MessageSearch.searchMemoryIds(agentId, query, limit, hidden);
+            scored = MessageSearch.searchMemoryIds(agentId, query, limit,
+                    filter != null ? filter : searchFilter(pk, scope));
         } catch (IOException e) {
             // Backend initialized but unavailable (index closed, IO error) —
             // degrade to the same LIKE fallback instead of silently recalling

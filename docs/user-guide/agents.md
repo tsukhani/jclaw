@@ -118,7 +118,7 @@ The platform reads a small workspace of named markdown files into every turn's s
 | `BOOTSTRAP.md` | First-run scaffolding the agent re-reads at the start of every fresh conversation. Until `USER.md` has your name, it asks for it once, in a direct chat. |
 | `AGENT.md` | Project, repo, and workspace notes you want the agent to carry into every turn. |
 
-On the Main Agent, a guest's turn reads neither `USER.md` nor `BOOTSTRAP.md`, because both are about you. A guest is anyone other than you who messages it on a channel, such as another member of a group or a WhatsApp sender.
+On the Main Agent, a guest's turn reads neither `USER.md` nor `BOOTSTRAP.md`, because both are about you. A guest is anyone other than you who messages it on a channel, such as another member of a group or a WhatsApp sender. The same goes for a subagent the Main Agent starts on a guest's turn, and for a run of one of its tasks that fires without `jclaw_api`, such as a task a guest set up (see [Tasks](/guide#tasks-tips-and-gotchas)).
 
 A **Service** agent has no `USER.md` or `BOOTSTRAP.md`. Its tab strip shows only the other three. Nothing tells it who it works for, it is not prompted to ask anyone's name, and a name someone gives it is never recorded as its owner's. Changing a personal agent to Service deletes the two files but keeps the memories it already holds. Review them on [Memories](/memories) if they should not carry over.
 

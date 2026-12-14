@@ -30,6 +30,7 @@ import services.SessionCompactor;
 import services.TimezoneResolver;
 import services.Tx;
 import services.WorkspaceFiles;
+import services.search.IdFilter;
 import utils.AppClock;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
@@ -715,11 +716,11 @@ public final class MemoryAutoCapture {
             boolean mayCorroborate = provenance.mayCorroborate();
             var scope = Tx.run(() -> writeScope(agentKey, provenance));
             // Loaded once for every candidate's lookups in both dedup tiers.
-            var hidden = Tx.run(() -> hiddenIds(agentKey, scope));
+            var filter = Tx.run(() -> searchFilter(agentKey, scope));
             var semanticDupes = semanticDuplicateIndices(agentKey, agentName, ranked, corroborated, mayCorroborate,
-                    scope, hidden);
+                    scope, filter);
             var plan = Tx.run(() -> plan(agentKey, ranked, maxPerTurn, dupThreshold, dedupScan, semanticDupes,
-                    corroborated, mayCorroborate, scope, hidden));
+                    corroborated, mayCorroborate, scope, filter));
             if (plan.overflow() > 0) {
                 EventLogger.info(EVENT_CATEGORY, agentName, null,
                         ("Turn yielded more than the %d-memory per-turn cap — %d lower-importance "
@@ -768,11 +769,11 @@ public final class MemoryAutoCapture {
         }
     }
 
-    private static List<Long> hiddenIds(String agentKey, MemoryScope scope) {
+    private static IdFilter searchFilter(String agentKey, MemoryScope scope) {
         try {
-            return Memory.hiddenIds(Long.valueOf(agentKey.strip()), scope);
+            return Memory.searchFilter(Long.valueOf(agentKey.strip()), scope);
         } catch (NumberFormatException _) {
-            return List.of();
+            return IdFilter.NONE;
         }
     }
 
@@ -881,7 +882,7 @@ public final class MemoryAutoCapture {
     private static Set<Integer> semanticDuplicateIndices(String agentKey, String agentName,
                                                          List<Candidate> candidates, Set<Long> corroborated,
                                                          boolean mayCorroborate, MemoryScope scope,
-                                                         List<Long> hiddenIds) {
+                                                         IdFilter filter) {
         if (!ConfigService.getBoolean("memory.autocapture.dedup.semantic.enabled", true)) return Set.of();
         double minCosine = ConfigService.getDouble("memory.autocapture.dedup.cosineThreshold", 0.90);
         int limit = ConfigService.getInt("memory.autocapture.dedup.semanticLimit", 5);
@@ -889,7 +890,7 @@ public final class MemoryAutoCapture {
         var out = new HashSet<Integer>();
         for (int i = 0; i < candidates.size(); i++) {
             var matches = store.semanticNeighbors(agentKey, candidates.get(i).text(),
-                    candidates.get(i).retrievalKey(), limit, minCosine, scope, hiddenIds);
+                    candidates.get(i).retrievalKey(), limit, minCosine, scope, filter);
             if (matches.isEmpty()) continue;
             out.add(i);
             if (mayCorroborate && corroborated.add(matches.getFirst())) {
@@ -936,7 +937,7 @@ public final class MemoryAutoCapture {
     private static ConsolidationPlan plan(String agentKey, List<Candidate> candidates,
                                           int maxPerTurn, double dupThreshold, int dedupScan,
                                           Set<Integer> semanticDupes, Set<Long> corroborated,
-                                          boolean mayCorroborate, MemoryScope scope, List<Long> hiddenIds) {
+                                          boolean mayCorroborate, MemoryScope scope, IdFilter filter) {
         double shortlistMin = ConfigService.getDouble("memory.consolidation.shortlist.minJaccard", 0.2);
         // GH-15: a short addendum shares little of a long routine's wording, so Jaccard alone never
         // pairs them; this is the share of the candidate's content words the row also holds.
@@ -960,7 +961,7 @@ public final class MemoryAutoCapture {
         var recent = Memory.findByAgent(agentKey, dedupScan, scope);
         // From the recent rows alone: the pool's search hits are chosen by the candidate's own words.
         var common = commonWords(recent);
-        var poolRows = consolidationPool(agentKey, candidates, recent, retrievalLimit, scope, hiddenIds);
+        var poolRows = consolidationPool(agentKey, candidates, recent, retrievalLimit, scope, filter);
         var poolTokens = poolRows.stream().map(m -> MemorySimilarity.Tokens.of(m.text)).toList();
 
         var survivors = new ArrayList<Candidate>();
@@ -1001,11 +1002,11 @@ public final class MemoryAutoCapture {
 
     /** The recent rows, then each candidate's search hits, without repeats. */
     private static List<Memory> consolidationPool(String agentKey, List<Candidate> candidates, List<Memory> recent,
-                                                  int retrievalLimit, MemoryScope scope, List<Long> hiddenIds) {
+                                                  int retrievalLimit, MemoryScope scope, IdFilter filter) {
         var pool = new LinkedHashMap<Long, Memory>();
         for (var m : recent) pool.put(m.id, m);
         for (var c : candidates) {
-            for (var hit : Memory.searchByTextScored(agentKey, c.text(), retrievalLimit, scope, hiddenIds)) {
+            for (var hit : Memory.searchByTextScored(agentKey, c.text(), retrievalLimit, scope, filter)) {
                 pool.putIfAbsent(hit.memory().id, hit.memory());
             }
         }

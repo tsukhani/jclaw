@@ -359,12 +359,16 @@ public class SystemPromptAssembler {
         b.startSection("Role");
         appendRoleSection(b.sb);
 
-        boolean guestTurnOfMain = DangerousActionGate.guestTurnOfMain(agent, conversation == null ? null : conversation.id);
+        var conversationId = conversation == null ? null : conversation.id;
+        boolean guestTurnOfMain = DangerousActionGate.guestTurnOfMain(agent, conversationId);
+        // A subagent reads its root's persona files, so they follow the root's rule; its memories are its own.
+        boolean guestOfMainsFiles = DangerousActionGate.guestTurnOfMain(WorkspaceFiles.workspaceOwner(agent),
+                conversationId);
 
         // Each section is skipped silently when the file is missing or blank, so an
         // agent that only populates AGENT.md produces the same prompt as before the
         // four persona files were added.
-        for (var filename : WorkspaceFiles.personaFiles(agent, !guestTurnOfMain)) {
+        for (var filename : WorkspaceFiles.personaFiles(agent, !guestOfMainsFiles)) {
             b.startSection(filename);
             appendPersonaFile(b.sb, agent, filename);
         }

@@ -176,6 +176,47 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         assertEquals(1, Memory.findByAgent(agent).size());
     }
 
+    // ─── JF-1060: a guest's capture on main searches only that chat's guest rows ───
+
+    @Test
+    void anOwnersMemoryWrittenWhileAGuestsCaptureOnMainEmbedsTakesNoneOfItsDedupSlots() {
+        var main = new models.Agent();
+        main.name = models.Agent.MAIN_AGENT_NAME;
+        main.modelProvider = "openrouter";
+        main.modelId = "gpt-4.1";
+        main.save();
+        var mainId = String.valueOf(main.id);
+        var group = services.ConversationService.create(main, "telegram", "-100200");
+        var guestsRow = "The group member rents a kayak on Sundays";
+        var restated = "Every week this person hires a canoe at the jetty";
+        var store = MemoryStoreFactory.get();
+        var late = new java.util.ArrayList<String>();
+        // Every text but the guest's row embeds at the restatement itself, so the owner's rows are nearer to it than
+        // the guest's row. They are written as the restatement is embedded: after capture has read what its searches
+        // may return, before it searches.
+        JpaMemoryStore.setEmbedderForTest(text -> {
+            if (text.startsWith(restated) && late.isEmpty()) {
+                for (int i = 0; i < 5; i++) late.add("The owner noted paddling gear item " + i);
+                for (var row : late) store.store(mainId, row, "fact", 0.6);
+            }
+            return text.equals(guestsRow) ? new float[] {0.95f, 0.3122f, 0f, 0f} : new float[] {1f, 0f, 0f, 0f};
+        });
+        store.embedStored(store.storeDeferred(mainId, guestsRow, "fact", 0.6, null, guestIn(group)));
+        MemoryAutoCapture.Extractor extractor = msgs ->
+                "{\"memories\":[{\"text\":\"%s\",\"category\":\"fact\",\"importance\":0.7}]}".formatted(restated);
+
+        var captured = MemoryAutoCapture.capture(mainId, "semantic-dedup-agent",
+                "Here is something durable worth remembering about my week.",
+                "Understood, noted.", extractor, null, new CircuitBreaker(20, 0.5, 5, 30_000L), guestIn(group))
+                .captured();
+
+        assertEquals(0, captured, "a duplicate of the chat's own row, at cosine 0.95");
+        var expected = new java.util.TreeSet<>(late);
+        expected.add(guestsRow);
+        assertEquals(expected, Memory.findByAgent(mainId).stream().map(m -> m.text)
+                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new)));
+    }
+
     @Test
     void unrelatedFactIsStillStoredWithSemanticDedupActive() {
         var agent = agentId();

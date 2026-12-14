@@ -27,7 +27,6 @@ import services.Tx;
 import java.io.IOException;
 import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -276,12 +275,12 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
 
     /** {@inheritDoc} */
     @Override
-    public List<ScoredId> searchMemoryIds(String agentId, String query, int limit, Collection<Long> excludeIds)
+    public List<ScoredId> searchMemoryIds(String agentId, String query, int limit, IdFilter filter)
             throws IOException {
-        if (query == null || query.isBlank() || agentId == null) return List.of();
+        if (query == null || query.isBlank() || agentId == null || filter.passesNothing()) return List.of();
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.MEMORY);
         if (sm == null) return List.of();
-        return normalizeByTop(collectScored(sm, query, agentId, excludeIds, limit, false));
+        return normalizeByTop(collectScored(sm, query, agentId, filter, limit, false));
     }
 
     /**
@@ -302,21 +301,20 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      */
     public static List<ScoredId> searchMemoryIdsByVector(String agentId, float[] queryVector, int k)
             throws IOException {
-        return searchMemoryIdsByVector(agentId, queryVector, k, List.of());
+        return searchMemoryIdsByVector(agentId, queryVector, k, IdFilter.NONE);
     }
 
     /**
-     * As {@link #searchMemoryIdsByVector(String, float[], int)}, never returning an id in
-     * {@code excludeIds} (JF-147). The exclusion rides the pre-filter, so the k nearest are the k
-     * nearest of the rest.
+     * As {@link #searchMemoryIdsByVector(String, float[], int)}, returning only ids {@code filter} passes
+     * (JF-147, JF-1060). The filter rides the pre-filter, so the k nearest are the k nearest it passes.
      */
     public static List<ScoredId> searchMemoryIdsByVector(String agentId, float[] queryVector, int k,
-                                                         Collection<Long> excludeIds) throws IOException {
-        if (agentId == null || queryVector == null || k <= 0) return List.of();
+                                                         IdFilter filter) throws IOException {
+        if (agentId == null || queryVector == null || k <= 0 || filter.passesNothing()) return List.of();
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.MEMORY);
         if (sm == null) return List.of();
         var q = new KnnFloatVectorQuery(LuceneIndexer.VECTOR_FIELD, queryVector, k,
-                excluding(new TermQuery(new Term(LuceneIndexer.AGENT_FIELD, agentId)), excludeIds));
+                filtered(new TermQuery(new Term(LuceneIndexer.AGENT_FIELD, agentId)), filter));
         sm.maybeRefresh();
         var out = new ArrayList<ScoredId>(k);
         try (var leased = new LeasedSearcher(sm)) {
@@ -337,15 +335,16 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     }
 
     private static List<Long> collectMatchingIds(SearcherManager sm, String query, int limit) throws IOException {
-        return collectScored(sm, query, null, List.of(), limit, true).stream().map(ScoredId::id).toList();
+        return collectScored(sm, query, null, IdFilter.NONE, limit, true).stream().map(ScoredId::id).toList();
     }
 
-    private static Query excluding(Query query, Collection<Long> excludeIds) {
-        if (excludeIds.isEmpty()) return query;
-        var terms = excludeIds.stream().map(id -> new BytesRef(String.valueOf(id))).toList();
+    private static Query filtered(Query query, IdFilter filter) {
+        if (!filter.keepOnly() && filter.ids().isEmpty()) return query;
+        var terms = filter.ids().stream().map(id -> new BytesRef(String.valueOf(id))).toList();
         return new BooleanQuery.Builder()
                 .add(query, BooleanClause.Occur.MUST)
-                .add(new TermInSetQuery(LuceneIndexer.ID_FIELD, terms), BooleanClause.Occur.MUST_NOT)
+                .add(new TermInSetQuery(LuceneIndexer.ID_FIELD, terms),
+                        filter.keepOnly() ? BooleanClause.Occur.FILTER : BooleanClause.Occur.MUST_NOT)
                 .build();
     }
 
@@ -431,7 +430,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * {@code agentKey} searches unfiltered. No id in {@code excludeIds} matches.
      */
     private static List<ScoredId> collectScored(SearcherManager sm, String query, @Nullable String agentKey,
-                                                Collection<Long> excludeIds, int limit, boolean requireAll)
+                                                IdFilter filter, int limit, boolean requireAll)
             throws IOException {
         // Prefix-match each query token (see buildContentQuery) rather than the
         // free-form QueryParser: operators typing free text get partial-word matching,
@@ -447,7 +446,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
                             BooleanClause.Occur.MUST)
                     .build();
         }
-        q = excluding(q, excludeIds);
+        q = filtered(q, filter);
 
         // Refresh the reader so writes from the same Tx (post-commit) are
         // visible. maybeRefresh is cheap when nothing changed.

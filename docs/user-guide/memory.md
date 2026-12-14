@@ -34,7 +34,7 @@ A guest is anyone other than you who messages an agent on a channel (see [Who a 
 - It is never recalled in your web chat, in another guest's chat, or in a scheduled task.
 - It is never `core`. When a guest asks the agent to remember something, the tool stores it as `fact` and replies "Remembered [fact]: …". Capture stores a guest's facts about who they are as `fact` too.
 - When a guest repeats or contradicts one of your memories, your memory stays as it is.
-- On the Main Agent, a guest's turn sees none of your memories, only that chat's guest memories, and no `core` memories are loaded. Your own turns on the Main Agent, and its scheduled tasks, still see yours.
+- On the Main Agent, a guest's turn sees none of your memories, only that chat's guest memories, and no `core` memories are loaded. Your own turns on the Main Agent still see yours, and so do its tasks that fire with `jclaw_api`. A task that fires without it, such as one a guest set up, sees no memories at all (see [Tasks](/guide#tasks-tips-and-gotchas)).
 
 The [Memories](/memories) page still lists every memory, guests' included, so you can review or delete them there.
 

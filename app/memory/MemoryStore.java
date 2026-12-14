@@ -2,9 +2,9 @@ package memory;
 
 import models.MemoryScope;
 import org.jspecify.annotations.Nullable;
+import services.search.IdFilter;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -178,11 +178,11 @@ public interface MemoryStore {
     }
 
     /**
-     * As the scoped form, with {@code Memory.hiddenIds} for {@code scope} already loaded by a
+     * As the scoped form, with {@code Memory.searchFilter} for {@code scope} already loaded by a
      * caller that looks up many candidates in one pass.
      */
     default List<Long> semanticNeighbors(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenIds) {
+            int limit, double minCosine, MemoryScope scope, IdFilter filter) {
         return semanticNeighbors(agentId, text, retrievalKey, limit, minCosine, scope);
     }
 

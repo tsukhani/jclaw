@@ -7,7 +7,6 @@ import play.db.jpa.JPA;
 import services.EventLogger;
 
 import java.io.IOException;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -128,11 +127,11 @@ public final class MessageSearch {
      * no-throw contract as {@link #searchIds}.
      */
     public static List<MessageSearchRepository.ScoredId> searchMemoryIds(String agentId, String query, int limit,
-                                                                         Collection<Long> excludeIds)
+                                                                         IdFilter filter)
             throws IOException {
         var current = repo;
         if (current == null) return List.of();
-        return current.searchMemoryIds(agentId, query, limit, excludeIds);
+        return current.searchMemoryIds(agentId, query, limit, filter);
     }
 
     /**

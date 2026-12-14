@@ -150,9 +150,9 @@ public final class DangerousActionGate {
      */
     private static final InheritableThreadLocal<FireScope> FIRE = new InheritableThreadLocal<>();
 
-    /** A fire in progress. Bound-with-null-channel is a fire whose Task recorded no origin —
+    /** A fire in progress, and its TaskRun. Bound-with-null-channel is a fire whose Task recorded no origin —
      *  which the unbound (no fire at all) state must not be confused with. */
-    private record FireScope(@Nullable String channel) {}
+    private record FireScope(@Nullable String channel, @Nullable Long taskRunId) {}
 
     /**
      * True while this thread is serving a turn the channel's own access policy proved came
@@ -244,13 +244,18 @@ public final class DangerousActionGate {
     }
 
     /**
-     * Whether this is a guest's turn of main in a saved chat (JF-1060): main's memories, {@code USER.md}
-     * and {@code BOOTSTRAP.md} are the operator's, so such a turn reads none of them. The same
-     * {@link #operatorTurn} that writes the turn's memories as a guest's decides it. A task fire has no
-     * saved chat, so it is never one, whoever made the task.
+     * Whether this is a guest's turn of main (JF-1060): main's memories, {@code USER.md} and
+     * {@code BOOTSTRAP.md} are the operator's, so such a turn reads none of them. In a saved chat the
+     * {@link #operatorTurn} that writes the turn's memories as a guest's decides it; a subagent's chat
+     * carries the trust of the turn that spawned it. A task fire, which has none, is a guest's when
+     * {@link AgentRunner#fireOffersOwnerTools} denies it the owner-only tools (JF-148). Outside both,
+     * as for the prompt breakdown, it is the operator's.
      */
     public static boolean guestTurnOfMain(Agent agent, @Nullable Long conversationId) {
-        return agent.isMain() && conversationId != null && !operatorTurn(conversationId);
+        if (!agent.isMain()) return false;
+        if (conversationId != null) return !operatorTurn(conversationId);
+        var fire = FIRE.get();
+        return fire != null && !AgentRunner.fireOffersOwnerTools(fire.taskRunId());
     }
 
     /**
@@ -287,8 +292,13 @@ public final class DangerousActionGate {
      * the off-channel fallback fails closed on it.
      */
     public static <T> T withFireOrigin(@Nullable String origin, Supplier<T> body) {
+        return withFireOrigin(origin, null, body);
+    }
+
+    /** {@link #withFireOrigin(String, Supplier)} for a fire of {@code taskRunId}. */
+    public static <T> T withFireOrigin(@Nullable String origin, @Nullable Long taskRunId, Supplier<T> body) {
         var previous = FIRE.get();
-        FIRE.set(new FireScope(origin));
+        FIRE.set(new FireScope(origin, taskRunId));
         try {
             return body.get();
         } finally {

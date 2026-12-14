@@ -23,6 +23,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
+import services.search.IdFilter;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchRepository.ScoredId;
 
@@ -33,7 +34,6 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -408,12 +408,12 @@ public class JpaMemoryStore implements MemoryStore {
     /** {@inheritDoc} */
     @Override
     public List<Long> semanticNeighbors(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, MemoryScope scope, Collection<Long> hiddenIds) {
-        return semanticNeighborsIn(agentId, text, retrievalKey, limit, minCosine, scope, hiddenIds);
+            int limit, double minCosine, MemoryScope scope, IdFilter filter) {
+        return semanticNeighborsIn(agentId, text, retrievalKey, limit, minCosine, scope, filter);
     }
 
     private List<Long> semanticNeighborsIn(String agentId, String text, @Nullable String retrievalKey,
-            int limit, double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenIds) {
+            int limit, double minCosine, @Nullable MemoryScope scope, @Nullable IdFilter filter) {
         if (!vectorEnabled || text == null || text.isBlank()) return List.of();
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();
@@ -422,7 +422,7 @@ public class JpaMemoryStore implements MemoryStore {
         try {
             return isPostgres
                     ? pgSemanticNeighbors(pk, embedding, limit, minCosine, scope)
-                    : luceneSemanticNeighbors(agentId, pk, embedding, limit, minCosine, scope, hiddenIds);
+                    : luceneSemanticNeighbors(agentId, pk, embedding, limit, minCosine, scope, filter);
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY_MEMORY,
                     "Semantic dedup lookup failed, falling back to lexical only: %s".formatted(e.getMessage()));
@@ -430,15 +430,14 @@ public class JpaMemoryStore implements MemoryStore {
         }
     }
 
-    /** A null scope reads every row; null {@code hiddenIds} are loaded here. */
+    /** A null scope reads every row; a null {@code filter} is loaded here. */
     private List<Long> luceneSemanticNeighbors(String agentId, Long pk, float[] embedding, int limit,
-            double minCosine, @Nullable MemoryScope scope, @Nullable Collection<Long> hiddenIds)
+            double minCosine, @Nullable MemoryScope scope, @Nullable IdFilter filter)
             throws IOException {
         // The caller is outside a transaction by contract, because it just embedded.
-        Collection<Long> hidden = hiddenIds != null ? hiddenIds
-                : Tx.run(() -> Memory.hiddenIds(pk, scope));
+        var passed = filter != null ? filter : Tx.run(() -> Memory.searchFilter(pk, scope));
         var out = new ArrayList<Long>();
-        for (var hit : DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, hidden)) {
+        for (var hit : DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, passed)) {
             if (2 * hit.score() - 1 >= minCosine) out.add(hit.id());
         }
         return activeOnly(agentId, out, scope);
@@ -780,11 +779,11 @@ public class JpaMemoryStore implements MemoryStore {
         if (embedding == null) {
             return likeSearch(agentId, query, limit, scope);
         }
-        var hidden = hiddenIds(agentId, scope);
-        var fts = Memory.searchByTextScored(agentId, query, limit, scope, hidden);
+        var filter = searchFilter(agentId, scope);
+        var fts = Memory.searchByTextScored(agentId, query, limit, scope, filter);
         List<ScoredId> knn;
         try {
-            var hits = DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, hidden);
+            var hits = DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, filter);
             double bestCosine = hits.isEmpty() ? -1 : 2 * hits.getFirst().score() - 1;
             knn = vectorLegAboveFloor(bestCosine) ? hits : List.of();
         } catch (IOException e) {
@@ -803,10 +802,10 @@ public class JpaMemoryStore implements MemoryStore {
         return fuseHydrateRerank(agentId, query, ftsIds, knnIds, preloaded, limit, scope);
     }
 
-    /** {@link Memory#hiddenIds}, for an agent id that may not parse. */
-    private static List<Long> hiddenIds(String agentId, @Nullable MemoryScope scope) {
+    /** {@link Memory#searchFilter}, for an agent id that may not parse. */
+    private static IdFilter searchFilter(String agentId, @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
-        return pk == null ? List.of() : Memory.hiddenIds(pk, scope);
+        return pk == null ? IdFilter.NONE : Memory.searchFilter(pk, scope);
     }
 
     public static final String KEY_RECALL_MIN_COSINE = "memory.recall.minCosine";

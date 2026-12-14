@@ -326,7 +326,10 @@ public class MemoryTool implements ToolRegistry.Tool {
         // Read on the turn's thread: the sender trust is thread-local.
         var provenance = Tx.run(() -> toolProvenance(agent));
         boolean guest = provenance.authorType() == MemoryAuthorType.GUEST_TURN;
-        var writeScope = Tx.run(() -> MemoryScope.forWrite(provenance.authorType(), currentConversation(), agent));
+        // A fire of a guest's task writes as the agent, but reads as the guest's turn does: nothing of the owner's.
+        var writeScope = Tx.run(() -> DangerousActionGate.guestTurnOfMain(agent, ToolContext.conversationId())
+                ? turnScope(agent)
+                : MemoryScope.forWrite(provenance.authorType(), currentConversation(), agent));
         var existing = sameFact(agentId, text, retrievalKey, writeScope);
         if (!existing.isEmpty()) {
             if (provenance.mayCorroborate()) Tx.run(() -> Memory.corroborate(existing.getFirst().id));

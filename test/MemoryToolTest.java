@@ -655,6 +655,47 @@ class MemoryToolTest extends TransactionalUnitTest {
         assertEquals(1, models.Memory.count("agent.id = ?1 AND text = ?2", main.id, GROUP_GUEST));
     }
 
+    /** {@code json} on a fire of main whose task recorded {@code origin}, no run of it offering the owner-only tools. */
+    private String inFireOf(@org.jspecify.annotations.Nullable String origin, String json) {
+        return agents.DangerousActionGate.withFireOrigin(origin,
+                () -> agents.ToolContext.withScope(null, 77L, () -> tool.execute(json, main)));
+    }
+
+    @Test
+    void aFireOfMainNotOfferedTheOwnerToolsRecallsAndForgetsNothing() {
+        seedMain();
+        var before = liveTexts(main);
+
+        for (var origin : java.util.Arrays.asList("telegram", null)) {
+            assertEquals("No memories matched \"kayak\".", inFireOf(origin, KAYAK_RECALL), "origin " + origin);
+            for (var text : java.util.List.of(OWNER_FACT, GROUP_GUEST)) {
+                assertEquals("Nothing stored matches \"%s\" — nothing to forget.".formatted(text),
+                        inFireOf(origin, "{\"action\":\"forget\",\"query\":\"" + text + "\"}"), "origin " + origin);
+            }
+        }
+        assertEquals(before, liveTexts(main));
+    }
+
+    @Test
+    void aStoreOnAFireOfMainNotOfferedTheOwnerToolsNeverMatchesTheOwnersMemory() {
+        seedMain();
+        var ownersRow = MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id),
+                "The user keeps the router upstairs", MemoryCategory.CORE.label, 0.9, null,
+                memory.MemoryProvenance.extractor("m1"));
+
+        assertEquals("Remembered [core]: The user keeps the router upstairs", inFireOf("telegram", ROUTER_STORE));
+        models.Memory owners = models.Memory.findById(Long.valueOf(ownersRow));
+        assertEquals(0, corroborations(owners.id));
+        assertNull(owners.supersededAt);
+    }
+
+    @Test
+    void aWebOriginFireOfMainRecallsTheOwnersMemoriesAsBefore() {
+        seedMain();
+
+        assertEquals(ownersRecall(), recalledLines(inFireOf("web", KAYAK_RECALL)));
+    }
+
     @Test
     void aSubagentRestatementDoesNotCorroborate() {
         var child = subagentOf(agent);

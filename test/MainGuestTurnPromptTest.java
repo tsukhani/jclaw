@@ -4,6 +4,8 @@ import agents.QueueDrainOrchestrator;
 import agents.SystemPromptAssembler;
 import agents.TaskRunSink;
 import agents.ToolContext;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.ProviderRegistry;
@@ -46,8 +48,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JF-1060: main's memories and USER.md are the operator's, so a guest's turn of main is sent neither: no core
- * memory, no recalled memory but that chat's guest rows, and no USER.md or BOOTSTRAP.md. Every other turn, and every
- * other agent's, is sent what it was before. Read off the request the model is sent, on each path a turn takes.
+ * memory, no recalled memory but that chat's guest rows, and no USER.md or BOOTSTRAP.md. A fire of a task a guest
+ * made is sent none of them either, and a subagent of main spawned on a guest's turn neither owner file. Every other
+ * turn, and every other agent's, is sent what it was before. Read off the request the model is sent, on each path a
+ * turn takes.
  */
 class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
@@ -55,6 +59,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":10,"completion_tokens":5}}""";
     private static final String QUERY = "kayak";
+    private static final String SPAWN_CALL = spawnCall();
 
     private static final String OWNER_CORE = "The owner stores the kayak paddles in the hall cupboard";
     private static final String OWNER_FACT = "The owner keeps a kayak in the garage";
@@ -81,16 +86,22 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     private static final List<String> ALL_PERSONA = List.of(
             "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md", "AGENT.md");
     private static final List<String> AGENT_PERSONA = List.of("SOUL.md", "IDENTITY.md", "AGENT.md");
+    private static final String CHILD_TASK = "JF1060 child task: list the kayak club's opening hours";
 
     // Own provider name: breakers are keyed by provider in a process-global registry.
     private final String provider = "main-guest-" + UUID.randomUUID().toString().substring(0, 8);
     private final List<Request> requests = new CopyOnWriteArrayList<>();
+    /** When set, the next turn's first call is answered with one {@code subagent_spawn} of {@link #CHILD_TASK}. */
+    private final AtomicBoolean spawnNext = new AtomicBoolean();
     private HttpServer llmServer;
     private Long mainId;
     private Long otherId;
 
-    /** One chat request as the model received it: the system prompt, then the trailing message recall rides in. */
-    private record Request(String systemPrompt, String lastMessage) {}
+    /**
+     * One chat request as the model received it: the system prompt, the trailing message recall rides in, and
+     * whether it is a spawned child's, whose user message is {@link #CHILD_TASK}.
+     */
+    private record Request(String systemPrompt, String lastMessage, boolean child) {}
 
     /** What a turn was sent: its persona sections in order, its core memories and its recalled memories. */
     private record Sent(List<String> persona, List<String> core, Set<String> recalled) {}
@@ -106,10 +117,19 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             var messages = body.getAsJsonObject().getAsJsonArray("messages");
             var system = messages.get(0).getAsJsonObject().get("content").getAsString();
             var last = messages.get(messages.size() - 1).getAsJsonObject().get("content");
-            if (system.contains("## Your Role")) {
-                requests.add(new Request(system, last != null && last.isJsonPrimitive() ? last.getAsString() : ""));
+            boolean child = false;
+            for (var m : messages) {
+                var message = m.getAsJsonObject();
+                var content = message.get("content");
+                child |= "user".equals(message.get("role").getAsString()) && content != null
+                        && content.isJsonPrimitive() && content.getAsString().contains(CHILD_TASK);
             }
-            LlmReplyFixture.send(exchange, REPLY);
+            if (!system.contains("## Your Role")) {
+                LlmReplyFixture.send(exchange, REPLY);
+                return;
+            }
+            requests.add(new Request(system, last != null && last.isJsonPrimitive() ? last.getAsString() : "", child));
+            LlmReplyFixture.send(exchange, !child && spawnNext.getAndSet(false) ? SPAWN_CALL : REPLY);
         });
         llmServer.start();
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
@@ -249,7 +269,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         assertEquals(1, java.util.Collections.frequency(names, "Core Memories"), names.toString());
     }
 
-    // ── task fires of main are judged as before: their memories are never a guest's ──
+    // ── a task fire of main is a guest's when it is not offered the owner-only tools (JF-148) ──
 
     @Test
     void aFireOfATaskMadeInTheWebChatIsSentTheOwnersView() throws Exception {
@@ -263,19 +283,85 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         assertEquals(ownerView(), fireTask(taskId));
     }
 
+    @Test
+    void aFireOfATaskAGuestMadeInATelegramGroupIsSentNoOwnerFileNoCoreMemoryAndNoRecall() throws Exception {
+        var taskId = taskMadeOn(mainId, "telegram", GROUP, false, "jf1060-guest-group");
+
+        assertEquals(new Sent(AGENT_PERSONA, List.of(), Set.of()), fireTask(taskId));
+    }
+
+    @Test
+    void aFireOfATaskWithNoRecordedOriginIsSentNoOwnerFileNoCoreMemoryAndNoRecall() throws Exception {
+        assertEquals(new Sent(AGENT_PERSONA, List.of(), Set.of()), fireTask(newTask(mainId, null)));
+    }
+
+    // ── a subagent of main reads its root's persona files, judged by the turn that spawned it ──
+
+    @Test
+    void aSubagentMainSpawnsOnAGuestsGroupTurnIsSentNeitherOwnerFile() throws Exception {
+        spawnNext.set(true);
+        streamedTurn(mainId, "telegram", GROUP, false);
+
+        assertEquals(AGENT_PERSONA, childPersona());
+    }
+
+    @Test
+    void aSubagentMainSpawnsOnTheOwnersTurnIsSentEveryPersonaFile() throws Exception {
+        spawnNext.set(true);
+        syncTurn(mainId, "web", null);
+
+        assertEquals(ALL_PERSONA, childPersona());
+    }
+
     // ── harness ──
 
     private Sent lastSent() {
         assertFalse(requests.isEmpty(), "the turn called the model");
         var request = requests.getLast();
         var system = request.systemPrompt();
-        var persona = ALL_PERSONA.stream().filter(f -> system.contains(PERSONA.get(f)))
-                .sorted(Comparator.comparingInt(f -> system.indexOf(PERSONA.get(f)))).toList();
         var recalled = new TreeSet<String>();
         for (var line : bullets(request.lastMessage(), SystemPromptAssembler.RECALL_HEADING)) {
             recalled.add(line.replaceFirst("^\\[[a-z]+] ", ""));
         }
-        return new Sent(persona, bullets(system, SystemPromptAssembler.CORE_MEMORY_HEADING), recalled);
+        return new Sent(personaOf(system), bullets(system, SystemPromptAssembler.CORE_MEMORY_HEADING), recalled);
+    }
+
+    /** The persona files {@code system} carries, in the order it carries them. */
+    private static List<String> personaOf(String system) {
+        return ALL_PERSONA.stream().filter(f -> system.contains(PERSONA.get(f)))
+                .sorted(Comparator.comparingInt(f -> system.indexOf(PERSONA.get(f)))).toList();
+    }
+
+    /** The persona files of the one child turn the spawn ran. */
+    private List<String> childPersona() {
+        var children = requests.stream().filter(Request::child).toList();
+        assertEquals(1, children.size(), "the spawn ran one child turn among " + requests.size() + " calls");
+        return personaOf(children.getFirst().systemPrompt());
+    }
+
+    private static String spawnCall() {
+        var function = new JsonObject();
+        function.addProperty("name", "subagent_spawn");
+        function.addProperty("arguments", "{\"task\":\"" + CHILD_TASK + "\",\"label\":\"jf1060\"}");
+        var call = new JsonObject();
+        call.addProperty("id", "call_spawn");
+        call.addProperty("type", "function");
+        call.add("function", function);
+        var calls = new JsonArray();
+        calls.add(call);
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", "");
+        message.add("tool_calls", calls);
+        var choice = new JsonObject();
+        choice.addProperty("index", 0);
+        choice.add("message", message);
+        choice.addProperty("finish_reason", "tool_calls");
+        var choices = new JsonArray();
+        choices.add(choice);
+        var completion = new JsonObject();
+        completion.add("choices", choices);
+        return completion.toString();
     }
 
     /** The {@code - } lines of the block under {@code heading}, or none when the text has no such block. */

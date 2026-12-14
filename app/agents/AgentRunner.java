@@ -841,7 +841,7 @@ public class AgentRunner {
         // mid-run; hand the TaskRun id to the loop so its checkpoints can poll
         // the cancel flag. null for any non-task sink (no-op checkpoint).
         Long taskRunId = (sink instanceof TaskRunSink trs) ? trs.taskRunId() : null;
-        return DangerousActionGate.withFireOrigin(taskFireOrigin(taskRunId), () ->
+        return DangerousActionGate.withFireOrigin(taskFireOrigin(taskRunId), taskRunId, () ->
                 runTaskTurnInFire(agent, userPrompt, sink, allowedTools, taskName, stubConv, taskRunId, steer));
     }
 
