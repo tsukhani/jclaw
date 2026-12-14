@@ -1,7 +1,9 @@
 package services;
 
 import llm.LlmResilience;
+import mcp.McpConnectionManager;
 import models.Agent;
+import models.McpServer;
 import models.Task;
 import org.jspecify.annotations.Nullable;
 import utils.AppClock;
@@ -37,6 +39,11 @@ import java.util.function.Consumer;
  * is made on the caller's thread and the send on a virtual thread of its own, because a breaker
  * reports from inside a model call, which a slow channel must not hold up.
  *
+ * <p>An announced breaker outage is also kept in {@code alerts.breaker.<name>}, holding the breaker's subject, until
+ * it ends. A restart forgets the outage and starts the breaker closed, so no transition would ever end it: each
+ * standing record is taken back at application start as the same announced outage, and the first sign the provider
+ * works ends it with one message (JF-1074).
+ *
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
  * and an error quotes what JClaw was answered, so only the unreadable-credentials alert, a breaker
@@ -50,13 +57,16 @@ public final class OperatorAlerts {
     /** Event-log category for an alert that could not be delivered. */
     public static final String CATEGORY = "OPERATOR_ALERT";
 
+    /** Prefix of the record each announced breaker outage keeps until it ends; the rest is the breaker's name. */
+    public static final String BREAKER_KEY_PREFIX = "alerts.breaker.";
+
     /** A breaker that keeps reopening is announced at most once per window; an outage still running when it ends is announced then. */
     public static final Duration REPEAT_WINDOW = Duration.ofMinutes(15);
 
     private static final int MAX_ERROR_CHARS = 300;
     private static final DateTimeFormatter NEXT_RUN = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z");
 
-    /** One per breaker, from its opening until it closes. */
+    /** One per breaker, from its opening, or its record's restore, until it ends. */
     private static final class Outage {
         boolean manual;
         boolean announced;
@@ -64,6 +74,15 @@ public final class OperatorAlerts {
 
     private static final Map<String, Outage> OUTAGES = new HashMap<>();
     private static final Map<String, Instant> LAST_ANNOUNCED = new HashMap<>();
+
+    /**
+     * The subject of each outage restored from its record whose breaker has not moved since, by breaker name. Every
+     * successful call reads it without the lock; once the breaker opens, its closing ends the outage instead.
+     */
+    private static final Map<String, String> RESTORED = new ConcurrentHashMap<>();
+    private static volatile boolean recordsRestored;
+    private static volatile boolean recordReadsFailForTest;
+
     private static final List<Consumer<String>> LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> PERSONA_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> TASK_LISTENERS = new CopyOnWriteArrayList<>();
@@ -77,10 +96,12 @@ public final class OperatorAlerts {
 
     private OperatorAlerts() {}
 
-    /** Called by {@link BreakerAlarms} for every transition of every breaker. */
+    /**
+     * Called by {@link BreakerAlarms} for every transition of every breaker. An outage ends whether or not a
+     * destination is set; only an opening needs one, to be announced and recorded.
+     */
     public static void onBreakerTransition(String name, String subject, CircuitBreaker.Transition transition) {
-        if (destination() == null) return;
-        var text = breakerAlert(name, subject, transition);
+        var text = decide(name, subject, transition, destination() != null);
         if (text != null) send(text, !namesOperatorSetProvider(name));
     }
 
@@ -94,37 +115,201 @@ public final class OperatorAlerts {
     }
 
     /**
-     * The alert {@code transition} warrants, or null, recording the outage it belongs to either way.
-     * An outage is announced once: reopening after a failed probe is the same outage. One the operator
-     * started by isolating the breaker is not announced, and neither is its end.
+     * The alert {@code transition} warrants with a destination set, or null, recording the outage it belongs to
+     * either way. An outage is announced once: reopening after a failed probe is the same outage. One the operator
+     * started by isolating the breaker is not announced, and neither is its end; one isolated after it was announced
+     * is still announced when its probes close it. A hand restore ends any silently. An announced outage keeps its
+     * record until it ends.
      */
-    public static synchronized @Nullable String breakerAlert(
-            String name, String subject, CircuitBreaker.Transition transition) {
+    public static @Nullable String breakerAlert(String name, String subject, CircuitBreaker.Transition transition) {
+        return decide(name, subject, transition, true);
+    }
+
+    private static synchronized @Nullable String decide(
+            String name, String subject, CircuitBreaker.Transition transition, boolean canAnnounce) {
+        restoreOnce();
+        // A restored outage whose breaker has moved ends on the breaker's own transitions, as any other does.
+        RESTORED.remove(name);
         return switch (transition.to()) {
-            case OPEN -> opened(name, subject, transition);
+            case OPEN -> opened(name, subject, transition, canAnnounce);
             case CLOSED -> closed(name, subject, transition);
             case HALF_OPEN -> null;
         };
     }
 
-    private static @Nullable String opened(String name, String subject, CircuitBreaker.Transition transition) {
-        var outage = OUTAGES.computeIfAbsent(name, _ -> new Outage());
+    private static @Nullable String opened(String name, String subject, CircuitBreaker.Transition transition,
+                                           boolean canAnnounce) {
+        var outage = OUTAGES.get(name);
+        if (outage == null) {
+            if (!canAnnounce) return null;
+            outage = new Outage();
+            OUTAGES.put(name, outage);
+        }
         if (transition.reason() == CircuitBreaker.Reason.MANUAL_TRIP) outage.manual = true;
-        if (outage.manual || outage.announced) return null;
+        if (!canAnnounce || outage.manual || outage.announced) return null;
         var now = AppClock.now();
         var last = LAST_ANNOUNCED.get(name);
         if (last != null && now.isBefore(last.plus(REPEAT_WINDOW))) return null;
         outage.announced = true;
         LAST_ANNOUNCED.put(name, now);
+        ConfigService.set(BREAKER_KEY_PREFIX + name, subject);
         return "JClaw alert: " + BreakerAlarms.describe(subject, transition);
     }
 
     private static @Nullable String closed(String name, String subject, CircuitBreaker.Transition transition) {
         var outage = OUTAGES.remove(name);
-        if (outage == null || !outage.announced || transition.reason() == CircuitBreaker.Reason.MANUAL_RESET) {
-            return null;
-        }
+        if (outage == null || !outage.announced) return null;
+        deleteRecord(name);
+        if (transition.reason() == CircuitBreaker.Reason.MANUAL_RESET) return null;
         return "JClaw: " + BreakerAlarms.describe(subject, transition);
+    }
+
+    /**
+     * Called by {@link BreakerAlarms} after each success breaker {@code name} records while closed. Only an outage
+     * restored from its record ends here, so with none standing for {@code name} this is one in-memory check.
+     */
+    public static void onBreakerSucceeded(String name) {
+        if (recordsRestored && !RESTORED.containsKey(name)) return;
+        endRestoredOutage(name);
+    }
+
+    /** Called by {@link DependencyHealth} when its check reaches the local provider that breaker {@code name} guards. */
+    public static void onRecheckWorked(String name) {
+        endRestoredOutage(name);
+    }
+
+    /**
+     * Called when breaker {@code name} leaves the registry with no transition, because the operator or JClaw is done
+     * with what it guards. Its outage ends there, silently, as one the operator handles does: left standing, it would
+     * silence the next outage under that name and send a false recovery after a restart.
+     */
+    public static synchronized void onBreakerForgotten(String name) {
+        restoreOnce();
+        RESTORED.remove(name);
+        var outage = OUTAGES.remove(name);
+        if (outage != null && outage.announced) deleteRecord(name);
+    }
+
+    /**
+     * Whether an announced outage of breaker {@code name} stands, restored from its record or not, so that its alerts
+     * are the only ones about it.
+     */
+    public static synchronized boolean outageAnnounced(String name) {
+        restoreOnce();
+        var outage = OUTAGES.get(name);
+        return outage != null && outage.announced;
+    }
+
+    private static void endRestoredOutage(String name) {
+        String subject;
+        synchronized (OperatorAlerts.class) {
+            restoreOnce();
+            subject = RESTORED.remove(name);
+            if (subject == null) return;
+            OUTAGES.remove(name);
+            deleteRecord(name);
+        }
+        send(restartRecoveryAlert(subject), !namesOperatorSetProvider(name));
+    }
+
+    public static String restartRecoveryAlert(String subject) {
+        return "JClaw: %s works again after JClaw restarted: calls are flowing again.".formatted(subject);
+    }
+
+    /**
+     * Called once at application start, so that a call that works finds the restored outages without taking the lock
+     * or reading the database. Until it has run, or after it failed to read the records, the next breaker event,
+     * success or check restores them instead.
+     */
+    public static synchronized void restoreBreakerOutages() {
+        restoreOnce();
+    }
+
+    /**
+     * Take back each standing record as an announced outage, once per JVM, dropping one whose provider is gone. A
+     * read that fails leaves the restore to the next caller. The caller holds the lock.
+     */
+    private static void restoreOnce() {
+        if (recordsRestored) return;
+        List<ConfigService.Entry> records;
+        try {
+            if (recordReadsFailForTest) throw new IllegalStateException("the records were not read (test)");
+            records = ConfigService.entriesUnder(BREAKER_KEY_PREFIX);
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Breaker outages announced before the restart were not restored yet: " + e);
+            return;
+        }
+        for (var record : records) {
+            var name = record.key().substring(BREAKER_KEY_PREFIX.length());
+            try {
+                restore(name, record.value());
+            } catch (RuntimeException e) {
+                EventLogger.warn(CATEGORY, "The record of %s's outage was not restored: %s".formatted(name, e));
+            }
+        }
+        // Set once the map is whole, so a call that succeeds meanwhile waits on the lock rather than missing it.
+        recordsRestored = true;
+    }
+
+    private static void restore(String name, @Nullable String subject) {
+        // Tracked already, after a read that failed: this JVM's own state is the newer.
+        if (OUTAGES.containsKey(name)) return;
+        if (subject == null || subject.isBlank() || providerGone(name)) {
+            deleteRecord(name);
+            return;
+        }
+        var outage = new Outage();
+        outage.announced = true;
+        OUTAGES.put(name, outage);
+        RESTORED.put(name, subject);
+        // As when its breaker opens: a stored DOWN would announce a second recovery after the breaker's.
+        // DependencyHealth never calls in here holding its own lock, so taking it inside this one cannot deadlock.
+        var llm = LlmResilience.breakerName("");
+        if (name.startsWith(llm)) DependencyHealth.leaveProviderToBreaker(name.substring(llm.length()));
+    }
+
+    /**
+     * Whether the provider breaker {@code name} guards no longer exists; a decision provider always does. One whose
+     * check fails is kept: a gone provider's outage never ends, while a dropped live one's would end unannounced.
+     */
+    private static boolean providerGone(String name) {
+        try {
+            var llm = LlmResilience.breakerName("");
+            // The base URL, not ProviderRegistry, which leaves out a provider whose key is blank or will not decrypt.
+            if (name.startsWith(llm)) {
+                return ConfigService.get("provider." + name.substring(llm.length()) + ".baseUrl") == null;
+            }
+            if (name.startsWith(McpConnectionManager.BREAKER_PREFIX)) {
+                var server = name.substring(McpConnectionManager.BREAKER_PREFIX.length());
+                return Tx.run(() -> McpServer.findByName(server)) == null;
+            }
+            return false;
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Whether %s still exists was not checked, so its outage is kept: %s"
+                    .formatted(name, e));
+            return false;
+        }
+    }
+
+    private static void deleteRecord(String name) {
+        ConfigService.delete(BREAKER_KEY_PREFIX + name);
+    }
+
+    /**
+     * Test seam: forget what a restart forgets of breaker outages, those held in memory and the repeat window, so the
+     * next breaker event, success or check restores the standing records.
+     */
+    public static synchronized void restartForTest() {
+        OUTAGES.clear();
+        LAST_ANNOUNCED.clear();
+        RESTORED.clear();
+        recordsRestored = false;
+        recordReadsFailForTest = false;
+    }
+
+    /** Test seam: whether each restore fails to read the records, as when the database cannot be read. */
+    public static void failRecordReadsForTest(boolean fail) {
+        recordReadsFailForTest = fail;
     }
 
     /**

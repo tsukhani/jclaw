@@ -871,6 +871,15 @@ public class ConfigService {
         });
     }
 
+    /** The rows whose keys start with {@code prefix}, as readers see them, read from the database rather than the cache. */
+    public static List<Entry> entriesUnder(String prefix) {
+        return Tx.run(() -> {
+            List<Config> rows = Config.find("key like ?1", prefix + "%").fetch();
+            // A '_' or '%' in the prefix is a LIKE wildcard, so the query can match more than the prefix.
+            return rows.stream().filter(row -> row.key.startsWith(prefix)).map(ConfigService::entryOf).toList();
+        });
+    }
+
     private static Entry entryOf(Config row) {
         var read = opened(row.key, row.value);
         return new Entry(row.key, read.value(), row.updatedAt, read.unreadable());

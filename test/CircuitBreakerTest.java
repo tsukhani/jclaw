@@ -6,6 +6,7 @@ import utils.CircuitBreakers;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
@@ -346,6 +347,85 @@ class CircuitBreakerTest extends UnitTest {
         });
         cb.recordFailure();
         assertEquals(CircuitBreaker.State.OPEN, cb.state());
+    }
+
+    // --- success listener (JF-1074) -----------------------------------------
+
+    @Test
+    void theSuccessListenerHearsEachSuccessWhileClosedAndNoneWhileOpenOrProbing() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 1_000), nanos);
+        var successes = new AtomicInteger();
+        cb.setSuccessListener(successes::incrementAndGet);
+
+        cb.recordSuccess();
+        assertEquals(1, successes.get());
+        cb.recordFailure();
+        assertEquals(CircuitBreaker.State.OPEN, cb.state());
+        cb.recordSuccess();
+        assertEquals(1, successes.get(), "a success that lands while open is no sign the outage ended");
+        nanos.advanceMillis(1_000);
+        var probe = cb.admit();
+        cb.recordSuccess(0L, probe.probeWindow());
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
+        assertEquals(1, successes.get(), "a probe's success is reported as the transition it causes");
+        cb.recordSuccess();
+        assertEquals(2, successes.get());
+    }
+
+    @Test
+    void aSlowSuccessIsNotHeardWhetherTheBreakerStaysClosedOrItTripsIt() {
+        var successes = new AtomicInteger();
+        var stays = new CircuitBreaker(CircuitBreaker.Config.of(10, 0.5, 5, 1_000).withSlowCalls(100, 0.5));
+        stays.setSuccessListener(successes::incrementAndGet);
+        var trips = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 1_000).withSlowCalls(100, 0.5));
+        trips.setSuccessListener(successes::incrementAndGet);
+
+        stays.recordSuccess(200);
+        trips.recordSuccess(200);
+        assertEquals(0, successes.get(), "a slow call is a degraded provider, not one that works");
+        stays.recordSuccess(99);
+
+        assertEquals(CircuitBreaker.State.CLOSED, stays.state());
+        assertEquals(CircuitBreaker.State.OPEN, trips.state());
+        assertEquals(1, successes.get(), "control: a call just under the threshold is heard");
+    }
+
+    @Test
+    void theSuccessListenerIsDispatchedWithoutHoldingTheMonitor() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
+        var observed = new AtomicReference<CircuitBreaker.State>();
+        var probed = new CountDownLatch(1);
+        cb.setSuccessListener(() -> {
+            var probe = new Thread(() -> {
+                observed.set(cb.state());
+                probed.countDown();
+            });
+            probe.start();
+            try {
+                probed.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        cb.recordSuccess();
+
+        assertEquals(0L, probed.getCount());
+        assertEquals(CircuitBreaker.State.CLOSED, observed.get());
+    }
+
+    @Test
+    void aThrowingSuccessListenerDoesNotBreakTheProtectedPath() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
+        cb.setSuccessListener(() -> {
+            throw new IllegalStateException("listener blew up");
+        });
+
+        cb.recordSuccess();
+
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
+        assertEquals(1, cb.stats().samples());
     }
 
     // --- ops trip / reset ----------------------------------------------------

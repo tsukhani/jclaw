@@ -1229,10 +1229,12 @@ public final class LoadTestRunner {
      * Drop the mock provider's circuit breaker from the registry (JCLAW-1194). The first mock
      * call mints {@code llm:loadtest-mock} like any provider, and the dashboard would show it
      * until restart for a provider that no longer exists. Only the mock's: a real provider's
-     * window describes something the operator is using.
+     * window describes something the operator is using. An outage announced for it ends with it.
      */
     public static void forgetMockBreaker() {
-        CircuitBreakers.remove(LlmResilience.breakerName(LOADTEST_PROVIDER));
+        var name = LlmResilience.breakerName(LOADTEST_PROVIDER);
+        CircuitBreakers.remove(name);
+        OperatorAlerts.onBreakerForgotten(name);
     }
 
     /**

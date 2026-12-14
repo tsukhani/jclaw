@@ -24,6 +24,7 @@ public final class ConfigKeyCatalog {
             agent.*.chromeBridge.*
             agent.*.shell.allowGlobalPaths
             agent.*.shell.bypassAllowlist
+            alerts.breaker.*
             alerts.delivery
             alerts.dependency.*.state
             alerts.dependency.wireguard.address

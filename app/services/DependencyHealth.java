@@ -65,9 +65,16 @@ public final class DependencyHealth {
 
     /**
      * One dependency whose feature is on: {@code feature} names what fails without it, as an alert says it, and
-     * {@code probe} answers why the dependency failed, or null when it works.
+     * {@code probe} answers why the dependency failed, or null when it works. {@code breaker} names the circuit breaker
+     * guarding the same dependency, whose announced outage stands in for this check's own alerts.
      */
-    public record Check(String id, String name, String feature, Supplier<@Nullable String> probe) {}
+    public record Check(String id, String name, String feature, Supplier<@Nullable String> probe,
+                        @Nullable String breaker) {
+
+        public Check(String id, String name, String feature, Supplier<@Nullable String> probe) {
+            this(id, name, feature, probe, null);
+        }
+    }
 
     public static final String FFMPEG_FEATURE = "video frames, voice notes and audio for models";
     public static final String FFPROBE_FEATURE = "reading video lengths for frame sampling";
@@ -97,6 +104,7 @@ public final class DependencyHealth {
     /** The WireGuard address {@code alerts.dependency.wireguard.state} belongs to, so a restart keeps the pairing. */
     private static final String WIREGUARD_ADDRESS_KEY = STATE_KEY_PREFIX + WIREGUARD + ".address";
     private static final String PROVIDER_KEY_PREFIX = "provider.";
+    private static final String PROVIDER_CHECK_PREFIX = "provider-";
     private static final Map<String, Integer> FAILURES_IN_A_ROW = new ConcurrentHashMap<>();
 
     /** The job's work: probe each dependency whose feature is on, one after another, and record what each answers. */
@@ -104,13 +112,25 @@ public final class DependencyHealth {
         for (var check : onChecks()) run(check);
     }
 
-    /** Probe {@code check} and record its answer. A probe that throws is logged and counts as no check. */
+    /**
+     * Probe {@code check} and record its answer. A probe that throws is logged and counts as no check. While its
+     * breaker's outage was announced, a failure counts toward no alert, and a success ends an outage announced before
+     * a restart with the breaker's own message rather than this check's.
+     */
     public static void run(Check check) {
         String failure;
         try {
             failure = check.probe().get();
         } catch (RuntimeException e) {
             EventLogger.warn("dependency", "The check of %s did not run: %s".formatted(check.name(), e));
+            return;
+        }
+        var breaker = check.breaker();
+        if (breaker != null && OperatorAlerts.outageAnnounced(breaker)) {
+            leaveToBreaker(check.id());
+            if (failure != null) return;
+            record(check.id(), check.name(), check.feature(), null);
+            OperatorAlerts.onRecheckWorked(breaker);
             return;
         }
         record(check.id(), check.name(), check.feature(), failure);
@@ -164,6 +184,11 @@ public final class DependencyHealth {
         if (DOWN.equals(ConfigService.get(STATE_KEY_PREFIX + id + STATE_KEY_SUFFIX))) {
             ConfigService.set(STATE_KEY_PREFIX + id + STATE_KEY_SUFFIX, WORKING);
         }
+    }
+
+    /** {@link #leaveToBreaker} for local provider {@code provider}'s check, whose breaker's outage outlived a restart. */
+    public static void leaveProviderToBreaker(String provider) {
+        leaveToBreaker(PROVIDER_CHECK_PREFIX + provider);
     }
 
     /** {@code id}'s stored state: {@link #WORKING}, {@link #DOWN}, or null when it has never been seen working. */
@@ -337,8 +362,9 @@ public final class DependencyHealth {
             if ("false".equalsIgnoreCase(ConfigService.get(PROVIDER_KEY_PREFIX + name + ".enabled"))) return;
             var baseUrl = ConfigService.get(PROVIDER_KEY_PREFIX + name + ".baseUrl");
             if (baseUrl == null || baseUrl.isBlank()) return;
-            var id = "provider-" + name;
-            var breaker = CircuitBreakers.find(LlmResilience.breakerName(name));
+            var id = PROVIDER_CHECK_PREFIX + name;
+            var breakerName = LlmResilience.breakerName(name);
+            var breaker = CircuitBreakers.find(breakerName);
             if (breaker.isPresent() && breaker.get().state() != CircuitBreaker.State.CLOSED) {
                 leaveToBreaker(id);
                 return;
@@ -353,7 +379,7 @@ public final class DependencyHealth {
                 } catch (RuntimeException e) {
                     return "%s probe failed: %s".formatted(url, e.getMessage());
                 }
-            }));
+            }, breakerName));
         });
         return checks;
     }

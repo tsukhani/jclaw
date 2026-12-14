@@ -1,6 +1,11 @@
+import jobs.BreakerOutageRestoreJob;
 import llm.LlmResilience;
+import llm.ProviderRegistry;
+import mcp.McpConnectionManager;
+import models.McpServer;
 import models.Message;
 import models.Task;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
@@ -12,35 +17,57 @@ import services.ConfigService;
 import services.ConversationService;
 import services.DeliveryDispatcher;
 import services.EventLogger;
+import services.LoadTestRunner;
 import services.OperatorAlerts;
 import services.Tx;
+import services.decision.JevApi;
 import utils.AppClock;
+import utils.CircuitBreaker;
 import utils.CircuitBreaker.Reason;
 import utils.CircuitBreaker.State;
 import utils.CircuitBreaker.Stats;
 import utils.CircuitBreaker.Transition;
+import utils.CircuitBreakers;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * JCLAW-1279: what reaches the operator's alert channel when unattended work fails, and what does
  * not. The breaker decisions are driven directly, each test on a breaker name of its own, so only
- * the tests through {@code sentNaming} set the process-wide destination key.
+ * the tests through {@code sentNaming} set the process-wide destination key. JF-1074's tests drive
+ * real breakers of their own, and simulate a restart with {@link #restart}.
  */
 class OperatorAlertsTest extends UnitTest {
 
     private static final String SUBJECT = "LLM provider 'flaky'";
     private static final Instant T0 = Instant.parse("2026-09-22T03:00:00Z");
 
+    private final List<String> breakers = new ArrayList<>();
+
     @BeforeEach
     void setup() {
         EventLogger.flush();
         Fixtures.deleteDatabase();
+        ConfigService.clearCache();
+        OperatorAlerts.restartForTest();
+    }
+
+    @AfterEach
+    void forgetTheBreakersOutagesAndRecordsTheTestMade() {
+        breakers.forEach(CircuitBreakers::remove);
+        Fixtures.deleteDatabase();
+        ConfigService.clearCache();
+        ProviderRegistry.refresh();
+        OperatorAlerts.restartForTest();
     }
 
     @Test
@@ -51,6 +78,7 @@ class OperatorAlertsTest extends UnitTest {
         assertNotNull(opened);
         assertTrue(opened.contains(SUBJECT) && opened.contains("CONSECUTIVE_FAILURES")
                 && opened.contains("3 of the last 3 calls failed"), opened);
+        assertEquals(SUBJECT, record(name), "an announced outage keeps its record");
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.OPEN, State.HALF_OPEN, Reason.COOLDOWN_ELAPSED)));
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED)),
                 "a failed probe continues the outage already announced");
@@ -58,6 +86,7 @@ class OperatorAlertsTest extends UnitTest {
         var recovered = OperatorAlerts.breakerAlert(name, SUBJECT, recover());
         assertNotNull(recovered);
         assertTrue(recovered.contains(SUBJECT) && recovered.contains("recovered"), recovered);
+        assertNull(record(name), "the outage ended with its recovery");
     }
 
     @Test
@@ -67,7 +96,34 @@ class OperatorAlertsTest extends UnitTest {
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.CLOSED, State.OPEN, Reason.MANUAL_TRIP)));
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED)),
                 "still the outage the operator started");
+        assertNull(record(name));
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.OPEN, State.CLOSED, Reason.MANUAL_RESET)));
+    }
+
+    @Test
+    void anAnnouncedOutageTheOperatorThenIsolatesKeepsItsRecordAndIsAnnouncedWhenItsProbesCloseIt() {
+        var name = breaker();
+
+        assertNotNull(OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
+        assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.OPEN, State.OPEN, Reason.MANUAL_TRIP)));
+        assertEquals(SUBJECT, record(name), "isolating it ends nothing");
+        assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED)));
+
+        assertEquals("JClaw: " + BreakerAlarms.describe(SUBJECT, recover()),
+                OperatorAlerts.breakerAlert(name, SUBJECT, recover()));
+        assertNull(record(name));
+    }
+
+    @Test
+    void anAnnouncedOutageTheOperatorIsolatesAndThenRestoresByHandEndsSilentlyWithItsRecord() {
+        var name = breaker();
+
+        assertNotNull(OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
+        assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.OPEN, State.OPEN, Reason.MANUAL_TRIP)));
+        assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, move(State.OPEN, State.CLOSED, Reason.MANUAL_RESET)));
+
+        assertNull(record(name));
+        assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, recover()), "the restore ended the outage");
     }
 
     @Test
@@ -93,8 +149,438 @@ class OperatorAlertsTest extends UnitTest {
 
         OperatorAlerts.onBreakerTransition(name, SUBJECT, trip());
 
+        assertNull(record(name));
         assertNull(OperatorAlerts.breakerAlert(name, SUBJECT, recover()),
                 "no outage was recorded, so there is no recovery to announce");
+    }
+
+    // ── JF-1074: an announced breaker outage survives a restart ──
+
+    @Test
+    void anOutageAnnouncedBeforeARestartEndsWithOneMessageOnTheFirstCallThatWorks() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            assertEquals(subject, record(name));
+            restart(name);
+            var breaker = LlmResilience.breakerFor(provider);
+            assertEquals(State.CLOSED, breaker.state(), "control: the new JVM's breaker starts closed");
+            breaker.recordSuccess();
+            breaker.recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false), new OperatorAlerts.Sent(
+                "JClaw: LLM provider '" + provider + "' works again after JClaw restarted: calls are flowing again.",
+                false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anMcpServerOutageAnnouncedBeforeARestartEndsOnItsFirstCallThatWorksAndMarksTheChat() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            McpConnectionManager.breaker(server).recordSuccess();
+            McpConnectionManager.breaker(server).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true), new OperatorAlerts.Sent(
+                OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aDecisionProviderOutageAnnouncedBeforeARestartEndsOnItsFirstCallThatWorks() {
+        var label = "alerts-decision-" + System.nanoTime();
+        var name = "decision:" + label;
+        breakers.add(name);
+        var target = new JevApi.Target(label, label, "nobody", "http://127.0.0.1:1", null, name, false, _ -> false);
+        var subject = "Decision provider " + label;
+
+        var sent = sentNaming(label, () -> {
+            failThrice(JevApi.breaker(target));
+            restart(name);
+            JevApi.breaker(target).recordSuccess();
+            JevApi.breaker(target).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false), new OperatorAlerts.Sent(
+                OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aRestoredOutageWhoseBreakerTripsAgainIsNotAnnouncedAgainAndEndsWithTheRecoveryWhenItsProbesSucceed() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            ConfigService.set("llm.breaker.wait-seconds", "0");
+            var breaker = LlmResilience.breakerFor(provider);
+            failThrice(breaker);
+            assertEquals(State.OPEN, breaker.state());
+            assertEquals(subject, record(name), "still down: the same outage goes on");
+            closeThroughProbes(breaker);
+            breaker.recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void withNoOutageAnnouncedARestartSendsNothing() {
+        var unannounced = provider();
+        var neverDown = provider();
+
+        var unsent = OperatorAlerts.captureSentForTest(() -> failThrice(LlmResilience.breakerFor(unannounced)));
+        assertEquals(List.of(), unsent);
+        assertNull(record(LlmResilience.breakerName(unannounced)), "with no destination no record is written");
+        restart(LlmResilience.breakerName(unannounced));
+        var sent = sentNaming("alerts-llm-", () -> {
+            LlmResilience.breakerFor(unannounced).recordSuccess();
+            LlmResilience.breakerFor(neverDown).recordSuccess();
+        });
+
+        assertEquals(List.of(), sent);
+    }
+
+    @Test
+    void aBreakerTheOperatorIsolatedBeforeARestartLeavesNoRecordAndSendsNothingAfterIt() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+
+        var sent = sentNaming(provider, () -> {
+            LlmResilience.breakerFor(provider).trip();
+            assertNull(record(name));
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(), sent);
+    }
+
+    @Test
+    void anOutageIsolatedAfterItsAlertOutlivesARestartAndEndsWithTheRestartMessageOnTheFirstCallThatWorks() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            LlmResilience.breakerFor(provider).trip();
+            assertEquals(subject, record(name), "isolating it ends nothing");
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aRestoredOutageTheOperatorIsolatesIsAnnouncedOnceWhenItsProbesCloseIt() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            ConfigService.set("llm.breaker.wait-seconds", "0");
+            var breaker = LlmResilience.breakerFor(provider);
+            breaker.trip();
+            assertEquals(subject, record(name), "isolating it ends nothing");
+            closeThroughProbes(breaker);
+            breaker.recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anAnnouncedOutageRestoredByHandBeforeOrAfterARestartLeavesNoRecordAndSendsNothingMore() {
+        var before = provider();
+        var after = provider();
+        var subjectBefore = "LLM provider '" + before + "'";
+        var subjectAfter = "LLM provider '" + after + "'";
+
+        var sent = sentNaming("alerts-llm-", () -> {
+            failThrice(LlmResilience.breakerFor(before));
+            failThrice(LlmResilience.breakerFor(after));
+            LlmResilience.breakerFor(before).reset();
+            assertNull(record(LlmResilience.breakerName(before)));
+            restart(LlmResilience.breakerName(before));
+            restart(LlmResilience.breakerName(after));
+            assertEquals(State.CLOSED, LlmResilience.breakerFor(after).state(), "control: restored while closed");
+            LlmResilience.breakerFor(after).reset();
+            assertNull(record(LlmResilience.breakerName(after)));
+            LlmResilience.breakerFor(before).recordSuccess();
+            LlmResilience.breakerFor(after).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subjectBefore), false),
+                new OperatorAlerts.Sent(outage(subjectAfter), false)), sent);
+    }
+
+    @Test
+    void anMcpOutageAReconnectClearsLeavesNoRecordAndSendsNothingAfterARestart() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(server));
+            assertEquals(State.CLOSED, McpConnectionManager.breaker(server).state());
+            assertNull(record(name));
+            restart(name);
+            McpConnectionManager.breaker(server).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+    }
+
+    @Test
+    void anMcpServerStoppedDuringItsOutageEndsItSilentlyAndItsNextOutageIsAnnounced() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+        var later = Clock.fixed(AppClock.now().plus(OperatorAlerts.REPEAT_WINDOW).plusSeconds(1), ZoneOffset.UTC);
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            McpConnectionManager.stop(server);
+            assertTrue(CircuitBreakers.find(name).isEmpty(), "control: the breaker left the registry");
+            assertNull(record(name));
+            assertFalse(OperatorAlerts.outageAnnounced(name));
+            AppClock.runWith(later, () -> failThrice(McpConnectionManager.breaker(server)));
+            assertEquals(subject, record(name));
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(outage(subject), true)), sent);
+    }
+
+    @Test
+    void theLoadTestMockForgottenDuringItsOutageEndsItSilentlyAndItsNextOutageIsAnnounced() {
+        var mock = LoadTestRunner.LOADTEST_PROVIDER;
+        var name = LlmResilience.breakerName(mock);
+        breakers.add(name);
+        CircuitBreakers.remove(name);
+        var subject = "LLM provider '" + mock + "'";
+        var later = Clock.fixed(AppClock.now().plus(OperatorAlerts.REPEAT_WINDOW).plusSeconds(1), ZoneOffset.UTC);
+
+        var sent = sentNaming(mock, () -> {
+            failThrice(LlmResilience.breakerFor(mock));
+            LoadTestRunner.forgetMockBreaker();
+            assertNull(record(name));
+            assertFalse(OperatorAlerts.outageAnnounced(name));
+            AppClock.runWith(later, () -> failThrice(LlmResilience.breakerFor(mock)));
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(outage(subject), false)), sent);
+    }
+
+    @Test
+    void withNoDestinationAProbeCloseOrAHandRestoreStillEndsTheOutageAndItsRecord() {
+        var closes = provider();
+        var restored = provider();
+        var isolated = provider();
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        sentNaming("alerts-llm-", () -> {
+            failThrice(LlmResilience.breakerFor(closes));
+            failThrice(LlmResilience.breakerFor(restored));
+            failThrice(LlmResilience.breakerFor(isolated));
+        });
+
+        closeThroughProbes(LlmResilience.breakerFor(closes));
+        LlmResilience.breakerFor(restored).trip();
+        LlmResilience.breakerFor(restored).reset();
+        LlmResilience.breakerFor(isolated).trip();
+
+        assertNull(ConfigService.get(OperatorAlerts.KEY), "control: no destination is set");
+        assertNull(record(LlmResilience.breakerName(closes)));
+        assertFalse(OperatorAlerts.outageAnnounced(LlmResilience.breakerName(closes)));
+        assertNull(record(LlmResilience.breakerName(restored)));
+        assertFalse(OperatorAlerts.outageAnnounced(LlmResilience.breakerName(restored)));
+        assertEquals("LLM provider '" + isolated + "'", record(LlmResilience.breakerName(isolated)),
+                "isolating it ends nothing");
+        assertTrue(OperatorAlerts.outageAnnounced(LlmResilience.breakerName(isolated)));
+    }
+
+    @Test
+    void aSlowCallDoesNotEndARestoredOutageAndTheFirstCallThatIsNotSlowDoes() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            var breaker = LlmResilience.breakerFor(provider);
+            breaker.recordSuccess(breaker.config().slowCallDurationMillis());
+            assertEquals(State.CLOSED, breaker.state(), "control: one slow call leaves it closed");
+            assertEquals(subject, record(name), "a slow call is no sign the provider works");
+            breaker.recordSuccess(breaker.config().slowCallDurationMillis() - 1);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aRestoreThatCannotReadTheRecordsIsRetriedByTheNextEvent() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            OperatorAlerts.failRecordReadsForTest(true);
+            try {
+                new BreakerOutageRestoreJob().doJob();
+                LlmResilience.breakerFor(provider).recordSuccess();
+                assertEquals(subject, record(name), "control: nothing was restored, so nothing ended");
+            } finally {
+                OperatorAlerts.failRecordReadsForTest(false);
+            }
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aProviderWhoseKeyIsBlankKeepsItsRecordAcrossARestoreAndItsFirstCallThatWorksSendsTheRestartMessage() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            ConfigService.set("provider." + provider + ".apiKey", "");
+            ProviderRegistry.refresh();
+            assertNull(ProviderRegistry.get(provider), "control: the registry leaves out a provider whose key is blank");
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            assertEquals(subject, record(name));
+            assertTrue(OperatorAlerts.outageAnnounced(name));
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void stoppingAServerWhoseFirstConnectAfterARestartIsUnderWayEndsItsOutageSilently() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var row = Tx.run(() -> McpServer.findByName(server));
+        try {
+            var sent = sentNaming(server, () -> {
+                failThrice(McpConnectionManager.breaker(server));
+                restart(name);
+                McpConnectionManager.connect(row);
+                assertTrue(CircuitBreakers.find(name).isEmpty(), "control: the connect holds an entry and no breaker");
+                McpConnectionManager.stop(server);
+                assertNull(record(name));
+                assertFalse(OperatorAlerts.outageAnnounced(name));
+                McpConnectionManager.breaker(server).recordSuccess();
+            });
+
+            assertEquals(List.of(new OperatorAlerts.Sent(outage("MCP server '" + server + "'"), true)), sent);
+        } finally {
+            McpConnectionManager.stop(server);
+        }
+    }
+
+    @Test
+    void aRecordWhoseProviderOrServerIsGoneIsDroppedWithoutAMessage() {
+        var provider = provider();
+        var llm = LlmResilience.breakerName(provider);
+        var server = "alerts-mcp-gone-" + System.nanoTime();
+        var mcp = McpConnectionManager.BREAKER_PREFIX + server;
+        breakers.add(mcp);
+        var announced = sentNaming(provider, () -> failThrice(LlmResilience.breakerFor(provider))).size()
+                + sentNaming(server, () -> failThrice(McpConnectionManager.breaker(server))).size();
+        assertEquals(2, announced, "control: both outages were announced");
+        ConfigService.delete("provider." + provider + ".baseUrl");
+        ConfigService.delete("provider." + provider + ".apiKey");
+        ProviderRegistry.refresh();
+        assertNull(ProviderRegistry.get(provider));
+
+        restart(llm);
+        restart(mcp);
+        var sent = sentNaming("alerts-", () -> {
+            LlmResilience.breakerFor(provider).recordSuccess();
+            McpConnectionManager.breaker(server).recordSuccess();
+        });
+
+        assertEquals(List.of(), sent);
+        assertNull(record(llm));
+        assertNull(record(mcp));
+    }
+
+    @Test
+    void aCallThatSucceedsWithNoRecordStandingWaitsOnNoLock() throws Exception {
+        var quiet = provider();
+        var standing = provider();
+        sentNaming(standing, () -> failThrice(LlmResilience.breakerFor(standing)));
+        restart(LlmResilience.breakerName(standing));
+        new BreakerOutageRestoreJob().doJob();
+        var quietBreaker = LlmResilience.breakerFor(quiet);
+        var standingBreaker = LlmResilience.breakerFor(standing);
+        assertEquals("LLM provider '" + standing + "'", record(LlmResilience.breakerName(standing)),
+                "control: the restore at start leaves the standing record standing");
+
+        var holding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = Thread.ofPlatform().start(() -> {
+            synchronized (OperatorAlerts.class) {
+                holding.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        try {
+            assertTrue(holding.await(5, TimeUnit.SECONDS));
+            var quietCall = Thread.ofPlatform().start(quietBreaker::recordSuccess);
+            assertTrue(quietCall.join(Duration.ofSeconds(5)), "a success with no record standing waited on the lock");
+            var standingCall = Thread.ofPlatform().start(standingBreaker::recordSuccess);
+            assertFalse(standingCall.join(Duration.ofMillis(300)), "control: ending a standing record takes the lock");
+            release.countDown();
+            assertTrue(standingCall.join(Duration.ofSeconds(5)));
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+        assertNull(record(LlmResilience.breakerName(standing)));
     }
 
     @Test
@@ -419,6 +905,62 @@ class OperatorAlertsTest extends UnitTest {
 
     private static String breaker() {
         return "alerts-test-" + System.nanoTime();
+    }
+
+    /** A provider of this test's own in the registry, at an address nothing listens on; its breaker goes after the test. */
+    private String provider() {
+        var name = "alerts-llm-" + System.nanoTime();
+        ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider." + name + ".apiKey", "alerts-key");
+        ProviderRegistry.refresh();
+        assertNotNull(ProviderRegistry.get(name), "control: the registry lists " + name);
+        breakers.add(LlmResilience.breakerName(name));
+        return name;
+    }
+
+    /** An MCP server row of this test's own, at an address nothing listens on; its breaker goes after the test. */
+    private String mcpServer() {
+        var server = "alerts-mcp-" + System.nanoTime();
+        Tx.run(() -> {
+            var row = new McpServer();
+            row.name = server;
+            row.transport = McpServer.Transport.HTTP;
+            row.configJson = "{\"url\":\"http://127.0.0.1:1/mcp\"}";
+            row.save();
+        });
+        breakers.add(McpConnectionManager.BREAKER_PREFIX + server);
+        return server;
+    }
+
+    /** Let {@code breaker}'s probes through and report each a success, which closes it; its cooldown must be over. */
+    private static void closeThroughProbes(CircuitBreaker breaker) {
+        for (int i = 0; i < breaker.config().halfOpenPermits(); i++) {
+            var probe = breaker.admit();
+            assertTrue(probe.probe(), "control: the cooldown is over");
+            breaker.recordSuccess(0L, probe.probeWindow());
+        }
+        assertEquals(State.CLOSED, breaker.state());
+    }
+
+    /** What a restart does to breaker {@code name}: no breaker until its next call, and no outage held in memory. */
+    private static void restart(String name) {
+        CircuitBreakers.remove(name);
+        OperatorAlerts.restartForTest();
+    }
+
+    /** Three failures in a row, which open each breaker these tests drive. */
+    private static void failThrice(CircuitBreaker breaker) {
+        for (int i = 0; i < 3; i++) breaker.recordFailure();
+    }
+
+    /** The stored record of breaker {@code name}'s announced outage, read from the database: its subject, or null. */
+    private static String record(String name) {
+        var entry = ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name);
+        return entry == null ? null : entry.value();
+    }
+
+    private static String outage(String subject) {
+        return "JClaw alert: " + BreakerAlarms.describe(subject, trip());
     }
 
     private static Transition trip() {

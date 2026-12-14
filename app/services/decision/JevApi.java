@@ -246,12 +246,9 @@ public final class JevApi {
 
     /** The breaker every call to {@code target} runs under, created on first use with {@link #BREAKER_CONFIG}. */
     public static CircuitBreaker breaker(Target target) {
-        return CircuitBreakers.find(target.breakerName()).orElseGet(() -> {
-            var breaker = CircuitBreakers.get(target.breakerName(), BREAKER_CONFIG);
-            breaker.setTransitionListener(BreakerAlarms.listener(target.breakerName(),
-                    "Decision provider " + target.breakerLabel()));
-            return breaker;
-        });
+        return CircuitBreakers.find(target.breakerName()).orElseGet(() -> BreakerAlarms.watch(
+                CircuitBreakers.get(target.breakerName(), BREAKER_CONFIG), target.breakerName(),
+                "Decision provider " + target.breakerLabel()));
     }
 
     /** An operator's isolation is a different fact from the provider failing, and says so. */

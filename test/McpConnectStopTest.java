@@ -18,6 +18,7 @@ import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
 import utils.AppClock;
+import utils.CircuitBreakers;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -164,6 +165,40 @@ class McpConnectStopTest extends UnitTest {
         assertEquals(1, events.stream().filter(e -> e.category().equals(OperatorAlerts.CATEGORY)).count());
         assertEquals("JClaw turned this server off after it failed 3 connects in a row. The last one failed:\n"
                 + ERROR, reload(server).lastError);
+    }
+
+    @Test
+    void turningOffAServerWhoseOutageWasAnnouncedBeforeARestartEndsItWithOnlyTheTurnOffAlert() {
+        var main = Tx.run(() -> {
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
+            return found != null ? found : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
+        });
+        var conversation = Tx.run(() -> ConversationService.create(main, "web", "admin"));
+        ConfigService.set(OperatorAlerts.KEY, "web:" + conversation.id);
+        var server = seed(FAILS);
+        var breaker = McpConnectionManager.BREAKER_PREFIX + server.name;
+        var record = OperatorAlerts.BREAKER_KEY_PREFIX + breaker;
+        try {
+            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(server.name).recordFailure();
+            CircuitBreakers.remove(breaker);
+            OperatorAlerts.restartForTest();
+            assertNotNull(ConfigService.entry(record), "control: the outage was announced and outlived the restart");
+            ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "1");
+
+            var sent = OperatorAlerts.captureSentForTest(() -> {
+                McpConnectionManager.connect(server);
+                await(() -> !enabled(server), "the server is turned off");
+            }).stream().filter(s -> s.text().contains("'" + server.name + "'")).toList();
+
+            assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.mcpServerTurnedOffAlert(server.name, 1, ERROR),
+                    true)), sent);
+            assertNull(ConfigService.entry(record));
+            assertFalse(OperatorAlerts.outageAnnounced(breaker));
+        } finally {
+            CircuitBreakers.remove(breaker);
+            ConfigService.delete(record);
+            OperatorAlerts.restartForTest();
+        }
     }
 
     @Test

@@ -86,7 +86,8 @@ public final class McpConnectionManager {
     private static final String CATEGORY_CONNECT = "MCP_CONNECT";
     private static final String CATEGORY_DISCONNECT = "MCP_DISCONNECT";
     private static final String CATEGORY_PROTOCOL = "MCP_PROTOCOL";
-    private static final String BREAKER_PREFIX = "mcp:";
+    /** What a server's breaker name starts with; the rest is the server's name. */
+    public static final String BREAKER_PREFIX = "mcp:";
     private static final String TIMESTAMP_LAST_DISCONNECTED = "lastDisconnectedAt";
 
     /** Failed connects in a row after which a server is turned off; 0 never turns one off. Unseeded. */
@@ -272,6 +273,10 @@ public final class McpConnectionManager {
     public static void stop(String serverName) {
         var entry = connections.remove(serverName);
         if (entry != null) retire(serverName, entry);
+        // Neither held, the server is at a boot's first connect, and its outage announced before the restart goes on.
+        if (entry != null || CircuitBreakers.find(BREAKER_PREFIX + serverName).isPresent()) {
+            OperatorAlerts.onBreakerForgotten(BREAKER_PREFIX + serverName);
+        }
         forget(serverName);
     }
 
@@ -301,6 +306,10 @@ public final class McpConnectionManager {
         ToolRegistry.unpublishExternal(serverName);
     }
 
+    /**
+     * Drops the server's breaker and grants. An outage announced for the server goes on: a shutdown's must outlive the
+     * restart (JF-1074), so the callers done with the server end it themselves.
+     */
     private static void forget(String serverName) {
         // A deleted or reconfigured server keeps no breaker: the registry is what an ops
         // view enumerates, and a re-add must not inherit the old one's open state.
@@ -673,10 +682,7 @@ public final class McpConnectionManager {
 
     private static CircuitBreaker registerBreaker(String serverName) {
         var name = BREAKER_PREFIX + serverName;
-        var breaker = CircuitBreakers.get(name, BREAKER_CONFIG);
-        breaker.setTransitionListener(
-                BreakerAlarms.listener(name, "MCP server '" + serverName + "'"));
-        return breaker;
+        return BreakerAlarms.watch(CircuitBreakers.get(name, BREAKER_CONFIG), name, "MCP server '" + serverName + "'");
     }
 
     /** Close an MCP client, swallowing any runtime error — used in race-recovery paths. */
@@ -1062,6 +1068,7 @@ public final class McpConnectionManager {
         var pending = entry.firstAttemptFuture;
         if (pending != null) pending.complete(null);  // resolved by this failure, not canceled by the turn-off
         retire(server.name, entry);
+        OperatorAlerts.onBreakerForgotten(BREAKER_PREFIX + server.name);
         forget(server.name);
         persistTurnedOff(server.id, withEnd(
                 "JClaw turned this server off after it failed %s. The last one failed:"

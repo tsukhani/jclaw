@@ -22,7 +22,10 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
+import services.BreakerAlarms;
+import services.ConfigService;
 import services.EventLogger;
+import services.OperatorAlerts;
 import services.Tx;
 import utils.AppClock;
 import utils.CircuitBreaker;
@@ -208,6 +211,96 @@ class McpConnectionManagerTest extends UnitTest {
     @Test
     void nothingToCloseLogsNothing() {
         assertEquals(List.of(), EventLogger.captureForTest(() -> McpConnectionManager.closeAll(Map.of())));
+    }
+
+    // ==================== JF-1074: an announced outage across a restart ====================
+
+    @Test
+    void anOutageAnnouncedBeforeAShutdownOutlivesItAndTheBootConnectAndEndsOnTheFirstToolCallThatWorks()
+            throws Exception {
+        var name = "restored-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var server = seedStdioServer(name, FIXTURE_SCRIPT);
+        McpConnectionManager.connect(server);
+        awaitState(name, McpServer.Status.CONNECTED, 10);
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+
+        var sent = alertsNaming(name, () -> {
+            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+            McpConnectionManager.shutdown();
+            assertEquals(subject, outageRecord(breaker), "a shutdown ends no outage");
+            OperatorAlerts.restartForTest();
+            McpConnectionManager.connect(server);
+            awaitState(name, McpServer.Status.CONNECTED, 10);
+            assertEquals(subject, outageRecord(breaker), "a boot's connect ends no outage");
+            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+        });
+
+        assertEquals(List.of(
+                new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
+        assertNull(outageRecord(breaker));
+    }
+
+    @Test
+    void aServerEditedDuringItsOutageEndsItSilentlyAndSendsNothingAfterARestart() throws Exception {
+        var name = "edited-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var server = seedStdioServer(name, FIXTURE_SCRIPT);
+        McpConnectionManager.connect(server);
+        awaitState(name, McpServer.Status.CONNECTED, 10);
+
+        var sent = alertsNaming(name, () -> {
+            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+            McpConnectionManager.connect(server);
+            assertNull(outageRecord(breaker), "an edit reconnects the server, which ends its outage");
+            awaitState(name, McpServer.Status.CONNECTED, 10);
+            McpConnectionManager.shutdown();
+            OperatorAlerts.restartForTest();
+            McpConnectionManager.connect(server);
+            awaitState(name, McpServer.Status.CONNECTED, 10);
+            assertFalse(McpConnectionManager.callTool(name, "echo", new JsonObject()).isError());
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()),
+                true)), sent);
+    }
+
+    /** The alerts naming {@code marker} that {@code body} sends with a destination no conversation has. */
+    private static List<OperatorAlerts.Sent> alertsNaming(String marker, ThrowingAction body) {
+        ConfigService.set(OperatorAlerts.KEY, "web:" + Long.MAX_VALUE);
+        try {
+            return OperatorAlerts.captureSentForTest(() -> {
+                try {
+                    body.run();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }).stream().filter(s -> s.text().contains(marker)).toList();
+        } finally {
+            ConfigService.delete(OperatorAlerts.KEY);
+            OperatorAlerts.restartForTest();
+        }
+    }
+
+    private static @Nullable String outageRecord(String breaker) {
+        var entry = ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + breaker);
+        return entry == null ? null : entry.value();
+    }
+
+    private interface ThrowingAction {
+        void run() throws Exception;
+    }
+
+    /** The transition three failures in a row make, as the alert describes it. */
+    private static CircuitBreaker.Transition tripped() {
+        return new CircuitBreaker.Transition(CircuitBreaker.State.CLOSED, CircuitBreaker.State.OPEN,
+                CircuitBreaker.Reason.CONSECUTIVE_FAILURES, new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 3, 3, 0,
+                CircuitBreaker.Reason.CONSECUTIVE_FAILURES));
     }
 
     // ==================== happy path ====================

@@ -18,6 +18,8 @@ import tools.scrape.WebScrapeSettings;
 import utils.CredentialCipher;
 import utils.HttpFactories;
 
+import java.util.List;
+
 class ConfigServiceTest extends TransactionalUnitTest {
 
     @BeforeEach
@@ -386,6 +388,20 @@ class ConfigServiceTest extends TransactionalUnitTest {
         ConfigService.set("b", "2");
         var all = ConfigService.listAll();
         assertEquals(2, all.size());
+    }
+
+    @Test
+    void entriesUnderReturnsOnlyTheRowsWhoseKeysStartWithThePrefixThoughItHoldsAWildcard() {
+        ConfigService.set("under_test.a", "1");
+        ConfigService.set("under_test.b.c", "2");
+        ConfigService.set("underXtest.d", "3");
+        ConfigService.set("under_test", "4");
+
+        var under = ConfigService.entriesUnder("under_test.").stream()
+                .map(e -> e.key() + "=" + e.value()).sorted().toList();
+
+        assertEquals(List.of("under_test.a=1", "under_test.b.c=2"), under);
+        assertEquals(List.of(), ConfigService.entriesUnder("nothing-under."));
     }
 
     @Test

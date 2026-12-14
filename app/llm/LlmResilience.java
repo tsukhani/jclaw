@@ -148,10 +148,7 @@ public final class LlmResilience {
 
     private static CircuitBreaker registerBreaker(String providerName) {
         var name = breakerName(providerName);
-        var breaker = CircuitBreakers.get(name, config());
-        breaker.setTransitionListener(
-                BreakerAlarms.listener(name, "LLM provider '" + providerName + "'"));
-        return breaker;
+        return BreakerAlarms.watch(CircuitBreakers.get(name, config()), name, "LLM provider '" + providerName + "'");
     }
 
     /**

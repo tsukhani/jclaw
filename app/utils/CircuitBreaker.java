@@ -175,6 +175,7 @@ public final class CircuitBreaker {
     private int probeWindow;          // HALF_OPEN entries so far; the stamp on a probe's admission
 
     private volatile @Nullable Consumer<Transition> listener;
+    private volatile @Nullable Runnable successListener;
 
     public CircuitBreaker(int windowSize, double failureRateThreshold, int minVolume, long cooldownMillis) {
         this(Config.of(windowSize, failureRateThreshold, minVolume, cooldownMillis));
@@ -198,6 +199,16 @@ public final class CircuitBreaker {
      */
     public void setTransitionListener(@Nullable Consumer<Transition> listener) {
         this.listener = listener;
+    }
+
+    /**
+     * Register (or clear, with {@code null}) the listener told of each success recorded while the
+     * breaker is CLOSED. A slow call is not one: it is a degraded subsystem, as a slow
+     * probe that reopens the breaker is, and a probe's success is reported only as the transition it
+     * causes. Dispatched after the monitor is released, as the transition listener is.
+     */
+    public void setSuccessListener(@Nullable Runnable listener) {
+        this.successListener = listener;
     }
 
     /**
@@ -247,10 +258,13 @@ public final class CircuitBreaker {
     public void recordSuccess(long durationMillis, int probeWindow) {
         var slow = config.slowCallsEnabled() && durationMillis >= config.slowCallDurationMillis();
         Transition transition;
+        boolean heard;
         synchronized (this) {
+            heard = !slow && state == State.CLOSED;
             transition = recordOutcome(slow ? SLOW : OK, probeWindow);
         }
         dispatch(transition);
+        if (heard) dispatchSuccess();
     }
 
     public void recordFailure() {
@@ -403,6 +417,16 @@ public final class CircuitBreaker {
         } catch (RuntimeException e) {
             Logger.warn(e, "Circuit breaker transition listener failed (%s -> %s)",
                     transition.from(), transition.to());
+        }
+    }
+
+    private void dispatchSuccess() {
+        var target = successListener;
+        if (target == null) return;
+        try {
+            target.run();
+        } catch (RuntimeException e) {
+            Logger.warn(e, "Circuit breaker success listener failed");
         }
     }
 }

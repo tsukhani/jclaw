@@ -36,6 +36,7 @@ import services.WireGuardAccess;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
 import tools.HarnessSandbox;
+import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 import utils.TikaHolder;
@@ -88,6 +89,7 @@ class DependencyHealthTest extends UnitTest {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         DependencyHealth.resetForTest();
+        OperatorAlerts.restartForTest();
         savedOcrPath = Play.configuration.getProperty(TikaHolder.OCR_PATH_KEY);
         Play.configuration.setProperty(TikaHolder.OCR_PATH_KEY, dir.toString());
         FfmpegProbe.setForTest(null);
@@ -111,10 +113,11 @@ class DependencyHealthTest extends UnitTest {
         // A stand-in's bwrap launch is cached as any is; this launches the host's own again.
         if (LINUX) HarnessSandbox.availabilityNow();
         DependencyHealth.resetForTest();
-        // Every key and row these tests wrote, the states included, on a database @BeforeEach emptied.
+        // Every key and row these tests wrote, the states and breaker records included, on a database @BeforeEach emptied.
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         ProviderRegistry.refresh();
+        OperatorAlerts.restartForTest();
     }
 
     // ----- the state machine, on ffmpeg -----
@@ -673,6 +676,116 @@ class DependencyHealthTest extends UnitTest {
         assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
     }
 
+    // ----- JF-1074: a breaker outage announced before a restart -----
+
+    @Test
+    void aLocalProviderWhoseBreakerOutageOutlivedARestartIsLeftToItUntilTheFirstCheckThatReachesItEndsIt() {
+        var provider = localProvider();
+        register(provider);
+        customAgent("dep-health-restored", provider, false);
+        var breaker = LlmResilience.breakerName(provider);
+        breakers.add(breaker);
+        var up = new boolean[] {true};
+        var http = client(chain -> up[0] ? reply(chain, 200, "{\"data\":[]}") : reply(chain, 503, "down"));
+
+        var announced = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            failThrice(LlmResilience.breakerFor(provider));
+            return null;
+        }));
+        restart(breaker);
+        up[0] = false;
+        var whileDown = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            check("provider-" + provider);
+            check("provider-" + provider);
+            return null;
+        }));
+        var recordWhileDown = record(breaker);
+        up[0] = true;
+        var afterwards = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            check("provider-" + provider);
+            return null;
+        }));
+
+        assertEquals(1, announced.size(), "control: the breaker announced the outage before the restart: " + announced);
+        assertEquals(List.of(), whileDown, "the breaker's announced outage still stands");
+        assertEquals("LLM provider '" + provider + "'", recordWhileDown);
+        assertEquals(List.of(new OperatorAlerts.Sent("JClaw: LLM provider '" + provider + "' works again after JClaw"
+                + " restarted: calls are flowing again.", false)), afterwards);
+        assertNull(record(breaker));
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
+    }
+
+    @Test
+    void aLocalProviderItsCheckAndItsBreakerBothAnnouncedBeforeARestartIsAnnouncedWorkingOnce() {
+        var provider = localProvider();
+        register(provider);
+        customAgent("dep-health-both", provider, false);
+        var breaker = LlmResilience.breakerName(provider);
+        breakers.add(breaker);
+        var up = new boolean[] {true};
+        var http = client(chain -> up[0] ? reply(chain, 200, "{\"data\":[]}") : reply(chain, 503, "down"));
+
+        var announced = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            up[0] = false;
+            check("provider-" + provider);
+            check("provider-" + provider);
+            failThrice(LlmResilience.breakerFor(provider));
+            return null;
+        }));
+        restart(breaker);
+        up[0] = true;
+        var afterwards = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            return null;
+        }));
+
+        assertEquals(2, announced.size(), "control: the check and the breaker each announced it: " + announced);
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
+        assertEquals(List.of(new OperatorAlerts.Sent("JClaw: LLM provider '" + provider + "' works again after JClaw"
+                + " restarted: calls are flowing again.", false)), afterwards);
+        assertNull(record(breaker));
+    }
+
+    @Test
+    void aCallThatEndsARestoredOutageBeforeAnyCheckLeavesTheWorkingCheckNothingToAnnounce() {
+        var provider = localProvider();
+        register(provider);
+        customAgent("dep-health-call-first", provider, false);
+        var breaker = LlmResilience.breakerName(provider);
+        breakers.add(breaker);
+        var up = new boolean[] {true};
+        var http = client(chain -> up[0] ? reply(chain, 200, "{\"data\":[]}") : reply(chain, 503, "down"));
+
+        var announced = sent(() -> HttpFactories.callWith(http, () -> {
+            check("provider-" + provider);
+            up[0] = false;
+            check("provider-" + provider);
+            check("provider-" + provider);
+            failThrice(LlmResilience.breakerFor(provider));
+            return null;
+        }));
+        var stateBefore = DependencyHealth.state("provider-" + provider);
+        restart(breaker);
+        up[0] = true;
+        var afterwards = sent(() -> HttpFactories.callWith(http, () -> {
+            LlmResilience.breakerFor(provider).recordSuccess();
+            check("provider-" + provider);
+            round();
+            return null;
+        }));
+
+        assertEquals(2, announced.size(), "control: the check and the breaker each announced it: " + announced);
+        assertEquals(DependencyHealth.DOWN, stateBefore, "control: the check's own outage stood at the restart");
+        assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert("LLM provider '" + provider
+                + "'"), false)), afterwards.stream().filter(s -> s.text().contains(provider)).toList());
+        assertNull(record(breaker));
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
+    }
+
     // ----- every use of a local provider -----
 
     @Test
@@ -1108,6 +1221,23 @@ class DependencyHealthTest extends UnitTest {
 
     private static List<String> ids() {
         return DependencyHealth.onChecks().stream().map(DependencyHealth.Check::id).toList();
+    }
+
+    /** What a restart forgets: the breaker, every outage held in memory, and the failures in a row. */
+    private static void restart(String breaker) {
+        CircuitBreakers.remove(breaker);
+        OperatorAlerts.restartForTest();
+        DependencyHealth.resetForTest();
+    }
+
+    private static void failThrice(CircuitBreaker breaker) {
+        for (int i = 0; i < 3; i++) breaker.recordFailure();
+    }
+
+    /** The stored record of breaker {@code name}'s announced outage: its subject, or null. */
+    private static String record(String name) {
+        var entry = ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name);
+        return entry == null ? null : entry.value();
     }
 
     /** A provider of this test's own, marked local, at an address nothing listens on. */
