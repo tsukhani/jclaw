@@ -29,9 +29,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The WireGuard card's public address (JF-800). A reverse proxy on a WireGuard peer with a public HTTPS name forwards
- * {@code /api/webhooks/} over the tunnel to this instance; the operating system runs the tunnel, never JClaw. This class
- * holds the proxy's base URL, checks that a request sent there reaches this JVM, and keeps Tailscale Funnel and
- * WireGuard from being on together.
+ * {@code /api/webhooks/} over the tunnel to this instance; the operating system runs the tunnel, and JClaw only
+ * reconnects a macOS WireGuard app tunnel whose server moved ({@link WireGuardReconnect}). This class holds the proxy's
+ * base URL, checks that a request sent there reaches this JVM, and keeps Tailscale Funnel and WireGuard from being on
+ * together.
  *
  * <p>A check sends a nonce minted here to {@link #PROBE_PATH} under the base URL, and the probe route answers a nonce
  * only while it is pending, so a 200 carrying it proves the round trip reached this JVM rather than another server.
@@ -53,7 +54,7 @@ public final class WireGuardAccess {
 
     private static final String CATEGORY = "wireguard";
     /** What a check JClaw's own nonce limit skipped records: it says nothing of the address. */
-    private static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
+    static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
     private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(10);
     private static final int MAX_ANSWER_BYTES = 256;
     private static final int MAX_NONCE_CHARS = 64;
@@ -187,10 +188,14 @@ public final class WireGuardAccess {
         EventLogger.info(CATEGORY, "WireGuard switched off");
     }
 
-    /** After a write or delete of either key: the marker follows the switch, and a check outlives no switch-off. */
+    /** After a write or delete of either key: the marker follows the switch, and a check, an outage or a start JClaw owes
+     *  a tunnel it stopped outlives no switch-off. */
     public static void settingChanged() {
         boolean on = isEnabled();
-        if (!on) last = null;
+        if (!on) {
+            last = null;
+            WireGuardReconnect.afterCheck(null);
+        }
         syncMarker(markerFile(), on);
     }
 
@@ -248,10 +253,11 @@ public final class WireGuardAccess {
         return url == null ? null : record(url, failureOf(url));
     }
 
-    /** The minute job's work: the marker first, in case the setting changed under it (a restored backup), then the check. */
+    /** The minute job's work: the marker first, in case the setting changed under it (a restored backup), then the check,
+     *  then the reconnect of a tunnel whose server moved, which only this path's checks count towards. */
     public static void recheck() {
         syncMarker(markerFile(), isEnabled());
-        checkNow();
+        WireGuardReconnect.afterCheck(checkNow());
     }
 
     /** The last check of the address now configured; null when it has not been checked since it was set or switched on. */

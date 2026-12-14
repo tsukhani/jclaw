@@ -317,8 +317,8 @@ onActivated(() => {
         Gives this JClaw instance a public HTTPS address through a reverse proxy on a
         WireGuard peer that has a public name. The proxy forwards
         <code class="font-mono px-1 bg-muted text-fg-strong">/api/webhooks/</code> over the
-        tunnel to this instance, so webhook channels get a reachable URL. JClaw does not
-        start the tunnel: keep it running in WireGuard.
+        tunnel to this instance, so webhook channels get a reachable URL. Keep the tunnel
+        running in WireGuard: JClaw only restarts it when its server's address changes.
       </p>
       <p
         v-if="wireguard?.installed === false && wireguard.state !== 'answering'"
