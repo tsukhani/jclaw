@@ -48,6 +48,8 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() throws Exception {
         CompactionDefaults.reset();
+        // No tools: each budget below is sized against the system prompt alone, so no tool's description moves it.
+        ToolRegistryFixture.publishForTest(List.of());
         // 200ms gap so a prior test's lingering virtual-thread writes settle before the wipe —
         // same guard AgentRunnerCompactionTest uses.
         Thread.sleep(200);
@@ -67,7 +69,11 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
             ConfigService.set("chat.compactionReserveTokensFloor", "9000");
             ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
         } finally {
-            CompactionDefaults.reset();
+            try {
+                ToolRegistryFixture.release();
+            } finally {
+                CompactionDefaults.reset();
+            }
         }
     }
 
@@ -97,8 +103,6 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         configureProvider(20000);
         ConfigService.set("chat.compactionReserveTokens", "18000");
         ConfigService.set("chat.compactionReserveTokensFloor", "18000");
-        // The system prompt and tools sit near the trim's target; the bulk carried word for word would pass it.
-        ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "0");
 
         var agent = createAgent("bearer-compaction-agent");
         var convo = ConversationService.create(agent, "web", "u-bearer-compact");
@@ -123,6 +127,9 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         assertEquals("Reply after compaction.", result.response(),
                 "the turn must complete — a stale bearer index threw out of the rewrite");
         assertTrue(callCount.get() >= 2, "expected a summarize call then a chat call, got " + callCount.get());
+        assertTrue(messagesOf(chatBody.get()).stream().anyMatch(m -> m.contains("\"MARK-U3\"")),
+                "the trim dropped the kept tail, so the rebuild is no longer the only step that moves the list: "
+                        + "retune the window. " + messagesOf(chatBody.get()));
         assertCaptionRidesTheImageTurn(chatBody.get());
     }
 
@@ -143,9 +150,8 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         });
         // Reserve above the whole window makes the compaction budget negative and both halves of the
         // token trigger are off, so shouldCompact is false and the trim is the only step that
-        // rebuilds. Trim target is 24000-4096=19904 tokens, which has to clear the system prompt AND
-        // the tool schemas: the drop loop subtracts message tokens only, so a target below those
-        // drops the whole history.
+        // rebuilds. Trim target is 24000-4096=19904 tokens, which has to clear the system prompt: the
+        // drop loop subtracts message tokens only, so a target below it drops the whole history.
         configureProvider(24000);
         ConfigService.set("chat.compactionReserveTokens", "50000");
         ConfigService.set("chat.compactionReserveTokensFloor", "50000");
