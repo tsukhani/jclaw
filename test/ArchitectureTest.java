@@ -255,6 +255,20 @@ class ArchitectureTest extends UnitTest {
         rule.check(APP_CLASSES);
     }
 
+    /**
+     * JF-894: a turn's thread waits on its model call for as long as the call runs, and every streamed turn is a
+     * virtual thread, so a timed wait there parks many virtual threads timed at once (JDK-8373224). The timed
+     * overload stays for tests; app code waits untimed and ends the wait by ending the call.
+     */
+    @Test
+    void noAppCodeWaitsOnAModelCallWithATimeout() {
+        ArchRule rule = noClasses()
+                .should().callMethod("llm.LlmStreamCarriers$StreamAccumulator", "awaitCompletion", "long")
+                .because("a timed park on many virtual threads is JDK-8373224: call awaitCompletion() and end the wait "
+                        + "through the call's cancel, as CancellationManager.awaitAccumulatorOrCancel does (JF-894)");
+        rule.check(APP_CLASSES);
+    }
+
     /** JCLAW-1487: the sequence harness reaches the shared thread pool through {@code FanOut}, not the case harness. */
     @Test
     void sequenceHarnessDoesNotDependOnGraphEvalHarness() {
