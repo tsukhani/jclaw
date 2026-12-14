@@ -71,8 +71,8 @@ public final class DeliveryDispatcher {
      */
     public record DispatchResult(boolean ok, Status status, String reason, @Nullable Receipt receipt) {
 
-        /** The platform's ids for a delivered message, for a reply that quotes it (JCLAW-1295). */
-        public record Receipt(String channelType, String chatId, List<String> messageIds) {}
+        /** The platform's ids for a delivered message and the binding that sent it, for a reply that quotes it (JCLAW-1295). */
+        public record Receipt(String channelType, long bindingId, String chatId, List<String> messageIds) {}
 
         public DispatchResult(boolean ok, Status status, String reason) {
             this(ok, status, reason, null);
@@ -92,9 +92,10 @@ public final class DeliveryDispatcher {
         public static DispatchResult delivered() {
             return new DispatchResult(true, Status.DELIVERED, "Delivered");
         }
-        public static DispatchResult delivered(String channelType, String chatId, List<String> messageIds) {
+        public static DispatchResult delivered(String channelType, long bindingId, String chatId,
+                                               List<String> messageIds) {
             return messageIds.isEmpty() ? delivered() : new DispatchResult(true, Status.DELIVERED, "Delivered",
-                    new Receipt(channelType, chatId, List.copyOf(messageIds)));
+                    new Receipt(channelType, bindingId, chatId, List.copyOf(messageIds)));
         }
         public static DispatchResult unsupported(String channelType) {
             return new DispatchResult(false, Status.CHANNEL_UNSUPPORTED,
@@ -233,7 +234,8 @@ public final class DeliveryDispatcher {
     private static DispatchResult recorded(DispatchResult result, String text, String source) {
         var receipt = result.receipt();
         if (receipt != null) {
-            DeliveredMessage.record(receipt.channelType(), receipt.chatId(), receipt.messageIds(), source, text);
+            DeliveredMessage.record(receipt.channelType(), receipt.bindingId(), receipt.chatId(), receipt.messageIds(),
+                    source, text);
         }
         return result;
     }
@@ -300,7 +302,7 @@ public final class DeliveryDispatcher {
         var postedTo = outcome.channelId();
         var ts = outcome.ts();
         return postedTo != null && ts != null
-                ? DispatchResult.delivered(SLACK, postedTo, List.of(ts))
+                ? DispatchResult.delivered(SLACK, binding.id, postedTo, List.of(ts))
                 : DispatchResult.delivered();
     }
 
@@ -359,7 +361,7 @@ public final class DeliveryDispatcher {
         }
         var sent = channel.sendText(phoneNumber, text, agent);
         return sent.ok()
-                ? DispatchResult.delivered(WHATSAPP, phoneNumber, sent.messageIds())
+                ? DispatchResult.delivered(WHATSAPP, binding.id, phoneNumber, sent.messageIds())
                 : DispatchResult.failedDelivery(
                         "WhatsApp API rejected the message (see logs for details).");
     }

@@ -1,6 +1,8 @@
 import channels.SlackChannel;
 import channels.SlackChannel.DeliveryOutcome;
 import channels.SlackChannel.DeliverySender;
+import channels.SlackInbound;
+import com.google.gson.JsonObject;
 import models.Agent;
 import models.DeliveredMessage;
 import models.Message;
@@ -83,15 +85,16 @@ class DeliveryDispatcherTest extends UnitTest {
         EventLogger.clear();
     }
 
-    /** Seed an enabled Slack binding for {@code agent} (unique bot token per agent). */
-    private void enableSlack(Agent agent) {
-        Tx.run(() -> {
+    /** Seed an enabled Slack binding for {@code agent} (unique bot token per agent); returns its id. */
+    private long enableSlack(Agent agent) {
+        return Tx.run(() -> {
             var b = new SlackBinding();
             b.agent = agent;
             b.botToken = "xoxb-454-" + agent.name;
             b.signingSecret = "sec";
             b.enabled = true;
             b.save();
+            return b.id;
         });
     }
 
@@ -481,7 +484,7 @@ class DeliveryDispatcherTest extends UnitTest {
     void aSlackDeliveryWithASourceIsRecordedForAThreadReplyUnderIt() {
         // JCLAW-1298: the post's channel and ts are what a thread reply under it carries.
         var agent = createAgent("ds-ledger");
-        enableSlack(agent);
+        var bindingId = enableSlack(agent);
         var channel = "CLEDGER" + System.nanoTime();
         fakeSender.outcome = DeliveryOutcome.delivered(channel, "1700000000.000100");
 
@@ -489,22 +492,57 @@ class DeliveryDispatcherTest extends UnitTest {
                 "the briefing", "the result of task 'brief'"));
 
         assertTrue(result.ok(), result.reason());
-        var row = Tx.run(() -> DeliveredMessage.findDelivered("slack", channel, "1700000000.000100"));
+        var row = Tx.run(() -> DeliveredMessage.findDelivered("slack", bindingId, channel, "1700000000.000100"));
         assertNotNull(row, "the delivery is recorded under the channel id Slack posted to");
+        assertEquals(bindingId, row.bindingId, "and under the binding whose bot posted it");
         assertEquals("the briefing", row.text);
         assertEquals("the result of task 'brief'", row.source);
     }
 
     @Test
+    void aMembersReplyUnderAnotherBotsPostDoesNotReachThisBot() {
+        var poster = createAgent("ds-poster");
+        enableSlack(poster);
+        var bystander = createAgent("ds-bystander");
+        enableSlack(bystander);
+        var channel = "CSHARED" + System.nanoTime();
+        fakeSender.outcome = DeliveryOutcome.delivered(channel, "1700000000.000300");
+        Tx.run(() -> DeliveryDispatcher.dispatchSpec(poster, "slack:" + channel, "the briefing",
+                "the result of task 'brief'"));
+        SlackBinding bystanders = Tx.run(() -> SlackBinding.findByAgentOrAncestor(bystander));
+
+        var events = EventLogger.captureForTest(() -> SlackInbound.dispatchEvent(bystanders,
+                threadReply(channel, "1700000000.000300", "UMEMBER", "why?")));
+
+        assertEquals(List.of("Message from UMEMBER in " + channel + " (channel) dropped by access policy (main=false)"),
+                events.stream().filter(e -> "slack".equals(e.channel())).map(EventLogger.Captured::message).toList());
+    }
+
+    private static JsonObject threadReply(String channel, String threadTs, String user, String text) {
+        var event = new JsonObject();
+        event.addProperty("type", "message");
+        event.addProperty("channel", channel);
+        event.addProperty("channel_type", "channel");
+        event.addProperty("user", user);
+        event.addProperty("text", text);
+        event.addProperty("ts", "1700000001." + System.nanoTime());
+        event.addProperty("thread_ts", threadTs);
+        var payload = new JsonObject();
+        payload.addProperty("type", "event_callback");
+        payload.add("event", event);
+        return payload;
+    }
+
+    @Test
     void aDeliveryWithoutASourceRecordsNothing() {
         var agent = createAgent("ds-no-ledger");
-        enableSlack(agent);
+        var bindingId = enableSlack(agent);
         var channel = "CNOLEDGER" + System.nanoTime();
         fakeSender.outcome = DeliveryOutcome.delivered(channel, "1700000000.000200");
 
         Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "slack:" + channel, "an alert"));
 
-        assertNull(Tx.run(() -> DeliveredMessage.findDelivered("slack", channel, "1700000000.000200")));
+        assertNull(Tx.run(() -> DeliveredMessage.findDelivered("slack", bindingId, channel, "1700000000.000200")));
     }
 
     @Test

@@ -66,7 +66,7 @@ public final class SlackInbound {
             SlackBinding b = SlackBinding.findById(bindingId);
             return b != null && b.agent != null && b.agent.isMain();
         }));
-        var parent = deliveredParent(message);
+        var parent = deliveredParent(bindingId, message);
         if (!admitted(binding.ownerUserId, message, parent, agentIsMain)) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Message from %s in %s (%s) dropped by access policy (main=%s)".formatted(
@@ -146,11 +146,14 @@ public final class SlackInbound {
                 message.botMentioned(), parent != null, agentIsMain);
     }
 
-    /** The delivered post a thread reply sits under (JCLAW-1298), or null for any other message. */
-    public static @Nullable DeliveredMessage deliveredParent(SlackChannel.InboundMessage message) {
+    /**
+     * The post {@code bindingId}'s bot delivered that a thread reply sits under (JCLAW-1298), or null for any other
+     * message, a reply under another bot's post included.
+     */
+    public static @Nullable DeliveredMessage deliveredParent(long bindingId, SlackChannel.InboundMessage message) {
         var parentTs = message.threadTs();
         return parentTs == null ? null
-                : Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_SLACK, message.channelId(), parentTs));
+                : Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_SLACK, bindingId, message.channelId(), parentTs));
     }
 
     /**

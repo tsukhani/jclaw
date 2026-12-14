@@ -141,7 +141,7 @@ public final class WhatsAppInbound {
 
             var attachments = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
             var peerId = conversationPeerId(msg);
-            var turn = turnText(msg);
+            var turn = turnText(bindingId, msg);
             // In a group the sender is what makes a queued message one member's (JF-237).
             return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
                     agent, CHANNEL_WHATSAPP, peerId, turn.text(),
@@ -176,15 +176,16 @@ public final class WhatsAppInbound {
     }
 
     /**
-     * The user turn {@code msg} becomes: sender-attributed in a group, with the delivered message it
-     * quotes ahead of it when JClaw recorded one (JCLAW-1297). The Cloud API sends only the quoted id.
+     * The user turn {@code msg} becomes: sender-attributed in a group, with the message it quotes ahead of it
+     * when {@code bindingId}'s number delivered it and JClaw recorded it (JCLAW-1297). The Cloud API sends only
+     * the quoted id.
      */
-    public static QuotedReply.Turn turnText(WhatsAppInboundMessage msg) {
+    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg) {
         // A caption-less media message carries no text; the pipeline expects "", as Telegram's parser sends (JCLAW-1161).
         var text = Objects.requireNonNullElse(senderAttributed(msg), "");
         var quotedId = msg.quotedMessageId();
         if (quotedId == null) return new QuotedReply.Turn(text, false);
-        var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, null, quotedId));
+        var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, bindingId, null, quotedId));
         return QuotedReply.fold(text,
                 delivered != null ? QuotedReply.block(delivered.source, delivered.text, false) : null, true);
     }

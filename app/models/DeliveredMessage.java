@@ -26,6 +26,14 @@ public class DeliveredMessage extends Model {
     @Column(name = "channel_type", nullable = false)
     public String channelType;
 
+    /**
+     * The binding whose bot sent it: a {@code slack_binding} or {@code whatsapp_binding} id, by channel type. A
+     * reply reaches only that binding's agent, since every bot in a Slack channel receives it. Null on a row
+     * recorded before bindings were, which a reply on any binding still matches.
+     */
+    @Column(name = "binding_id")
+    public Long bindingId;
+
     /** Where it was sent: a Slack channel id, a WhatsApp number. */
     @Column(name = "chat_id", nullable = false)
     public String chatId;
@@ -54,11 +62,12 @@ public class DeliveredMessage extends Model {
     }
 
     /** One row per id: a WhatsApp message chunked into several sends is quotable by any of them. */
-    public static void record(String channelType, String chatId, List<String> platformMessageIds,
+    public static void record(String channelType, long bindingId, String chatId, List<String> platformMessageIds,
                               String source, String text) {
         for (var id : platformMessageIds) {
             var row = new DeliveredMessage();
             row.channelType = channelType;
+            row.bindingId = bindingId;
             row.chatId = chatId;
             row.platformMessageId = id;
             row.source = source;
@@ -76,12 +85,13 @@ public class DeliveredMessage extends Model {
                 .executeUpdate() == 1;
     }
 
-    /** The delivered message with this id, or null; {@code chatId} null matches any chat. */
-    public static @Nullable DeliveredMessage findDelivered(String channelType, @Nullable String chatId,
+    /** The message with this id that {@code bindingId}'s bot delivered, or null; {@code chatId} null matches any chat. */
+    public static @Nullable DeliveredMessage findDelivered(String channelType, long bindingId, @Nullable String chatId,
                                                            String platformMessageId) {
+        var sentByThisBot = "channelType = ?1 and platformMessageId = ?2 and (bindingId = ?3 or bindingId is null)";
         return chatId == null
-                ? DeliveredMessage.find("channelType = ?1 and platformMessageId = ?2", channelType, platformMessageId).first()
-                : DeliveredMessage.find("channelType = ?1 and chatId = ?2 and platformMessageId = ?3",
-                        channelType, chatId, platformMessageId).first();
+                ? DeliveredMessage.find(sentByThisBot, channelType, platformMessageId, bindingId).first()
+                : DeliveredMessage.find(sentByThisBot + " and chatId = ?4",
+                        channelType, platformMessageId, bindingId, chatId).first();
     }
 }

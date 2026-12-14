@@ -70,8 +70,8 @@ class GroupChatCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aWhatsAppGroupCommandReachesTheDispatcherWithoutTheSenderPrefix() {
-        assertEquals(new QuotedReply.Turn("/queue", false), WhatsAppInbound.turnText(whatsApp("/queue")));
-        assertEquals(new QuotedReply.Turn("[Ada]: hello", false), WhatsAppInbound.turnText(whatsApp("hello")));
+        assertEquals(new QuotedReply.Turn("/queue", false), WhatsAppInbound.turnText(1L, whatsApp("/queue")));
+        assertEquals(new QuotedReply.Turn("[Ada]: hello", false), WhatsAppInbound.turnText(1L, whatsApp("hello")));
     }
 
     private static WhatsAppInboundMessage whatsApp(String text) {
