@@ -139,15 +139,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         String phoneNumberId = readOptionalString(body, KEY_PHONE_NUMBER_ID);
         String accessToken = readOptionalString(body, KEY_ACCESS_TOKEN);
         String ownerNumber = readOwnerNumber(body);
-        // The Cloud API needs an outbound sender (phoneNumberId) + auth (accessToken)
-        // at minimum; appSecret/verifyToken are required for inbound but may be
-        // filled in later (save-then-complete, mirroring Slack). WhatsApp-Web has
-        // no credentials here — it's QR-paired in JCLAW-448.
-        if (transport == WhatsAppTransport.CLOUD_API
-                && (phoneNumberId == null || accessToken == null)) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The Cloud API transport requires a phone number id and an access token");
-            throw ApiResponses.unreachable();
-        }
+        requireCloudApiCredentials(transport, phoneNumberId, accessToken);
 
         Agent agent = requireEnabledAgent(agentId);
         refuseCloudApiOnMain(agent, transport);
@@ -207,8 +199,10 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         }
 
         // Capture the credential identity before mutation so we only re-probe when
-        // phoneNumberId or accessToken actually changes (JCLAW-445) — an unrelated
-        // edit (enable/disable, verifyToken) must not pay a Graph round-trip.
+        // the transport, phoneNumberId or accessToken actually changes (JCLAW-445) — an
+        // unrelated edit (enable/disable, verifyToken) must not pay a Graph round-trip,
+        // but a switch back to the Cloud API checks stored credentials since revoked.
+        WhatsAppTransport prevTransport = binding.transport;
         String prevPhoneNumberId = binding.phoneNumberId;
         String prevAccessToken = binding.accessToken;
         String ownerNumber = readOwnerNumber(body);
@@ -218,11 +212,15 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         applyOptionalFieldUpdates(binding, body);
         if (body.has(KEY_OWNER_NUMBER)) binding.ownerNumber = ownerNumber;
         refuseCloudApiOnMain(binding.agent, binding.transport);
+        // Only a switch: a binding already on the Cloud API may still clear its phone number id.
+        if (prevTransport != WhatsAppTransport.CLOUD_API) {
+            requireCloudApiCredentials(binding.transport, binding.phoneNumberId, binding.accessToken);
+        }
 
-        boolean credentialsChanged =
-                !Objects.equals(prevPhoneNumberId, binding.phoneNumberId)
-                        || !Objects.equals(prevAccessToken, binding.accessToken);
-        if (credentialsChanged
+        boolean reprobe = prevTransport != binding.transport
+                || !Objects.equals(prevPhoneNumberId, binding.phoneNumberId)
+                || !Objects.equals(prevAccessToken, binding.accessToken);
+        if (reprobe
                 && !verifyCloudApiCredentials(binding, binding.transport,
                         binding.phoneNumberId, binding.accessToken)) {
             return; // 422 already sent by the helper
@@ -257,12 +255,29 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
     // ── credential verification (JCLAW-445) ──
 
     /**
+     * Sends a 400 and throws when the transport is CLOUD_API and either the phone
+     * number id (the outbound sender) or the access token is null. appSecret and
+     * verifyToken are required for inbound but may be filled in later
+     * (save-then-complete, mirroring Slack).
+     */
+    private static void requireCloudApiCredentials(WhatsAppTransport transport,
+                                                   @Nullable String phoneNumberId,
+                                                   @Nullable String accessToken) {
+        if (transport == WhatsAppTransport.CLOUD_API
+                && (phoneNumberId == null || accessToken == null)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The Cloud API transport requires a phone number id and an access token");
+            throw ApiResponses.unreachable();
+        }
+    }
+
+    /**
      * Probe the Cloud-API credentials and cache the resolved identity onto the
      * binding, or send a 422 and return {@code false} on failure. A no-op (returns
      * {@code true}) for WHATSAPP_WEB or when either credential is absent — a
-     * CLOUD_API create already requires both via the upstream 400 guard, so the
-     * only absent-credential path here is an update that clears one, which we let
-     * through unverified (and leaves the cached identity untouched).
+     * CLOUD_API create, and an update switching to CLOUD_API, already require both
+     * via {@link #requireCloudApiCredentials}, so the only absent-credential path here
+     * is an update to a binding already on CLOUD_API that lacks the phone number id,
+     * which we let through unverified (and leaves the cached identity untouched).
      *
      * <p>On success the binding's {@code verifiedName}/{@code displayPhoneNumber}
      * are populated from the probe so the projection can surface them; on failure

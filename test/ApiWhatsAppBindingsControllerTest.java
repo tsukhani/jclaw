@@ -1,4 +1,5 @@
 import channels.WhatsAppCloudApiProbe;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.WhatsAppBinding;
@@ -12,6 +13,7 @@ import play.test.FunctionalTest;
 import services.Tx;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 
 /**
@@ -574,6 +576,166 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingId,
                 "application/json", "{\"enabled\": false}");
         assertIsOk(response);
+    }
+
+    // ===== JF-1118: a switch to the Cloud API needs credentials and passes the probe =====
+
+    private static final String CLOUD_API_NEEDS_CREDENTIALS =
+            "The Cloud API transport requires a phone number id and an access token";
+
+    /** A disabled WhatsApp-Web binding still holding the credentials and identity of its Cloud API days. */
+    private Long seedWebBindingWithStoredCredentials(Long agentId) {
+        return Tx.run(() -> {
+            var b = new WhatsAppBinding();
+            b.agent = Agent.findById(agentId);
+            b.transport = WhatsAppTransport.WHATSAPP_WEB;
+            b.phoneNumberId = "phone-stored";
+            b.accessToken = "stored-access-token";
+            b.verifiedName = "Old Biz";
+            b.enabled = false;
+            b.save();
+            return b.id;
+        });
+    }
+
+    /** Installs a probe answering {@code result} and returns the (phoneNumberId, accessToken) of each call. */
+    private static List<List<String>> recordProbeCalls(WhatsAppCloudApiProbe.Result result) {
+        var calls = new CopyOnWriteArrayList<List<String>>();
+        WhatsAppCloudApiProbe.installForTest((phoneNumberId, accessToken) -> {
+            calls.add(List.of(phoneNumberId, accessToken));
+            return result;
+        });
+        return calls;
+    }
+
+    private static List<String> storedRow(Long id) {
+        return Tx.run(() -> {
+            WhatsAppBinding b = WhatsAppBinding.findById(id);
+            return List.of(b.transport.name(), String.valueOf(b.phoneNumberId),
+                    String.valueOf(b.accessToken), String.valueOf(b.verifiedName), String.valueOf(b.enabled));
+        });
+    }
+
+    private static String text(JsonObject obj, String key) {
+        var el = obj.get(key);
+        return el == null || el.isJsonNull() ? "null" : el.getAsString();
+    }
+
+    private static List<String> statusCodeAndMessage(Http.Response response) {
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        return List.of(String.valueOf(response.status), text(body, "code"), text(body, "message"));
+    }
+
+    @Test
+    void switchingAWebBindingToCloudApiWithoutCredentialsIsRefused() {
+        login();
+        var id = seedDisabledWebBinding(seedAgent("wb-switch-no-creds"));
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Verified("Test Biz", "+1 555-0000"));
+
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"CLOUD_API\"}");
+
+        assertEquals(List.of("400", "invalid_request", CLOUD_API_NEEDS_CREDENTIALS), statusCodeAndMessage(response));
+        assertEquals(List.of("WHATSAPP_WEB", "null", "null", "null", "false"), storedRow(id));
+        assertEquals(List.of(), calls);
+    }
+
+    @Test
+    void switchingAWebBindingToCloudApiWithOnlyOneCredentialIsRefused() {
+        login();
+        var id = seedDisabledWebBinding(seedAgent("wb-switch-one-cred"));
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Verified("Test Biz", "+1 555-0000"));
+
+        for (var body : new String[] {
+                "{\"transport\": \"CLOUD_API\", \"phoneNumberId\": \"phone-only\"}",
+                "{\"transport\": \"CLOUD_API\", \"accessToken\": \"token-only\"}"}) {
+            var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json", body);
+
+            assertEquals(List.of("400", "invalid_request", CLOUD_API_NEEDS_CREDENTIALS),
+                    statusCodeAndMessage(response), body);
+            assertEquals(List.of("WHATSAPP_WEB", "null", "null", "null", "false"), storedRow(id), body);
+        }
+        assertEquals(List.of(), calls);
+    }
+
+    @Test
+    void switchingAWebBindingToCloudApiWithTypedCredentialsProbesThemAndSaves() {
+        login();
+        var id = seedDisabledWebBinding(seedAgent("wb-switch-typed"));
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Verified("Acme Corp", "+1 555-0100"));
+
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"CLOUD_API\", \"phoneNumberId\": \"phone-typed\", \"accessToken\": \"typed-token\"}");
+
+        assertIsOk(response);
+        assertEquals(List.of("CLOUD_API", "phone-typed", "typed-token", "Acme Corp", "false"), storedRow(id));
+        assertEquals(List.of(List.of("phone-typed", "typed-token")), calls);
+    }
+
+    @Test
+    void switchingBackToCloudApiProbesTheStoredCredentialsAndARejectionChangesNothing() {
+        login();
+        var id = seedWebBindingWithStoredCredentials(seedAgent("wb-switch-stored-fail"));
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Failed("token revoked"));
+
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"CLOUD_API\"}");
+
+        assertEquals(List.of("422", "cloud_api_verification_failed",
+                        "WhatsApp Cloud-API verification failed: token revoked"),
+                statusCodeAndMessage(response));
+        assertEquals(List.of("WHATSAPP_WEB", "phone-stored", "stored-access-token", "Old Biz", "false"),
+                storedRow(id));
+        assertEquals(List.of(List.of("phone-stored", "stored-access-token")), calls);
+    }
+
+    @Test
+    void switchingBackToCloudApiProbesTheStoredCredentialsAndCachesTheVerifiedIdentity() {
+        login();
+        var id = seedWebBindingWithStoredCredentials(seedAgent("wb-switch-stored-ok"));
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Verified("Acme Corp", "+1 555-0100"));
+
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"CLOUD_API\"}");
+
+        assertIsOk(response);
+        var obj = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("CLOUD_API", "Acme Corp", "+1 555-0100"), List.of(text(obj, "transport"),
+                text(obj, "verifiedName"), text(obj, "displayPhoneNumber")));
+        assertEquals(List.of("CLOUD_API", "phone-stored", "stored-access-token", "Acme Corp", "false"),
+                storedRow(id));
+        assertEquals(List.of(List.of("phone-stored", "stored-access-token")), calls);
+    }
+
+    @Test
+    void switchingACloudBindingToWhatsAppWebDoesNotProbe() {
+        login();
+        var id = seedCloudBinding(seedAgent("wb-switch-to-web"), "phone-to-web");
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Failed("must not be called"));
+
+        // Disabled, so the reconcile after the save opens no real WhatsApp Web session.
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"transport\": \"WHATSAPP_WEB\", \"enabled\": false}");
+
+        assertIsOk(response);
+        assertEquals(List.of("WHATSAPP_WEB", "phone-to-web", "seed-access-token", "null", "false"), storedRow(id));
+        assertEquals(List.of(), calls);
+    }
+
+    @Test
+    void anEditKeepingTheCloudTransportAndCredentialsDoesNotProbe() {
+        login();
+        var agentId = seedAgent("wb-keep-cloud");
+        var id = seedCloudBinding(agentId, "phone-keep-cloud");
+        var calls = recordProbeCalls(new WhatsAppCloudApiProbe.Failed("must not be called"));
+
+        // The Edit dialog always sends the transport, so an unchanged one must not count as a switch.
+        var response = PUT("/api/channels/whatsapp/bindings/" + id, "application/json",
+                "{\"agentId\": %d, \"transport\": \"CLOUD_API\", \"enabled\": false}".formatted(agentId));
+
+        assertIsOk(response);
+        assertEquals(List.of("CLOUD_API", "phone-keep-cloud", "seed-access-token", "null", "false"), storedRow(id));
+        assertEquals(List.of(), calls);
     }
 
     // ===== Delete =====

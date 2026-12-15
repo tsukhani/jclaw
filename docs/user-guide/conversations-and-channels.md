@@ -230,7 +230,7 @@ Replies are converted from the agent's Markdown to WhatsApp formatting on both t
 
 If JClaw cannot download a picture, voice note, video or document someone sends, the agent is told that the file was sent but could not be downloaded, along with any caption. The agent can then ask the sender to send it again. JClaw sends the sender no message of its own.
 
-WhatsApp has no **Test** button. Instead, saving a Cloud-API binding checks its credentials with Meta and refuses ones that fail. The card then shows **Verified** with Meta's business name and number.
+WhatsApp has no **Test** button. Instead, saving a Cloud-API binding checks its credentials with Meta and refuses ones that fail. The card then shows **Verified** with Meta's business name and number. To switch a saved binding to **Cloud API (official)** in **Edit binding**, it needs a **phoneNumberId** and an **accessToken**, typed in or already saved. JClaw checks them with Meta again before saving, so a token that has been revoked is refused.
 
 When Meta refuses a Cloud-API reply because the 24-hour window closed (its error 131047), JClaw does not retry it. The refusal is logged at `INFO` under `channel`. It says whether the binding has a template and what to do next.
 
