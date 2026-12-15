@@ -435,9 +435,9 @@ public final class Commands {
 
     /**
      * JCLAW-1228: owner-gated execute. {@code ownerInitiated} is false whenever the channel
-     * could not attribute the turn to the binding owner — a guest in a Telegram group, any
-     * WhatsApp sender, or a user of an owner-less Slack binding. Owner-only commands are
-     * refused for such a turn; every other command runs unchanged.
+     * could not attribute the turn to the binding owner — a guest in a Telegram group, a
+     * WhatsApp sender other than a WhatsApp-Web binding's owner number, or a user of an owner-less Slack binding.
+     * Owner-only commands are refused for such a turn; every other command runs unchanged.
      */
     public static Result execute(Command cmd, Agent agent, String channelType, String peerId,
                                   @Nullable Conversation current, @Nullable String args,

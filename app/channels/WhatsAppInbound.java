@@ -94,7 +94,6 @@ public final class WhatsAppInbound {
             WhatsAppBinding b = WhatsAppBinding.findById(bindingId);
             return b != null && b.agent != null && b.agent.isMain();
         }));
-        // No DangerousActionGate.withOwnerInitiated here: every WhatsApp sender is a guest.
         if (!admitted(binding, msg, agentIsMain)) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                     "Message from %s in %s (%s) dropped by access policy (main=%s)".formatted(
@@ -116,6 +115,15 @@ public final class WhatsAppInbound {
         var web = binding.transport == WhatsAppTransport.WHATSAPP_WEB;
         return WhatsAppAccessPolicy.isAllowed(web ? binding.ownerNumber : null, msg.from(), msg.chatType(),
                 msg.botMentioned(), agentIsMain);
+    }
+
+    /**
+     * Whether the binding's owner sent {@code msg}, in a private chat or a group: its owner number, which only a
+     * WhatsApp-Web binding has. A Cloud-API sender, a LID and any other number are guests.
+     */
+    public static boolean fromOwner(WhatsAppBinding binding, WhatsAppInboundMessage msg) {
+        return binding.transport == WhatsAppTransport.WHATSAPP_WEB && binding.ownerNumber != null
+                && WhatsAppAccessPolicy.sameNumber(binding.ownerNumber, msg.from());
     }
 
     /**
@@ -152,14 +160,18 @@ public final class WhatsAppInbound {
                 return CompletableFuture.completedFuture(null);
             }
 
-            var inbound = inboundTurn(binding, msg, agent);
             var peerId = conversationPeerId(msg);
-            var turn = inbound.turn();
-            // In a group the sender is what makes a queued message one member's (JF-237).
-            return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
-                    agent, CHANNEL_WHATSAPP, peerId, turn.text(),
-                    _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
-                    inbound.attachments(), msg.chatType(), turn.carriesOutsideText()));
+            // Bound on this thread, which the access check's thread had already left (JCLAW-1061), and around the
+            // media step too: its note for a file that could not be downloaded follows the tools this turn is offered.
+            return DangerousActionGate.withOwnerInitiated(fromOwner(binding, msg), CHANNEL_WHATSAPP, peerId, () -> {
+                var inbound = inboundTurn(binding, msg, agent);
+                var turn = inbound.turn();
+                // In a group the sender is what makes a queued message one member's (JF-237).
+                return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
+                        agent, CHANNEL_WHATSAPP, peerId, turn.text(),
+                        _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
+                        inbound.attachments(), msg.chatType(), turn.carriesOutsideText()));
+            });
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                     "Error processing message: %s".formatted(e.getMessage()));

@@ -68,7 +68,7 @@ import java.util.regex.Pattern;
  *
  * <p>JCLAW-777 / VULN-001: the permissive {@code allow} default applies only to a
  * <em>trusted operator origin</em> — the web UI or its voice mode ({@link utils.ChannelOriginTrust}).
- * An <em>untrusted external channel peer</em> (whatsapp, or a telegram/slack turn
+ * An <em>untrusted external channel peer</em> (a whatsapp guest, or a telegram/slack turn
  * that fell through with no usable approval binding) has no interactive surface and
  * no authenticated caller, so it fails <em>closed</em> at the off-channel fallback
  * rather than running ungated — an external peer could otherwise prompt-inject the
@@ -236,14 +236,14 @@ public final class DangerousActionGate {
     /**
      * Run {@code body} as a turn whose sender is (or is not) the binding owner.
      *
-     * <p>Telegram and Slack already establish this at the door —
+     * <p>Telegram, Slack and WhatsApp-Web already establish this at the door —
      * {@code TelegramAccessPolicy} serves a DM only to the owner, {@code SlackAccessPolicy}
-     * only to the owner once one is configured — and then drop it, leaving the gate to
+     * and {@code WhatsAppAccessPolicy} only to the owner once one is configured — and then drop it, leaving the gate to
      * re-ask the operator to confirm an identity that was already proven. Binding it here
      * carries that answer to the gate rather than deriving a new one.
      *
      * <p>Unbound means <em>not</em> the owner: a channel that cannot identify its sender
-     * (WhatsApp has no owner concept yet) keeps prompting, which is the safe polarity.
+     * (a WhatsApp Cloud-API binding, which has no owner number) keeps prompting, which is the safe polarity.
      *
      * @param channelType the channel of the chat the turn runs in, as its conversation is keyed
      * @param peerId      that chat's peer, as its conversation is keyed; the answer counts for no other chat
@@ -586,7 +586,7 @@ public final class DangerousActionGate {
      * dispatch's own channel, so resolve the dispatch by origin trust.
      *
      * <p>JCLAW-777 / VULN-001: an <em>untrusted external origin</em> — any named
-     * inbound channel peer ({@code whatsapp}, or a {@code telegram}/{@code slack} turn
+     * inbound channel peer (a {@code whatsapp} guest, or a {@code telegram}/{@code slack} turn
      * that fell through here with no usable approval binding) — reached this point
      * with no interactive surface AND no authenticated caller. It must never run a
      * dangerous tool ungated, so its floor is fail-closed ({@link Decision#ABORT});

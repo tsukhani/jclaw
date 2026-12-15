@@ -264,7 +264,7 @@ Each request leaves a record in the conversation, which says what came of it:
 
 **Its own conversation.** The task runs in a new conversation of that agent's own. That conversation holds only the task the caller wrote, so the caller has to put everything needed into the task. The reply comes back to the caller as the other agent's output: JClaw treats it as outside content, as it treats a web page.
 
-**Trust carries over.** The new conversation takes the caller's channel, so JClaw judges its tool calls as it judges the caller's turn. In a task fire, the agent that takes the task is limited to the task's tool list too. `agent_spawn` is never offered on a turn that a guest drove or that a group reads: a non-owner on Telegram, any WhatsApp sender, a Slack binding with no owner saved, or a hosted app.
+**Trust carries over.** The new conversation takes the caller's channel, so JClaw judges its tool calls as it judges the caller's turn. In a task fire, the agent that takes the task is limited to the task's tool list too. `agent_spawn` is never offered on a turn that a guest drove or that a group reads: a non-owner on Telegram or WhatsApp, a Slack binding with no owner saved, or a hosted app.
 
 **Seeing and stopping it.** Each hand-off is a run on the [Subagents](/subagents) page. Its **Parent** column names the caller and its **Child** column the agent that took the task. **Kill** stops it, and so does `/subagent kill`. Deleting the run never deletes your agent.
 
@@ -326,7 +326,7 @@ This is the operator surface for subagent runs. `list` covers the current conver
 | `/subagent kill <id>`    | Cooperatively cancel a running child.                                          |
 | `/subagent history <id>` | Inline render of the child's transcript (capped to ~20 messages, 500 chars).   |
 
-On a channel, `/subagent` answers *Only the operator can use this command.* to anyone the channel cannot prove is you: a Telegram group member who @mentions the bot, every WhatsApp sender, anyone but the owner on a Slack binding, and everyone (you included) on a Slack binding with no owner configured. Web chat is always you.
+On a channel, `/subagent` answers *Only the operator can use this command.* to anyone the channel cannot prove is you: a Telegram group member who @mentions the bot, a WhatsApp sender other than the WhatsApp-Web binding's owner number (on the Cloud API, every sender), anyone but the owner on a Slack binding, and everyone (you included) on a Slack binding with no owner configured. Web chat is always you.
 
 The replies to `/subagent info` and `/subagent history` hold words the child agent wrote, so the chat you run them in counts as having read them, on the web too. After that, a change the agent makes to its own workspace files from that chat waits for your approval (see [Workspace file contents](/guide#agents-workspace-file-contents)).
 

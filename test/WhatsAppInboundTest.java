@@ -367,7 +367,7 @@ class WhatsAppInboundTest extends UnitTest {
                 new QuotedReply.Turn("is this ripe?\n\n" + PICTURES_NOT_VIEWED, false), List.of()), turn);
     }
 
-    // JF-1167: a missed document follows the tools of the turn it starts, and every WhatsApp sender's turn is a guest's.
+    // JF-1167: a missed document follows the tools of the turn it starts, and a Cloud-API sender's turn is a guest's.
 
     @Test
     void aMissedDocumentForAnAgentWhoseOnlyFileToolIsExecGetsTheCannotNoteAsAGuestsTurnHasNoExec() {

@@ -521,7 +521,7 @@ class SideQuestionTest extends UnitTest {
         var sink = new ChannelTurnStopTest.RecordingSink();
         var builtFor = new CopyOnWriteArrayList<@Nullable Long>();
 
-        // No owner bound: a group guest, an owner-less Slack binding's user and every WhatsApp sender arrive so.
+        // No owner bound: a group guest, an owner-less Slack binding's user and any WhatsApp sender but its owner arrive so.
         onFreshThread(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, channelType, convo.peerId,
                 "/btw " + ASK, id -> {
                     builtFor.add(id);
