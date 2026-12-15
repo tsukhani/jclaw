@@ -134,6 +134,57 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-1167: compaction rebuilds the list, and a kept document's note stays the turn's. This class offers no tool, so
+     * the turn opens no file, though its agent's settings allow every tool that would.
+     */
+    @Test
+    void aDocumentKeptByCompactionKeepsTheCannotOpenNoteOfATurnWithNoToolThatOpensFiles() throws Exception {
+        var chatBody = new AtomicReference<String>();
+        var callCount = new AtomicInteger();
+        startLlmServer(exchange -> {
+            var request = new String(exchange.getRequestBody().readAllBytes());
+            if (callCount.incrementAndGet() == 1) {
+                respond(exchange, simpleResponse(SummaryFixture.asSummaryInJson("SUMMARY-OF-OLDER-TURNS")));
+            } else {
+                chatBody.set(request);
+                respond(exchange, simpleResponse("Reply after compaction."));
+            }
+        });
+        configureProvider(20000);
+        ConfigService.set("chat.compactionReserveTokens", "18000");
+        ConfigService.set("chat.compactionReserveTokensFloor", "18000");
+
+        var agent = createAgent("document-compaction-agent");
+        var convo = ConversationService.create(agent, "web", "u-document-compact");
+        var bulk = "z".repeat(3000);
+        ConversationService.appendUserMessage(convo, "MARK-U1 " + bulk);
+        ConversationService.appendAssistantMessage(convo, "MARK-A1 " + bulk, null);
+        ConversationService.appendUserMessage(convo, "MARK-U2 " + bulk);
+        ConversationService.appendAssistantMessage(convo, "MARK-A2 " + bulk, null);
+        ConversationService.appendUserMessage(convo, "MARK-U3");
+        ConversationService.appendAssistantMessage(convo, "MARK-A3", null);
+        var documentTurn = ConversationService.appendUserMessage(convo, "MARK-U4");
+        ConversationService.appendAssistantMessage(convo, "MARK-A4", null);
+        persistDocumentAttachment(agent, convo, documentTurn);
+
+        commit();
+        var result = runOnVirtualThread(agent, convo, "MARK-NEW");
+
+        assertEquals("Reply after compaction.", result.response());
+        assertEquals(2, callCount.get(), "a summarize call, then the chat call");
+        // Parsed, not compared as JSON: the part is a Map.of, whose key order differs from one JVM to the next.
+        var documentTurns = new ArrayList<String>();
+        for (var m : JsonParser.parseString(chatBody.get()).getAsJsonObject().getAsJsonArray("messages")) {
+            var content = m.getAsJsonObject().get("content");
+            if (content.isJsonArray() && content.toString().contains("MARK-U4")) {
+                documentTurns.add(content.getAsJsonArray().get(0).getAsJsonObject().get("text").getAsString());
+            }
+        }
+        assertEquals(List.of("MARK-U4\n[Attached file: terms.pdf — you have no tool that can open files, so you cannot"
+                + " read it; tell the sender you cannot open files rather than asking for it again]"), documentTurns);
+    }
+
+    /**
      * No compaction; the context-window trim drops the oldest turn instead. Every surviving
      * position shifts down by one, so an un-rebased bearer writes the image turn over the
      * assistant row that follows it.
@@ -239,6 +290,24 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
         att.sizeBytes = 4L;
         att.kind = MessageAttachment.KIND_IMAGE;
         att.caption = CAPTION;
+        att.save();
+    }
+
+    private static void persistDocumentAttachment(Agent agent, Conversation convo, Message message) throws Exception {
+        var uuid = UUID.randomUUID().toString();
+        var relPath = "attachments/" + convo.id + "/" + uuid + ".pdf";
+        var full = AgentService.acquireWorkspacePath(agent.name, relPath);
+        Files.createDirectories(full.getParent());
+        Files.write(full, new byte[]{'%', 'P', 'D', 'F'});
+
+        var att = new MessageAttachment();
+        att.message = message;
+        att.uuid = uuid;
+        att.originalFilename = "terms.pdf";
+        att.storagePath = agent.name + "/" + relPath;
+        att.mimeType = "application/pdf";
+        att.sizeBytes = 4L;
+        att.kind = MessageAttachment.KIND_FILE;
         att.save();
     }
 

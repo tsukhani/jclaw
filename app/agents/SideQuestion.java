@@ -126,9 +126,11 @@ public final class SideQuestion {
         var model = ModelResolver.modelInfo(agent, target.provider(), target.modelId());
         boolean audio = model != null && model.supportsAudio();
         boolean vision = model != null && model.supportsVision();
-        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model);
-        var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision,
-                MediaAccess.of(agent));
+        // The next turn's, not this toolless answer's: the prefix already says no tool runs here, and the note would have
+        // the agent tell the operator it cannot open a file its next turn can (the operator's ruling, JF-1167).
+        var access = MediaAccess.forTurn(agent, turn.tools());
+        var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model, access);
+        var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision, access);
 
         var usage = new LlmProvider.TurnUsage();
         var failedOver = new AtomicBoolean();
@@ -171,7 +173,7 @@ public final class SideQuestion {
         var request = fitted;
         while (true) {
             // A clip too large to send whole goes as frames, which a model listed with video but no vision cannot take.
-            var refitted = VisionAudioAssembler.forModel(request, model, MediaAccess.of(agent));
+            var refitted = VisionAudioAssembler.forModel(request, model, refusals.access());
             // Trimmed again: captions, transcripts and video can outgrow what the first trim measured.
             var sent = target.sized(conversation, () -> SessionCompactor.withToolRoundsAsText(
                     ContextWindowManager.trimToContextWindow(refitted, agent, conversation, target.provider())));

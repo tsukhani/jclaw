@@ -188,7 +188,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         assertEquals(1, videoBearers.size(), "video bearer collected for the " + channel + " turn");
 
         var spliced = VisionAudioAssembler.applyVideoForCapability(hydration.messages(), videoBearers, agent,
-                listed(agent));
+                listed(agent), MediaAccess.of(agent));
         var userMsg = spliced.get(videoBearers.get(0).chatMessageIndex());
         assertInstanceOf(List.class, userMsg.content(), "content is a parts array");
         @SuppressWarnings("unchecked")
@@ -222,7 +222,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             var videoBearers = hydration.videoBearers();
 
             var spliced = VisionAudioAssembler.applyVideoForCapability(hydration.messages(), videoBearers, agent,
-                    listed(agent));
+                    listed(agent), MediaAccess.of(agent));
             var userMsg = spliced.get(videoBearers.get(0).chatMessageIndex());
             assertInstanceOf(String.class, userMsg.content(),
                     "a pure-text interpretation must splice as a plain string, not a parts array");
@@ -800,7 +800,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var hydration = MessageHydrator.buildMessages("sys", att.message.conversation);
         assertEquals(1, hydration.videoBearers().size(), "test precondition: the video's turn is a bearer");
         return VisionAudioAssembler.applyVideoForCapability(hydration.messages(), hydration.videoBearers(), agent,
-                ModelResolver.modelInfo(agent, ProviderRegistry.get(agent.modelProvider), agent.modelId));
+                ModelResolver.modelInfo(agent, ProviderRegistry.get(agent.modelProvider), agent.modelId), MediaAccess.of(agent));
     }
 
     /** {@code att} marked as larger than the 1 MiB inline cap {@link #overCap} sets; its file stays small to sample. */
@@ -857,7 +857,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var hydration = MessageHydrator.buildMessages("sys", att.message.conversation);
         assertEquals(1, hydration.videoBearers().size(), "test precondition: the video's turn is a bearer");
         return VisionAudioAssembler.applyVideoForCapability(hydration.messages(), hydration.videoBearers(), agent,
-                listed(agent));
+                listed(agent), MediaAccess.of(agent));
     }
 
     /** {@code agent}'s own model as the test provider lists it. */

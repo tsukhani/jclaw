@@ -114,7 +114,9 @@ final class AgentPromptPreparer {
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var assembled = SystemPromptAssembler.assemble(agent, userMessage, turnDisabled(agent, conv, ownerReadsAlone),
                     conv.channelType, queryEmbedding, conv, memories);
-            var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled.systemPrompt(), conv), conv);
+            var tools = turnTools(agent, conv, ownerReadsAlone);
+            var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled.systemPrompt(), conv), conv,
+                    MediaAccess.forTurn(agent, tools));
 
             // JCLAW-108: resolve the provider from the effective provider name
             // (conversation override when set, agent default otherwise), not
@@ -129,8 +131,6 @@ final class AgentPromptPreparer {
                 return Optional.empty();
             }
             var fallback = ModelResolver.fallbackFor(agent, conv);
-
-            var tools = turnTools(agent, conv, ownerReadsAlone);
 
             EventLogger.info("llm", agent.name, conv.channelType,
                     "Calling %s / %s".formatted(primary.config().name(), ModelResolver.effectiveModelId(agent, conv)));
@@ -174,7 +174,8 @@ final class AgentPromptPreparer {
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 prepared.primary(), prepared.tools(), trailingTokens);
         var finalMessages = withUploadsFor(hydration, agent,
-                ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null));
+                ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null),
+                MediaAccess.forTurn(agent, prepared.tools()));
         // Clock and recall ride a trailing message rather than the system prompt (see
         // CurrentTimeInjector). Must mirror applyMediaRewrite's placement: last,
         // after compaction/trim/media, since each of those rebuilds the list.
@@ -217,8 +218,9 @@ final class AgentPromptPreparer {
             var promptChannel = channelType != null ? channelType : convo.channelType;
             var assembled0 = SystemPromptAssembler.assemble(agent, userMessage, disabledTools, promptChannel,
                     queryEmbedding, convo, memories);
-            var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled0.systemPrompt(), convo), convo);
             var toolDefs = turnTools(agent, convo, ownerReadsAlone);
+            var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled0.systemPrompt(), convo), convo,
+                    MediaAccess.forTurn(agent, toolDefs));
             return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone), hydration.messages(),
                     toolDefs, disabledTools,
                     hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers());
@@ -254,7 +256,7 @@ final class AgentPromptPreparer {
                 prepared.tools(), trailingTokens);
         var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
                 primary, prepared.tools(), trailingTokens);
-        var finalMessages = withUploadsFor(hydration, agent, model);
+        var finalMessages = withUploadsFor(hydration, agent, model, MediaAccess.forTurn(agent, prepared.tools()));
         // The clock and recall ride a trailing message instead of the system prompt so
         // the cacheable prefix — and the whole history sitting behind it — stays
         // byte-stable across turns. Injected last, after compaction/trim/media
@@ -275,19 +277,19 @@ final class AgentPromptPreparer {
      * and the trim, whose bearers {@code hydration} carries; a model that takes audio and vision waits on no transcript
      * or caption.
      *
-     * @param model as its provider lists it; null for one it does not list, which is sent every upload as text
+     * @param model  as its provider lists it; null for one it does not list, which is sent every upload as text
+     * @param access the turn's ({@link MediaAccess#forTurn}), as {@code hydration} was built with
      */
     static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, Agent agent,
-                                            @Nullable ModelInfo model) {
+                                            @Nullable ModelInfo model, MediaAccess access) {
         var supportsAudio = model != null && model.supportsAudio();
         var supportsVision = model != null && model.supportsVision();
-        var access = MediaAccess.of(agent);
         var transcribed = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
                 hydration.audioBearers(), supportsAudio, access);
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
                 supportsVision, supportsAudio, access);
-        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model);
+        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model, access);
     }
 
     /** The withheld skills name the operator's secrets, so only a turn the owner reads alone is told them (JF-327). */

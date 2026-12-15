@@ -1,4 +1,6 @@
 import agents.AgentRunner;
+import agents.MediaAccess;
+import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
@@ -6,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -57,6 +60,9 @@ class SyncTurnMediaResendTest extends UnitTest {
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** How long the stub's Whisper job runs on after the refusal, well past the turn's reading of it. */
     private static final long WHISPER_LAG_MS = 300;
+    /** What stands in for the seeded question's document on a turn offered no tool that opens files. */
+    private static final String CANNOT_OPEN_DOCUMENT = "\n[Attached file: media.pdf — you have no tool that can open"
+            + " files, so you cannot read it; tell the sender you cannot open files rather than asking for it again]";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -264,7 +270,76 @@ class SyncTurnMediaResendTest extends UnitTest {
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + imagePathNote(both), mediaText(bodies.get(1)));
     }
 
+    // --- JF-1167: a document's note follows the turn's tools, and a guest's turn is never offered exec ---
+
+    @Test
+    void aGuestsTurnOfAnAgentWhoseOnlyFileToolIsExecSendsItsDocumentAsTheCannotOpenNoteBesideItsCaption() {
+        var noVision = provider + "-novision";
+        register(noVision, "");
+        script.add(json(reply("Seen.")));
+        var convo = onlyExecOpensFiles(seedConversation(noVision, "whatsapp"));
+        var both = seedPictureAndDocument(convo);
+
+        assertEquals("Seen.", runSync(convo).response());
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(0)));
+    }
+
+    @Test
+    void theOwnersTurnOfTheSameAgentSendsItsDocumentsPathBesideItsCaption() {
+        var noVision = provider + "-novision";
+        register(noVision, "");
+        script.add(json(reply("Seen.")));
+        var convo = onlyExecOpensFiles(seedConversation(noVision, "web"));
+        var both = seedPictureAndDocument(convo);
+
+        assertEquals("Seen.", runSync(convo).response());
+        assertEquals(PICTURE_QUESTION + documentPathNote(both) + captionBlock(both), mediaText(bodies.get(0)));
+    }
+
+    @Test
+    void aDocumentBesideAnImageRefusedOnAGuestsTurnIsResentWithTheCannotOpenNote() {
+        script.addAll(List.of(status(400, IMAGE_REFUSAL), json(reply("Seen."))));
+        var convo = onlyExecOpensFiles(seedConversation(provider, "whatsapp"));
+        var both = seedPictureAndDocument(convo);
+
+        assertEquals("Seen.", runSync(convo).response());
+        assertEquals(2, bodies.size());
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + imagePathNote(both), mediaText(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(1)));
+    }
+
     // --- helpers ---
+
+    /** {@code convo}, its agent's one tool that opens files being {@code exec}, which only the owner's turns offer. */
+    private static Conversation onlyExecOpensFiles(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            for (var tool : MediaAccess.FILE_TOOLS) {
+                var row = AgentToolConfig.findByAgentAndTool(agent, tool);
+                if (row == null) {
+                    row = new AgentToolConfig();
+                    row.agent = agent;
+                    row.toolName = tool;
+                }
+                row.enabled = ToolRegistry.EXEC_TOOL.equals(tool);
+                row.save();
+            }
+        });
+        ToolRegistry.invalidateDisabledToolsCache(convo.agent);
+        return convo;
+    }
+
+    /** An earlier exchange whose question carries a captioned picture and a document. */
+    private static Long seedPictureAndDocument(Conversation convo) {
+        return seedMediaExchange(convo, List.of(new Media(MessageAttachment.KIND_IMAGE, "image/png", "png", CAPTION),
+                new Media(MessageAttachment.KIND_FILE, "application/pdf", "pdf", null)));
+    }
+
+    /** The note that names the seeded question's document where a turn that can open files finds it. */
+    private static String documentPathNote(Long questionId) {
+        var stored = Tx.run(() -> attachmentOf(questionId, MessageAttachment.KIND_FILE).storagePath);
+        return "\n[Attached file: media.pdf — workspace:" + stored + "]";
+    }
 
     /** {@code convo} with its agent's audio and transcription switches set as given, in the row and on the turn. */
     private static Conversation switched(Conversation convo, boolean audio, boolean transcription) {
@@ -294,11 +369,15 @@ class SyncTurnMediaResendTest extends UnitTest {
     }
 
     private Conversation seedConversation(String agentProvider) {
+        return seedConversation(agentProvider, "web");
+    }
+
+    private Conversation seedConversation(String agentProvider, String channel) {
         var agentName = "jf730-" + UUID.randomUUID().toString().substring(0, 8);
         agentNames.add(agentName);
         var convo = Tx.run(() -> {
             var agent = AgentService.create(agentName, agentProvider, MODEL, null, null, false);
-            return ConversationService.create(agent, "web", "web-jf730-" + UUID.randomUUID());
+            return ConversationService.create(agent, channel, channel + "-jf730-" + UUID.randomUUID());
         });
         conversations.add(convo.id);
         return convo;

@@ -189,7 +189,8 @@ public final class CompactionGate {
             var promptDisabled = disabledTools != null ? disabledTools : AgentPromptPreparer.turnDisabled(agent, conv,
                     DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId));
             var assembled = SystemPromptAssembler.assemble(agent, null, promptDisabled, conv.channelType, null, conv);
-            return MessageHydrator.buildMessages(AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv);
+            return MessageHydrator.buildMessages(AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv,
+                    MediaAccess.forTurn(agent, tools));
         });
         // The reserve joins the measure unconverted, so it joins the after-count the same way.
         progress.done(measure.toTriggerUnits(ContextWindowManager.adjustedPromptTokens(providerName, modelId,
@@ -415,9 +416,11 @@ public final class CompactionGate {
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var assembled = SystemPromptAssembler.assemble(agent, null,
                     AgentPromptPreparer.turnDisabled(agent, conv, ownerReadsAlone), conv.channelType, null, conv);
+            var tools = AgentPromptPreparer.turnTools(agent, conv, ownerReadsAlone);
             var hydration = MessageHydrator.buildMessages(
-                    AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv);
-            return new Built(conv, hydration, AgentPromptPreparer.turnTools(agent, conv, ownerReadsAlone));
+                    AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv,
+                    MediaAccess.forTurn(agent, tools));
+            return new Built(conv, hydration, tools);
         });
         if (built == null) return null;
         var hydration = built.hydration();

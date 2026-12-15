@@ -122,40 +122,62 @@ class MessageHydratorTest extends TransactionalUnitTest {
         assertNull(user.toolCalls(), "plain user message must have no tool_calls");
     }
 
-    @Test
-    void buildMessagesTellsAnAgentWithNoToolThatOpensFilesThatItCannotOpenAnAttachedFile() {
-        var conv = ConversationService.create(agent, "web", "user1");
-        var msg = ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null);
-        attachFile(msg, "terms.pdf");
-        for (var tool : MediaAccess.FILE_TOOLS) {
-            var row = new AgentToolConfig();
-            row.agent = agent;
-            row.toolName = tool;
-            row.enabled = false;
-            row.save();
-        }
-        commitAndReopen();
-        ToolRegistry.invalidateDisabledToolsCache(agent);
+    // JF-1167: an attached file follows the tools of the turn, which a guest's turn has fewer of than the owner's.
 
-        var user = MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id)).messages().get(1);
+    @Test
+    void aGuestsTurnWithoutTheOnlyFileToolItsAgentHasIsToldItCannotOpenAnAttachedFile() {
+        var conv = ConversationService.create(agent, "whatsapp", "15550100");
+        attachFile(ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null),
+                "terms.pdf");
+        onlyExecOpensFiles();
 
         assertEquals(List.of(Map.of("type", "text", "text", "read this\n[Attached file: terms.pdf — you have no tool"
                 + " that can open files, so you cannot read it; tell the sender you cannot open files rather than"
-                + " asking for it again]")), user.content());
+                + " asking for it again]")), hydratedUserContent(conv));
     }
 
     @Test
-    void buildMessagesGivesAnAgentThatCanOpenFilesTheAttachedFilesPath() {
+    void theOwnersTurnOfTheSameAgentGetsTheAttachedFilesPath() {
         var conv = ConversationService.create(agent, "web", "user1");
-        var msg = ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null);
-        var att = attachFile(msg, "terms.pdf");
+        var att = attachFile(ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null),
+                "terms.pdf");
+        onlyExecOpensFiles();
+
+        assertEquals(List.of(Map.of("type", "text", "text",
+                "read this\n[Attached file: terms.pdf — workspace:" + att.storagePath + "]")), hydratedUserContent(conv));
+    }
+
+    @Test
+    void aBuildWithNoTurnGivesTheAttachedFilesPath() {
+        var conv = ConversationService.create(agent, "whatsapp", "15550100");
+        var att = attachFile(ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null),
+                "terms.pdf");
         commitAndReopen();
-        ToolRegistry.invalidateDisabledToolsCache(agent);
 
         var user = MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id)).messages().get(1);
 
         assertEquals(List.of(Map.of("type", "text", "text",
                 "read this\n[Attached file: terms.pdf — workspace:" + att.storagePath + "]")), user.content());
+    }
+
+    /** {@code exec} is the agent's one tool that opens files, which a guest's turn is never offered. */
+    private void onlyExecOpensFiles() {
+        for (var tool : MediaAccess.FILE_TOOLS) {
+            var row = new AgentToolConfig();
+            row.agent = agent;
+            row.toolName = tool;
+            row.enabled = ToolRegistry.EXEC_TOOL.equals(tool);
+            row.save();
+        }
+        commitAndReopen();
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+    }
+
+    /** The user message's content as a turn on {@code conv} sends it, offered the tools that turn is. */
+    private static Object hydratedUserContent(Conversation conv) {
+        var fresh = Conversation.<Conversation>findById(conv.id);
+        return MessageHydrator.buildMessages("SP", fresh, MediaAccess.forConversation(fresh.agent, fresh))
+                .messages().get(1).content();
     }
 
     private MessageAttachment attachFile(Message msg, String filename) {

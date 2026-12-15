@@ -11,6 +11,7 @@ import models.WhatsAppBinding;
 import models.WhatsAppTransport;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
+import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import slash.Commands;
@@ -201,16 +202,25 @@ public final class WhatsAppInbound {
      */
     public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, Agent agent) {
         var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
-        var access = downloads.missed() > 0 ? accessOf(agent) : MediaAccess.ALL;
+        var text = msg.text();
+        // A command starts no turn, so no conversation is found or opened for it, which /new would leave empty.
+        var access = downloads.missed() > 0 && (text == null || Commands.parse(text).isEmpty())
+                ? accessOf(agent, msg) : MediaAccess.ALL;
         return new InboundTurn(turnText(binding.id, msg, downloads.missed(), downloads.tooLarge(), access),
                 downloads.staged());
     }
 
-    /** {@code agent} was resolved in a transaction now closed, so it is read again for its tool settings. */
-    private static MediaAccess accessOf(Agent agent) {
+    /**
+     * What the turn {@code msg} starts can take: the tools it offers are those of the conversation it runs in, which
+     * the turn would find or open the same way a moment later.
+     */
+    private static MediaAccess accessOf(Agent agent, WhatsAppInboundMessage msg) {
         return Tx.run(() -> {
             Agent current = Agent.findById(agent.id);
-            return current == null ? MediaAccess.ALL : MediaAccess.withTools(current);
+            if (current == null) return MediaAccess.ALL;
+            var conversation = ConversationService.findOrCreate(current, CHANNEL_WHATSAPP, conversationPeerId(msg),
+                    msg.chatType());
+            return MediaAccess.forConversation(current, conversation);
         });
     }
 

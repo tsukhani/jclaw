@@ -1,5 +1,6 @@
 import agents.MediaAccess;
 import agents.MediaSwitches;
+import agents.ToolRegistry;
 import channels.Channel.SendResult;
 import channels.QuotedReply;
 import channels.WhatsAppCobaltChannel;
@@ -7,6 +8,7 @@ import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
 import llm.ProviderRegistry;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.DeliveredMessage;
 import models.WhatsAppAcceptedMessage;
@@ -24,6 +26,7 @@ import services.Tx;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -364,11 +367,43 @@ class WhatsAppInboundTest extends UnitTest {
                 new QuotedReply.Turn("is this ripe?\n\n" + PICTURES_NOT_VIEWED, false), List.of()), turn);
     }
 
+    // JF-1167: a missed document follows the tools of the turn it starts, and every WhatsApp sender's turn is a guest's.
+
+    @Test
+    void aMissedDocumentForAnAgentWhoseOnlyFileToolIsExecGetsTheCannotNoteAsAGuestsTurnHasNoExec() {
+        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("please review\n\n[Attached file: terms.pdf"
+                        + " — you have no tool that can open files, so you cannot read it; tell the sender you cannot"
+                        + " open files rather than asking for it again]", false), List.of()),
+                missedDocumentFor(Map.of("filesystem", false, "documents", false, ToolRegistry.EXEC_TOOL, true)));
+    }
+
+    @Test
+    void aMissedDocumentForAnAgentWithTheDocumentsToolKeepsTheMissedNote() {
+        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn("please review\n\n[The document attached to"
+                        + " this message could not be downloaded, so it is not included.]", false), List.of()),
+                missedDocumentFor(Map.of("filesystem", false, "documents", true, ToolRegistry.EXEC_TOOL, false)));
+    }
+
+    private static WhatsAppInbound.InboundTurn missedDocumentFor(Map<String, Boolean> tools) {
+        var cloud = new WhatsAppBinding();
+        cloud.transport = WhatsAppTransport.CLOUD_API;
+        cloud.id = BINDING;
+        var doc = mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, WhatsAppInboundMessage.CHAT_DIRECT,
+                "please review", new WhatsAppInboundMessage.PendingMedia("m-doc", "application/pdf", 0, "terms.pdf",
+                        false));
+        return withAgentOnAModelThatViews(true, tools, agent -> WhatsAppInbound.inboundTurn(cloud, doc, agent));
+    }
+
+    private static <T> T withAgentOnAModelThatViews(boolean seeing, Function<Agent, T> body) {
+        return withAgentOnAModelThatViews(seeing, Map.of(), body);
+    }
+
     /**
      * Runs {@code body} with a saved agent on a model that views pictures, its vision and captions switches both set
-     * to {@code seeing}, under a provider of its own that is removed after.
+     * to {@code seeing} and each of {@code tools} switched as it says, under a provider of its own removed after.
      */
-    private static <T> T withAgentOnAModelThatViews(boolean seeing, Function<Agent, T> body) {
+    private static <T> T withAgentOnAModelThatViews(boolean seeing, Map<String, Boolean> tools,
+                                                    Function<Agent, T> body) {
         var provider = "jf1162-" + UUID.randomUUID().toString().substring(0, 8);
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:9999/v1");
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
@@ -380,8 +415,19 @@ class WhatsAppInboundTest extends UnitTest {
             created.visionEnabled = seeing;
             created.captionsEnabled = seeing;
             created.save();
+            tools.forEach((tool, on) -> {
+                var row = AgentToolConfig.findByAgentAndTool(created, tool);
+                if (row == null) {
+                    row = new AgentToolConfig();
+                    row.agent = created;
+                    row.toolName = tool;
+                }
+                row.enabled = on;
+                row.save();
+            });
             return created;
         });
+        ToolRegistry.invalidateDisabledToolsCache(agent);
         try {
             return body.apply(agent);
         } finally {

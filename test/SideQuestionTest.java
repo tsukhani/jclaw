@@ -3,6 +3,7 @@ import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.CurrentTimeInjector;
 import agents.DangerousActionGate;
+import agents.MediaAccess;
 import agents.SideQuestion;
 import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
@@ -17,6 +18,7 @@ import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
 import llm.routing.TaskClass;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -78,6 +80,7 @@ class SideQuestionTest extends UnitTest {
     private static final String PICTURE_AND_NOTE = "What do this photo and this note say?";
     private static final String NOTE_QUESTION = "What does this note say?";
     private static final String CLIP_QUESTION = "What happens in this clip?";
+    private static final String CONTRACT_QUESTION = "Read this contract.";
     private static final byte[] PHOTO = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     private static final byte[] NOTE = {1, 2, 3, 4, 5};
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
@@ -172,6 +175,54 @@ class SideQuestionTest extends UnitTest {
         assertEquals(expected, wire(request.getAsJsonArray("messages")));
         assertEquals(List.of("user Plan the migration in three steps.", "assistant Step one backs up the database."),
                 rows(convo.id));
+    }
+
+    // JF-1167: a document carries its next turn's label, though the side answer itself offers no tool (the operator's
+    // decision of 2026-12-15), so the agent does not say it cannot open a file its next turn can. The picture beside it
+    // goes as its description, which rebuilds the question with the side answer's own reading of the turn.
+
+    @Test
+    void aSideAnswerKeepsTheDocumentPathItsNextTurnSendsThoughItOffersNoTool() {
+        var convo = seed("web");
+        var upload = seedPictureAndDocument(convo);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, btw(convo, ASK).responseText());
+        assertFalse(requests.getFirst().has("tools"), "no tool is offered: " + requests.getFirst());
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — workspace:" + upload.document() + "]"
+                + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
+    }
+
+    @Test
+    void aDocumentAloneKeepsTheLabelItsNextTurnsRequestWasBuiltWith() {
+        var convo = seed("whatsapp");
+        Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            attach(ConversationService.appendUserMessage(conversation, CONTRACT_QUESTION), MessageAttachment.KIND_FILE,
+                    "application/pdf", "terms.pdf", PHOTO);
+            ConversationService.appendAssistantMessage(conversation, "Noted.", null);
+        });
+        onlyExecOpensFiles(convo);
+
+        SideQuestion.ask(convo.agent, convo.id, ASK, "web");
+
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — you have no tool that can open files, so you"
+                + " cannot read it; tell the sender you cannot open files rather than asking for it again]",
+                firstUserText(requests.getFirst()));
+    }
+
+    @Test
+    void anOperatorsSideQuestionOnAWhatsAppConversationCarriesTheCannotOpenNoteItsNextTurnSends() {
+        var convo = seed("whatsapp");
+        var upload = seedPictureAndDocument(convo);
+        onlyExecOpensFiles(convo);
+
+        // Only the operator asks one, from web chat; the next turn is a WhatsApp sender's, which is never offered exec.
+        var outcome = SideQuestion.ask(convo.agent, convo.id, ASK, "web");
+
+        assertEquals(SIDE, ((SideQuestion.Answered) outcome).exchange().answer());
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — you have no tool that can open files, so you"
+                + " cannot read it; tell the sender you cannot open files rather than asking for it again]"
+                + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
     @Test
@@ -1602,6 +1653,51 @@ class SideQuestionTest extends UnitTest {
             requests.add(request);
             LlmReplyFixture.send(exchange, completion(FALLBACK_ANSWER));
         });
+    }
+
+    /** A captioned photo's workspace path and a PDF's stored path, as their upload leaves them. */
+    private record PictureAndDocument(String picture, String document) {}
+
+    /** An earlier exchange whose question carries a captioned photo and a PDF. */
+    private static PictureAndDocument seedPictureAndDocument(Conversation convo) {
+        return Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            var message = ConversationService.appendUserMessage(conversation, CONTRACT_QUESTION);
+            var picture = captioned(attach(message, MessageAttachment.KIND_IMAGE, "image/png", "photo.png", PHOTO));
+            var pdf = attach(message, MessageAttachment.KIND_FILE, "application/pdf", "terms.pdf", PHOTO);
+            ConversationService.appendAssistantMessage(conversation, "Noted.", null);
+            return new PictureAndDocument(picture, pdf.storagePath);
+        });
+    }
+
+    /** {@code convo}'s agent with {@code exec} its one tool that opens files, which a WhatsApp sender's turn never has. */
+    private static void onlyExecOpensFiles(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            for (var tool : MediaAccess.FILE_TOOLS) {
+                var row = AgentToolConfig.findByAgentAndTool(agent, tool);
+                if (row == null) {
+                    row = new AgentToolConfig();
+                    row.agent = agent;
+                    row.toolName = tool;
+                }
+                row.enabled = ToolRegistry.EXEC_TOOL.equals(tool);
+                row.save();
+            }
+        });
+        ToolRegistry.invalidateDisabledToolsCache(convo.agent);
+    }
+
+    /** The text of the first user message {@code request} sent. */
+    private static String firstUserText(JsonObject request) {
+        for (var element : request.getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            if (!"user".equals(message.get("role").getAsString())) continue;
+            var content = message.get("content");
+            if (content.isJsonPrimitive()) return content.getAsString();
+            return content.getAsJsonArray().get(0).getAsJsonObject().get("text").getAsString();
+        }
+        throw new AssertionError("the request sent no user message: " + request);
     }
 
     /** Workspace paths of an upload's photo and voice note. */

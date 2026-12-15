@@ -1,12 +1,11 @@
 import agents.MediaAccess;
 import agents.MediaSwitches;
-import agents.ToolRegistry;
 import agents.ToolResultPruner;
 import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
+import llm.LlmTypes.ToolDef;
 import models.Agent;
-import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -20,6 +19,7 @@ import services.AttachmentService;
 import services.transcription.PendingTranscripts;
 
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -171,24 +171,23 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 "FILE kind must use the bracketed filename marker: " + text);
     }
 
-    // JF-1162: an agent with no tool that can open a file is told it cannot, in place of a path it could not use.
+    // JF-1162, JF-1167: a turn with no tool that can open a file is told it cannot, in place of a path it could not use.
 
     @Test
-    void aFileForAnAgentWithNoToolThatOpensFilesBecomesANoteThatItCannotOpenIt() throws Exception {
+    void aFileForATurnOfferingNoToolThatOpensFilesBecomesANoteThatItCannotOpenIt() throws Exception {
         persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
-        for (var tool : MediaAccess.FILE_TOOLS) setTool(tool, false);
 
         assertEquals("what's in these?\n" + "[Attached file: doc.pdf — you have no tool that can open files, so you cannot read it; tell the sender you"
-                + " cannot open files rather than asking for it again]", fileTurnText());
+                + " cannot open files rather than asking for it again]",
+                fileTurnText(MediaAccess.forTurn(agent, tools("web_search"))));
     }
 
     @Test
-    void aFileForAnAgentWithAnyOneToolThatOpensFilesKeepsItsPath() throws Exception {
+    void aFileForATurnOfferingAnyOneToolThatOpensFilesKeepsItsPath() throws Exception {
         var att = persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
         for (var open : MediaAccess.FILE_TOOLS) {
-            for (var tool : MediaAccess.FILE_TOOLS) setTool(tool, tool.equals(open));
             assertEquals("what's in these?\n[Attached file: doc.pdf — workspace:" + att.storagePath + "]",
-                    fileTurnText(), "only " + open + " enabled");
+                    fileTurnText(MediaAccess.forTurn(agent, tools(open))), "only " + open + " offered");
         }
     }
 
@@ -197,11 +196,9 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var shot = persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
                 new byte[]{(byte) 0x89, 'P', 'N', 'G'});
         persistAttachment("doc.pdf", "application/pdf", MessageAttachment.KIND_FILE, new byte[]{'p', 'd', 'f'});
-        for (var tool : MediaAccess.FILE_TOOLS) setTool(tool, false);
-        ToolRegistry.invalidateDisabledToolsCache(agent);
 
         var parts = (List<?>) VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true,
-                MediaAccess.withTools(agent)).content();
+                MediaAccess.forTurn(agent, List.of())).content();
 
         assertEquals(List.of("text", "image_url"), parts.stream().map(p -> ((Map<?, ?>) p).get("type")).toList());
         assertEquals("what's in these?\n" + "[Attached file: doc.pdf — you have no tool that can open files, so you cannot read it; tell the sender you"
@@ -624,22 +621,14 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         return att;
     }
 
-    private void setTool(String tool, boolean enabled) {
-        var row = AgentToolConfig.findByAgentAndTool(agent, tool);
-        if (row == null) {
-            row = new AgentToolConfig();
-            row.agent = agent;
-            row.toolName = tool;
-        }
-        row.enabled = enabled;
-        row.save();
+    private static List<ToolDef> tools(String... names) {
+        return Arrays.stream(names).map(n -> ToolDef.of(n, "", Map.of())).toList();
     }
 
-    /** The text the agent's model is sent for {@link #message}, the agent's tool settings read as a turn reads them. */
-    private String fileTurnText() {
-        ToolRegistry.invalidateDisabledToolsCache(agent);
+    /** The text the agent's model is sent for {@link #message} on a turn that takes media as {@code access} says. */
+    private String fileTurnText(MediaAccess access) {
         var parts = (List<?>) VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true,
-                MediaAccess.withTools(agent)).content();
+                access).content();
         return (String) firstPartOfType(parts, "text").get("text");
     }
 

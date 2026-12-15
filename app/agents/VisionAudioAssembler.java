@@ -849,11 +849,10 @@ public final class VisionAudioAssembler {
      */
     public static List<ChatMessage> applyVideoForCapability(List<ChatMessage> messages,
                                                             List<VideoBearer> videoBearers, Agent agent,
-                                                            @Nullable ModelInfo model) {
+                                                            @Nullable ModelInfo model, MediaAccess access) {
         if (videoBearers == null || videoBearers.isEmpty()) return messages;
         var supportsAudio = model != null && model.supportsAudio();
         var supportsVision = model != null && model.supportsVision();
-        var access = MediaAccess.of(agent);
 
         // Phase 1 (no Tx during sampling/captioning): dispatch each video attachment to its strategy.
         var partsByMessage = dispatchVideoParts(videoBearers, att -> videoFor(att, model, agent, access), access);

@@ -2,6 +2,7 @@ import agents.MediaAccess;
 import agents.MediaAccess.Kind;
 import agents.ModelResolver;
 import llm.LlmTypes.ModelInfo;
+import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -178,14 +179,23 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertFalse(MediaAccess.canTake(interpretationOff(agent("blind", true)), Kind.VIDEO));
     }
 
-    // An unsaved agent other than main has filesystem and documents, so only its model can keep it from opening files.
+    @Test
+    void aTurnOpensFilesOnlyWhenItOffersAToolThatOpensThemOnAModelThatCallsTools() {
+        var filesystem = List.of(ToolDef.of("filesystem", "", Map.of()));
+        assertEquals(List.of(true, false, true, false, false),
+                List.of(MediaAccess.forTurn(agent("eyes", true), filesystem).filesOpenable(),
+                        MediaAccess.forTurn(agent("mute", true), filesystem).filesOpenable(),
+                        MediaAccess.forTurn(agent("unlisted", true), filesystem).filesOpenable(),
+                        MediaAccess.forTurn(agent("eyes", true), List.of(ToolDef.of("web_search", "", Map.of())))
+                                .filesOpenable(),
+                        MediaAccess.forTurn(agent("eyes", true), null).filesOpenable()),
+                "[offered filesystem, the same on a model that calls no tools, on one not listed, offered only"
+                        + " web_search, offered none]");
+    }
 
     @Test
-    void anAgentOpensFilesOnlyOnAModelThatCallsTools() {
-        assertTrue(MediaAccess.canTake(agent("eyes", true), Kind.FILE));
-        assertFalse(MediaAccess.canTake(agent("mute", true), Kind.FILE));
-        assertTrue(MediaAccess.canTake(agent("unlisted", true), Kind.FILE),
-                "a model of unknown tool support is taken to call them");
+    void whetherAFileOpensIsAskedOfTheTurnNotOfTheAgent() {
+        assertThrows(IllegalArgumentException.class, () -> MediaAccess.canTake(agent("eyes", true), Kind.FILE));
     }
 
     @Test

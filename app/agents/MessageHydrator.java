@@ -107,6 +107,14 @@ public final class MessageHydrator {
      * {@link ConversationService#loadRecentMessages} which touches lazy collections.
      */
     public static Hydration buildMessages(String systemPrompt, Conversation conversation) {
+        return buildMessages(systemPrompt, conversation, MediaAccess.ALL);
+    }
+
+    /**
+     * {@link #buildMessages(String, Conversation)} for a turn that takes media as {@code turnAccess} says, which sets
+     * whether an attached file reaches the model as its path or as a note that the turn cannot open it.
+     */
+    public static Hydration buildMessages(String systemPrompt, Conversation conversation, MediaAccess turnAccess) {
         var messages = new ArrayList<ChatMessage>();
         var audioBearers = new ArrayList<VisionAudioAssembler.AudioBearer>();
         var imageBearers = new ArrayList<VisionAudioAssembler.ImageBearer>();
@@ -126,10 +134,8 @@ public final class MessageHydrator {
         // the round's results: a provider refuses a tool call whose result does not follow it.
         var afterRound = new ArrayList<ChatMessage>();
 
-        // Read inside this transaction, which also caches the agent's tool settings for MediaAccess.of in the rebuilds
-        // after it, which hold none; the media notes are left to those rebuilds, as for a turn with no agent.
-        var access = conversation.agent == null ? MediaAccess.ALL
-                : MediaAccess.ALL.withFilesOpenable(MediaAccess.withTools(conversation.agent).filesOpenable());
+        // The media notes are left to the capability rewrites after this transaction, as for a turn with no agent.
+        var access = MediaAccess.ALL.withFilesOpenable(turnAccess.filesOpenable());
         var history = ConversationService.loadRecentMessages(conversation);
         var untaken = BackgroundCompletion.untaken(conversation.id);
         // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236), behind any notice the

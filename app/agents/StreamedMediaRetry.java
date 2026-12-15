@@ -54,6 +54,10 @@ public final class StreamedMediaRetry {
         this.toolImages = new ToolImages(access);
     }
 
+    MediaAccess access() {
+        return access;
+    }
+
     /** A turn with no uploaded media to downgrade. */
     static StreamedMediaRetry none(MediaAccess access) {
         return new StreamedMediaRetry(List.of(), List.of(), false, false, access);
