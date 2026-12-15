@@ -55,7 +55,8 @@ class RestartProgressScriptTest extends UnitTest {
             "narrator_reap_stale", "restart_narrate", "do_restart_prod", "do_stop_prod", "do_start_prod",
             "sha256_file", "upgrade_current_version", "is_developer_clone", "is_container", "release_path_is_yours",
             "listed_sha", "retire_unlisted_release_files");
-    private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES", "H2_BIND_LOOPBACK");
+    private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES", "H2_BIND_LOOPBACK",
+            "AWT_HEADLESS");
 
     /** What the stubs leave out of a real start; wait_for_backend_ready stays real where a test asks for it. */
     private static final String STUBBED = """
@@ -372,18 +373,22 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(List.of("npx nuxi generate"), calls().stream().filter(c -> c.startsWith("npx ")).toList());
     }
 
+    /** Also pins jclaw.sh's {@code AWT_HEADLESS} flag on the production start ({@code HeadlessJvmTest}, JF-1095). */
     @Test
-    void theProductionStartGivesTheDatabaseServerFlagToTheCacheTrainingRunAndTheServer() throws Exception {
+    void theProductionStartGivesTheLoopbackAndHeadlessFlagsToTheCacheTrainingRunAndTheServer() throws Exception {
         distInstall();
         Files.delete(home.resolve("server.pid"));
         var run = harness(Map.of("STUB_FAKE_NARRATOR", "1"), false, "do_start_prod");
         assertEquals(0, run.exit(), run.out());
 
-        var withFlag = new LinkedHashMap<String, Boolean>();
+        var flags = List.of("-Dh2.bindAddress=127.0.0.1", HeadlessJvmTest.FLAG);
+        var carried = new LinkedHashMap<String, List<String>>();
         for (var command : List.of("aot-gen", "start")) {
-            withFlag.put(command, Files.readAllLines(tmp.resolve("calls.log." + command)).contains("-Dh2.bindAddress=127.0.0.1"));
+            var args = Files.readAllLines(tmp.resolve("calls.log." + command));
+            carried.put(command, flags.stream().filter(args::contains).toList());
         }
-        assertEquals(Map.of("aot-gen", true, "start", true), withFlag, "each JVM's database server listens on loopback only");
+        assertEquals(Map.of("aot-gen", flags, "start", flags), carried,
+                "each JVM's database server listens on loopback only, and the JVM runs headless");
     }
 
     /** One start, with no calls left over from an earlier one. */

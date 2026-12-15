@@ -3091,6 +3091,9 @@ do_bundle() {
 # starts on the database takes this flag, and the Dockerfile's CMD carries its own copy (JF-992).
 H2_BIND_LOOPBACK="-Dh2.bindAddress=127.0.0.1"
 
+# Repeats jvm.memory's flag: an upgrade keeps an edited conf, while this script is always replaced (JF-1095).
+AWT_HEADLESS="-Djava.awt.headless=true"
+
 # Probe whether host:port accepts a TCP connection within ~2s. Returns 0
 # when reachable, non-zero otherwise. Bash /dev/tcp + a watchdog kill is
 # the most portable choice on the platforms we support — `timeout(1)` is
@@ -4167,6 +4170,7 @@ do_start_prod() {
         "-XX:MaxDirectMemorySize=256m"
         "-Dio.netty.leakDetection.level=DISABLED"
         "$H2_BIND_LOOPBACK"
+        "$AWT_HEADLESS"
         "-Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M"
     )
 
@@ -4427,10 +4431,10 @@ do_start_dev() {
     echo "==> Starting Play backend on port $BACKEND_PORT (dev)..."
     if certs_valid; then
         echo "    HTTPS: enabled on 9443 (certs valid)"
-        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     else
         echo "    HTTPS: disabled — run '$0 https' to enable HTTPS/h2/h3"
-        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     fi
     local play_pid=$!
     # play run doesn't create server.pid — store the wrapper pid ourselves

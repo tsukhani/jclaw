@@ -98,10 +98,12 @@ class DatabaseServerLoopbackTest extends UnitTest {
         }
     }
 
+    /** Also pins jclaw.sh's {@code AWT_HEADLESS} flag on the dev start ({@code HeadlessJvmTest}, JF-1095). */
     @Test
-    void theDevStartGivesTheJvmTheFlagWithHttpsAndWithout() throws Exception {
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG), devStart(false));
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, "-Dhttps.port=9443"), devStart(true));
+    void theDevStartGivesTheJvmTheLoopbackAndHeadlessFlagsWithHttpsAndWithout() throws Exception {
+        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG), devStart(false));
+        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, "-Dhttps.port=9443"),
+                devStart(true));
     }
 
     @Test
@@ -229,9 +231,11 @@ class DatabaseServerLoopbackTest extends UnitTest {
         var source = Files.readString(repo().resolve("jclaw.sh"));
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=0\nBACKEND_PORT="
                 + BACKEND_PORT + "\nBACKEND_ONLY=true\nINVOKE=./jclaw.sh\n");
-        // Not asserted: a script without it must fail on the JVM's arguments, which name what is missing.
-        var flag = Pattern.compile("(?m)^H2_BIND_LOOPBACK=.*$").matcher(source);
-        if (flag.find()) harness.append(flag.group()).append('\n');
+        // Not asserted: a script without one must fail on the JVM's arguments, which name what is missing.
+        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS")) {
+            var flag = Pattern.compile("(?m)^" + setting + "=.*$").matcher(source);
+            if (flag.find()) harness.append(flag.group()).append('\n');
+        }
         for (var name : functions) {
             var m = Pattern.compile("(?ms)^" + Pattern.quote(name) + "\\(\\) \\{\\n.*?^\\}\\n").matcher(source);
             assertTrue(m.find(), "jclaw.sh no longer defines " + name);
