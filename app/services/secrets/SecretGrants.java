@@ -3,7 +3,6 @@ package services.secrets;
 import agents.SkillLoader;
 import agents.ToolRegistry;
 import com.google.errorprone.annotations.MustBeClosed;
-import io.opentelemetry.context.Context;
 import models.Agent;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -29,8 +28,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -299,15 +296,16 @@ public final class SecretGrants {
     }
 
     /**
-     * What a new command of the owner's workspace could be given now, read on a thread of its own: an after-commit
-     * callback still holds the finished transaction, which {@link Tx#run} would join rather than open a fresh one.
+     * What a new command of the owner's workspace could be given now, read in a transaction of its own: an
+     * after-commit callback still holds the finished transaction, which {@link Tx#run} would join rather than open a
+     * fresh one. {@link SkillLoader#enabledSkillFolders} stays inside the read for the same reason: its scan's own
+     * {@code Tx.run} would join that transaction. The read takes no owner lock: its caller holds {@link #lockOf} while
+     * it waits.
      */
     private static Map<Key, Now> givenNow(String ownerName) {
-        var read = new FutureTask<Map<Key, Now>>(() -> {
-            List<SkillSecrets.Usable> usable = Tx.run(() -> {
-                var owner = Agent.findByName(ownerName);
-                return owner == null ? List.<SkillSecrets.Usable>of() : SkillSecrets.usable(owner);
-            });
+        return Tx.inOwnTransaction(() -> {
+            var owner = Agent.findByName(ownerName);
+            List<SkillSecrets.Usable> usable = owner == null ? List.of() : SkillSecrets.usable(owner);
             var enabled = SkillLoader.enabledSkillFolders(ownerName);
             var out = new HashMap<Key, Now>();
             for (var s : usable) {
@@ -317,15 +315,6 @@ public final class SecretGrants {
             }
             return out;
         });
-        Thread.ofVirtual().name("secret-grants-reconcile").start(Context.current().wrap(read));
-        try {
-            return read.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted", e);
-        } catch (ExecutionException e) {
-            throw e.getCause() instanceof RuntimeException re ? re : new IllegalStateException(e.getCause());
-        }
     }
 
     private record Rules(long generation, List<SkillSecrets.Renewable> rules) {}

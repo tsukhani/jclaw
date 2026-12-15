@@ -1,11 +1,14 @@
+import agents.SkillLoader;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.AgentSkillConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import services.AgentService;
 import services.ConfigService;
+import services.EventLogger;
 import services.SkillSecrets;
 import services.SkillSettings;
 import services.Tx;
@@ -15,9 +18,12 @@ import tools.ShellExecTool;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -29,6 +35,8 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
 
     private static final String VALUE = "fake-api-key-jf324-91d3";
     private static final Pattern PLACEHOLDER = Pattern.compile("jclaw-secret-[a-z2-7]{32}");
+    /** The event {@link #changeOtherKey} logs. */
+    private static final String REPLACED = "INFO Secret OTHER_KEY replaced for skill demo, sent only to other.example.com";
 
     private Agent agent;
     private Path workspace;
@@ -247,6 +255,113 @@ class SkillSecretGrantsTest extends TransactionalUnitTest {
             if (previous == null) ConfigService.delete("shell.allowlist");
             else ConfigService.set("shell.allowlist", previous);
         }
+    }
+
+    /** Commits this test's transaction, its seed included, so another transaction or thread reads what it wrote. */
+    private static void commitTestTransaction() {
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+    }
+
+    /** Changes OTHER_KEY's value in the ambient transaction and re-checks the running commands once it commits. */
+    private void changeOtherKey() {
+        Agent owner = Agent.findById(agent.id);
+        SkillSecrets.put(owner, "demo", "OTHER_KEY", "fake-other-value-changed", List.of("other.example.com"));
+        SecretGrants.reconcileAfterCommit(owner);
+    }
+
+    /** The level and message of each event logged for this test's agent. */
+    private List<String> ownEvents(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> agent.name.equals(e.agentId())).map(e -> e.level() + " " + e.message()).toList();
+    }
+
+    /**
+     * A change's reconcile reads in a transaction of its own while its caller, still holding the one that committed,
+     * waits for it: an interrupt arriving meanwhile leaves every grant re-checked, the changed secret stopped and the
+     * rest kept, rather than every secret stopped as if the read had failed, and the caller keeps its interrupt.
+     */
+    @Test
+    void anInterruptedReconcileStillRechecksEachSecretAndKeepsTheInterrupt() {
+        commitTestTransaction();
+        try (SecretGrant grant = SecretGrants.forCommand(agent, "bash skills/demo/run.sh", workspace, false)) {
+            assertNotNull(grant);
+            assertEquals(List.of("API_KEY", "OTHER_KEY"), grant.names());
+            // Fires first, Hibernate keeping registration order; safe: the reconcile reads on another thread, the connection pooled.
+            Tx.afterCommit(() -> Thread.currentThread().interrupt());
+            changeOtherKey();
+
+            var keptInterrupt = new AtomicBoolean();
+            var events = EventLogger.captureForTest(() -> {
+                try {
+                    JPA.em().getTransaction().commit();
+                } finally {
+                    // Cleared before begin(), so the interrupt reaches nothing past the reconcile.
+                    keptInterrupt.set(Thread.interrupted());
+                    JPA.em().getTransaction().begin();
+                }
+            });
+
+            assertTrue(keptInterrupt.get(), "the reconcile's caller keeps its interrupt");
+            assertEquals(List.of("API_KEY"), grant.names());
+            assertEquals(List.of("INFO A running command can no longer send the secrets OTHER_KEY"), ownEvents(events));
+        }
+    }
+
+    private record Opened(List<String> names, List<String> events) {}
+
+    /**
+     * The secrets {@code bash skills/demo/run.sh} holds once open, and the events logged meanwhile, opened as the shell
+     * tool opens one, on a thread of its own holding no transaction, with OTHER_KEY changed and committed after its
+     * secrets were chosen and {@code rescan} run in the skill scan that re-checks them. The hook is that thread's own,
+     * so it reaches the scan only because a thread holding no transaction reads where it is.
+     */
+    private Opened openedAcrossAChange(Runnable rescan) throws InterruptedException {
+        commitTestTransaction();
+        var changed = new AtomicBoolean();
+        var opened = new AtomicReference<Opened>();
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                var names = new AtomicReference<List<String>>();
+                var events = EventLogger.captureForTest(() -> names.set(SkillLoader.callWithScanHookForTest(() -> {
+                    if (changed.get()) rescan.run();
+                }, () -> SecretGrants.callWithChosenHookForTest(() -> {
+                    Tx.run(this::changeOtherKey);
+                    changed.set(true);
+                }, () -> {
+                    try (SecretGrant grant = SecretGrants.forCommand(agent, "bash skills/demo/run.sh", workspace, false)) {
+                        return grant == null ? null : grant.names();
+                    }
+                }))));
+                opened.set(new Opened(names.get(), ownEvents(events)));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        assertTrue(thread.join(Duration.ofSeconds(60)), "the command did not open within 60 s");
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        return opened.get();
+    }
+
+    @Test
+    void aCommandOpenedAcrossAChangeOnAThreadWithNoTransactionLosesOnlyTheChangedSecret() throws Exception {
+        var opened = openedAcrossAChange(() -> { });
+        assertEquals(List.of("API_KEY"), opened.names());
+        assertEquals(List.of(REPLACED, "INFO A running command can no longer send the secrets OTHER_KEY",
+                "INFO A command was given the secrets API_KEY"), opened.events());
+    }
+
+    /** A re-check whose read fails stops every secret, one the change left alone included, and says why. */
+    @Test
+    void aRecheckWhoseReadFailsStopsEverySecretAndSaysWhy() throws Exception {
+        var opened = openedAcrossAChange(() -> {
+            throw new IllegalStateException("the skill scan failed");
+        });
+        assertEquals(List.of(), opened.names());
+        assertEquals(List.of(REPLACED,
+                "WARN Could not check the running commands' secrets after a change, so they are stopped:"
+                        + " java.lang.IllegalStateException: the skill scan failed",
+                "INFO A running command can no longer send the secrets API_KEY, OTHER_KEY"), opened.events());
     }
 
     private String run(ShellExecTool tool, String command) {
