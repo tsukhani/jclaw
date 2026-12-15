@@ -31,7 +31,8 @@ import java.util.Map;
  *
  * <p><b>Resilience.</b> A single frame's caption failing does not fail the whole summary — the line
  * is logged and replaced with a placeholder. The overview line is best-effort: any failure yields a
- * summary without it.
+ * summary without it. A summary in which no frame got a caption is used but not persisted, so a later
+ * turn builds it again once captioning works.
  *
  * <p>Follows the two-phase transaction pattern of {@code VisionAudioAssembler.captionOne}: the slow
  * caption/summarize model calls run with NO JPA transaction held; only the short cache-read and the
@@ -65,17 +66,20 @@ public final class TextSummaryVideoAdapter {
         if (cached != null) return cached;
 
         var summary = buildSummary(video, agent);
+        if (!summary.captioned()) return summary.text();
 
         Tx.run(() -> {
             var att = (MessageAttachment) MessageAttachment.findById(attId);
             if (att != null) {
-                att.videoSummary = summary;
+                att.videoSummary = summary.text();
                 att.save();
             }
             return null;
         });
-        return summary;
+        return summary.text();
     }
+
+    record Summary(String text, boolean captioned) {}
 
     static int maxFrames() {
         return Math.max(FrameSampler.MIN_FRAMES,
@@ -83,7 +87,7 @@ public final class TextSummaryVideoAdapter {
     }
 
     /** Sample (capped), caption each frame, assemble the [hh:mm:ss] timeline + a one-sentence overview. */
-    static String buildSummary(MessageAttachment video, @Nullable Agent agent) {
+    static Summary buildSummary(MessageAttachment video, @Nullable Agent agent) {
         var sampled = FrameSampler.sample(video, maxFrames()); // effective N = min(frameCountFor, cap)
         var frames = sampled.frames();
 
@@ -114,7 +118,7 @@ public final class TextSummaryVideoAdapter {
         var body = header + "\n" + String.join("\n", lines);
 
         var overview = overviewLine(realCaptions, agent);
-        return overview == null ? body : body + "\n\nOverview: " + overview;
+        return new Summary(overview == null ? body : body + "\n\nOverview: " + overview, !realCaptions.isEmpty());
     }
 
     /** One-shot single-sentence overview via the agent's current chat model; null on any failure or with no agent. */

@@ -20,6 +20,7 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
+import services.EventLogger;
 
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -78,6 +79,7 @@ class CaptionPipelineTest extends TransactionalUnitTest {
         server.close();
         // Leave no provider selection bleeding into other tests in the lane.
         ConfigService.set("caption.provider", "");
+        ConfigService.delete("caption.model");
     }
 
     // ── userMessageFor capability routing ────────────────────────────
@@ -312,6 +314,35 @@ class CaptionPipelineTest extends TransactionalUnitTest {
 
         assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + unavailableNote("diagram.png", att))),
                 sent.content());
+    }
+
+    @Test
+    void aCaptionModelThatAnswersWithNoTextLogsOneWarningAndTheAgentGetsTheUnavailableNote() throws Exception {
+        var att = persistImageAttachment("diagram.png", "image/png", new byte[]{9, 8, 7}, null);
+        var model = "vendor/caption-" + UUID.randomUUID();
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openrouter");
+        ConfigService.set("caption.model", model);
+        server.enqueue(new MockResponse.Builder()
+                .code(200).addHeader("Content-Type", "application/json")
+                .body(jsonBuf("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"role\":\"assistant\","
+                        + "\"content\":null,\"reasoning\":\"The user wants one sentence...\"}}]}"))
+                .build());
+        var messages = new ArrayList<ChatMessage>();
+        messages.add(ChatMessage.system("sys"));
+        messages.add(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+        var bearers = List.of(new ImageBearer(1, message.id, List.of(att.id)));
+        var rewritten = new ArrayList<List<ChatMessage>>();
+
+        var events = EventLogger.captureForTest(
+                () -> rewritten.add(VisionAudioAssembler.applyCaptionsForCapability(messages, bearers, false, true)));
+
+        assertEquals(List.of("openrouter captioning with " + model + " returned no text (finish reason length)"),
+                events.stream().filter(e -> "caption".equals(e.category())).map(EventLogger.Captured::message).toList());
+        assertNull(MessageAttachment.<MessageAttachment>findById(att.id).caption);
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + unavailableNote("diagram.png", att))),
+                rewritten.getFirst().get(1).content());
     }
 
     private void configureCaptionBackend() {

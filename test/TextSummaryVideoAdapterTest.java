@@ -18,6 +18,7 @@ import services.video.TextSummaryVideoAdapter;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -100,7 +101,75 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         assertTrue(reloaded.videoSummary.contains("4 frames sampled"));
     }
 
+    @Test
+    void aSummaryNoFrameCouldBeCaptionedForIsNotStoredSoTheNextTurnBuildsItAgain() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required to sample frames");
+        startCaptionServer();
+        for (int i = 0; i < 4; i++) server.enqueue(noText());
+        var agent = newAgent("openai", "gpt-4o-mini");
+        var att = persistVideoAttachmentWithFile(agent, 40);
+
+        var first = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+
+        assertEquals(List.of("[00:00:05] (frame caption unavailable)", "[00:00:15] (frame caption unavailable)",
+                "[00:00:25] (frame caption unavailable)", "[00:00:35] (frame caption unavailable)"), timeline(first));
+        assertNull(((MessageAttachment) MessageAttachment.findById(att.id)).videoSummary);
+
+        for (int i = 0; i < 5; i++) server.enqueue(captioned("a frame caption")); // four frames, then the overview
+        var second = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+
+        assertEquals(List.of("[00:00:05] a frame caption", "[00:00:15] a frame caption",
+                "[00:00:25] a frame caption", "[00:00:35] a frame caption"), timeline(second));
+        assertEquals(second, ((MessageAttachment) MessageAttachment.findById(att.id)).videoSummary);
+    }
+
+    @Test
+    void aSummaryWithOneCaptionedFrameIsStored() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required to sample frames");
+        startCaptionServer();
+        server.enqueue(captioned("a red ball"));
+        for (int i = 0; i < 3; i++) server.enqueue(noText());
+        server.enqueue(captioned("A red ball is shown."));
+        var agent = newAgent("openai", "gpt-4o-mini");
+        var att = persistVideoAttachmentWithFile(agent, 40);
+
+        var text = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
+
+        assertEquals(List.of("[00:00:05] a red ball", "[00:00:15] (frame caption unavailable)",
+                "[00:00:25] (frame caption unavailable)", "[00:00:35] (frame caption unavailable)"), timeline(text));
+        assertEquals(text, ((MessageAttachment) MessageAttachment.findById(att.id)).videoSummary);
+    }
+
     // --- helpers ---
+
+    private void startCaptionServer() throws Exception {
+        server = new MockWebServer();
+        server.start();
+        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("caption.model", "gpt-4o-mini");
+        ConfigService.clearCache();
+        ProviderRegistry.refresh();
+    }
+
+    private static MockResponse captioned(String text) {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                .body(jsonBuf("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
+                        + "\"message\":{\"role\":\"assistant\",\"content\":\"" + text + "\"}}]}"))
+                .build();
+    }
+
+    private static MockResponse noText() {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                .body(jsonBuf("{\"choices\":[{\"index\":0,\"finish_reason\":\"length\","
+                        + "\"message\":{\"role\":\"assistant\",\"content\":null}}]}"))
+                .build();
+    }
+
+    private static List<String> timeline(String summary) {
+        return summary.lines().filter(l -> l.startsWith("[")).toList();
+    }
 
     private MessageAttachment persistVideoAttachment(String summary) {
         var agent = newAgent("openai", "gpt-4o-mini");

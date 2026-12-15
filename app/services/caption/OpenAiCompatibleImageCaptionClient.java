@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.AttachmentService;
 import services.ConfigService;
+import services.EventLogger;
 import services.openaicompat.OpenAiCompatibleClientBase;
 import utils.HttpFactories;
 import utils.HttpKeys;
@@ -44,6 +45,11 @@ public class OpenAiCompatibleImageCaptionClient extends OpenAiCompatibleClientBa
             "Describe this image objectively in one concise sentence for a reader who cannot see it.";
     /** OpenAI chat-completions message field name (request part + response parse). */
     private static final String CONTENT = "content";
+    /**
+     * Room for a model that reasons before it answers, as reasoning counts against this cap: at 100 tokens a reasoning
+     * caption model left no text (JF-1171), and one left free to reason used up to 917 tokens on 2026-12-16.
+     */
+    private static final int MAX_TOKENS = 2048;
 
     private final @Nullable String defaultModel;
 
@@ -103,18 +109,33 @@ public class OpenAiCompatibleImageCaptionClient extends OpenAiCompatibleClientBa
         imageDataUrl = CaptionImageNormalizer.toModelSafeDataUrl(imageDataUrl);
 
         var url = creds.baseUrl() + HttpKeys.CHAT_COMPLETIONS_PATH;
-        var request = bearer(new Request.Builder().url(url), creds.apiKey())
-                .post(RequestBody.create(buildRequestJson(model, imageDataUrl), JSON))
-                .build();
-
-        try (var response = client.newCall(request).execute()) {
-            if (!response.isSuccessful()) {
-                throw httpError(response, response.body().string());
+        for (var asked = 1; ; asked++) {
+            var request = bearer(new Request.Builder().url(url), creds.apiKey())
+                    .post(RequestBody.create(buildRequestJson(model, imageDataUrl), JSON))
+                    .build();
+            try (var response = client.newCall(request).execute()) {
+                if (response.isSuccessful()) return parseCaption(model, response.body().string());
+                var error = response.body().string();
+                if (asked > 1 || !refusedReasoningSetting(model, response.code(), error)) {
+                    throw httpError(response, error);
+                }
+            } catch (IOException e) {
+                throw transportError(e);
             }
-            return parseCaption(response.body().string());
-        } catch (IOException e) {
-            throw transportError(e);
         }
+    }
+
+    /** The {@code reasoning} object to send for {@code model}, or null to leave reasoning at the provider's default. */
+    protected @Nullable JsonObject reasoningFor(String model) {
+        return null;
+    }
+
+    /**
+     * Whether {@code error}, the body of a reply refused with {@code status}, refuses the {@link #reasoningFor}
+     * setting for {@code model}. True asks once more, with the setting {@link #reasoningFor} gives then.
+     */
+    protected boolean refusedReasoningSetting(String model, int status, String error) {
+        return false;
     }
 
     /** Build the OpenAI multimodal chat body: one user message with a text instruction + image_url. */
@@ -141,21 +162,31 @@ public class OpenAiCompatibleImageCaptionClient extends OpenAiCompatibleClientBa
         var root = new JsonObject();
         root.addProperty("model", model);
         root.add("messages", messages);
-        root.addProperty("max_tokens", 100);
+        root.addProperty("max_tokens", MAX_TOKENS);
+        var reasoning = reasoningFor(model);
+        if (reasoning != null) root.add("reasoning", reasoning);
         return root.toString();
     }
 
-    private String parseCaption(String responseBody) {
+    private String parseCaption(String model, String responseBody) {
         var json = JsonParser.parseString(responseBody).getAsJsonObject();
         var choices = json.getAsJsonArray("choices");
         if (choices == null || choices.isEmpty()) {
             Logger.warn("%s captioning: no choices in response: %s", providerName, json);
             return "";
         }
-        var message = choices.get(0).getAsJsonObject().getAsJsonObject("message");
-        if (message == null || !message.has(CONTENT) || message.get(CONTENT).isJsonNull()) {
-            return "";
+        var choice = choices.get(0).getAsJsonObject();
+        var message = choice.getAsJsonObject("message");
+        var caption = message == null || !message.has(CONTENT) || message.get(CONTENT).isJsonNull()
+                ? "" : message.get(CONTENT).getAsString().trim();
+        if (caption.isEmpty()) {
+            // Its caller drops a blank caption without a word, so this is the one line a caption model that answers
+            // with nothing leaves (JF-1171).
+            var finish = choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
+                    ? choice.get("finish_reason").getAsString() : "none";
+            EventLogger.warn("caption", "%s captioning with %s returned no text (finish reason %s)"
+                    .formatted(providerName, model, finish));
         }
-        return message.get(CONTENT).getAsString().trim();
+        return caption;
     }
 }
