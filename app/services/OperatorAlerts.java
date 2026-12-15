@@ -44,7 +44,8 @@ import java.util.function.UnaryOperator;
  * <p>An announced breaker outage is also kept in {@code alerts.breaker.<name>}, holding the breaker's subject, until
  * it ends. A restart forgets the outage and starts the breaker closed, so no transition would ever end it: each
  * standing record is taken back at application start as the same announced outage, and the first sign the provider
- * works ends it with one message (JF-1074).
+ * works ends it with one message (JF-1074). A record that fails to save leaves the outage announced without one, so a
+ * restart forgets it (JF-1088).
  *
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
@@ -56,7 +57,7 @@ public final class OperatorAlerts {
 
     public static final String KEY = "alerts.delivery";
 
-    /** Event-log category for an alert that could not be delivered. */
+    /** Event-log category for an alert that could not be delivered, or an outage record not saved or deleted. */
     public static final String CATEGORY = "OPERATOR_ALERT";
 
     /** Prefix of the record each announced breaker outage keeps until it ends; the rest is the breaker's name. */
@@ -123,7 +124,8 @@ public final class OperatorAlerts {
      * either way. An outage is announced once: reopening after a failed probe is the same outage. One the operator
      * started by isolating the breaker is not announced, and neither is its end; one isolated after it was announced
      * is still announced when its probes close it. A hand restore ends any silently. An announced outage keeps its
-     * record until it ends.
+     * record until it ends, unless the record fails to save: the outage is announced without one, so a restart forgets
+     * it (JF-1088).
      */
     public static @Nullable String breakerAlert(String name, String subject, CircuitBreaker.Transition transition) {
         return decide(name, subject, transition, true);
@@ -154,14 +156,12 @@ public final class OperatorAlerts {
         var now = AppClock.now();
         var last = LAST_ANNOUNCED.get(name);
         if (last != null && now.isBefore(last.plus(REPEAT_WINDOW))) return null;
-        // Written first: a write that throws leaves the outage unannounced, so no recovery follows an alert never sent,
-        // and its next opening tries again.
+        // A failed save costs only what a restart remembers of the outage, never the alert (JF-1088).
         try {
             writeRecord(name, subject);
         } catch (RuntimeException e) {
-            EventLogger.warn(CATEGORY, "The alert of %s's outage was held back because its record was not written: %s"
-                    .formatted(name, e));
-            throw e;
+            EventLogger.warn(CATEGORY, ("The outage record of %s was not saved, so a restart before it ends sends no"
+                    + " recovery: %s").formatted(name, e));
         }
         outage.announced = true;
         LAST_ANNOUNCED.put(name, now);
@@ -171,7 +171,7 @@ public final class OperatorAlerts {
     private static @Nullable String closed(String name, String subject, CircuitBreaker.Transition transition) {
         var outage = OUTAGES.remove(name);
         if (outage == null || !outage.announced) return null;
-        deleteRecord(name);
+        deleteRecordOrLog(name, "a restart may announce its recovery again");
         if (transition.reason() == CircuitBreaker.Reason.MANUAL_RESET) return null;
         return "JClaw: " + BreakerAlarms.describe(subject, transition);
     }
@@ -207,7 +207,7 @@ public final class OperatorAlerts {
         restoreOnce();
         RESTORED.remove(name);
         var outage = OUTAGES.remove(name);
-        if (outage != null && outage.announced) deleteRecord(name);
+        if (outage != null && outage.announced) deleteRecordOrLog(name, "a restart may announce its recovery");
     }
 
     /**
@@ -344,6 +344,19 @@ public final class OperatorAlerts {
             if (recordWritesFailForTest) throw new IllegalStateException("the record was not deleted (test)");
             ConfigService.delete(BREAKER_KEY_PREFIX + name);
         });
+    }
+
+    /**
+     * Delete breaker {@code name}'s record, logging a delete that fails with {@code cost}, what the record left
+     * standing may do: thrown, it would cost a recovery message or a caller's MCP stop (JF-1088). The catch sits outside
+     * the delete's own transaction, so a database error dooms none of the caller's.
+     */
+    private static void deleteRecordOrLog(String name, String cost) {
+        try {
+            deleteRecord(name);
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "The outage record of %s was not deleted, so %s: %s".formatted(name, cost, e));
+        }
     }
 
     /**

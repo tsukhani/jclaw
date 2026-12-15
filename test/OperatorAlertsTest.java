@@ -1085,57 +1085,6 @@ class OperatorAlertsTest extends UnitTest {
     }
 
     @Test
-    void anOutageWhoseRecordCannotBeWrittenIsNotAnnouncedAndItsNextOpeningIs() {
-        var name = breaker();
-        var reopened = move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED);
-
-        OperatorAlerts.failRecordWritesForTest(true);
-        List<EventLogger.Captured> events;
-        try {
-            events = EventLogger.captureForTest(() -> {
-                var thrown = assertThrows(IllegalStateException.class,
-                        () -> OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
-                assertEquals("the record was not written (test)", thrown.getMessage());
-            });
-        } finally {
-            OperatorAlerts.failRecordWritesForTest(false);
-        }
-        assertEquals(List.of("WARN OPERATOR_ALERT The alert of " + name + "'s outage was held back because its record"
-                        + " was not written: java.lang.IllegalStateException: the record was not written (test)"),
-                events.stream().filter(e -> e.category().equals(OperatorAlerts.CATEGORY))
-                        .map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
-        assertFalse(OperatorAlerts.outageAnnounced(name));
-        assertNull(record(name));
-
-        assertEquals("JClaw alert: " + BreakerAlarms.describe(SUBJECT, reopened),
-                OperatorAlerts.breakerAlert(name, SUBJECT, reopened));
-        assertEquals(SUBJECT, record(name));
-        assertTrue(OperatorAlerts.outageAnnounced(name));
-    }
-
-    @Test
-    void anOutageWhoseRecordCannotBeWrittenSendsNothingWhenItOpensOrWhenItEnds() {
-        ConfigService.set("llm.breaker.wait-seconds", "0");
-        var provider = provider();
-        var name = LlmResilience.breakerName(provider);
-
-        var sent = sentNaming(provider, () -> {
-            var breaker = LlmResilience.breakerFor(provider);
-            OperatorAlerts.failRecordWritesForTest(true);
-            try {
-                failThrice(breaker);
-            } finally {
-                OperatorAlerts.failRecordWritesForTest(false);
-            }
-            assertEquals(State.OPEN, breaker.state(), "control: the breaker opened");
-            closeThroughProbes(breaker);
-        });
-
-        assertEquals(List.of(), sent);
-        assertNull(record(name));
-    }
-
-    @Test
     void anOutageAnnouncedAndEndedInACallersOpenTransactionIsSeenAtOnceByAnotherThread() {
         var name = breaker();
 
@@ -1171,6 +1120,171 @@ class OperatorAlertsTest extends UnitTest {
 
     private static Instant updatedAt(String name) {
         return ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name).updatedAt();
+    }
+
+    // ── JF-1088: an outage record that is not saved or deleted never costs the alert or the recovery in the same run ──
+
+    @Test
+    void anOutageWhoseRecordIsSavedAndDeletedLogsNothingAndARestartAfterItsRecoverySendsNothing() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var sent = new ArrayList<OperatorAlerts.Sent>();
+
+        var events = EventLogger.captureForTest(() -> sent.addAll(sentNaming(provider, () -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            failThrice(breaker);
+            assertEquals(subject, record(name));
+            closeThroughProbes(breaker);
+            assertNull(record(name));
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        })));
+
+        assertEquals(List.of(), alertLines(events));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+    }
+
+    @Test
+    void anOutageWhoseRecordIsNotSavedIsAnnouncedAndEndsWithItsRecoveryAndARestartAfterSendsNothing() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var sent = new ArrayList<OperatorAlerts.Sent>();
+
+        var events = EventLogger.captureForTest(() -> sent.addAll(sentNaming(provider, () -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            withRecordWritesFailing(() -> failThrice(breaker));
+            assertEquals(State.OPEN, breaker.state(), "control: the breaker opened");
+            assertNull(record(name));
+            assertTrue(OperatorAlerts.outageAnnounced(name));
+            closeThroughProbes(breaker);
+            assertFalse(OperatorAlerts.outageAnnounced(name));
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        })));
+
+        assertEquals(List.of(notSaved(name)), alertLines(events));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anOutageWhoseRecordIsNotSavedSendsNoRecoveryWhenARestartComesBeforeItsEnd() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var sent = new ArrayList<OperatorAlerts.Sent>();
+
+        var events = EventLogger.captureForTest(() -> sent.addAll(sentNaming(provider, () -> {
+            withRecordWritesFailing(() -> failThrice(LlmResilience.breakerFor(provider)));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            assertFalse(OperatorAlerts.outageAnnounced(name), "with no record there is nothing to restore");
+            LlmResilience.breakerFor(provider).recordSuccess();
+        })));
+
+        assertEquals(List.of(notSaved(name)), alertLines(events));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anOutageWhoseRecordIsNotDeletedEndsWithItsRecoveryAndAfterARestartWithOneRestartMessage() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var sent = new ArrayList<OperatorAlerts.Sent>();
+
+        var events = EventLogger.captureForTest(() -> sent.addAll(sentNaming(provider, () -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            failThrice(breaker);
+            withRecordWritesFailing(() -> closeThroughProbes(breaker));
+            assertEquals(subject, record(name), "the record the delete left stands");
+            assertFalse(OperatorAlerts.outageAnnounced(name), "memory drops the outage");
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+            LlmResilience.breakerFor(provider).recordSuccess();
+        })));
+
+        assertEquals(List.of(notDeleted(name, "a restart may announce its recovery again")), alertLines(events));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anMcpServerStoppedDuringAnOutageWhoseRecordIsNotDeletedStillStopsAndForgetsTheOutage() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            assertTrue(CircuitBreakers.find(name).isPresent(), "control: the breaker is registered");
+            withRecordWritesFailing(() -> events.addAll(EventLogger.captureForTest(() -> McpConnectionManager.stop(server))));
+        });
+
+        assertEquals(List.of(notDeleted(name, "a restart may announce its recovery")), alertLines(events));
+        assertTrue(CircuitBreakers.find(name).isEmpty(), "the stop went on past the delete to drop the breaker");
+        assertFalse(OperatorAlerts.outageAnnounced(name), "memory forgets the outage");
+        assertEquals(subject, record(name), "the record the delete left stands");
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+    }
+
+    @Test
+    void withEveryRecordWriteRejectedAnOutageIsStillAnnouncedAndEndsWithItsRecovery() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var sent = new ArrayList<OperatorAlerts.Sent>();
+
+        var events = EventLogger.captureForTest(() -> sent.addAll(sentNaming(provider, () -> withRecordWritesFailing(() -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            failThrice(breaker);
+            assertEquals(State.OPEN, breaker.state(), "control: the breaker opened");
+            closeThroughProbes(breaker);
+        }))));
+
+        assertEquals(List.of(notSaved(name), notDeleted(name, "a restart may announce its recovery again")),
+                alertLines(events));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+        assertNull(record(name));
+    }
+
+    /** Run {@code body} with every save and delete of an outage record throwing, as on a database that rejects writes. */
+    private static void withRecordWritesFailing(Runnable body) {
+        OperatorAlerts.failRecordWritesForTest(true);
+        try {
+            body.run();
+        } finally {
+            OperatorAlerts.failRecordWritesForTest(false);
+        }
+    }
+
+    /** The {@link OperatorAlerts#CATEGORY} lines among {@code events}, each as level, category and message. */
+    private static List<String> alertLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> e.category().equals(OperatorAlerts.CATEGORY))
+                .map(e -> e.level() + " " + e.category() + " " + e.message()).toList();
+    }
+
+    private static String notSaved(String name) {
+        return "WARN OPERATOR_ALERT The outage record of " + name + " was not saved, so a restart before it ends sends"
+                + " no recovery: java.lang.IllegalStateException: the record was not written (test)";
+    }
+
+    private static String notDeleted(String name, String cost) {
+        return "WARN OPERATOR_ALERT The outage record of " + name + " was not deleted, so " + cost
+                + ": java.lang.IllegalStateException: the record was not deleted (test)";
     }
 
     @Test
