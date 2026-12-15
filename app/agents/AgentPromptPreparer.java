@@ -285,7 +285,7 @@ final class AgentPromptPreparer {
                 hydration.audioBearers(), supportsAudio);
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
-                supportsVision, supportsAudio);
+                supportsVision, supportsAudio, MediaAccess.of(agent));
         return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model);
     }
 

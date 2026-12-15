@@ -95,6 +95,9 @@ public final class VisionAudioAssembler {
     /** Stands in for a message's images once its row is gone, as no caption can be read for them. */
     private static final String IMAGE_UNAVAILABLE =
             "[Image: auto-description unavailable — you cannot read the image contents directly]";
+    /** {@link #IMAGE_UNAVAILABLE} for an agent that cannot view pictures at all. */
+    private static final String PICTURES_NOT_VIEWED = "[Image: you cannot view pictures, so you cannot know what it "
+            + "shows; tell the sender you cannot view pictures rather than asking for it again]";
     /** Stands in for a message's frames or clip once its row is gone. */
     private static final String VIDEO_UNAVAILABLE =
             "[Video: description unavailable — you cannot watch the video directly]";
@@ -329,8 +332,15 @@ public final class VisionAudioAssembler {
      * having computed and persisted captions before calling with
      * {@code supportsVision=false} — {@link #applyCaptionsForCapability} runs
      * the (slow) caption model outside any blocking JPA transaction first.
+     * For a turn with no agent ({@link MediaAccess#ALL}).
      */
     public static ChatMessage userMessageFor(Message msg, boolean supportsAudio, boolean supportsVision) {
+        return userMessageFor(msg, supportsAudio, supportsVision, MediaAccess.ALL);
+    }
+
+    /** {@link #userMessageFor(Message, boolean, boolean)} for an agent that takes media as {@code access} says. */
+    public static ChatMessage userMessageFor(Message msg, boolean supportsAudio, boolean supportsVision,
+                                             MediaAccess access) {
         var atts = attachmentsOf(msg);
         if (atts.isEmpty()) {
             return ChatMessage.user(msg.content);
@@ -345,7 +355,7 @@ public final class VisionAudioAssembler {
         // Caption blocks (JCLAW-215) ride in the text part the same way for the
         // !supportsVision branch, so a text-only model "sees" the image as a
         // description instead of an image_url part it can't accept.
-        var captionBlocks = supportsVision ? "" : collectCaptionBlocks(atts);
+        var captionBlocks = supportsVision ? "" : collectCaptionBlocks(atts, access);
         // Counterpart to the two blocks above, which carry the file's path but are
         // suppressed exactly when the model can consume that medium itself. Blank text
         // beside audio marks a spoken turn (VoiceController passes ""); its WAV dies
@@ -397,6 +407,12 @@ public final class VisionAudioAssembler {
      * @throws IllegalStateException when the thread is interrupted while it awaits a transcript
      */
     public static List<ChatMessage> forModel(List<ChatMessage> request, @Nullable ModelInfo model) {
+        return forModel(request, model, MediaAccess.ALL);
+    }
+
+    /** {@link #forModel(List, ModelInfo)} for an agent that takes media as {@code access} says. */
+    public static List<ChatMessage> forModel(List<ChatMessage> request, @Nullable ModelInfo model,
+                                             MediaAccess access) {
         var takes = Takes.of(model);
         var found = new LinkedHashMap<Integer, WithMedia>();
         for (int i = 0; i < request.size(); i++) {
@@ -412,7 +428,7 @@ public final class VisionAudioAssembler {
             // A Tx on an interrupted thread can close the H2 file channel.
             throw new IllegalStateException("interrupted while awaiting a transcript");
         }
-        if (!takes.vision()) {
+        if (!takes.vision() && access.switches().captions()) {
             ensureCaptions(found.entrySet().stream()
                     .filter(e -> e.getValue().imagesAsPixels())
                     .map(e -> new ImageBearer(e.getKey(), e.getValue().msgId(), e.getValue().imageAttachmentIds()))
@@ -426,7 +442,7 @@ public final class VisionAudioAssembler {
         return Tx.run(() -> {
             var rewritten = new ArrayList<>(request);
             found.forEach((index, withMedia) -> rewritten.set(index,
-                    rebuiltFor(takes, request.get(index), withMedia, videoParts.get(index))));
+                    rebuiltFor(takes, access, request.get(index), withMedia, videoParts.get(index))));
             return rewritten;
         });
     }
@@ -435,15 +451,16 @@ public final class VisionAudioAssembler {
      * {@link #forModel}'s version of {@code sent}, which {@code withMedia} describes; inside a Tx. It is rebuilt again
      * for a later model that takes less, as a routed turn's promoted model's fallback is sent the promoted request.
      */
-    private static ChatMessage rebuiltFor(Takes model, ChatMessage sent, WithMedia withMedia,
+    private static ChatMessage rebuiltFor(Takes model, MediaAccess access, ChatMessage sent, WithMedia withMedia,
                                           @Nullable Map<Long, List<Map<String, Object>>> videoParts) {
         var msg = (Message) Message.findById(withMedia.msgId());
         ChatMessage rebuilt;
         if (msg == null) {
-            rebuilt = withMediaUnavailable(model, sent, withMedia);
+            rebuilt = withMediaUnavailable(model, access, sent, withMedia);
         } else {
             rebuilt = spliceVideoParts(userMessageFor(msg, withMedia.audioAsAudio() && model.audio(),
-                    withMedia.imagesAsPixels() && model.vision()), videoParts == null ? null : flatten(videoParts));
+                    withMedia.imagesAsPixels() && model.vision(), access),
+                    videoParts == null ? null : flatten(videoParts));
             if (withMedia.previewChars() > 0) rebuilt = ToolResultPruner.previewed(rebuilt, withMedia.previewChars());
         }
         if (carriesMedia(rebuilt)) WITH_MEDIA.put(rebuilt, withMedia.sentTo(model, videoParts));
@@ -455,8 +472,10 @@ public final class VisionAudioAssembler {
      * a video or audio was lost: the upload's images lead its image parts, and its videos' frames follow.
      */
     @SuppressWarnings("unchecked")
-    private static ChatMessage withMediaUnavailable(Takes model, ChatMessage sent, WithMedia withMedia) {
+    private static ChatMessage withMediaUnavailable(Takes model, MediaAccess access, ChatMessage sent,
+                                                    WithMedia withMedia) {
         var uploadImages = withMedia.imagesAsPixels() ? withMedia.imageAttachmentIds().size() : 0;
+        var imageNote = access.picturesAtAll() ? IMAGE_UNAVAILABLE : PICTURES_NOT_VIEWED;
         var parts = new ArrayList<Map<String, Object>>();
         var images = 0;
         String lastNote = null;
@@ -468,7 +487,7 @@ public final class VisionAudioAssembler {
                     continue;
                 }
                 var note = switch (String.valueOf(((Map<?, ?>) p).get("type"))) {
-                    case "image_url" -> images++ < uploadImages ? IMAGE_UNAVAILABLE : VIDEO_UNAVAILABLE;
+                    case "image_url" -> images++ < uploadImages ? imageNote : VIDEO_UNAVAILABLE;
                     case "input_audio" -> AUDIO_UNAVAILABLE;
                     default -> VIDEO_UNAVAILABLE;
                 };
@@ -584,20 +603,31 @@ public final class VisionAudioAssembler {
      * agent can still file-manage it (move / copy / forward via the documents or filesystem tools)
      * with a path that actually resolves — instead of guessing one and tripping the containment
      * guard. Missing/blank captions fall back to a note that preserves the original filename and
-     * the same workspace path — symmetric with {@link #collectTranscriptBlocks}.
+     * the same workspace path — symmetric with {@link #collectTranscriptBlocks}. With captions off, or
+     * no caption model set, that note says the agent cannot view pictures, so it tells the sender rather
+     * than asking for the picture again; a caption the set model failed to make leaves it free to ask.
      */
-    private static String collectCaptionBlocks(List<MessageAttachment> atts) {
+    private static String collectCaptionBlocks(List<MessageAttachment> atts, MediaAccess access) {
         var captionBlocks = new StringBuilder();
         for (var a : atts) {
             if (!a.isImage()) continue;
             var path = AttachmentService.workspaceRelativePath(a);
             var caption = a.caption;
-            if (caption != null && !caption.isBlank()) {
+            // A caption stored on the row, made for another agent or before captions went off, is not this agent's.
+            if (access.switches().captions() && caption != null && !caption.isBlank()) {
                 captionBlocks.append("\n\n[Image description: ")
                         .append(caption.trim())
                         .append(" (auto-generated — you cannot read the image contents directly, so treat this description as your own observation of the image and answer from it; do not tell the user you cannot see images. The file is in your workspace at \"")
                         .append(path)
                         .append("\", which you can move/copy/send with the documents or filesystem tools)]");
+            } else if (!access.picturesAtAll()) {
+                captionBlocks.append("\n\n[Image")
+                        .append(a.originalFilename != null ? " \"" + a.originalFilename + "\"" : "")
+                        .append(": a picture was sent here, but you cannot view pictures, so you cannot know what it "
+                                + "shows; tell the sender you cannot view pictures rather than asking for it again. The "
+                                + "file is in your workspace at \"")
+                        .append(path)
+                        .append("\", which you can move/copy/send with the documents or filesystem tools]");
             } else {
                 captionBlocks.append("\n\n[Image: auto-description unavailable")
                         .append(a.originalFilename != null ? " for \"" + a.originalFilename + "\"" : "")
@@ -722,12 +752,19 @@ public final class VisionAudioAssembler {
     public static List<ChatMessage> applyCaptionsForCapability(List<ChatMessage> messages,
                                                                List<ImageBearer> imageBearers, boolean supportsVision,
                                                                boolean supportsAudio) {
+        return applyCaptionsForCapability(messages, imageBearers, supportsVision, supportsAudio, MediaAccess.ALL);
+    }
+
+    /** {@link #applyCaptionsForCapability(List, List, boolean, boolean)} for an agent that takes media as {@code access} says. */
+    public static List<ChatMessage> applyCaptionsForCapability(List<ChatMessage> messages,
+                                                               List<ImageBearer> imageBearers, boolean supportsVision,
+                                                               boolean supportsAudio, MediaAccess access) {
         if (supportsVision || imageBearers == null || imageBearers.isEmpty()) return messages;
 
         // Phase 1 (no Tx during the model call): compute + persist any missing
         // caption so Phase 2's pure rebuild can read MessageAttachment.caption
         // as-is.
-        ensureCaptions(imageBearers);
+        if (access.switches().captions()) ensureCaptions(imageBearers);
 
         // Phase 2 (fresh Tx): refetch each affected message + rebuild as
         // text-with-caption (supportsVision=false), preserving the real
@@ -738,7 +775,7 @@ public final class VisionAudioAssembler {
                 if (!holdsUserTurn(rewritten, b.chatMessageIndex())) continue;
                 var msg = (Message) Message.findById(b.msgId());
                 if (msg == null) continue;
-                rewritten.set(b.chatMessageIndex(), userMessageFor(msg, supportsAudio, false));
+                rewritten.set(b.chatMessageIndex(), userMessageFor(msg, supportsAudio, false, access));
             }
             return rewritten;
         });
@@ -782,7 +819,7 @@ public final class VisionAudioAssembler {
                 if (!holdsUserTurn(rewritten, b.chatMessageIndex())) continue;
                 var msg = (Message) Message.findById(b.msgId());
                 if (msg == null) continue;
-                var base = userMessageFor(msg, supportsAudio, supportsVision);
+                var base = userMessageFor(msg, supportsAudio, supportsVision, MediaAccess.of(agent));
                 var byVideo = partsByMessage.get(b.msgId());
                 var spliced = spliceVideoParts(base, byVideo == null ? null : flatten(byVideo));
                 if (byVideo != null && spliced != base && carriesMedia(spliced)) {

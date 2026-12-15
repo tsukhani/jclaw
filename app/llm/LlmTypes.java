@@ -433,6 +433,14 @@ public final class LlmTypes {
             return supportsTools == null || supportsTools;
         }
 
+        /** This model less each input whose flag is false; itself when that takes nothing away. */
+        public ModelInfo withMedia(boolean vision, boolean audio, boolean video) {
+            if ((vision || !supportsVision) && (audio || !supportsAudio) && (video || !supportsVideo)) return this;
+            return new ModelInfo(id, name, contextWindow, maxTokens, supportsThinking, supportsVision && vision,
+                    supportsAudio && audio, supportsVideo && video, supportsTools, promptPrice, completionPrice,
+                    cachedReadPrice, cacheWritePrice, thinkingLevels, alwaysThinks);
+        }
+
         /**
          * Resolve the effective list of reasoning-effort levels this model accepts.
          * Returns the model's explicit list when non-empty, otherwise

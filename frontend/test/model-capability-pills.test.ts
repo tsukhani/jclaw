@@ -67,10 +67,7 @@ describe('ModelCapabilityPills', () => {
     expect(btn.attributes('title')).toContain('thinking is off')
   })
 
-  it('vision pill renders as non-interactive (no toggle event)', async () => {
-    // Capability indicator only — no LLM provider exposes a vision-off
-    // API parameter, so a client-side toggle would just mean "don't attach
-    // images." Same treatment as audio.
+  it('vision pill renders as non-interactive without an agent\'s switches', async () => {
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: { model: { id: 'm', supportsVision: true } },
     })
@@ -92,7 +89,7 @@ describe('ModelCapabilityPills', () => {
     expect(wrapper.text()).toContain('video')
   })
 
-  it('emits toggle event only for the thinking pill (the sole interactive one)', async () => {
+  it('emits toggle only for the thinking pill without an agent\'s switches', async () => {
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: {
         model: { id: 'm', supportsThinking: true, supportsVision: true, supportsAudio: true },
@@ -100,7 +97,6 @@ describe('ModelCapabilityPills', () => {
     })
     await nextTick()
     const buttons = wrapper.findAll('button')
-    // Only the thinking pill renders as a button now.
     expect(buttons).toHaveLength(1)
     await buttons[0]!.trigger('click')
     const emits = wrapper.emitted('toggle') ?? []
@@ -152,6 +148,73 @@ describe('ModelCapabilityPills', () => {
     })
     await nextTick()
     expect(sm.find('button').classes().join(' ')).toContain('px-1.5')
+  })
+})
+
+describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-1157)', () => {
+  const VISION_ON = 'vision is on — this agent\'s model is sent pictures. Click to turn it off.'
+  const VISION_OFF = 'vision is off — this agent\'s model is not sent pictures, as if it had no vision. Click to turn it on.'
+  const NO_VISION = 'vision — this model does not accept images, so pictures reach it as the captions switch says'
+  const CAPTIONS_ON = 'captions are on — a picture the model is not sent reaches it as a description from the caption '
+    + 'model set in Settings. Click to turn them off.'
+  const CAPTIONS_OFF = 'captions are off — a picture the model is not sent reaches it as a note that it cannot view '
+    + 'pictures, and is never sent to the caption model. Click to turn them on.'
+
+  function mountWith(model: Record<string, unknown> | null, visionEnabled: boolean, captionsEnabled: boolean) {
+    return mountSuspended(ModelCapabilityPills, {
+      props: { model: model as never, media: { visionEnabled, captionsEnabled } },
+    })
+  }
+  const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
+    w.findAll('button').find(b => b.text() === label)
+
+  it('makes the vision pill a switch beside a captions switch, each toggling its own setting', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsVision: true }, true, true)
+    await nextTick()
+
+    const vision = button(wrapper, 'vision')!
+    const captions = button(wrapper, 'captions')!
+    expect([vision.attributes('aria-pressed'), vision.attributes('title')]).toEqual(['true', VISION_ON])
+    expect([captions.attributes('aria-pressed'), captions.attributes('title')]).toEqual(['true', CAPTIONS_ON])
+    expect(wrapper.find('[role="group"]').attributes('aria-label')).toBe('pictures')
+
+    await vision.trigger('click')
+    await captions.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['vision'], ['captions']])
+  })
+
+  it('shows each switch off as the agent has it', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsVision: true }, false, false)
+    await nextTick()
+
+    const vision = button(wrapper, 'vision')!
+    const captions = button(wrapper, 'captions')!
+    expect([vision.attributes('aria-pressed'), vision.attributes('title')]).toEqual(['false', VISION_OFF])
+    expect([captions.attributes('aria-pressed'), captions.attributes('title')]).toEqual(['false', CAPTIONS_OFF])
+  })
+
+  it('shows the vision pill off and not clickable for a model without vision, while captions still switch', async () => {
+    for (const model of [{ id: 'blind' }, null]) {
+      const wrapper = await mountWith(model, true, true)
+      await nextTick()
+
+      expect(button(wrapper, 'vision')).toBeUndefined()
+      const pill = wrapper.find(`span[title="${NO_VISION}"]`)
+      expect(pill.text()).toBe('vision')
+      expect(pill.classes()).not.toContain('text-sky-700')
+      await button(wrapper, 'captions')!.trigger('click')
+      expect(wrapper.emitted('toggle')).toEqual([['captions']])
+    }
+  })
+
+  it('keeps the vision pill a plain label when readonly', async () => {
+    const wrapper = await mountSuspended(ModelCapabilityPills, {
+      props: { model: { id: 'm', supportsVision: true }, media: { visionEnabled: true, captionsEnabled: true }, readonly: true },
+    })
+    await nextTick()
+
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(wrapper.text()).toBe('vision')
   })
 })
 

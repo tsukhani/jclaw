@@ -72,6 +72,8 @@ public class ApiAgentsController extends Controller {
     private static final String KEY_COMPRESSION_TARGET_RATIO = "compressionTargetRatio";
     private static final String KEY_ACP_ALLOWED = "acpAllowed";
     private static final String KEY_MEMORY_AUTOCAPTURE_ENABLED = "memoryAutocaptureEnabled";
+    private static final String KEY_VISION_ENABLED = "visionEnabled";
+    private static final String KEY_CAPTIONS_ENABLED = "captionsEnabled";
     private static final String KEY_MEMORY_AUTOCAPTURE_PROVIDER = "memoryAutocaptureProvider";
     private static final String KEY_MEMORY_AUTOCAPTURE_MODEL = "memoryAutocaptureModel";
     private static final String KEY_COMPACTION_PROVIDER = "compactionProvider";
@@ -153,7 +155,7 @@ public class ApiAgentsController extends Controller {
 
     public record AgentRequest(String name, String modelProvider, String modelId,
                                String thinkingMode, String description, Boolean enabled,
-                               Boolean serviceAgent) {}
+                               Boolean serviceAgent, Boolean visionEnabled, Boolean captionsEnabled) {}
 
     public record WorkspaceFileRequest(String content) {}
 
@@ -179,7 +181,9 @@ public class ApiAgentsController extends Controller {
                              String compactionModel,
                              @Nullable String fallbackProvider,
                              @Nullable String fallbackModelId,
-                             boolean serviceAgent) {
+                             boolean serviceAgent,
+                             boolean visionEnabled,
+                             boolean captionsEnabled) {
         static AgentView of(Agent a) {
             return of(a, AgentService.isProviderConfigured(a.modelProvider, a.modelId));
         }
@@ -215,7 +219,9 @@ public class ApiAgentsController extends Controller {
                     a.compactionModelOverridden() ? a.compactionModel : a.modelId,
                     a.fallbackProvider,
                     a.fallbackModelId,
-                    a.serviceAgent);
+                    a.serviceAgent,
+                    a.visionEnabled,
+                    a.captionsEnabled);
         }
     }
 
@@ -407,8 +413,9 @@ public class ApiAgentsController extends Controller {
         if (fallbackProvider != null) {
             agent.fallbackProvider = fallbackProvider;
             agent.fallbackModelId = fallbackModelId;
-            agent.save();
         }
+        applyMediaSwitches(agent, body);
+        agent.save();
         renderJSON(gson.toJson(AgentView.of(agent)));
     }
 
@@ -586,6 +593,7 @@ public class ApiAgentsController extends Controller {
         }
 
         applyMemorySettings(agent, body);
+        applyMediaSwitches(agent, body);
         agent.compactionProvider = compaction.provider();
         agent.compactionModel = compaction.modelId();
         agent.fallbackProvider = fallback.provider();
@@ -657,6 +665,14 @@ public class ApiAgentsController extends Controller {
         if (body.has(KEY_COMPRESSION_TARGET_RATIO) && !body.get(KEY_COMPRESSION_TARGET_RATIO).isJsonNull()) {
             agent.compressionTargetRatio = body.get(KEY_COMPRESSION_TARGET_RATIO).getAsDouble();
         }
+    }
+
+    /** JF-1157: the media switches {@code body} names; an absent or JSON-null key leaves the stored one. */
+    private static void applyMediaSwitches(Agent agent, JsonObject body) {
+        var vision = JsonArgs.optBoolean(body, KEY_VISION_ENABLED);
+        if (vision != null) agent.visionEnabled = vision;
+        var captions = JsonArgs.optBoolean(body, KEY_CAPTIONS_ENABLED);
+        if (captions != null) agent.captionsEnabled = captions;
     }
 
     /**

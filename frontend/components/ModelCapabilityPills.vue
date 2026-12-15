@@ -15,22 +15,34 @@
  * value but the model thinks anyway, so a clickable toggle would lie about
  * the wire-level effect. Tooltip explains why.
  *
- * Vision and audio pills are purely informational. No major LLM API
- * exposes a "vision off" or "audio off" toggle — both modalities are
- * implicit (send images / audio = visible to the model; don't = not).
- * A client-side toggle would just be "don't attach images/audio," which
- * the operator can do directly by not attaching. So the pills indicate
- * capability ("this model handles X natively") without claiming to be
- * controls. Render as non-interactive spans; click does not emit
- * `toggle`. Audio's transcription pipeline (JCLAW-165) is the
- * universal-fallback story for non-audio-capable models; vision has no
- * such fallback today, so the pill is even more strictly informational.
+ * Given an agent's `media` switches, the vision pill is that agent's switch
+ * (JF-1157): it shows whenever there are switches, off and no switch for a
+ * model without vision, with the captions switch beside it. Without them, or
+ * readonly, the vision, audio and video pills only say what the model takes.
  */
 import type { ProviderModel } from '~/composables/useProviders'
-import { Lightbulb, Eye, Volume2, Video, WrenchOff } from '@lucide/vue'
+import { Captions, CaptionsOff, Eye, EyeOff, Lightbulb, Volume2, Video, WrenchOff } from '@lucide/vue'
 import { modelSupportsTools } from '~/composables/useProviders'
+import type { MediaPillTitles } from '~/components/MediaPillSwitch.vue'
+import { PILL_OFF_CLS, pillIconCls, pillSizeCls } from '~/utils/capability-pill'
 
-export type Capability = 'thinking'
+export type Capability = 'thinking' | 'vision' | 'captions'
+
+/** An agent's media switches, as the agents API returns them. */
+export interface AgentMediaSwitches {
+  visionEnabled: boolean
+  captionsEnabled: boolean
+}
+
+const VISION_TITLES: MediaPillTitles = {
+  on: 'vision is on — this agent\'s model is sent pictures. Click to turn it off.',
+  off: 'vision is off — this agent\'s model is not sent pictures, as if it had no vision. Click to turn it on.',
+  unsupported: 'vision — this model does not accept images, so pictures reach it as the captions switch says',
+  fallbackOn: 'captions are on — a picture the model is not sent reaches it as a description from the caption model '
+    + 'set in Settings. Click to turn them off.',
+  fallbackOff: 'captions are off — a picture the model is not sent reaches it as a note that it cannot view pictures, '
+    + 'and is never sent to the caption model. Click to turn them on.',
+}
 
 const props = withDefaults(defineProps<{
   model: ProviderModel | null | undefined
@@ -44,10 +56,12 @@ const props = withDefaults(defineProps<{
    * a clickable pill would emit into a handler nobody supplies.
    */
   readonly?: boolean
+  media?: AgentMediaSwitches | null
 }>(), {
   thinkingMode: null,
   size: 'sm',
   readonly: false,
+  media: null,
 })
 
 defineEmits<(e: 'toggle', capability: Capability) => void>()
@@ -69,11 +83,15 @@ interface PillDef {
    *  reasoners). Triggers the darker shade and a non-interactive span so the
    *  user can distinguish "always-on" from a regular "on" at a glance. */
   locked: boolean
+  /** Renders as the agent's media switch with its fallback beside it. */
+  switches?: boolean
 }
 
+const mediaSwitches = computed(() => (props.readonly ? null : props.media))
+
 const pills = computed<PillDef[]>(() => {
-  const m = props.model
-  if (!m) return []
+  if (!props.model && !mediaSwitches.value) return []
+  const m: ProviderModel = props.model ?? { id: '' }
   // Pure reasoners always think regardless of thinkingMode — render with the
   // darker locked-on shade and a filled bulb, matching the chat composer's
   // lock behavior.
@@ -100,6 +118,7 @@ const pills = computed<PillDef[]>(() => {
       onCls: 'text-sky-700 dark:text-sky-400 border-sky-400/40 bg-sky-400/5',
       interactive: false,
       locked: false,
+      switches: !!mediaSwitches.value,
     },
     {
       capability: 'audio',
@@ -137,18 +156,12 @@ const pills = computed<PillDef[]>(() => {
     },
   ]
   return all
-    .filter(p => p.supported)
+    .filter(p => p.supported || p.switches)
     .map(p => (props.readonly ? { ...p, interactive: false } : p))
 })
 
-const sizeCls = computed(() =>
-  props.size === 'md'
-    ? 'text-xs px-2.5 py-1.5 gap-1.5'
-    : 'text-xs px-1.5 py-0.5 gap-1',
-)
-const iconCls = computed(() => (props.size === 'md' ? 'w-3.5 h-3.5' : 'w-3 h-3'))
-
-const offCls = 'text-neutral-600 dark:text-neutral-400 border-neutral-600/40 bg-transparent hover:bg-neutral-500/5'
+const sizeCls = computed(() => pillSizeCls(props.size))
+const iconCls = computed(() => pillIconCls(props.size))
 
 function tooltip(p: PillDef): string {
   if (!p.interactive) {
@@ -183,13 +196,30 @@ function tooltip(p: PillDef): string {
       v-for="p in pills"
       :key="p.capability"
     >
+      <MediaPillSwitch
+        v-if="p.switches && mediaSwitches"
+        media="pictures"
+        :label="p.label"
+        :icon="Eye"
+        :off-icon="EyeOff"
+        :native="p.supported"
+        :enabled="mediaSwitches.visionEnabled"
+        fallback-label="captions"
+        :fallback-icon="Captions"
+        :fallback-off-icon="CaptionsOff"
+        :fallback-enabled="mediaSwitches.captionsEnabled"
+        :titles="VISION_TITLES"
+        :on-cls="p.onCls"
+        :size="size"
+        @toggle="(which) => $emit('toggle', which === 'media' ? 'vision' : 'captions')"
+      />
       <button
-        v-if="p.interactive"
+        v-else-if="p.interactive"
         type="button"
         :class="[
           'inline-flex items-center font-mono border rounded-sm transition-colors cursor-pointer',
           sizeCls,
-          p.enabled ? p.onCls : offCls,
+          p.enabled ? p.onCls : PILL_OFF_CLS,
         ]"
         :title="tooltip(p)"
         :aria-pressed="p.enabled"

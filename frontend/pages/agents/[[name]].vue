@@ -52,6 +52,7 @@ import type {
 } from '~/types/api'
 import { effectiveThinkingLevels, findProviderModel, type ProviderModel } from '~/composables/useProviders'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
+import type { Capability } from '~/components/ModelCapabilityPills.vue'
 
 const { confirm } = useConfirm()
 
@@ -115,6 +116,8 @@ interface AgentForm {
   fallbackProvider: string
   fallbackModelId: string
   serviceAgent: boolean
+  visionEnabled: boolean
+  captionsEnabled: boolean
 }
 const form = ref<AgentForm>({
   name: '',
@@ -126,6 +129,8 @@ const form = ref<AgentForm>({
   fallbackProvider: '',
   fallbackModelId: '',
   serviceAgent: false,
+  visionEnabled: true,
+  captionsEnabled: true,
 })
 // Snapshot of the agent form at load time (or after a successful save). See
 // formDirty below — together they gate the Save button so it's only active
@@ -1006,6 +1011,8 @@ function newAgent() {
     fallbackProvider: '',
     fallbackModelId: '',
     serviceAgent: false,
+    visionEnabled: true,
+    captionsEnabled: true,
   }
   formBaseline.value = { ...form.value }
   creating.value = true
@@ -1028,6 +1035,8 @@ function editAgent(agent: Agent) {
     fallbackProvider: agent.fallbackProvider ?? '',
     fallbackModelId: agent.fallbackModelId ?? '',
     serviceAgent: agent.serviceAgent ?? false,
+    visionEnabled: agent.visionEnabled,
+    captionsEnabled: agent.captionsEnabled,
   }
   formBaseline.value = { ...form.value }
   void nextTick(() => {
@@ -1126,21 +1135,20 @@ watch(() => form.value.modelProvider, (provider) => {
   }
 })
 
-// Pill toggle from inside the Edit Agent form. Thinking is the only
-// remaining toggleable capability — vision/audio are pure capability
-// indicators (no LLM API exposes an off-switch for either).
-function toggleFormCapability(capability: 'thinking') {
+function toggleFormCapability(capability: Capability) {
   if (capability === 'thinking') {
     form.value.thinkingMode = form.value.thinkingMode
       ? ''
       : defaultThinkingLevel(selectedModel.value)
   }
+  else if (capability === 'vision') form.value.visionEnabled = !form.value.visionEnabled
+  else form.value.captionsEnabled = !form.value.captionsEnabled
 }
 
 // Pill toggle from a listing row — persists immediately via a partial PUT
 // so the row stays in sync with the backend. Only the touched field is
 // sent; the update endpoint honours absent-key-leaves-unchanged.
-async function toggleListingCapability(agent: Agent | undefined, capability: 'thinking') {
+async function toggleListingCapability(agent: Agent | undefined, capability: Capability) {
   if (!agent) return
   const body: Record<string, unknown> = {}
   if (capability === 'thinking') {
@@ -1148,6 +1156,8 @@ async function toggleListingCapability(agent: Agent | undefined, capability: 'th
       ? null
       : defaultThinkingLevel(modelForAgent(agent))
   }
+  else if (capability === 'vision') body.visionEnabled = !agent.visionEnabled
+  else body.captionsEnabled = !agent.captionsEnabled
   if (await listSave.attempt(() => $fetch(`/api/agents/${agent.id}`, { method: 'PUT', body }))) refresh()
 }
 
@@ -1858,6 +1868,7 @@ const agentKinds = [
             <ModelCapabilityPills
               :model="modelForAgent(mainAgent)"
               :thinking-mode="mainAgent.thinkingMode"
+              :media="mainAgent"
               class="mt-2"
               @toggle="(cap) => toggleListingCapability(mainAgent, cap)"
             />
@@ -1952,6 +1963,7 @@ const agentKinds = [
               <ModelCapabilityPills
                 :model="modelForAgent(agent)"
                 :thinking-mode="agent.thinkingMode"
+                :media="agent"
                 class="mt-2"
                 @toggle="(cap) => toggleListingCapability(agent, cap)"
               />
@@ -2152,6 +2164,7 @@ const agentKinds = [
         <ModelCapabilityPills
           :model="selectedModel"
           :thinking-mode="form.thinkingMode"
+          :media="form"
           size="md"
           class="mt-5"
           @toggle="toggleFormCapability"

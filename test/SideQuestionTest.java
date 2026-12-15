@@ -1149,6 +1149,95 @@ class SideQuestionTest extends UnitTest {
         }
     }
 
+    // --- JF-1157: the agent's vision and captions switches ---
+
+    @Test
+    void anAgentWithVisionOffAndItsFallbackBothGetThePicturesDescriptionThoughBothModelsHaveVision()
+            throws IOException {
+        var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
+        try (var fallback = recording(reachedTheFallback)) {
+            model.listing(HeldModel.Capability.VISION);
+            fallback.listing(HeldModel.Capability.VISION);
+            var convo = switched(seed("web"), false, true);
+            var photo = seedPhoto(convo, PHOTO_CAPTION);
+            withFallback(convo, fallback.provider, HeldModel.MODEL);
+            answer = _ -> null;
+
+            var result = btw(convo, ASK);
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + FALLBACK_ANSWER, result.responseText());
+            var expected = List.of(userParts(PHOTO_QUESTION + captionBlock(photo)), message("assistant", "Noted."),
+                    message("user", SideQuestion.QUESTION_PREFIX + ASK));
+            assertEquals(1, requests.size());
+            assertEquals(expected, afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+            assertEquals(1, reachedTheFallback.size());
+            assertEquals(expected,
+                    afterTheSystemPrompt(reachedTheFallback.getFirst().getAsJsonArray("messages"), convo));
+        }
+    }
+
+    @Test
+    void anAgentWithCaptionsOffGetsANoteInPlaceOfTheDescriptionStoredOnThePicture() {
+        var convo = switched(seed("web"), true, false);
+        var photo = seedPhoto(convo, PHOTO_CAPTION);
+        answer = _ -> completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(userParts(PHOTO_QUESTION + pictureNote(photo)), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void aPictureAModelWithVisionRefusesIsSentAgainAsUnavailableForAnAgentWithCaptionsOff() {
+        model.listing(HeldModel.Capability.VISION);
+        var convo = switched(seed("web"), true, false);
+        var photo = seedPhoto(convo, PHOTO_CAPTION);
+        refusal = IMAGE_REFUSAL;
+        answer = request -> carries(request, "image_url") ? null : completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(HeldModel.MODEL, HeldModel.MODEL), models(requests));
+        var question = message("user", SideQuestion.QUESTION_PREFIX + ASK);
+        assertEquals(List.of(userParts(PHOTO_QUESTION + imageNote(photo), imagePart(PHOTO)),
+                message("assistant", "Noted."), question),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+        assertEquals(List.of(userParts(PHOTO_QUESTION + unavailableNote(photo)), message("assistant", "Noted."),
+                question), afterTheSystemPrompt(requests.get(1).getAsJsonArray("messages"), convo));
+    }
+
+    /** {@code convo} with its agent's switches set, stored and on the instance the side question is given. */
+    private static Conversation switched(Conversation convo, boolean vision, boolean captions) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.visionEnabled = vision;
+            agent.captionsEnabled = captions;
+            agent.save();
+        });
+        convo.agent.visionEnabled = vision;
+        convo.agent.captionsEnabled = captions;
+        return convo;
+    }
+
+    /** What a model is sent for a picture when the agent cannot view pictures at all. */
+    private static String pictureNote(String picture) {
+        return "\n\n[Image \"photo.png\": a picture was sent here, but you cannot view pictures, so you cannot know what "
+                + "it shows; tell the sender you cannot view pictures rather than asking for it again. The file is in "
+                + "your workspace at \"" + picture + "\", which you can move/copy/send with the documents or filesystem "
+                + "tools]";
+    }
+
+    /** What a model is sent for a picture it could not take this time, with no description to stand in for it. */
+    private static String unavailableNote(String picture) {
+        return "\n\n[Image: auto-description unavailable for \"photo.png\" — you cannot read the image contents "
+                + "directly; the file is in your workspace at \"" + picture + "\", which you can move/copy/send with the "
+                + "documents or filesystem tools]";
+    }
+
     @Test
     void anUploadWhoseDescriptionNoLongerFitsTheWindowLeavesTheOldestMessagesOut() {
         var history = "The backup copies every table to the archive before the move starts. ".repeat(400);

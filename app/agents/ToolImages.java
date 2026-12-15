@@ -157,11 +157,12 @@ public final class ToolImages {
     @FunctionalInterface
     public interface Captioner {
         /**
-         * The caption of the image at {@code dataUrl}, empty when no backend is set.
+         * The caption of the image at {@code dataUrl}: empty when the backend made none, null when no caption model is
+         * set.
          *
          * @throws RuntimeException when the backend fails
          */
-        String caption(String dataUrl);
+        @Nullable String caption(String dataUrl);
     }
 
     /**
@@ -209,17 +210,29 @@ public final class ToolImages {
     }
 
     private final Captioner captioner;
+    /** The agent's: with captions off, {@link #captioner} is never asked (JF-1157). */
+    private final MediaAccess access;
     private final List<Round> rounds = new ArrayList<>();
     private final Map<ToolImage, String> captions = Collections.synchronizedMap(new IdentityHashMap<>());
     private boolean downgraded;
     private boolean pixelsSent;
 
     public ToolImages() {
-        this(ToolImages::configuredCaption);
+        this(MediaAccess.ALL);
+    }
+
+    /** A turn's images for an agent that takes media as {@code access} says, captioned by the configured caption model. */
+    public ToolImages(MediaAccess access) {
+        this(ToolImages::configuredCaption, access);
     }
 
     public ToolImages(Captioner captioner) {
+        this(captioner, MediaAccess.ALL);
+    }
+
+    public ToolImages(Captioner captioner, MediaAccess access) {
         this.captioner = captioner;
+        this.access = access;
     }
 
     // --- what tools call ---
@@ -850,8 +863,13 @@ public final class ToolImages {
     }
 
     private String captionBlock(Entry entry, ToolImage image) {
-        var caption = captions.computeIfAbsent(image, this::caption);
-        if (caption.isEmpty()) {
+        // Null, as no caption model is set, stays out of the map, so a model set later in the turn is asked.
+        var caption = access.switches().captions() ? captions.computeIfAbsent(image, this::caption) : null;
+        if (caption == null && !access.picturesNative()) {
+            return "The image from %s, saved as \"%s\", is not shown: you cannot view pictures, so you cannot know "
+                    .formatted(entry.toolName(), image.file()) + "what it shows.";
+        }
+        if (caption == null || caption.isEmpty()) {
             return "The image from %s, saved as \"%s\", could not be shown: it is not sent as an image here, and no "
                     .formatted(entry.toolName(), image.file()) + "caption of it could be made.";
         }
@@ -864,19 +882,19 @@ public final class ToolImages {
 
     /**
      * The caption, masked as a tool's text is, since it can transcribe a credential the image shows; empty when there
-     * is none. A failure is remembered as none, so no round asks again.
+     * is none, null when no caption model is set. A failure is remembered as none, so no round asks again.
      */
-    private String caption(ToolImage image) {
+    private @Nullable String caption(ToolImage image) {
         try {
             var caption = captioner.caption(image.dataUrl());
-            return caption == null ? "" : Objects.requireNonNullElse(CredentialMask.mask(caption.strip()), "");
+            return caption == null ? null : Objects.requireNonNullElse(CredentialMask.mask(caption.strip()), "");
         } catch (RuntimeException e) {
             EventLogger.warn("caption", "Captioning the tool image %s failed: %s".formatted(image.file(), e.getMessage()));
             return "";
         }
     }
 
-    private static String configuredCaption(String dataUrl) {
-        return CaptionRouter.configuredService().map(service -> service.captionDataUrl(dataUrl)).orElse("");
+    private static @Nullable String configuredCaption(String dataUrl) {
+        return CaptionRouter.configuredService().map(service -> service.captionDataUrl(dataUrl)).orElse(null);
     }
 }

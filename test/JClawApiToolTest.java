@@ -755,6 +755,17 @@ class JClawApiToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void discoverListsTheMediaSwitchesAmongTheFieldsAnAgentWriteTakes() {
+        var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/agents\"}", null).lines().toList();
+        var body = "  [body: name, modelProvider, modelId, thinkingMode, description, enabled, serviceAgent, "
+                + "visionEnabled, captionsEnabled]";
+        assertEquals(List.of("- POST /api/agents - Create an agent" + body),
+                lines.stream().filter(l -> l.startsWith("- POST /api/agents ")).toList());
+        assertEquals(List.of("- PUT /api/agents/{id} - Update an agent by id" + body),
+                lines.stream().filter(l -> l.startsWith("- PUT /api/agents/{id} ")).toList());
+    }
+
+    @Test
     void discoverPointsATranscriptSearchHitAtItsRunsMessagesForTheFullText() {
         var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/task-runs/\"}", null).lines().toList();
         assertEquals(List.of("- GET /api/task-runs/search - Full-text search task-run transcripts (q, limit up to 50); "

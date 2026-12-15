@@ -334,7 +334,7 @@ class ToolImageTurnTest extends UnitTest {
         streamed(convo);
 
         assertEquals(2, bodies.size());
-        assertEquals(noCaptionCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
         assertFalse(bodies.get(1).contains("image_url"));
     }
 
@@ -370,6 +370,80 @@ class ToolImageTurnTest extends UnitTest {
         var captioned = messages(captionRequests.getFirst()).get(0).getAsJsonObject().getAsJsonArray("content").get(1)
                 .getAsJsonObject().getAsJsonObject("image_url").get("url").getAsString();
         assertJpegOfSize(captioned, 40, 30);
+    }
+
+    // --- JF-1157: the agent's vision and captions switches ---
+
+    @Test
+    void aStreamedTurnForAnAgentWithVisionOffSendsAModelWithVisionTheImageAsText() {
+        script.addAll(List.of(json(snapCall()), json(reply("I could not see it."))));
+        var convo = switched(seedConversation(provider), false, true);
+
+        streamed(convo);
+
+        assertEquals(2, bodies.size());
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertFalse(bodies.get(1).contains("image_url"), bodies.get(1));
+    }
+
+    @Test
+    void aSyncTurnForAnAgentWithVisionOffSendsAModelWithVisionTheImageAsText() {
+        script.addAll(List.of(json(snapCall()), json(reply("I could not see it."))));
+        var convo = switched(seedConversation(provider), false, true);
+
+        var result = AgentRunner.run(convo.agent, convo, ASK);
+
+        assertEquals("I could not see it.", result.response());
+        assertEquals(2, bodies.size());
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertFalse(bodies.get(1).contains("image_url"), bodies.get(1));
+    }
+
+    @Test
+    void aStreamedTurnForAnAgentWithCaptionsOffSendsANoteAndNeverAsksTheCaptionModel() {
+        var captionRequests = captionServer();
+        script.addAll(List.of(json(snapCall()), json(reply("I could not see it."))));
+        var convo = switched(seedConversation(blindProvider), true, false);
+
+        var outcome = withCaptionProvider(() -> streamed(convo));
+
+        assertEquals(replied(convo, "I could not see it."), outcome);
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(List.of(), captionRequests);
+    }
+
+    @Test
+    void aSyncTurnForAnAgentWithCaptionsOffSendsANoteAndNeverAsksTheCaptionModel() {
+        var captionRequests = captionServer();
+        script.addAll(List.of(json(snapCall()), json(reply("I could not see it."))));
+        var convo = switched(seedConversation(blindProvider), true, false);
+
+        var result = withCaptionProvider(() -> AgentRunner.run(convo.agent, convo, ASK));
+
+        assertEquals("I could not see it.", result.response());
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(List.of(), captionRequests);
+    }
+
+    /** {@code convo} with its agent's switches set, stored and on the instance the turn is given. */
+    private static Conversation switched(Conversation convo, boolean vision, boolean captions) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.visionEnabled = vision;
+            agent.captionsEnabled = captions;
+            agent.save();
+        });
+        convo.agent.visionEnabled = vision;
+        convo.agent.captionsEnabled = captions;
+        return convo;
+    }
+
+    private JsonObject notViewedCarrier(String file) {
+        var expected = new JsonObject();
+        expected.addProperty("role", "user");
+        expected.addProperty("content", "The image from mcp_%s, saved as \"%s\", is not shown: you cannot view "
+                .formatted(server, file) + "pictures, so you cannot know what it shows.");
+        return expected;
     }
 
     @Test
@@ -432,7 +506,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals("I could not see it.", result.response());
         assertEquals(2, bodies.size());
-        assertEquals(noCaptionCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(notViewedCarrier(savedFile(convo)), messageAfterTheToolResult(bodies.get(1)));
         assertFalse(bodies.get(1).contains("image_url"), bodies.get(1));
     }
 

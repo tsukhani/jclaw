@@ -238,7 +238,7 @@ public final class ToolCallLoopRunner {
         var audioState = new AudioRetryState(!supportsAudioInitially && !audioBearers.isEmpty());
         var visionState = new VisionRetryState(modelInfoForOutcome != null && modelInfoForOutcome.supportsVision());
         var overflow = new ContextWindowManager.OverflowBudget();
-        var toolImages = new ToolImages();
+        var toolImages = new ToolImages(MediaAccess.of(agent));
         var weave = toolImages.forModel(visionState.supportsVision);
         boolean cutOffResent = false;
         String note = null;
@@ -553,7 +553,8 @@ public final class ToolCallLoopRunner {
             // The transcript rebuild puts each image part back, so a picture the turn sends as its caption goes back
             // to its caption.
             if (visionState.sendsCaptions()) {
-                rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false);
+                rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false,
+                        MediaAccess.of(agent));
             }
             return LlmCallExceptionOutcome.retry(new ArrayList<>(rewritten));
         }
@@ -573,7 +574,7 @@ public final class ToolCallLoopRunner {
             // already downgraded isn't re-inflated to native input_audio by the rebuild.
             var effectiveSupportsAudio = supportsAudioInitially && !audioState.retryAttempted;
             var rewritten = new ArrayList<>(VisionAudioAssembler.applyCaptionsForCapability(
-                    currentMessages, imageBearers, false, effectiveSupportsAudio));
+                    currentMessages, imageBearers, false, effectiveSupportsAudio, MediaAccess.of(agent)));
             return LlmCallExceptionOutcome.retry(rewritten);
         }
         EventLogger.error("llm", agent.name, null, "LLM call failed: %s".formatted(e.getMessage()));
@@ -879,7 +880,7 @@ public final class ToolCallLoopRunner {
                                     ContextWindowManager.OverflowBudget overflow) {
             this(agent, conversation, conversationId, tools, provider, fallback, cb, thinkingMode, isCancelled,
                     trace, turnUsage, collectedImages, channelType, sink, overflow, new AtomicBoolean(),
-                    StreamedMediaRetry.none());
+                    StreamedMediaRetry.none(MediaAccess.of(agent)));
         }
 
         /** A context for a turn with no overflow budget yet. */

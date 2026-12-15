@@ -86,11 +86,12 @@ public final class ModelResolver {
                 ? new LlmProvider.Fallback(provider, target.modelId())
                 : LlmProvider.Fallback.forAgent(agent);
         if (fallback == null) return null;
-        var model = fallback.model();
+        var access = MediaAccess.of(agent);
+        var model = access.switches().applyTo(fallback.model());
         if (model != null && model.supportsVision() && model.supportsAudio() && model.supportsVideo()) return fallback;
         var vision = model != null && model.supportsVision();
         return fallback.sending(request -> {
-            var sent = VisionAudioAssembler.forModel(request, model);
+            var sent = VisionAudioAssembler.forModel(request, model, access);
             return vision ? sent : ToolImages.withCaptions(sent);
         });
     }
@@ -105,9 +106,16 @@ public final class ModelResolver {
                                                        LlmProvider provider) {
         var modelId = effectiveModelId(agent, conv);
         if (modelId == null) return Optional.empty();
-        return provider.config().models().stream()
-                .filter(m -> modelId.equals(m.id()))
-                .findFirst();
+        return Optional.ofNullable(modelInfo(agent, provider, modelId));
+    }
+
+    /**
+     * {@code modelId} as {@code provider} lists it, less each input {@code agent}'s media switches turn off
+     * ({@link MediaSwitches#applyTo}); null when the provider does not list it.
+     */
+    public static @Nullable ModelInfo modelInfo(@Nullable Agent agent, LlmProvider provider, String modelId) {
+        var listed = provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
+        return MediaSwitches.of(agent).applyTo(listed);
     }
 
     /**

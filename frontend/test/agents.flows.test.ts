@@ -83,7 +83,7 @@ function setupAgentsApi(opts?: {
       compressionTargetRatio: 0.3, acpAllowed: false,
       memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
       memoryAutocaptureProvider: 'ollama-cloud', memoryAutocaptureModel: 'kimi-k2.5',
-      fallbackProvider: null, fallbackModelId: null,
+      fallbackProvider: null, fallbackModelId: null, visionEnabled: true, captionsEnabled: true,
       createdAt: '2026-04-01T10:00:00Z',
       updatedAt: '2026-04-22T10:00:00Z',
     },
@@ -103,7 +103,7 @@ function setupAgentsApi(opts?: {
       compressionTargetRatio: 0.3, acpAllowed: false,
       memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
       memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
-      fallbackProvider: null, fallbackModelId: null,
+      fallbackProvider: null, fallbackModelId: null, visionEnabled: true, captionsEnabled: true,
       createdAt: '2026-04-10T10:00:00Z',
       updatedAt: '2026-04-20T10:00:00Z',
     },
@@ -120,7 +120,7 @@ function setupAgentsApi(opts?: {
       { key: 'provider.openai.apiKey', value: 'sk-****' },
       {
         key: 'provider.openai.models',
-        value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false}]',
+        value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false,"supportsVision":true}]',
       },
     ],
   }))
@@ -670,6 +670,59 @@ describe('Agents page — toggle agent enabled from the row', () => {
     await vi.waitFor(() => expect(putBody).not.toBeNull())
 
     expect(putBody).toEqual({ enabled: false })
+  })
+})
+
+describe('Agents page — an agent\'s vision and captions switches (JF-1157)', () => {
+  function capturePut() {
+    const sent: Record<string, unknown>[] = []
+    registerEndpoint('/api/agents/2', {
+      method: 'PUT',
+      handler: async (event) => {
+        const { readBody } = await import('h3')
+        sent.push(await readBody(event) as Record<string, unknown>)
+        return { id: 2 }
+      },
+    })
+    return sent
+  }
+  const pictures = (component: VueWrapper) => component.findAll('[role="group"][aria-label="pictures"]')
+  const switchIn = (group: ReturnType<typeof pictures>[number], label: string) =>
+    group.findAll('button').find(b => b.text() === label)!
+
+  it('PUTs only the switch clicked on an agent\'s row', async () => {
+    const sent = capturePut()
+    setupAgentsApi()
+    const component = await mountSuspended(Agents)
+    await flushPromises()
+
+    const [main, helper] = pictures(component)
+    expect(pictures(component)).toHaveLength(2)
+    expect(main!.findAll('button').map(b => b.text()), 'the main agent\'s model has no vision').toEqual(['captions'])
+    await switchIn(helper!, 'vision').trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    await switchIn(helper!, 'captions').trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+
+    expect(sent).toEqual([{ visionEnabled: false }, { captionsEnabled: false }])
+  })
+
+  it('saves both switches with the Edit Agent form', async () => {
+    const sent = capturePut()
+    setupAgentsApi()
+    const component = await mountSuspended(Agents)
+    await flushPromises()
+    await openHelperEdit(component)
+
+    const form = component.find('[data-tour="agent-edit-form"]')
+    const group = form.find('[role="group"][aria-label="pictures"]')
+    await switchIn(group as never, 'vision').trigger('click')
+    await switchIn(group as never, 'captions').trigger('click')
+    expect(group.findAll('button').map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false'])
+    await component.findAll('button').find(b => b.attributes('title') === 'Save')!.trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+
+    expect(sent[0]).toMatchObject({ visionEnabled: false, captionsEnabled: false })
   })
 })
 
@@ -2147,7 +2200,7 @@ describe('Agents page — personal and service agents', () => {
     await component.findAll('button').find(b => b.attributes('title') === 'Save')!.trigger('click')
     await vi.waitFor(() => expect(postBody).not.toBeNull())
 
-    expect(postBody).toMatchObject({ name: 'front-desk', serviceAgent })
+    expect(postBody).toMatchObject({ name: 'front-desk', serviceAgent, visionEnabled: true, captionsEnabled: true })
   })
 
   const serviceHelper = {

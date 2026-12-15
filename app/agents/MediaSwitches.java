@@ -1,0 +1,29 @@
+package agents;
+
+import llm.LlmTypes.ModelInfo;
+import models.Agent;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * An agent's media switches (JF-1157): each media switch narrows what the agent's model is sent as such, and each
+ * fallback switch decides whether what it is not sent reaches it as a stand-in made by another model or as a note.
+ * {@link ModelResolver} applies the media switches to every model it hands a reader, and each fallback step reads its
+ * own switch here, so no reader decides either for itself.
+ *
+ * @param vision   off, the agent's model is sent its pictures as a model without vision is
+ * @param captions off, a picture the model does not view reaches it as a note and never goes to the caption model
+ */
+public record MediaSwitches(boolean vision, boolean captions) {
+
+    /** Every switch on: what a turn with no agent, or an agent as it starts, gets. */
+    public static final MediaSwitches ALL_ON = new MediaSwitches(true, true);
+
+    public static MediaSwitches of(@Nullable Agent agent) {
+        return agent == null ? ALL_ON : new MediaSwitches(agent.visionEnabled, agent.captionsEnabled);
+    }
+
+    /** {@code model} as the agent's model is sent media: without each input whose switch is off. */
+    public @Nullable ModelInfo applyTo(@Nullable ModelInfo model) {
+        return model == null ? null : model.withMedia(vision, true, true);
+    }
+}

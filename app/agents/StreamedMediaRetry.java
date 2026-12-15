@@ -37,22 +37,26 @@ public final class StreamedMediaRetry {
     private final List<VisionAudioAssembler.ImageBearer> imageBearers;
     private final boolean audioNative;
     private final boolean imagesNative;
-    private final ToolImages toolImages = new ToolImages();
+    private final MediaAccess access;
+    private final ToolImages toolImages;
     private boolean audioDowngraded;
     private boolean imagesDowngraded;
     private boolean transcriptMissing;
 
     StreamedMediaRetry(List<VisionAudioAssembler.AudioBearer> audioBearers,
-                       List<VisionAudioAssembler.ImageBearer> imageBearers, boolean audioNative, boolean imagesNative) {
+                       List<VisionAudioAssembler.ImageBearer> imageBearers, boolean audioNative, boolean imagesNative,
+                       MediaAccess access) {
         this.audioBearers = List.copyOf(audioBearers);
         this.imageBearers = List.copyOf(imageBearers);
         this.audioNative = audioNative;
         this.imagesNative = imagesNative;
+        this.access = access;
+        this.toolImages = new ToolImages(access);
     }
 
     /** A turn with no uploaded media to downgrade. */
-    static StreamedMediaRetry none() {
-        return new StreamedMediaRetry(List.of(), List.of(), false, false);
+    static StreamedMediaRetry none(MediaAccess access) {
+        return new StreamedMediaRetry(List.of(), List.of(), false, false, access);
     }
 
     /**
@@ -63,7 +67,7 @@ public final class StreamedMediaRetry {
     StreamedMediaRetry promotedTo(@Nullable ModelInfo model) {
         return new StreamedMediaRetry(audioBearers, imageBearers,
                 audioNative && !audioDowngraded && model != null && model.supportsAudio(),
-                imagesNative && !imagesDowngraded && model != null && model.supportsVision());
+                imagesNative && !imagesDowngraded && model != null && model.supportsVision(), access);
     }
 
     ToolImages toolImages() {
@@ -132,7 +136,7 @@ public final class StreamedMediaRetry {
             // The transcript rebuild puts each image part back, so an image the model was sent as a caption, or whose
             // format it refused, goes back to its caption.
             return imagesDowngraded || !imagesNative
-                    ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false)
+                    ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false, access)
                     : rewritten;
         }
         var uploads = !imagesDowngraded && imagesNative && !imageBearers.isEmpty();
@@ -145,7 +149,7 @@ public final class StreamedMediaRetry {
             if (!uploads) return sent;
             imagesDowngraded = true;
             return VisionAudioAssembler.applyCaptionsForCapability(sent, imageBearers, false,
-                    audioNative && !audioDowngraded);
+                    audioNative && !audioDowngraded, access);
         }
         return null;
     }

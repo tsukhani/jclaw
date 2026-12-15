@@ -1,7 +1,10 @@
 import agents.ImageRetryStrategy;
+import agents.MediaAccess;
+import agents.MediaSwitches;
 import agents.VisionAudioAssembler;
 import agents.VisionAudioAssembler.ImageBearer;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ModelInfo;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import models.Agent;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 
 import java.nio.file.Files;
@@ -197,6 +201,141 @@ class CaptionPipelineTest extends TransactionalUnitTest {
         assertNull(MessageAttachment.<MessageAttachment>findById(att.id).caption,
                 "no captioning when the model supports vision");
         assertEquals(0, server.getRequestCount(), "the caption backend must not be called");
+    }
+
+    // ── JF-1157: an agent's captions switch ─────────────────────────
+
+    /** Captions off, on a model without vision: the agent cannot view pictures at all. */
+    private static final MediaAccess CAPTIONS_OFF = new MediaAccess(new MediaSwitches(true, false), false);
+    /** Captions off, on a model with vision: a picture sent as text is one it could not view this time. */
+    private static final MediaAccess CAPTIONS_OFF_WITH_VISION = new MediaAccess(new MediaSwitches(true, false), true);
+    private static final MediaAccess NO_VISION = new MediaAccess(MediaSwitches.ALL_ON, false);
+
+    @Test
+    void captionsOffSendsANoteInPlaceOfTheCaptionStoredOnThePicture() throws Exception {
+        var att = persistImageAttachment("shot.png", "image/png", new byte[]{1, 2, 3, 4}, "a dog beside a red bicycle");
+        var fresh = Message.<Message>findById(message.id);
+
+        var sent = VisionAudioAssembler.userMessageFor(fresh, true, false, CAPTIONS_OFF);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + pictureNote("shot.png", att))),
+                sent.content());
+    }
+
+    @Test
+    void captionsOffNeverSendsThePictureToTheCaptionModel() throws Exception {
+        var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3, 4, 5}, null);
+        configureCaptionBackend();
+        var fresh = Message.<Message>findById(message.id);
+        var messages = new ArrayList<ChatMessage>();
+        messages.add(ChatMessage.system("sys"));
+        messages.add(VisionAudioAssembler.userMessageFor(fresh, true, true));
+        var bearers = List.of(new ImageBearer(1, message.id, List.of(att.id)));
+
+        var rewritten = VisionAudioAssembler.applyCaptionsForCapability(messages, bearers, false, true, CAPTIONS_OFF);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + pictureNote("photo.jpg", att))),
+                rewritten.get(1).content());
+        assertEquals(0, server.getRequestCount(), "the caption model is never sent the picture");
+        assertNull(MessageAttachment.<MessageAttachment>findById(att.id).caption);
+    }
+
+    @Test
+    void aFallbackWithoutVisionForACaptionsOffAgentGetsTheNoteAndTheCaptionModelIsNeverAsked() throws Exception {
+        var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3, 4, 5}, null);
+        configureCaptionBackend();
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(ChatMessage.system("sys"), VisionAudioAssembler.userMessageFor(fresh, true, true));
+
+        var sent = VisionAudioAssembler.forModel(request, new ModelInfo("text-only", "text-only", 1000, 100, false),
+                CAPTIONS_OFF);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + pictureNote("photo.jpg", att))),
+                sent.get(1).content());
+        assertEquals(0, server.getRequestCount(), "the caption model is never sent the picture");
+    }
+
+    @Test
+    void captionsOnStillSendsTheFallbackTheCaption() throws Exception {
+        var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3, 4, 5}, null);
+        configureCaptionBackend();
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(ChatMessage.system("sys"), VisionAudioAssembler.userMessageFor(fresh, true, true));
+
+        var sent = VisionAudioAssembler.forModel(request, new ModelInfo("text-only", "text-only", 1000, 100, false),
+                MediaAccess.ALL);
+
+        var text = (String) firstPartOfType((List<?>) sent.get(1).content(), "text").get("text");
+        assertTrue(text.startsWith("what's in this?\n\n[Image description: a scenic mountain lake (auto-generated"),
+                text);
+        assertEquals(1, server.getRequestCount());
+        assertEquals("a scenic mountain lake", MessageAttachment.<MessageAttachment>findById(att.id).caption);
+    }
+
+    @Test
+    void captionsOffOnAModelWithVisionSendsAPictureItCouldNotTakeAsUnavailableAndNeverAsksTheCaptionModel()
+            throws Exception {
+        var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3, 4, 5}, "a scenic mountain lake");
+        configureCaptionBackend();
+        var fresh = Message.<Message>findById(message.id);
+        var messages = new ArrayList<ChatMessage>();
+        messages.add(ChatMessage.system("sys"));
+        messages.add(VisionAudioAssembler.userMessageFor(fresh, true, true));
+        var bearers = List.of(new ImageBearer(1, message.id, List.of(att.id)));
+
+        var rewritten = VisionAudioAssembler.applyCaptionsForCapability(messages, bearers, false, true,
+                CAPTIONS_OFF_WITH_VISION);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + unavailableNote("photo.jpg", att))),
+                rewritten.get(1).content());
+        assertEquals(0, server.getRequestCount(), "the caption model is never sent the picture");
+    }
+
+    @Test
+    void withNoCaptionModelSetAnAgentWithoutVisionIsToldItCannotViewPictures() throws Exception {
+        var att = persistImageAttachment("diagram.png", "image/png", new byte[]{9, 8, 7}, null);
+        var fresh = Message.<Message>findById(message.id);
+
+        var sent = VisionAudioAssembler.userMessageFor(fresh, true, false, NO_VISION);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + pictureNote("diagram.png", att))),
+                sent.content());
+    }
+
+    @Test
+    void aCaptionTheSetCaptionModelDidNotMakeLeavesTheAgentFreeToAskAgain() throws Exception {
+        var att = persistImageAttachment("diagram.png", "image/png", new byte[]{9, 8, 7}, null);
+        ConfigService.set("caption.provider", "openai");
+        var fresh = Message.<Message>findById(message.id);
+
+        var sent = VisionAudioAssembler.userMessageFor(fresh, true, false, NO_VISION);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "what's in this?" + unavailableNote("diagram.png", att))),
+                sent.content());
+    }
+
+    private void configureCaptionBackend() {
+        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openai");
+        server.enqueue(new MockResponse.Builder()
+                .code(200).addHeader("Content-Type", "application/json")
+                .body(jsonBuf("{\"choices\":[{\"message\":{\"role\":\"assistant\","
+                        + "\"content\":\"a scenic mountain lake\"}}]}"))
+                .build());
+    }
+
+    private static String pictureNote(String filename, MessageAttachment att) {
+        return "\n\n[Image \"" + filename + "\": a picture was sent here, but you cannot view pictures, so you cannot "
+                + "know what it shows; tell the sender you cannot view pictures rather than asking for it again. The file "
+                + "is in your workspace at \"" + AttachmentService.workspaceRelativePath(att)
+                + "\", which you can move/copy/send with the documents or filesystem tools]";
+    }
+
+    private static String unavailableNote(String filename, MessageAttachment att) {
+        return "\n\n[Image: auto-description unavailable for \"" + filename + "\" — you cannot read the image contents "
+                + "directly; the file is in your workspace at \"" + AttachmentService.workspaceRelativePath(att)
+                + "\", which you can move/copy/send with the documents or filesystem tools]";
     }
 
     // ── isImageFormatRejection heuristic (JCLAW-216) ─────────────────

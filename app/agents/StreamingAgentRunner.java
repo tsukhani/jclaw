@@ -1111,7 +1111,7 @@ final class StreamingAgentRunner {
         var roundOneFallback = routed != null ? null : fallback;
         var overflow = new ContextWindowManager.OverflowBudget();
         var media = new StreamedMediaRetry(prepared.audioBearers(), prepared.imageBearers(), request.supportsAudio(),
-                modelInfo != null && modelInfo.supportsVision());
+                modelInfo != null && modelInfo.supportsVision(), MediaAccess.of(agent));
         // Round-1 stream, with a transient-5xx retry and a media-format refusal's resend. A resend's
         // messages carry transcripts or captions in place of the refused media, so the tool-call
         // continuation loop below goes on from them rather than sending the refused media again.
@@ -1136,7 +1136,7 @@ final class StreamingAgentRunner {
             fallback = ModelResolver.fallbackFor(agent, conversation);
             roundOneFallback = fallback;
             // The prologue built the uploads for the model that refused (JF-838, JF-852).
-            messages = VisionAudioAssembler.forModel(messages, modelInfo);
+            messages = VisionAudioAssembler.forModel(messages, modelInfo, MediaAccess.of(agent));
             media = media.promotedTo(modelInfo);
             // The promoted call starts round 1 again, from its checkpoint.
             AgentRunner.checkSubagentCancel(conversation);

@@ -1,3 +1,5 @@
+import agents.MediaAccess;
+import agents.MediaSwitches;
 import agents.ToolResultPruner;
 import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
@@ -337,6 +339,24 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 Map.of("type", "text", "text",
                         "[Image: auto-description unavailable — you cannot read the image contents directly]"))),
                 VisionAudioAssembler.forModel(request, TEXT_ONLY));
+    }
+
+    @Test
+    void aMessageWhoseRowIsGoneTellsAnAgentThatCannotViewPicturesSo() throws Exception {
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true));
+        MessageAttachment.delete("message.id = ?1", message.id);
+        Message.delete("id = ?1", message.id);
+        JPA.em().clear();
+        var cannotView = new MediaAccess(new MediaSwitches(false, false), false);
+
+        assertEquals(List.of(userParts(
+                Map.of("type", "text", "text", "what's in these?\n[The image above is in your workspace at \""
+                        + workspacePath(shot) + "\" — use that path with the printer, documents or filesystem tools]"),
+                Map.of("type", "text", "text", "[Image: you cannot view pictures, so you cannot know what it shows; "
+                        + "tell the sender you cannot view pictures rather than asking for it again]"))),
+                VisionAudioAssembler.forModel(request, TEXT_ONLY, cannotView));
     }
 
     // --- a fallback without audio (JF-852) ---

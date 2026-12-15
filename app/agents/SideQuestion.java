@@ -4,7 +4,6 @@ import llm.FallbackTurn;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
-import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import models.Agent;
@@ -124,11 +123,12 @@ public final class SideQuestion {
         var trimmed = target.sized(conversation, () -> ContextWindowManager.trimToContextWindow(
                 new MessageHydrator.Hydration(messages, history.audioBearers(), history.imageBearers(),
                         history.videoBearers()), agent, conversation, target.provider(), null, 0));
-        var model = modelInfo(target.provider(), target.modelId());
+        var model = ModelResolver.modelInfo(agent, target.provider(), target.modelId());
         boolean audio = model != null && model.supportsAudio();
         boolean vision = model != null && model.supportsVision();
         var fitted = AgentPromptPreparer.withUploadsFor(trimmed, agent, model);
-        var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision);
+        var refusals = new StreamedMediaRetry(trimmed.audioBearers(), trimmed.imageBearers(), audio, vision,
+                MediaAccess.of(agent));
 
         var usage = new LlmProvider.TurnUsage();
         var failedOver = new AtomicBoolean();
@@ -147,7 +147,7 @@ public final class SideQuestion {
         var fallback = target.fallback();
         var answeredOn = failedOver.get() && fallback != null ? fallback.provider() : target.provider();
         var answeredBy = failedOver.get() && fallback != null ? fallback.modelId() : target.modelId();
-        var usageJson = UsageMetricsBuilder.buildCallUsageJson(usage, modelInfo(answeredOn, answeredBy),
+        var usageJson = UsageMetricsBuilder.buildCallUsageJson(usage, ModelResolver.modelInfo(agent, answeredOn, answeredBy),
                 Duration.ofNanos(System.nanoTime() - startNs), answeredOn.config().name(), answeredBy);
         if (!recordUsage(conversationId, usageJson)) return new Unanswered(GONE);
 
@@ -166,12 +166,12 @@ public final class SideQuestion {
      */
     private static ChatResponse send(Agent agent, Conversation conversation, Target target, List<ChatMessage> fitted,
                                      StreamedMediaRetry refusals, String channelType, AtomicBoolean failedOver) {
-        var model = modelInfo(target.provider(), target.modelId());
+        var model = ModelResolver.modelInfo(agent, target.provider(), target.modelId());
         var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
         var request = fitted;
         while (true) {
             // A clip too large to send whole goes as frames, which a model listed with video but no vision cannot take.
-            var refitted = VisionAudioAssembler.forModel(request, model);
+            var refitted = VisionAudioAssembler.forModel(request, model, MediaAccess.of(agent));
             // Trimmed again: captions, transcripts and video can outgrow what the first trim measured.
             var sent = target.sized(conversation, () -> SessionCompactor.withToolRoundsAsText(
                     ContextWindowManager.trimToContextWindow(refitted, agent, conversation, target.provider())));
@@ -227,10 +227,6 @@ public final class SideQuestion {
         var provider = concrete != null ? ProviderRegistry.get(concrete.provider()) : null;
         if (concrete != null && provider != null) return new Target(provider, concrete.modelId(), fallback);
         return fallback != null ? new Target(fallback.provider(), fallback.modelId(), null) : null;
-    }
-
-    private static @Nullable ModelInfo modelInfo(LlmProvider provider, String modelId) {
-        return provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
     }
 
     /** Saved while the conversation is still there, so its deletion takes the usage with it; false once it is gone. */

@@ -26,6 +26,10 @@ export interface Agent {
   acpAllowed: boolean
   /** JCLAW-534: per-agent memory auto-capture enable (on by default). */
   memoryAutocaptureEnabled: boolean
+  /** JF-1157: off, the agent's model is sent pictures as if it had no vision. */
+  visionEnabled: boolean
+  /** JF-1157: off, a picture the model is not sent reaches it as a note, never as a caption. */
+  captionsEnabled: boolean
   /** JCLAW-534: true when the extractor model is inherited from the agent's default model (no override set). */
   memoryAutocaptureModelInherited: boolean
   /** JCLAW-534: effective extractor provider/model — the agent's default when inherited, else the override. */

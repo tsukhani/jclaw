@@ -135,6 +135,22 @@ public class Agent extends TimestampedModel {
     public boolean memoryAutocaptureEnabled = true;
 
     /**
+     * JF-1157: off, this agent's model is sent its pictures as if it had no vision, whatever its provider lists
+     * ({@code agents.MediaSwitches}).
+     */
+    @Column(name = "vision_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean visionEnabled = true;
+
+    /**
+     * JF-1157: off, a picture this agent's model does not view reaches it as a note, never as a caption, and is never
+     * sent to the caption model.
+     */
+    @Column(name = "captions_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean captionsEnabled = true;
+
+    /**
      * JF-136: whether this agent's persona files were approved as they stood when approvals arrived. An agent
      * created since starts with its templates approved; one from before is seeded the first time JClaw reads them.
      */

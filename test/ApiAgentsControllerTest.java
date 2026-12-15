@@ -11,6 +11,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 
 import java.nio.file.Files;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -81,6 +82,52 @@ class ApiAgentsControllerTest extends FunctionalTest {
     private String extractId(String json) {
         var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    // =====================
+    // JF-1157: per-agent vision and captions switches
+    // =====================
+
+    @Test
+    void anAgentStartsWithVisionAndCaptionsOnAndAPartialPutTurnsEachOffAlone() {
+        login();
+        var id = createAgent("media-switches");
+        assertEquals(List.of(true, true), mediaSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"visionEnabled\":false}"));
+        assertEquals(List.of(false, true), mediaSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"captionsEnabled\":false}"));
+        assertEquals(List.of(false, false), mediaSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"description\":\"unrelated\"}"));
+        assertEquals(List.of(false, false), mediaSwitches(getContent(GET("/api/agents/" + id))),
+                "a PUT that names neither switch leaves both as stored");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"visionEnabled\":true,\"captionsEnabled\":true}"));
+        assertEquals(List.of(true, true), mediaSwitches(getContent(GET("/api/agents/" + id))));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        assertEquals(List.of(true, true), List.of(stored.visionEnabled, stored.captionsEnabled));
+    }
+
+    @Test
+    void anAgentCreatedWithItsSwitchesOffIsStoredWithThemOff() {
+        login();
+        var resp = POST("/api/agents", "application/json", """
+                {"name": "media-created-off", "modelProvider": "openrouter", "modelId": "gpt-4.1",
+                 "visionEnabled": false, "captionsEnabled": false}
+                """);
+        assertIsOk(resp);
+
+        assertEquals(List.of(false, false), mediaSwitches(getContent(resp)));
+        var id = Long.valueOf(extractId(getContent(resp)));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        assertEquals(List.of(false, false), List.of(stored.visionEnabled, stored.captionsEnabled));
+    }
+
+    private static List<Boolean> mediaSwitches(String agentJson) {
+        var json = JsonParser.parseString(agentJson).getAsJsonObject();
+        return List.of(json.get("visionEnabled").getAsBoolean(), json.get("captionsEnabled").getAsBoolean());
     }
 
     // =====================
