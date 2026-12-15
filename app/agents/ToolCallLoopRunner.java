@@ -371,7 +371,8 @@ public final class ToolCallLoopRunner {
         }
         if (!imageBearers.isEmpty()) {
             ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, primary,
-                    visionState.retryAttempted ? "downgraded" : "accepted", null);
+                    ImageRetryStrategy.passthroughOutcome(false, visionState.retryAttempted, visionState.supportsVision),
+                    null, !visionState.sendsCaptions());
         }
     }
 
@@ -587,7 +588,7 @@ public final class ToolCallLoopRunner {
         }
         if (!imageBearers.isEmpty()) {
             ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
-                    AudioRetryStrategy.shortErrorTag(e));
+                    AudioRetryStrategy.shortErrorTag(e), !visionState.sendsCaptions());
         }
         return LlmCallExceptionOutcome.terminal(new LoopOutcome(providerErrorReply(e, conversation)));
     }

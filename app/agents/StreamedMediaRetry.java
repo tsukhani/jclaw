@@ -110,8 +110,9 @@ public final class StreamedMediaRetry {
         }
         boolean imagesNow = imagesDowngraded != imagesBefore;
         if (!imageBearers.isEmpty() && (firstRound || imagesNow)) {
-            ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, provider, outcome(error, imagesNow),
-                    errorTag);
+            ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, provider,
+                    ImageRetryStrategy.passthroughOutcome(error != null, imagesNow, imagesNative), errorTag,
+                    imagesNative && !imagesDowngraded);
         }
         return new Sent(acc, sent);
     }

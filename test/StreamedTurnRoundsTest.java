@@ -156,6 +156,9 @@ class StreamedTurnRoundsTest extends UnitTest {
                 messagesStartingWith(events, "Provider "));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: A red bicycle."),
                 rowsAfterTheSeededExchange(convo.id));
+        assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=pixels".formatted(provider, MODEL),
+                        "provider=%s model=%s outcome=downgraded sent_as=caption".formatted(provider, MODEL)),
+                imagePassthroughLines(events), "round 1 logs the pixels it sent; round 2 the caption it resent");
     }
 
     @Test
@@ -164,7 +167,8 @@ class StreamedTurnRoundsTest extends UnitTest {
         var convo = seedConversation(provider);
         var picture = seedPicture(convo);
 
-        var outcome = runOnCallerThread(convo, true);
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
                 false), outcome);
@@ -173,6 +177,42 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
         assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
         assertEquals(List.of("user: " + ASK, "assistant: A red bicycle."), rowsAfterTheSeededExchange(convo.id));
+        assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=caption".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
+    }
+
+    // --- JF-1174: the image passthrough line says whether the model was sent the picture or its caption ---
+
+    @Test
+    void aPictureForAnAgentWithVisionOffGoesToItsModelWithVisionAsItsCaptionAndIsLoggedSo() {
+        script.add(json(reply("A red bicycle.")));
+        var convo = visionOff(seedConversation(provider));
+        var picture = seedPicture(convo);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
+                false), outcome);
+        assertEquals(1, bodies.size());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no image_url is sent");
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=caption".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
+    }
+
+    @Test
+    void aPictureTheModelTakesIsLoggedAsAcceptedPixels() {
+        script.add(json(reply("A red bicycle.")));
+        var convo = seedConversation(provider);
+        seedPicture(convo);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        captured(events, () -> runOnCallerThread(convo, true));
+
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=pixels".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
     }
 
     /** JF-1167: only the hook tool is published, so the turn opens no file, though its agent's settings would. */
@@ -242,11 +282,30 @@ class StreamedTurnRoundsTest extends UnitTest {
         var convo = seedConversation(blind);
         seedPicture(convo);
 
-        var outcome = runOnCallerThread(convo, true);
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
 
         assertFailed(outcome, convo.id, IMAGE_REFUSAL);
         assertEquals(1, bodies.size(), "the model was sent the caption already");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=error sent_as=caption error_tag=ClientError:4xx"
+                .formatted(blind, MODEL)), imagePassthroughLines(events));
+    }
+
+    @Test
+    void aPictureCallRefusedForAnotherReasonIsLoggedAsAnErrorWithThePixelsItSent() {
+        var refusal = "The request was malformed";
+        script.add(status(400, refusal));
+        var convo = seedConversation(provider);
+        seedPicture(convo);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
+
+        assertFailed(outcome, convo.id, refusal);
+        assertEquals(1, bodies.size(), "a refusal that names no image is not resent");
+        assertEquals(List.of("provider=%s model=%s outcome=error sent_as=pixels error_tag=ClientError:4xx"
+                .formatted(provider, MODEL)), imagePassthroughLines(events));
     }
 
     @Test
@@ -829,6 +888,16 @@ class StreamedTurnRoundsTest extends UnitTest {
         return convo;
     }
 
+    private static Conversation visionOff(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.visionEnabled = false;
+            agent.save();
+        });
+        convo.agent.visionEnabled = false;
+        return convo;
+    }
+
     /** The text that stands in for the seeded question's picture. */
     private static String captionBlock(Long questionId) {
         return "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image contents directly, "
@@ -908,6 +977,11 @@ class StreamedTurnRoundsTest extends UnitTest {
             if ("text".equals(object.get("type").getAsString())) return object.get("text").getAsString();
         }
         throw new AssertionError("the seeded question has no text part: " + body);
+    }
+
+    private static List<String> imagePassthroughLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> "IMAGE_PASSTHROUGH_OUTCOME".equals(e.category()))
+                .map(EventLogger.Captured::message).toList();
     }
 
     private static List<String> messagesStartingWith(List<EventLogger.Captured> events, String prefix) {

@@ -21,6 +21,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import services.transcription.PendingTranscripts;
 import utils.CircuitBreakers;
@@ -38,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JF-730: a sync turn whose voice note the provider refuses for its format sends the round again with the transcript,
@@ -270,6 +272,68 @@ class SyncTurnMediaResendTest extends UnitTest {
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + imagePathNote(both), mediaText(bodies.get(1)));
     }
 
+    // --- JF-1174: the image passthrough line says whether the model was sent the picture or its caption ---
+
+    @Test
+    void aPictureForAnAgentWithVisionOffGoesToItsModelWithVisionAsItsCaptionAndIsLoggedSo() {
+        script.add(json(reply("A red bicycle.")));
+        var convo = visionOff(seedConversation(provider));
+        var picture = seedPicture(convo);
+
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        var events = EventLogger.captureForTest(() -> result.set(runSync(convo)));
+
+        assertEquals("A red bicycle.", result.get().response());
+        assertEquals(1, bodies.size());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no image_url is sent");
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=caption".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
+    }
+
+    @Test
+    void aPictureTheModelTakesIsLoggedAsAcceptedPixels() {
+        script.add(json(reply("A red bicycle.")));
+        var convo = seedConversation(provider);
+        seedPicture(convo);
+
+        var events = EventLogger.captureForTest(() -> runSync(convo));
+
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=pixels".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
+    }
+
+    @Test
+    void aPictureTheModelRefusesIsResentAsItsCaptionAndLoggedAsDowngraded() {
+        script.addAll(List.of(status(400, IMAGE_REFUSAL), json(reply("A red bicycle."))));
+        var convo = seedConversation(provider);
+        var picture = seedPicture(convo);
+
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        var events = EventLogger.captureForTest(() -> result.set(runSync(convo)));
+
+        assertEquals("A red bicycle.", result.get().response());
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
+        assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=caption".formatted(provider, MODEL)),
+                imagePassthroughLines(events));
+    }
+
+    @Test
+    void aPictureCallRefusedForAnotherReasonIsLoggedAsAnErrorWithThePixelsItSent() {
+        script.add(status(400, "The request was malformed"));
+        var convo = seedConversation(provider);
+        seedPicture(convo);
+
+        var events = EventLogger.captureForTest(() -> runSync(convo));
+
+        assertEquals(1, bodies.size(), "a refusal that names no image is not resent");
+        assertEquals(List.of("provider=%s model=%s outcome=error sent_as=pixels error_tag=ClientError:4xx"
+                .formatted(provider, MODEL)), imagePassthroughLines(events));
+    }
+
     // --- JF-1167: a document's note follows the turn's tools, and a guest's turn is never offered exec ---
 
     @Test
@@ -327,6 +391,26 @@ class SyncTurnMediaResendTest extends UnitTest {
         });
         ToolRegistry.invalidateDisabledToolsCache(convo.agent);
         return convo;
+    }
+
+    /** An earlier exchange whose question carries a captioned picture; returns the question's id. */
+    private static Long seedPicture(Conversation convo) {
+        return seedMediaExchange(convo, List.of(new Media(MessageAttachment.KIND_IMAGE, "image/png", "png", CAPTION)));
+    }
+
+    private static Conversation visionOff(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.visionEnabled = false;
+            agent.save();
+        });
+        convo.agent.visionEnabled = false;
+        return convo;
+    }
+
+    private static List<String> imagePassthroughLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> "IMAGE_PASSTHROUGH_OUTCOME".equals(e.category()))
+                .map(EventLogger.Captured::message).toList();
     }
 
     /** An earlier exchange whose question carries a captioned picture and a document. */

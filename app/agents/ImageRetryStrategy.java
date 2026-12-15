@@ -46,21 +46,36 @@ public final class ImageRetryStrategy {
     }
 
     /**
+     * The {@link #logImagePassthroughOutcome} outcome of a call that {@code failed} or succeeded, after
+     * resending its pictures as captions when {@code downgraded}. A turn that sent no pixels, its model
+     * lacking vision or the agent's vision switch off, tried no passthrough, so its success is
+     * {@code "not_attempted"}, never {@code "accepted"}, which reads as the model having seen the picture.
+     */
+    static String passthroughOutcome(boolean failed, boolean downgraded, boolean pixelsTried) {
+        if (failed) return "error";
+        if (downgraded) return "downgraded";
+        return pixelsTried ? "accepted" : "not_attempted";
+    }
+
+    /**
      * Structured outcome log mirroring {@link AudioRetryStrategy#logAudioPassthroughOutcome}, so the
      * vision passthrough grows the same provider/outcome field-data matrix. No message content.
      *
-     * @param outcome one of {@code "accepted"} (passthrough success), {@code "downgraded"} (success
-     *                after the caption retry), or {@code "error"} (failed even after retry).
+     * @param outcome one of {@link #passthroughOutcome}'s.
      * @param errorTag short tag from {@link AudioRetryStrategy#shortErrorTag} on the error path;
      *                 null otherwise.
+     * @param asPixels whether the call this line judges sent the pictures as pixels, logged as
+     *                 {@code sent_as=pixels}, rather than as their captions or the notes standing in
+     *                 for them, {@code sent_as=caption}.
      */
     static void logImagePassthroughOutcome(Agent agent, Conversation conversation, LlmProvider provider,
-                                           String outcome, @Nullable String errorTag) {
+                                           String outcome, @Nullable String errorTag, boolean asPixels) {
         var providerName = provider != null && provider.config() != null ? provider.config().name() : "unknown";
         var modelId = ModelResolver.effectiveModelId(agent, conversation);
         var channel = conversation != null ? conversation.channelType : null;
-        var detail = "provider=%s model=%s outcome=%s%s".formatted(
-                providerName, modelId, outcome, errorTag != null ? " error_tag=" + errorTag : "");
+        var detail = "provider=%s model=%s outcome=%s sent_as=%s%s".formatted(
+                providerName, modelId, outcome, asPixels ? "pixels" : "caption",
+                errorTag != null ? " error_tag=" + errorTag : "");
         EventLogger.info("IMAGE_PASSTHROUGH_OUTCOME", Agent.nameOf(agent), channel, detail);
     }
 }
