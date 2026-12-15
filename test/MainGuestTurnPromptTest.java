@@ -69,6 +69,8 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     /** The tools that reach a path in the workspace (JF-1065); printer is opt-in, so main holds the other three. */
     private static final Set<String> FILE_TOOLS = Set.of("filesystem", "documents", "printer", "app_install");
     private static final Set<String> MAINS_FILE_TOOLS = Set.of("app_install", "documents", "filesystem");
+    /** Owner-only tools main holds (JF-148): offered only where the owner reads the reply alone. */
+    private static final Set<String> OWNER_ONLY_TOOLS = Set.of("agent_spawn", "exec", "jclaw_api");
 
     private static final String OWNER_CORE = "The owner stores the kayak paddles in the hall cupboard";
     private static final String OWNER_FACT = "The owner keeps a kayak in the garage";
@@ -460,6 +462,34 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         assertEquals(List.of(Set.of(), MAINS_FILE_TOOLS), List.of(guestsChild, ownersChild));
     }
 
+    // ── JF-1114: a subagent of main spawned inside a fire takes the fire's ruling, though its chat carries the
+    // fire's untrusted origin ──
+
+    @Test
+    void aSubagentMainSpawnsInAFireOfATaskTheOwnerMadeInTheirTelegramDmReadsMainsFilesButIsOfferedNoOwnerOnlyTool()
+            throws Exception {
+        var taskId = taskMadeOn(mainId, "telegram", OWNER_DM, true, "jf1114-owner-dm");
+
+        spawnNext.set(true);
+        runFire(taskId);
+
+        assertEquals(List.of(ALL_PERSONA, MAINS_FILE_TOOLS), List.of(childPersona(), fileToolsOf(onlyChild())));
+        // The operator's ruling of 2026-12-15: these follow the child's own chat, which carries the fire's untrusted origin.
+        assertEquals(List.of(OWNER_ONLY_TOOLS, Set.of()),
+                List.of(ownerOnlyToolsOf(fireRequest()), ownerOnlyToolsOf(onlyChild())), "[the fire, its child]");
+    }
+
+    @Test
+    void aSubagentMainSpawnsInAFireOfATaskAGuestMadeInATelegramGroupReadsNeitherOwnerFileNorAnyFileTool()
+            throws Exception {
+        var taskId = taskMadeOn(mainId, "telegram", GROUP, false, "jf1114-guest-group");
+
+        spawnNext.set(true);
+        runFire(taskId);
+
+        assertEquals(List.of(AGENT_PERSONA, Set.of()), List.of(childPersona(), fileToolsOf(onlyChild())));
+    }
+
     // ── harness ──
 
     private static final String NOT_OFFERED = "Error: Tool 'filesystem' is not enabled for this agent. Do not retry it — "
@@ -475,6 +505,17 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         var tools = new TreeSet<>(request.tools());
         tools.retainAll(FILE_TOOLS);
         return tools;
+    }
+
+    private static Set<String> ownerOnlyToolsOf(Request request) {
+        var tools = new TreeSet<>(request.tools());
+        tools.retainAll(OWNER_ONLY_TOOLS);
+        return tools;
+    }
+
+    /** The fire's first request, the one answered with the spawn. */
+    private Request fireRequest() {
+        return requests.stream().filter(r -> !r.child()).findFirst().orElseThrow();
     }
 
     /** The file tools {@code system}'s Tool Catalog names, one row each. */
@@ -686,6 +727,13 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     /** One fire of {@code taskId}, run the way TaskExecutor runs one, its prompt the recall query. */
     private Sent fireTask(Long taskId) throws Exception {
         var before = requests.size();
+        runFire(taskId);
+        assertEquals(before + 1, requests.size(), "the fire made one model call");
+        return lastSent();
+    }
+
+    /** {@link #fireTask} for a fire that may make more than one model call, as one that spawns a subagent does. */
+    private void runFire(Long taskId) throws Exception {
         var taskRunId = Tx.run(() -> {
             var run = new TaskRun();
             run.task = Task.findById(taskId);
@@ -700,8 +748,6 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             var agent = Tx.run(() -> (Agent) Agent.findById(mainId));
             AgentRunner.runForTask(agent, QUERY, new TaskRunSink(run), null, "jf1060-fire", null, null);
         });
-        assertEquals(before + 1, requests.size(), "the fire made one model call");
-        return lastSent();
     }
 
     private static void awaitUntil(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {

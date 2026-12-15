@@ -243,7 +243,8 @@ final class SubagentChildBootstrap {
         // regression. {@code SUBAGENT_CHANNEL} is the EventLogger category,
         // and a task-started child's channel when its fire has no origin.
         // A task-started child has no chat to take a channel from, so it takes the fire's origin
-        // and DangerousActionGate judges its tool calls exactly as it judges the fire's.
+        // and DangerousActionGate judges its tool calls as it judges the fire's, bar the owner-only tools,
+        // which follow this chat (ownerReadsAlone).
         var childConv = parentConv != null
                 ? ConversationService.create(childAgent, parentConv.channelType, parentConv.peerId)
                 : ConversationService.create(childAgent, taskFireChannel(), null);

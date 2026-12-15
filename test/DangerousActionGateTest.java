@@ -1109,6 +1109,46 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(1, server.countRequests("sendMessage"), "control: the owner's fire sends one prompt");
     }
 
+    // ── JF-1114: a subagent of main spawned inside a fire takes the fire's ruling, not its chat's ──
+
+    @Test
+    void aSubagentOfMainSpawnedByTheOwnersTelegramFireAsksAsTheFireDoes() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var child = subagentOf(main);
+        // A fire-started child's chat carries the fire's origin, which classifies as untrusted.
+        var childConv = conversationId(child, "telegram", null);
+        var ownersRun = taskRun(main, Boolean.TRUE);
+
+        var guest = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(child, childConv));
+        var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.refusal(child, childConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(false, guest, "the child of the owner's fire is no guest's turn of main");
+        assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), reply,
+                "the child asked, and nobody tapped within the timeout");
+        assertEquals(1, server.countRequests("sendMessage"), "the child's call sends one prompt on main's binding");
+    }
+
+    @Test
+    void aSubagentOfMainSpawnedByAGuestsTelegramFireIsStillRefusedUnasked() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var child = subagentOf(main);
+        var childConv = conversationId(child, "telegram", null);
+        var guestsRun = taskRun(main, null);
+
+        var guest = DangerousActionGate.withFireOrigin("telegram", guestsRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(child, childConv));
+        var reply = DangerousActionGate.withFireOrigin("telegram", guestsRun,
+                () -> DangerousActionGate.refusal(child, childConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(true, guest, "the child of a guest's fire is a guest's turn of main");
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
+    }
+
     @Test
     void aGuestsTurnOfMainIsOfferedNoToolThatAlwaysAsksAndEveryOtherTurnStillIs() {
         var main = boundMain();
@@ -1148,6 +1188,12 @@ class DangerousActionGateTest extends UnitTest {
             b.save();
             return main;
         });
+    }
+
+    /** A subagent of {@code parent}, made as a spawn makes one: its own row, with no workspace, linked to {@code parent}. */
+    private static Agent subagentOf(Agent parent) {
+        return Tx.run(() -> AgentService.create("gate-child-of-" + parent.name, "openrouter", "gpt-4.1", null, null,
+                false, Agent.findById(parent.id)));
     }
 
     /** A committed run of a Telegram-made task of {@code agent}, recorded as the owner's alone or not. */
