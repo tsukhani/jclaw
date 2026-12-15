@@ -7,6 +7,7 @@ import channels.WhatsAppCobaltRunner;
 import mcp.McpConnectionManager;
 import play.jobs.Job;
 import play.jobs.OnApplicationStop;
+import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import services.FetchSidecarManager;
@@ -44,7 +45,11 @@ import java.util.concurrent.TimeUnit;
  * close — the pool is open throughout, though H2's own exit hook may already have
  * closed the database under it (see conf/application.conf). Teardown still avoids the database:
  * a component that needs a connection has no useful recovery when it cannot get
- * one, and the one observed failure here was a shutdown-time config read.
+ * one, and the one observed failure here was a shutdown-time config read. Two writes
+ * are the exceptions, each in a transaction of its own and only logging a failure: the
+ * event-log flush ({@link EventLogger#writeShutdownBatch}), and, once every component has
+ * stopped in time, the message-count seal ({@link ConversationService#sealMessageCounts()}),
+ * one attempt to mark the counts settled so the next boot skips its recount (JF-1087).
  *
  * <p>The dependency that does bite lives inside a component rather than between
  * them. db-scheduler's stop interrupts its own executor threads, and a JDK NIO
@@ -155,6 +160,8 @@ public class ShutdownJob extends Job<Void> {
                 EventLogger.info(CATEGORY,
                         "Graceful shutdown complete: %d/%d subsystems stopped in %dms"
                                 .formatted(components.size(), components.size(), elapsed));
+                // Not after a timeout: writers may remain and the untimed seal would overrun; the next boot recounts.
+                ConversationService.sealMessageCounts();
             } else {
                 EventLogger.warn(CATEGORY,
                         "Graceful shutdown timed out after %ds — proceeding anyway; "

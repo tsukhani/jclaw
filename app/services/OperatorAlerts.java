@@ -1,6 +1,5 @@
 package services;
 
-import io.opentelemetry.context.Context;
 import llm.LlmResilience;
 import mcp.McpConnectionManager;
 import models.Agent;
@@ -11,7 +10,6 @@ import play.db.jpa.JPA;
 import utils.AppClock;
 import utils.CircuitBreaker;
 import utils.SecretRedactor;
-import utils.VirtualThreads;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,10 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -269,7 +264,7 @@ public final class OperatorAlerts {
         if (recordsRestored) return;
         List<ConfigService.Entry> records;
         try {
-            records = inOwnTransaction(OperatorAlerts::readRecords);
+            records = Tx.inOwnTransaction(OperatorAlerts::readRecords);
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "Breaker outages announced before the restart were not restored yet: " + e);
             return;
@@ -301,7 +296,7 @@ public final class OperatorAlerts {
         // DependencyHealth never calls in here holding its own lock, so taking it while this one waits cannot deadlock.
         var llm = LlmResilience.breakerName("");
         if (name.startsWith(llm)) {
-            inOwnTransaction(() -> DependencyHealth.leaveProviderToBreaker(name.substring(llm.length())));
+            Tx.inOwnTransaction(() -> DependencyHealth.leaveProviderToBreaker(name.substring(llm.length())));
         }
     }
 
@@ -314,12 +309,12 @@ public final class OperatorAlerts {
             var llm = LlmResilience.breakerName("");
             // The base URL, not ProviderRegistry, which leaves out a provider whose key is blank or will not decrypt.
             if (name.startsWith(llm)) {
-                return inOwnTransaction(
+                return Tx.inOwnTransaction(
                         () -> ConfigService.get("provider." + name.substring(llm.length()) + ".baseUrl") == null);
             }
             if (name.startsWith(McpConnectionManager.BREAKER_PREFIX)) {
                 var server = name.substring(McpConnectionManager.BREAKER_PREFIX.length());
-                return inOwnTransaction(() -> Tx.run(() -> McpServer.findByName(server)) == null);
+                return Tx.inOwnTransaction(() -> Tx.run(() -> McpServer.findByName(server)) == null);
             }
             return false;
         } catch (RuntimeException e) {
@@ -337,54 +332,16 @@ public final class OperatorAlerts {
     }
 
     private static void writeRecord(String name, String subject) {
-        inOwnTransaction(() -> {
+        Tx.inOwnTransaction(() -> {
             if (recordWritesFailForTest) throw new IllegalStateException("the record was not written (test)");
             ConfigService.set(BREAKER_KEY_PREFIX + name, subject);
         });
     }
 
     private static void deleteRecord(String name) {
-        inOwnTransaction(() -> {
+        Tx.inOwnTransaction(() -> {
             if (recordWritesFailForTest) throw new IllegalStateException("the record was not deleted (test)");
             ConfigService.delete(BREAKER_KEY_PREFIX + name);
-        });
-    }
-
-    /**
-     * {@code work}'s value, its reads and writes in a transaction of their own, so a caller's rollback cannot undo them
-     * nor a failed read doom it, and other threads see them at once. On a thread holding a transaction, {@code work}
-     * runs on a virtual thread that gets the caller's OTel context and nothing else of the caller's: no transaction, no
-     * {@code InheritableThreadLocal} value, no {@code ScopedValue} binding such as {@link AppClock}'s. The caller waits
-     * for it untimed, even when interrupted, so records keep the order the lock gives them; {@code work} must take no
-     * lock, and need no row, that a caller waiting here could be holding. What it throws is thrown here.
-     */
-    private static <T extends @Nullable Object> T inOwnTransaction(Supplier<T> work) {
-        if (!JPA.isInsideTransaction()) return work.get();
-        var task = new FutureTask<>(work::get);
-        VirtualThreads.startUnbound("operator-alert-record", Context.current().wrap(task));
-        boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    return task.get();
-                } catch (InterruptedException _) {
-                    interrupted = true;
-                }
-            }
-        } catch (ExecutionException e) {
-            var cause = e.getCause();
-            if (cause instanceof RuntimeException re) throw re;
-            if (cause instanceof Error error) throw error;
-            throw new IllegalStateException(cause);
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
-        }
-    }
-
-    private static void inOwnTransaction(Runnable work) {
-        inOwnTransaction(() -> {
-            work.run();
-            return null;
         });
     }
 

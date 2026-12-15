@@ -45,6 +45,20 @@ public class ConversationService {
     /** Rows {@link #countLater} saw saved, by conversation, until that conversation's next {@link #countRows}. */
     private static final ConcurrentHashMap<Long, Integer> UNCOUNTED = new ConcurrentHashMap<>();
 
+    /** Written by a clean stop that owed no count, so the next boot skips {@link #recountMessages} (JF-1087). */
+    public static final String MESSAGE_COUNTS_SETTLED_KEY = "chat.messageCountsSettled";
+
+    /** Guards every merge into and take from {@link #UNCOUNTED}, {@link #countsInFlight} and {@link #countsSealed}. */
+    private static final Object COUNT_LOCK = new Object();
+
+    /** {@link #countRows} calls holding rows they took from {@link #UNCOUNTED} until their transaction ends. */
+    private static int countsInFlight;
+
+    /** Set once {@link #sealMessageCounts} found no count owed: from then on every merge deletes its marker. */
+    private static boolean countsSealed;
+
+    private static volatile boolean markFailsForTest;
+
     private ConversationService() {}
 
     /**
@@ -448,18 +462,33 @@ public class ConversationService {
      * @return how far it moved the count: {@code rows} plus the rows {@link #countLater} left
      */
     public static int countRows(long conversationId, int rows) {
-        var later = UNCOUNTED.remove(conversationId);
-        if (later != null) {
-            Tx.afterCompletion(committed -> {
-                if (!committed) UNCOUNTED.merge(conversationId, later, Integer::sum);
-            });
-        }
-        int by = later == null ? rows : rows + later;
+        // Every append comes through here, so it takes the lock only when there are rows to take.
+        int by = UNCOUNTED.containsKey(conversationId) ? rows + takeUncounted(conversationId) : rows;
         if (by != 0) {
             JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by WHERE c.id = :id")
                     .setParameter("by", by).setParameter("id", conversationId).executeUpdate();
         }
         return by;
+    }
+
+    /**
+     * Takes the rows {@link #countLater} left for {@code conversationId}, held in flight until the caller's transaction
+     * ends and put back if it rolls back, so a stop meanwhile counts them as owed.
+     */
+    private static int takeUncounted(long conversationId) {
+        synchronized (COUNT_LOCK) {
+            var later = UNCOUNTED.remove(conversationId);
+            if (later == null) return 0;
+            // Counted before the registration: one that throws leaves the rows owed, so the next boot recounts them.
+            countsInFlight++;
+            Tx.afterCompletion(committed -> {
+                synchronized (COUNT_LOCK) {
+                    countsInFlight--;
+                    if (!committed) mergeUncounted(conversationId, later);
+                }
+            });
+            return later;
+        }
     }
 
     /**
@@ -469,7 +498,90 @@ public class ConversationService {
      * that transaction. A restart before then leaves it to {@link #recountMessages}.
      */
     public static void countLater(long conversationId) {
-        Tx.afterCommit(() -> UNCOUNTED.merge(conversationId, 1, Integer::sum));
+        Tx.afterCommit(() -> {
+            synchronized (COUNT_LOCK) {
+                mergeUncounted(conversationId, 1);
+            }
+        });
+    }
+
+    /** Leaves {@code rows} to {@code conversationId}'s next {@link #countRows}. Caller holds {@link #COUNT_LOCK}. */
+    private static void mergeUncounted(long conversationId, int rows) {
+        UNCOUNTED.merge(conversationId, rows, Integer::sum);
+        if (!countsSealed) return;
+        try {
+            Tx.inOwnTransaction(() -> {
+                if (markFailsForTest) throw new IllegalStateException("the mark was not deleted (test)");
+                ConfigService.delete(MESSAGE_COUNTS_SETTLED_KEY);
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn("system", "A message count is owed but the mark that the counts are settled was not "
+                    + "removed, so the next start may skip its recount: " + EventLogger.rootCause(e));
+        }
+    }
+
+    /**
+     * A clean stop's last step: writes {@link #MESSAGE_COUNTS_SETTLED_KEY} when no count is owed, that is no row
+     * {@link #countLater} left and no {@link #countRows} holding rows it took until its transaction ends, so the next
+     * boot skips {@link #recountMessages}. With a count owed it writes nothing, and the next boot recounts. One
+     * attempt, in a transaction of its own: a failure is logged, never thrown, and leaves the recount to the next boot.
+     */
+    public static void sealMessageCounts() {
+        seal(() -> ConfigService.set(MESSAGE_COUNTS_SETTLED_KEY, "true"));
+    }
+
+    /** Test seam: {@link #sealMessageCounts()} writing its marker with {@code writeMarker}, which a test makes fail. */
+    public static void sealMessageCountsForTest(Runnable writeMarker) {
+        seal(writeMarker);
+    }
+
+    private static void seal(Runnable writeMarker) {
+        synchronized (COUNT_LOCK) {
+            if (!UNCOUNTED.isEmpty() || countsInFlight > 0) return;
+            // Before the write: one that throws may still have committed, and a later merge must delete that marker.
+            countsSealed = true;
+            try {
+                Tx.inOwnTransaction(writeMarker);
+            } catch (RuntimeException e) {
+                EventLogger.warn("system", "The message counts were not marked settled, so the next start recounts "
+                        + "them: " + EventLogger.rootCause(e));
+            }
+        }
+    }
+
+    /**
+     * Whether the last stop marked the message counts settled, deleting whatever mark it left, in the caller's
+     * transaction: the boot's recount job joins it there. Only {@code "true"} is settled.
+     */
+    public static boolean takeSettledMark() {
+        return Tx.run(() -> {
+            if (markFailsForTest) throw new IllegalStateException("the mark was not read (test)");
+            var mark = ConfigService.get(MESSAGE_COUNTS_SETTLED_KEY);
+            if (mark == null) return false;
+            ConfigService.delete(MESSAGE_COUNTS_SETTLED_KEY);
+            return "true".equals(mark);
+        });
+    }
+
+    /**
+     * Test seam: forget what a restart forgets of the message counts, the rows {@link #countLater} left, those held in
+     * flight and the seal, and let the mark's reads and deletes work again.
+     */
+    public static void restartMessageCountsForTest() {
+        synchronized (COUNT_LOCK) {
+            UNCOUNTED.clear();
+            countsInFlight = 0;
+            countsSealed = false;
+            markFailsForTest = false;
+        }
+    }
+
+    /**
+     * Test seam: whether the boot's read and delete of the settled mark, and the delete a merge after the seal makes,
+     * throw, as when the database cannot be read or written. Process-wide, so it reaches a commit's own thread.
+     */
+    public static void failMarkOperationsForTest(boolean fail) {
+        markFailsForTest = fail;
     }
 
     /**

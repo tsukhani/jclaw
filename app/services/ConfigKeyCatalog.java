@@ -59,6 +59,7 @@ public final class ConfigKeyCatalog {
             chat.historyLimitFloorApplied
             chat.maxContextMessages
             chat.maxToolRounds
+            chat.messageCountsSettled
             chat.pruneToolResults
             chat.pruneToolResultsEveryTurns
             chat.pruneToolResultsMinChars

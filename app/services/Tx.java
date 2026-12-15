@@ -1,5 +1,6 @@
 package services;
 
+import io.opentelemetry.context.Context;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import org.hibernate.Session;
@@ -7,8 +8,12 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.db.jpa.JPA;
 import play.libs.F;
+import utils.VirtualThreads;
 
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Transaction helper for running JPA operations from any thread context.
@@ -82,6 +87,45 @@ public class Tx {
     public static void run(Runnable block) {
         run(() -> {
             block.run();
+            return null;
+        });
+    }
+
+    /**
+     * {@code work}'s value, its reads and writes in a transaction of their own, so a caller's rollback cannot undo them
+     * nor a failed read doom it, and other threads see them at once. On a thread holding a transaction, {@code work}
+     * runs on a virtual thread that gets the caller's OTel context and nothing else of the caller's: no transaction, no
+     * {@code InheritableThreadLocal} value, no {@code ScopedValue} binding such as {@link utils.AppClock}'s. The caller
+     * waits for it untimed, even when interrupted, so writes keep the order the caller's lock gives them; {@code work}
+     * must take no lock, and need no row, that a caller waiting here could be holding. What it throws is thrown here.
+     */
+    public static <T extends @Nullable Object> T inOwnTransaction(Supplier<T> work) {
+        if (!JPA.isInsideTransaction()) return run(work::get);
+        var task = new FutureTask<T>(() -> run(work::get));
+        VirtualThreads.startUnbound("own-transaction", Context.current().wrap(task));
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return task.get();
+                } catch (InterruptedException _) {
+                    interrupted = true;
+                }
+            }
+        } catch (ExecutionException e) {
+            var cause = e.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException(cause);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    /** {@link #inOwnTransaction(Supplier)} for work that returns nothing. */
+    public static void inOwnTransaction(Runnable work) {
+        inOwnTransaction(() -> {
+            work.run();
             return null;
         });
     }
