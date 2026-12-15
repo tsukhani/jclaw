@@ -20,11 +20,16 @@ import services.EventLogger;
 import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -123,6 +128,7 @@ class McpProtocolFallbackTest extends UnitTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        McpConnectionManager.failProtocolSwitchWritesForTest(false);
         McpConnectionManager.shutdown();
         EventLogger.clear();
         McpConnectionManager.setBackoff(1_000, 30_000);
@@ -250,6 +256,106 @@ class McpProtocolFallbackTest extends UnitTest {
         assertEquals(1, alerts.size());
         assertEquals("HANDSHAKE", column(server.id, "protocol"));
         assertEquals("tools/call", processes().getFirst().methods().getLast(), "the refused call is not replayed");
+    }
+
+    @Test
+    void aSwitchInACallersTransactionThatRollsBackIsStillSaved() throws Exception {
+        var server = seed("rolledback", "", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState("rolledback", McpServer.Status.CONNECTED);
+        await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
+                "precondition: the connect stored its version");
+
+        var before = realNow();
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            assertThrows(McpException.class,
+                    () -> McpConnectionManager.callTool("rolledback", "mismatch", new JsonObject()));
+            throw new IllegalStateException("the caller's transaction rolls back");
+        }));
+        var after = realNow();
+
+        assertEquals("the caller's transaction rolls back", thrown.getMessage());
+        assertEquals("HANDSHAKE", column(server.id, "protocol"));
+        assertBetween(before, (Instant) column(server.id, "protocolSwitchedAt"), after);
+        assertEquals("2025-06-18", column(server.id, "protocolVersion"));
+    }
+
+    @Test
+    void theSwitchTimeFollowsTheCallersClockWhenItHoldsNoTransaction() throws Exception {
+        var plain = seed("plain", "", McpServer.Protocol.AUTOMATIC);
+        var held = seed("held", "", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(plain);
+        McpConnectionManager.connect(held);
+        awaitState("plain", McpServer.Status.CONNECTED);
+        awaitState("held", McpServer.Status.CONNECTED);
+        var t0 = Instant.parse("2026-01-02T03:04:05Z");
+        var clock = Clock.fixed(t0, ZoneOffset.UTC);
+
+        AppClock.runWith(clock, () -> assertThrows(McpException.class,
+                () -> McpConnectionManager.callTool("plain", "mismatch", new JsonObject())));
+        var before = realNow();
+        AppClock.runWith(clock, () -> Tx.run(() -> assertThrows(McpException.class,
+                () -> McpConnectionManager.callTool("held", "mismatch", new JsonObject()))));
+        var after = realNow();
+
+        assertEquals("HANDSHAKE", column(plain.id, "protocol"));
+        assertEquals(t0, column(plain.id, "protocolSwitchedAt"));
+        assertEquals("HANDSHAKE", column(held.id, "protocol"));
+        // A caller's transaction sends the write to a thread of its own, which the clock binding does not reach.
+        assertBetween(before, (Instant) column(held.id, "protocolSwitchedAt"), after);
+    }
+
+    @Test
+    void aSwitchThatCannotBeSavedIsLoggedAndAlertedAndTheCallStillGetsTheSwitchedFailure() throws Exception {
+        assertUnsavedSwitch("unsaved", false);
+    }
+
+    @Test
+    void aSwitchThatCannotBeSavedInACallersTransactionIsLoggedAndAlertedAndTheCallStillGetsTheSwitchedFailure()
+            throws Exception {
+        assertUnsavedSwitch("unsaved-held", true);
+    }
+
+    private void assertUnsavedSwitch(String name, boolean inCallersTransaction) throws Exception {
+        var server = seed(name, "", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState(name, McpServer.Status.CONNECTED);
+        await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
+                "precondition: the connect stored its version");
+        var databaseFailure = EventLogger.rootCause(assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM mcp_protocol_switch_unwritable_in_test").getResultList())));
+
+        var thrown = new AtomicReference<McpException>();
+        var logged = new AtomicReference<List<EventLogger.Captured>>();
+        List<String> alerts;
+        McpConnectionManager.failProtocolSwitchWritesForTest(true);
+        try {
+            alerts = OperatorAlerts.captureMcpAlertsForTest(() -> logged.set(EventLogger.captureMatchingForTest(
+                    e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
+                    _ -> {
+                        Runnable call = () -> thrown.set(assertThrows(McpException.class,
+                                () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject())));
+                        if (inCallersTransaction) Tx.run(call);
+                        else call.run();
+                    })));
+        } finally {
+            McpConnectionManager.failProtocolSwitchWritesForTest(false);
+        }
+
+        var reason = "a request was refused for a header mismatch (-32020)";
+        assertEquals(List.of("WARN MCP server '" + name + "' moved to the Handshake protocol, but saving the move"
+                        + " failed, so it holds only until JClaw restarts and the server then starts on Automatic"
+                        + " again: " + databaseFailure),
+                logged.get().stream().map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(List.of("JClaw alert: MCP server '" + name + "' was moved to the Handshake protocol: " + reason
+                + ". It stays there until its Protocol is set back to Automatic on the MCP Servers page."), alerts);
+        assertEquals("MCP server '" + name + "' refused this call over MCP v2 (" + reason + "), so JClaw switched it"
+                + " to the Handshake protocol. The call was not retried: try it again.", thrown.get().getMessage());
+        assertEquals("AUTOMATIC", column(server.id, "protocol"), "the failed write saved neither update");
+        assertNull(column(server.id, "protocolSwitchedAt"));
+        assertEquals("2026-07-28", column(server.id, "protocolVersion"));
+        assertEquals("handshake:echo", McpConnectionManager.callTool(name, "echo", new JsonObject()).content(),
+                "the move holds in memory: the tools are republished over the handshake");
     }
 
     /** The first refusal's handshake fails and tears the connection down; the second finds it gone. */
@@ -439,6 +545,18 @@ class McpProtocolFallbackTest extends UnitTest {
                 .createQuery("SELECT s." + field + " FROM McpServer s WHERE s.id = :id")
                 .setParameter("id", id).getSingleResult());
         return value instanceof Enum<?> e ? e.name() : value;
+    }
+
+    /** The system clock, read outside any test binding of {@link AppClock}. */
+    private static Instant realNow() {
+        return AppClock.now();
+    }
+
+    /** {@code actual} lies within {@code from} .. {@code to}, widened to the column's microseconds. */
+    private static void assertBetween(Instant from, Instant actual, Instant to) {
+        var low = from.truncatedTo(ChronoUnit.MICROS);
+        var high = to.truncatedTo(ChronoUnit.MICROS).plus(1, ChronoUnit.MICROS);
+        assertTrue(!actual.isBefore(low) && !actual.isAfter(high), actual + " is not within " + low + " .. " + high);
     }
 
     private Path temp(String prefix, String suffix) throws IOException {

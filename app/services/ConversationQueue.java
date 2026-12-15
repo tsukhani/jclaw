@@ -36,15 +36,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * Per-conversation message queue that serializes agent processing.
@@ -1820,7 +1817,8 @@ public class ConversationQueue {
     }
 
     private static Long insertPending(Long conversationId, QueuedMessage message) {
-        Supplier<Long> insert = () -> Tx.run(() -> {
+        // A caller's transaction commits after the lock is released, when a drain may already have run the message.
+        return Tx.inOwnTransaction(() -> {
             var row = new PendingInbound();
             row.conversation = JPA.em().getReference(Conversation.class, conversationId);
             row.agent = JPA.em().getReference(Agent.class, message.agent().id);
@@ -1836,13 +1834,6 @@ public class ConversationQueue {
             row.save();
             return row.id;
         });
-        if (!JPA.isInsideTransaction()) return insert.get();
-        // A caller's transaction commits after the lock is released, when a drain may already have run the message.
-        try {
-            return CompletableFuture.supplyAsync(insert, r -> Thread.ofVirtual().start(r)).join();
-        } catch (CompletionException e) {
-            throw e.getCause() instanceof RuntimeException cause ? cause : e;
-        }
     }
 
     /**

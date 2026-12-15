@@ -1,9 +1,13 @@
 import models.Agent;
+import models.Conversation;
+import models.PendingInbound;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
+import services.EventLogger;
 
 import java.util.List;
 import java.util.Map;
@@ -2057,6 +2061,63 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStoredMessageQueuedInACallersTransactionThatRollsBackKeepsItsRow() {
+        long convId = committedConversation("telegram");
+        try {
+            ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), null);
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "telegram", "peer", agent));
+            JPA.em().getTransaction().rollback();
+            JPA.em().getTransaction().begin();
+
+            assertEquals(List.of("B"), storedTexts(convId), "a restart still finds B to run");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aStoredMessageWhoseRowCannotBeWrittenWaitsUnstoredLogsTheInsertsFailureAndLeavesTheCallersTransactionAlone() {
+        long convId = committedConversation("telegram");
+        var ghost = new Agent();
+        // No agent row holds this id, so the row's foreign key fails the insert.
+        ghost.id = Long.MAX_VALUE;
+        ghost.name = "ghost-agent";
+        try {
+            ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), null);
+            var logged = EventLogger.captureForTest(
+                    () -> ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "telegram", "peer", ghost)));
+            var later = new Agent();
+            later.name = "written-after-the-failed-insert";
+            later.modelProvider = "openrouter";
+            later.modelId = "gpt-4.1";
+            later.save();
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
+
+            var direct = assertThrows(RuntimeException.class, () -> SeparateTx.run(() -> {
+                var row = new PendingInbound();
+                row.conversation = JPA.em().getReference(Conversation.class, convId);
+                row.agent = JPA.em().getReference(Agent.class, ghost.id);
+                row.channelType = "telegram";
+                row.peerId = "peer";
+                row.text = "B";
+                row.save();
+                return row.id;
+            }));
+            assertEquals(List.of("Queued message for conversation %d not stored; a restart drops it: %s"
+                            .formatted(convId, direct.getMessage())),
+                    logged.stream().filter(e -> e.category().equals("queue") && e.level().equals("WARN"))
+                            .map(EventLogger.Captured::message).toList());
+            assertEquals(1, ConversationQueue.getQueueSize(convId), "B still waits, unstored");
+            assertEquals(List.of(), storedTexts(convId));
+            assertEquals(1L, SeparateTx.run(() -> Agent.count("name = ?1", "written-after-the-failed-insert")),
+                    "the caller's transaction still commits");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
     void theSnapshotCountsEachClearThatDroppedAMessageAndNoOther() {
         long convId = 18007L;
         try {
@@ -2244,6 +2305,13 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.drain(convId);
             ConversationQueue.drain(convId);
         }
+    }
+
+    private static List<String> storedTexts(long convId) {
+        return SeparateTx.run(() -> JPA.em()
+                .createQuery("SELECT p.text FROM PendingInbound p WHERE p.conversation.id = :id ORDER BY p.id",
+                        String.class)
+                .setParameter("id", convId).getResultList());
     }
 
     private static List<String> texts(List<QueuedMessage> messages) {

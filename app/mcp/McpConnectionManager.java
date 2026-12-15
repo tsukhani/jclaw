@@ -108,6 +108,8 @@ public final class McpConnectionManager {
     private static volatile Duration firstAttemptRequestTimeout = Duration.ofSeconds(120);
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
+    private static volatile boolean protocolSwitchWritesFailForTest;
+
     /** JCLAW-1168: every failing call here costs the full {@link #DEFAULT_REQUEST_TIMEOUT}, and a
      *  turn rarely makes ten calls to one server, so three timeouts in a row is what opens it. */
     public static final CircuitBreaker.Config BREAKER_CONFIG =
@@ -538,22 +540,29 @@ public final class McpConnectionManager {
             }
             entry.client = handshake;
             bestEffortClose(refused);
-            // Its own transaction: a tool call can run inside the caller's, whose rollback must not undo the switch.
-            inOwnTransaction(() -> {
-                recordProtocolSwitch(entry, server, e.reason());
-                persistProtocolVersion(server.id, handshake.protocolVersion());
-            });
+            var serverId = server.id;
+            if (serverId != null) {
+                // Its own transaction: a tool call can run inside the caller's, whose rollback must not undo the
+                // switch.
+                try {
+                    Tx.inOwnTransaction(() -> {
+                        if (protocolSwitchWritesFailForTest) {
+                            JPA.em().createNativeQuery("SELECT * FROM mcp_protocol_switch_unwritable_in_test")
+                                    .getResultList();
+                        }
+                        saveProtocolSwitch(serverId, e.reason());
+                        saveProtocolVersion(serverId, handshake.protocolVersion());
+                    });
+                } catch (RuntimeException we) {
+                    EventLogger.warn(CATEGORY_CONNECT, ("MCP server '%s' moved to the Handshake protocol, but saving"
+                            + " the move failed, so it holds only until JClaw restarts and the server then starts on"
+                            + " Automatic again: %s").formatted(server.name, EventLogger.rootCause(we)));
+                }
+            }
+            announceProtocolSwitch(entry, server, e.reason());
             republishTools(server.name, handshake.tools());
             if (handshake.state() != McpClient.State.READY) handleDisconnect(entry, server);
             return switchedFailure(server.name, e);
-        }
-    }
-
-    private static void inOwnTransaction(Runnable work) {
-        try {
-            Thread.ofVirtual().name("mcp-protocol-switch").start(work).join();
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
         }
     }
 
@@ -572,20 +581,28 @@ public final class McpConnectionManager {
 
     /** Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. */
     private static void recordProtocolSwitch(Entry entry, McpServer server, String reason) {
-        entry.protocol = McpServer.Protocol.HANDSHAKE;
-        var truncated = reason.length() > 500 ? reason.substring(0, 500) : reason;
         if (server.id != null) {
             try {
-                Tx.run(() -> JPA.em().createQuery(
-                                "UPDATE McpServer s SET s.protocol = :protocol, s.protocolSwitchedAt = :now,"
-                                        + " s.protocolSwitchReason = :reason, s.updatedAt = :now WHERE s.id = :id")
-                        .setParameter("protocol", McpServer.Protocol.HANDSHAKE)
-                        .setParameter("now", AppClock.now())
-                        .setParameter("reason", truncated)
-                        .setParameter("id", server.id)
-                        .executeUpdate());
+                saveProtocolSwitch(server.id, reason);
             } catch (RuntimeException _) { /* best effort persistence */ }
         }
+        announceProtocolSwitch(entry, server, reason);
+    }
+
+    private static void saveProtocolSwitch(Long serverId, String reason) {
+        var truncated = reason.length() > 500 ? reason.substring(0, 500) : reason;
+        Tx.run(() -> JPA.em().createQuery(
+                        "UPDATE McpServer s SET s.protocol = :protocol, s.protocolSwitchedAt = :now,"
+                                + " s.protocolSwitchReason = :reason, s.updatedAt = :now WHERE s.id = :id")
+                .setParameter("protocol", McpServer.Protocol.HANDSHAKE)
+                .setParameter("now", AppClock.now())
+                .setParameter("reason", truncated)
+                .setParameter("id", serverId)
+                .executeUpdate());
+    }
+
+    private static void announceProtocolSwitch(Entry entry, McpServer server, String reason) {
+        entry.protocol = McpServer.Protocol.HANDSHAKE;
         EventLogger.warn(CATEGORY_PROTOCOL, ("MCP server '%s' moved to the Handshake protocol: %s. It stays there"
                 + " until its Protocol is set back to Automatic.").formatted(server.name, reason));
         OperatorAlerts.onMcpProtocolSwitched(server.name, reason);
@@ -739,6 +756,14 @@ public final class McpConnectionManager {
      *  waiting the production 120 s. Production code never calls this. */
     public static void setFirstAttemptRequestTimeout(Duration timeout) {
         firstAttemptRequestTimeout = timeout;
+    }
+
+    /**
+     * Test seam: whether each protocol switch's write fails inside the database ahead of its updates, as when the
+     * database cannot be written. Process-wide, so it reaches a write made on a thread of its own.
+     */
+    public static void failProtocolSwitchWritesForTest(boolean fail) {
+        protocolSwitchWritesFailForTest = fail;
     }
 
     /** The backoff before the last reopen of {@code serverName}'s tools/list_changed stream; 0 before any. */
@@ -1263,11 +1288,15 @@ public final class McpConnectionManager {
     private static void persistProtocolVersion(Long serverId, @Nullable String version) {
         if (serverId == null) return;
         try {
-            Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocolVersion = :v WHERE s.id = :id")
-                        .setParameter("v", version)
-                        .setParameter("id", serverId)
-                        .executeUpdate());
+            saveProtocolVersion(serverId, version);
         } catch (RuntimeException _) { /* best effort persistence */ }
+    }
+
+    private static void saveProtocolVersion(Long serverId, @Nullable String version) {
+        Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocolVersion = :v WHERE s.id = :id")
+                    .setParameter("v", version)
+                    .setParameter("id", serverId)
+                    .executeUpdate());
     }
 
     private static void persistProbeTimedOut(Long serverId) {
