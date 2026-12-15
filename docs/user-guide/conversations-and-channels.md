@@ -228,6 +228,8 @@ The form warns you before you save a WhatsApp-Web binding: the client is unoffic
 
 Replies are converted from the agent's Markdown to WhatsApp formatting on both transports: bold, italics, strikethrough, code, lists, and quotes use WhatsApp's own markers, and a heading becomes a bold line. WhatsApp has no table or link syntax. So a table arrives as one line per row, each cell labeled with its column header, and a link shows its address after its text.
 
+If JClaw cannot download a picture, voice note, video or document someone sends, the agent is told that the file was sent but could not be downloaded, along with any caption. The agent can then ask the sender to send it again. JClaw sends the sender no message of its own.
+
 WhatsApp has no **Test** button. Instead, saving a Cloud-API binding checks its credentials with Meta and refuses ones that fail. The card then shows **Verified** with Meta's business name and number.
 
 When Meta refuses a Cloud-API reply because the 24-hour window closed (its error 131047), JClaw does not retry it. The refusal is logged at `INFO` under `channel`. It says whether the binding has a template and what to do next.

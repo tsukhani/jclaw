@@ -149,6 +149,110 @@ class WhatsAppInboundTest extends UnitTest {
                 WhatsAppInbound.turnText(BINDING, quoting(id, WhatsAppInboundMessage.CHAT_DIRECT, "/new")));
     }
 
+    // ── JF-1156: a media part JClaw could not download reaches the agent as a note ──
+
+    private static final String MISSED_PICTURE =
+            "[The picture attached to this message could not be downloaded, so it is not included.]";
+
+    private static WhatsAppInboundMessage mediaMessage(WhatsAppInboundMessage.MessageType type, String chatType,
+                                                       String caption, WhatsAppInboundMessage.PendingMedia... parts) {
+        return new WhatsAppInboundMessage(
+                "mid-" + System.nanoTime(), "15550100", "15550100", chatType, null,
+                type, caption, null, null, List.of(parts), true, null, "Ada");
+    }
+
+    private static WhatsAppInboundMessage.PendingMedia part(String mime, boolean voiceNote) {
+        return new WhatsAppInboundMessage.PendingMedia("m-" + System.nanoTime(), mime, 0, null, voiceNote);
+    }
+
+    private static WhatsAppInboundMessage picture(String caption) {
+        return mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_DIRECT, caption,
+                part("image/jpeg", false));
+    }
+
+    @Test
+    void aPictureThatCouldNotBeDownloadedReachesTheAgentAsANote() {
+        assertEquals(new QuotedReply.Turn(MISSED_PICTURE, false), WhatsAppInbound.turnText(BINDING, picture(null), 1));
+    }
+
+    @Test
+    void theCaptionOfAPictureThatCouldNotBeDownloadedStillReachesTheAgent() {
+        assertEquals(new QuotedReply.Turn("what is this plant?\n\n" + MISSED_PICTURE, false),
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 1));
+    }
+
+    @Test
+    void aPictureThatDownloadedCarriesNoNote() {
+        assertEquals(new QuotedReply.Turn("what is this plant?", false),
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0));
+        assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0));
+    }
+
+    @Test
+    void theNoteNamesEachKindOfMedia() {
+        var direct = WhatsAppInboundMessage.CHAT_DIRECT;
+        assertEquals("[The voice note attached to this message could not be downloaded, so it is not included.]",
+                WhatsAppInbound.missedMediaNote(mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, direct, null,
+                        part("audio/ogg", true)), 1));
+        assertEquals("[The audio file attached to this message could not be downloaded, so it is not included.]",
+                WhatsAppInbound.missedMediaNote(mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, direct, null,
+                        part("audio/mpeg", false)), 1));
+        assertEquals("[The video attached to this message could not be downloaded, so it is not included.]",
+                WhatsAppInbound.missedMediaNote(mediaMessage(WhatsAppInboundMessage.MessageType.VIDEO, direct, null,
+                        part("video/mp4", false)), 1));
+        assertEquals("[The document attached to this message could not be downloaded, so it is not included.]",
+                WhatsAppInbound.missedMediaNote(mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, direct, null,
+                        part("application/pdf", false)), 1));
+        assertEquals("[The sticker attached to this message could not be downloaded, so it is not included.]",
+                WhatsAppInbound.missedMediaNote(mediaMessage(WhatsAppInboundMessage.MessageType.STICKER, direct, null,
+                        part("image/webp", false)), 1));
+    }
+
+    @Test
+    void severalMissedPartsAreCountedInOneNote() {
+        var album = mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, WhatsAppInboundMessage.CHAT_DIRECT, null,
+                part("application/pdf", false), part("application/pdf", false));
+        assertEquals("[2 documents attached to this message could not be downloaded, so they are not included.]",
+                WhatsAppInbound.missedMediaNote(album, 2));
+    }
+
+    @Test
+    void aGroupMembersMissedPictureKeepsTheSenderOnTheTurn() {
+        var inGroup = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
+                "look", part("image/jpeg", false));
+        assertEquals(new QuotedReply.Turn("[Ada]: look\n\n" + MISSED_PICTURE, false),
+                WhatsAppInbound.turnText(BINDING, inGroup, 1));
+        var captionless = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
+                null, part("image/jpeg", false));
+        assertEquals(new QuotedReply.Turn("[Ada]: " + MISSED_PICTURE, false),
+                WhatsAppInbound.turnText(BINDING, captionless, 1));
+    }
+
+    @Test
+    void aCommandCaptionIsLeftAsTypedWhenItsPictureIsMissed() {
+        assertEquals(new QuotedReply.Turn("/new", false), WhatsAppInbound.turnText(BINDING, picture("/new"), 1));
+    }
+
+    @Test
+    void aCloudApiPictureThatCouldNotBeDownloadedReachesTheAgentAsANote() {
+        var cloud = new WhatsAppBinding();
+        cloud.transport = WhatsAppTransport.CLOUD_API;
+        cloud.id = BINDING;
+        // No access token, so the download stops before any request leaves the JVM.
+        var turn = WhatsAppInbound.inboundTurn(cloud, picture("is this ripe?"), "wa-missed-cloud");
+        assertEquals(new WhatsAppInbound.InboundTurn(
+                new QuotedReply.Turn("is this ripe?\n\n" + MISSED_PICTURE, false), List.of()), turn);
+    }
+
+    @Test
+    void aWhatsAppWebPictureThatCouldNotBeDownloadedReachesTheAgentAsANote() {
+        var web = new WhatsAppBinding();
+        web.transport = WhatsAppTransport.WHATSAPP_WEB;
+        web.id = 9_115_601L; // no Cobalt session is registered under this id
+        var turn = WhatsAppInbound.inboundTurn(web, picture(null), "wa-missed-web");
+        assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn(MISSED_PICTURE, false), List.of()), turn);
+    }
+
     // ── JCLAW-1408: the WhatsApp-Web owner number and the Main Agent rule ──
 
     private static final String OWNER = "+15551234567";

@@ -8,11 +8,13 @@ import models.WhatsAppAcceptedMessage;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
 import org.jspecify.annotations.Nullable;
+import services.AttachmentService;
 import services.EventLogger;
 import services.Tx;
 import slash.Commands;
 import utils.AppClock;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -146,14 +148,14 @@ public final class WhatsAppInbound {
                 return CompletableFuture.completedFuture(null);
             }
 
-            var attachments = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
+            var inbound = inboundTurn(binding, msg, agent.name);
             var peerId = conversationPeerId(msg);
-            var turn = turnText(bindingId, msg);
+            var turn = inbound.turn();
             // In a group the sender is what makes a queued message one member's (JF-237).
             return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
                     agent, CHANNEL_WHATSAPP, peerId, turn.text(),
                     _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
-                    attachments, msg.chatType(), turn.carriesOutsideText()));
+                    inbound.attachments(), msg.chatType(), turn.carriesOutsideText()));
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                     "Error processing message: %s".formatted(e.getMessage()));
@@ -187,9 +189,25 @@ public final class WhatsAppInbound {
      * when {@code bindingId}'s number delivered it and JClaw recorded it (JCLAW-1297). The Cloud API sends only
      * the quoted id.
      */
+    /** The turn {@code msg} starts, and the media JClaw staged for it. */
+    public record InboundTurn(QuotedReply.Turn turn, List<AttachmentService.Input> attachments) {}
+
+    /**
+     * Downloads {@code msg}'s media and builds its turn; a part that could not be downloaded is named in the turn, so
+     * the agent can ask the sender for it again rather than answer as if nothing had been sent (JF-1156).
+     */
+    public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
+        var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agentName);
+        return new InboundTurn(turnText(binding.id, msg, downloads.missed()), downloads.staged());
+    }
+
     public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg) {
+        return turnText(bindingId, msg, 0);
+    }
+
+    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg, int missedMedia) {
         // A caption-less media message carries no text; the pipeline expects "", as Telegram's parser sends (JCLAW-1161).
-        var text = Objects.requireNonNullElse(senderAttributed(msg), "");
+        var text = Objects.requireNonNullElse(senderAttributed(msg, withMissedMedia(msg, missedMedia)), "");
         var quotedId = msg.quotedMessageId();
         if (quotedId == null) return new QuotedReply.Turn(text, false);
         var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, bindingId, null, quotedId));
@@ -204,12 +222,40 @@ public final class WhatsAppInbound {
      * analog of {@link AgentRunner#telegramSenderAttributed}.
      */
     public static @Nullable String senderAttributed(WhatsAppInboundMessage msg) {
-        var text = msg.text();
+        return senderAttributed(msg, msg.text());
+    }
+
+    private static @Nullable String senderAttributed(WhatsAppInboundMessage msg, @Nullable String text) {
         if (!msg.isGroup() || text == null || text.isEmpty() || Commands.parse(text).isPresent()) {
             return text;
         }
         var who = msg.senderDisplayName() != null && !msg.senderDisplayName().isBlank()
                 ? msg.senderDisplayName() : msg.from();
         return "[%s]: %s".formatted(who, text);
+    }
+
+    /** {@code msg}'s caption with the missed-media note after it; a command's text is left as typed. */
+    private static @Nullable String withMissedMedia(WhatsAppInboundMessage msg, int missed) {
+        var text = msg.text();
+        if (missed <= 0 || (text != null && Commands.parse(text).isPresent())) return text;
+        var note = missedMediaNote(msg, missed);
+        return text == null || text.isBlank() ? note : text + "\n\n" + note;
+    }
+
+    /** The line the agent reads for {@code missed} parts of {@code msg} that JClaw could not download. */
+    public static String missedMediaNote(WhatsAppInboundMessage msg, int missed) {
+        var kind = switch (msg.type()) {
+            case IMAGE -> "picture";
+            case VIDEO -> "video";
+            case AUDIO -> msg.media().stream().anyMatch(WhatsAppInboundMessage.PendingMedia::voiceNote)
+                    ? "voice note" : "audio file";
+            case DOCUMENT -> "document";
+            case STICKER -> "sticker";
+            case TEXT, LOCATION, REACTION -> "file";
+        };
+        return missed == 1
+                ? "[The %s attached to this message could not be downloaded, so it is not included.]".formatted(kind)
+                : "[%d %ss attached to this message could not be downloaded, so they are not included.]"
+                        .formatted(missed, kind);
     }
 }

@@ -80,18 +80,31 @@ public final class WhatsAppMediaDownloader {
     }
 
     /**
-     * Stage every media part on {@code msg} for {@code binding}'s transport.
-     * Empty when the message carries no media.
+     * What {@link #downloadAll} staged, and how many of the message's media parts it did not: each part yields at
+     * most one staged input, so the rest failed, were refused or lay past {@link #MAX_INBOUND_FILES}.
      */
-    public static List<AttachmentService.Input> downloadAll(
-            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
-        if (msg.media() == null || msg.media().isEmpty()) {
-            return List.of();
+    public record Downloads(List<AttachmentService.Input> staged, int missed) {
+        static final Downloads NONE = new Downloads(List.of(), 0);
+    }
+
+    /** Stage every media part on {@code msg} for {@code binding}'s transport. */
+    public static Downloads downloadAll(WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
+        return downloadAll(binding, msg, agentName, API_BASE);
+    }
+
+    /** {@link #downloadAll(WhatsAppBinding, WhatsAppInboundMessage, String)} against another Graph API base: the
+     *  test seam, as {@link #downloadOne(String, WhatsAppInboundMessage.PendingMedia, String, String)} is. */
+    public static Downloads downloadAll(
+            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName, String apiBase) {
+        var parts = msg.media();
+        if (parts == null || parts.isEmpty()) {
+            return Downloads.NONE;
         }
-        return switch (binding.transport) {
-            case CLOUD_API -> downloadCloudApi(binding, msg, agentName);
+        var staged = switch (binding.transport) {
+            case CLOUD_API -> downloadCloudApi(binding, msg, agentName, apiBase);
             case WHATSAPP_WEB -> downloadCobalt(binding, msg, agentName);
         };
+        return new Downloads(staged, parts.size() - staged.size());
     }
 
     /**
@@ -105,7 +118,7 @@ public final class WhatsAppMediaDownloader {
      * logged and skipped (the message still delivers with whatever parts succeeded).
      */
     private static List<AttachmentService.Input> downloadCloudApi(
-            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
+            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName, String apiBase) {
         var token = binding.accessToken;
         if (token == null || token.isBlank()) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
@@ -116,7 +129,7 @@ public final class WhatsAppMediaDownloader {
         int count = 0;
         for (var pending : msg.media()) {
             if (count++ >= MAX_INBOUND_FILES) break;
-            var input = downloadOne(token, pending, agentName, API_BASE);
+            var input = downloadOne(token, pending, agentName, apiBase);
             if (input != null) {
                 inputs.add(input);
             }
