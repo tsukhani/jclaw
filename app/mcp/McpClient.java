@@ -105,6 +105,7 @@ public class McpClient implements AutoCloseable {
     private static final int LEGACY_RESOURCE_NOT_FOUND = -32002;
     private static final String CLIENT_NAME = "jclaw";
     private static final String CATEGORY_RESOURCES = "MCP_RESOURCES";
+    private static final String CATEGORY_PROTOCOL = "MCP_PROTOCOL";
     private static final String META = "_meta";
     private static final String META_PREFIX = "io.modelcontextprotocol/";
     private static final String UI_EXTENSION = META_PREFIX + "ui";
@@ -720,7 +721,8 @@ public class McpClient implements AutoCloseable {
         try {
             fetched = fetchTools(requestTimeout);
         } catch (Exception e) {
-            Logger.warn("[mcp:%s] tools/list refresh failed: %s", name, e.getMessage());
+            EventLogger.warn(CATEGORY_PROTOCOL, "MCP server '%s': tools/list refresh failed: %s"
+                    .formatted(name, McpTransport.oneLine(e.getMessage())));
             return;
         }
         if (state.get() != State.READY) return;
@@ -757,7 +759,8 @@ public class McpClient implements AutoCloseable {
         try {
             listen = dispatch(sub.id(), LISTEN, params, true);
         } catch (IOException | RuntimeException e) {
-            Logger.warn("[mcp:%s] %s could not be sent: %s", name, LISTEN, e.getMessage());
+            EventLogger.warn(CATEGORY_PROTOCOL, "MCP server '%s': %s could not be sent: %s"
+                    .formatted(name, LISTEN, McpTransport.oneLine(e.getMessage())));
             endSubscription(sub, SubscriptionEvent.DROPPED, onEvent, false);
             return;
         }
@@ -1266,8 +1269,8 @@ public class McpClient implements AutoCloseable {
             transport.send(new JsonRpc.Response(r.id(), null,
                     new JsonRpc.Error(-32601, "Method not found: " + r.method())));
         } catch (IOException e) {
-            Logger.warn("[mcp:%s] failed to reply to server request %s: %s",
-                    name, r.method(), e.getMessage());
+            EventLogger.warn(CATEGORY_PROTOCOL, "MCP server '%s': failed to reply to server request %s: %s"
+                    .formatted(name, McpTransport.oneLine(r.method()), McpTransport.oneLine(e.getMessage())));
         }
     }
 

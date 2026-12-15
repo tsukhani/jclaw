@@ -6,6 +6,7 @@ import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.CredentialMask;
+import services.EventLogger;
 import utils.SecretRedactor;
 import utils.SubprocessEnv;
 
@@ -21,6 +22,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -39,9 +41,10 @@ import java.util.stream.Stream;
  * <p><b>Threading.</b> Two virtual threads per connection: one reads stdout
  * and dispatches every received line as a {@link JsonRpc.Message}; one drains
  * stderr to the log and keeps its last lines, masked, for the error a closed
- * stdout reports. {@link #send} is guarded by a {@link ReentrantLock} (not
- * {@code synchronized}) so a virtual-thread writer blocked on the subprocess
- * pipe releases its carrier instead of pinning it.
+ * stdout or a failed write to an exited server reports. {@link #send} is guarded
+ * by a {@link ReentrantLock} (not {@code synchronized}) so a virtual-thread writer
+ * blocked on the subprocess pipe releases its carrier instead of pinning it; a
+ * failed write waits for the exit after releasing it.
  */
 public final class McpStdioTransport implements McpTransport {
 
@@ -49,9 +52,10 @@ public final class McpStdioTransport implements McpTransport {
     private static final int STDERR_LINE_MAX_BYTES = 16 * 1024;
     /** Stderr lines kept for the EOF report; more than {@link McpServer#LAST_ERROR_MAX_CHARS} can show. */
     private static final int STDERR_TAIL_LINES = 64;
-    /** How long a closed stdout waits for the rest of stderr and the exit status before it is reported. */
+    /** How long a closed stdout or a failed write waits for the rest of stderr and the exit status to report them. */
     private static final long EOF_SETTLE_MILLIS = 2_000;
     private static final String EOF = "stdio EOF";
+    private static final String CATEGORY_PROTOCOL = "MCP_PROTOCOL";
 
     private final List<String> command;
     private final Map<String, String> env;
@@ -68,6 +72,11 @@ public final class McpStdioTransport implements McpTransport {
     private final ReentrantLock sendLock = new ReentrantLock();
     private final ArrayDeque<String> stderrTail = new ArrayDeque<>();
     private final CompletableFuture<Void> stderrDrained = new CompletableFuture<>();
+    /**
+     * What the read loop reported, kept for the sends after it: a client closes the transport on that report, and
+     * {@code transport closed} would then replace why the server stopped as the connection's error.
+     */
+    private volatile @Nullable String reported;
 
     @MustBeClosed
     public McpStdioTransport(String name, List<String> command, Map<String, String> env) {
@@ -119,17 +128,48 @@ public final class McpStdioTransport implements McpTransport {
 
     @Override
     public void send(JsonRpc.Message msg) throws IOException {
+        IOException failed;
         sendLock.lock();
         try {
             var out = stdin;
-            if (closed) throw new IOException("transport closed");
+            if (closed) throw new IOException(Objects.requireNonNullElse(reported, "transport closed"));
             if (out == null) throw new IOException("transport not started");
-            out.write(JsonRpc.encode(msg));
-            out.write('\n');
-            out.flush();
+            failed = write(out, msg);
         } finally {
             sendLock.unlock();
         }
+        // Out of sendLock: the wait for the exit can take the whole settle window.
+        if (failed != null) throw exitReportOr(failed);
+    }
+
+    private static @Nullable IOException write(BufferedWriter out, JsonRpc.Message msg) {
+        try {
+            out.write(JsonRpc.encode(msg));
+            out.write('\n');
+            out.flush();
+            return null;
+        } catch (IOException e) {
+            return e;
+        }
+    }
+
+    /**
+     * The JDK's {@code Stream closed} or {@code Broken pipe} says nothing of why the server exited, so a write to one
+     * that has exited throws the read loop's report, with the JDK's failure as its cause.
+     */
+    private IOException exitReportOr(IOException failed) {
+        var p = process;
+        if (p == null) return failed;
+        settle(p);
+        // closed after the wait: a close by JClaw during it kills the server, and that exit is not why the write failed.
+        // reported after closed: the read loop keeps it before the onError whose handler closes the transport.
+        if (closed) {
+            var kept = reported;
+            return kept == null ? failed : new IOException(kept, failed);
+        }
+        if (p.isAlive()) return failed;
+        var kept = reported;
+        return new IOException(kept == null ? report(p) : kept, failed);
     }
 
     @Override
@@ -137,7 +177,8 @@ public final class McpStdioTransport implements McpTransport {
         try {
             send(new JsonRpc.Notification("notifications/cancelled", Map.of("requestId", requestId, "reason", reason)));
         } catch (IOException e) {
-            Logger.warn("[mcp:%s] failed to cancel request %s: %s", name, requestId, e.getMessage());
+            EventLogger.warn(CATEGORY_PROTOCOL, "MCP server '%s': failed to cancel request %s: %s"
+                    .formatted(name, requestId, McpTransport.oneLine(e.getMessage())));
         }
     }
 
@@ -180,23 +221,42 @@ public final class McpStdioTransport implements McpTransport {
             }
             if (closed) return;
             var report = eofReport();
-            if (!closed) onError.accept(new IOException(report));
+            if (!closed) {
+                reported = report;
+                onError.accept(new IOException(report));
+            }
         } catch (IOException e) {
-            if (!closed) onError.accept(e);
+            if (!closed) {
+                reported = e.getMessage();
+                onError.accept(e);
+            }
         }
+    }
+
+    private String eofReport() {
+        var p = process;
+        settle(p);
+        return report(p);
+    }
+
+    /**
+     * Waits up to {@link #EOF_SETTLE_MILLIS} for the rest of stderr and for {@code p} to exit. McpStdioEofReportTest
+     * finds a send's wait by this method's name.
+     */
+    private void settle(@Nullable Process p) {
+        // allOf builds a new future, so the timeout below never completes p.onExit() itself.
+        var settled = p == null ? CompletableFuture.allOf(stderrDrained)
+                : CompletableFuture.allOf(stderrDrained, p.onExit());
+        // The delay runs on CompletableFuture's platform-thread delayer, so this virtual thread parks untimed
+        // (JDK-8373224).
+        settled.completeOnTimeout(null, EOF_SETTLE_MILLIS, TimeUnit.MILLISECONDS).exceptionally(_ -> null).join();
     }
 
     /**
      * {@value #EOF}, the exit code once the process has exited, and the end of what it wrote to stderr: a server that
      * dies before it answers prints why there (mcp-remote names the host it could not resolve), and nowhere else.
      */
-    private String eofReport() {
-        var p = process;
-        var settled = p == null ? CompletableFuture.allOf(stderrDrained)
-                : CompletableFuture.allOf(stderrDrained, p.onExit());
-        // The delay runs on CompletableFuture's platform-thread delayer, so this virtual thread parks untimed
-        // (JDK-8373224).
-        settled.completeOnTimeout(null, EOF_SETTLE_MILLIS, TimeUnit.MILLISECONDS).exceptionally(_ -> null).join();
+    private String report(@Nullable Process p) {
         var head = p != null && !p.isAlive() ? "%s (exit %d)".formatted(EOF, p.exitValue()) : EOF;
         List<String> lines;
         synchronized (stderrTail) {

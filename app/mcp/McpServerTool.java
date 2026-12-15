@@ -8,6 +8,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import mcp.transport.McpTransport;
 import models.Agent;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
@@ -385,7 +386,7 @@ public final class McpServerTool implements ToolRegistry.Tool {
             listed = catalog(serverName, defs, McpConnectionManager.listResources(serverName));
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY_RESOURCES, "MCP server '%s' could not list its resources: %s"
-                    .formatted(serverName, ApiResponses.messageOf(e)));
+                    .formatted(serverName, McpTransport.oneLine(ApiResponses.messageOf(e))));
             listed = catalogWithoutResources(serverName, defs);
         }
         if (!defs.isEmpty() || !actionsKeptForWebChat()) return listed;

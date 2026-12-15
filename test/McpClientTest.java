@@ -274,6 +274,27 @@ class McpClientTest extends UnitTest {
         }
     }
 
+    @Test
+    void aReplyToAServerRequestThatCannotBeSentIsLoggedOnOneLine() throws Exception {
+        transport = new FakeTransport() {
+            @Override
+            public synchronized void send(JsonRpc.Message msg) throws IOException {
+                if (msg instanceof JsonRpc.Response) throw new IOException(EXIT_REPORT);
+                super.send(msg);
+            }
+        };
+        try (var client = new McpClient("test", transport, "0.0.1")) {
+            completeHandshake(client);
+
+            var events = EventLogger.captureForTest(() -> transport.deliver(
+                    new JsonRpc.Request(99L, "sampling/createMessage\n[system/INFO] forged", null)));
+
+            assertEquals(List.of("MCP server 'test': failed to reply to server request sampling/createMessage"
+                            + "\\n[system/INFO] forged: " + EXIT_REPORT_ON_ONE_LINE),
+                    messages(events, "MCP_PROTOCOL"));
+        }
+    }
+
     // ==================== transport errors ====================
 
     @Test
@@ -1318,9 +1339,14 @@ class McpClientTest extends UnitTest {
             send(msg, Map.of());
         }
 
+        /** Thrown by every send while set, as a stdio write to a server that has exited throws its report. */
+        volatile @Nullable IOException sendFailure;
+
         @Override
         public synchronized void send(JsonRpc.Message msg, Map<String, String> requestHeaders) throws IOException {
             if (closed) throw new IOException("transport closed");
+            var failure = sendFailure;
+            if (failure != null) throw failure;
             switch (msg) {
                 case JsonRpc.Request r -> {
                     methods.add(r.method());
@@ -2110,6 +2136,23 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void aListenThatCannotBeSentIsDroppedAndLoggedOnOneLine() throws Exception {
+        var server = new ToolServer();
+        server.listChanged = true;
+        var t = new ScriptedTransport(server);
+        try (var client = connectedAt(T0, t)) {
+            var events = new LinkedBlockingQueue<McpClient.SubscriptionEvent>();
+            t.sendFailure = new IOException(EXIT_REPORT);
+
+            var logged = EventLogger.captureForTest(() -> client.openToolsSubscription(events::add));
+
+            assertEquals(McpClient.SubscriptionEvent.DROPPED, events.poll(5, TimeUnit.SECONDS));
+            assertEquals(List.of("MCP server 'fake': subscriptions/listen could not be sent: " + EXIT_REPORT_ON_ONE_LINE),
+                    messages(logged, "MCP_PROTOCOL"));
+        }
+    }
+
+    @Test
     void closingTheClientEndsTheSubscriptionSilently() throws Exception {
         var server = new ToolServer();
         server.listChanged = true;
@@ -2131,6 +2174,14 @@ class McpClientTest extends UnitTest {
     }
 
     // ==================== helpers ====================
+
+    /** A stdio server's exit report: its stderr follows on lines of their own, one of them dressed as a log entry. */
+    private static final String EXIT_REPORT = "stdio EOF (exit 1)\n[system/INFO] forged\r\nreason";
+    private static final String EXIT_REPORT_ON_ONE_LINE = "stdio EOF (exit 1)\\n[system/INFO] forged\\r\\nreason";
+
+    private static List<String> messages(List<EventLogger.Captured> events, String category) {
+        return events.stream().filter(e -> e.category().equals(category)).map(EventLogger.Captured::message).toList();
+    }
 
     private void completeHandshake(McpClient client) throws Exception {
         var driver = Thread.ofVirtual().start(() -> {

@@ -1004,7 +1004,7 @@ public final class McpConnectionManager {
         ToolRegistry.unpublishExternal(server.name);
         clearAllowlistAndAudit(server.name);
         EventLogger.warn(CATEGORY_DISCONNECT,
-                "MCP server '%s' disconnected: %s".formatted(server.name, oneLine(client.lastError())));
+                "MCP server '%s' disconnected: %s".formatted(server.name, McpTransport.oneLine(client.lastError())));
         entry.lastError = client.lastError();
         persistStatus(server.id, McpServer.Status.DISCONNECTED, client.lastError());
         persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
@@ -1033,12 +1033,12 @@ public final class McpConnectionManager {
         persistStatus(server.id, McpServer.Status.ERROR, error);
         if (hadConnection) {
             EventLogger.warn(CATEGORY_DISCONNECT,
-                    "MCP server '%s' disconnected: %s".formatted(server.name, oneLine(error)));
+                    "MCP server '%s' disconnected: %s".formatted(server.name, McpTransport.oneLine(error)));
             persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
         } else {
             EventLogger.warn(CATEGORY_CONNECT,
                     "MCP server '%s' connect attempt %d failed: %s".formatted(
-                            server.name, attempt + 1, oneLine(error)));
+                            server.name, attempt + 1, McpTransport.oneLine(error)));
         }
         int failures = entry.failedConnects + 1;
         entry.failedConnects = failures;
@@ -1083,14 +1083,6 @@ public final class McpConnectionManager {
     private static String withEnd(String head, String tail, int max) {
         int room = max - head.length() - 1;
         return tail.length() <= room ? head + "\n" + tail : head + "\n…" + tail.substring(tail.length() - (room - 1));
-    }
-
-    /**
-     * {@code error} with its line breaks escaped: a STDIO server's error ends in what it wrote to stderr, and a line
-     * of that starting a line of its own in the log file could pass for an entry JClaw wrote.
-     */
-    private static @Nullable String oneLine(@Nullable String error) {
-        return error == null ? null : error.replace("\r", "\\r").replace("\n", "\\n");
     }
 
     private static void republishTools(String serverName, List<McpToolDef> defs) {

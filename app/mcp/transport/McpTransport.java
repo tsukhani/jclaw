@@ -2,6 +2,7 @@ package mcp.transport;
 
 import mcp.McpException;
 import mcp.jsonrpc.JsonRpc;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.util.Map;
@@ -20,7 +21,8 @@ import java.util.function.Consumer;
  *       inbound messages and unrecoverable errors. Must be called before
  *       any {@link #send}.</li>
  *   <li>{@link #send} writes a single JSON-RPC message to the wire. May
- *       block on I/O. Implementations MUST be safe to call concurrently.</li>
+ *       block on I/O, and a failed send may wait for its peer to exit so it
+ *       can report why. Implementations MUST be safe to call concurrently.</li>
  *   <li>{@link #close} stops the read loop and releases resources. Idempotent.</li>
  * </ol>
  *
@@ -41,6 +43,14 @@ public interface McpTransport extends AutoCloseable {
     /** The refusal for a message over {@link #MAX_MESSAGE_BYTES}; never quotes the message. */
     static String oversizeMessage(String server) {
         return "MCP server '%s' sent a message over the %d MiB limit".formatted(server, MAX_MESSAGE_BYTES / (1024 * 1024));
+    }
+
+    /**
+     * {@code text} a server supplied, such as a method name or an error ending in a STDIO server's stderr, with its
+     * line breaks escaped: a line of it starting a line of its own in the log file could pass for an entry JClaw wrote.
+     */
+    static @Nullable String oneLine(@Nullable String text) {
+        return text == null ? null : text.replace("\r", "\\r").replace("\n", "\\n");
     }
 
     void start(Consumer<JsonRpc.Message> onMessage, Consumer<Throwable> onError) throws IOException;
