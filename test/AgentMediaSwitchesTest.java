@@ -36,7 +36,8 @@ class AgentMediaSwitchesTest extends UnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"eyes\",\"contextWindow\":1000,\"supportsVision\":true,\"supportsAudio\":true},"
                         + "{\"id\":\"watcher\",\"contextWindow\":1000,\"supportsVideo\":true},"
-                        + "{\"id\":\"blind\",\"contextWindow\":1000}]");
+                        + "{\"id\":\"blind\",\"contextWindow\":1000},"
+                        + "{\"id\":\"mute\",\"contextWindow\":1000,\"supportsTools\":false}]");
         ProviderRegistry.refresh();
         for (var key : FALLBACK_MODELS) {
             priorFallbacks.put(key, ConfigService.get(key));
@@ -175,6 +176,16 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertTrue(MediaAccess.canTake(captionsOff(agent("blind", true)), Kind.VIDEO),
                 "the captions switch covers pictures only");
         assertFalse(MediaAccess.canTake(interpretationOff(agent("blind", true)), Kind.VIDEO));
+    }
+
+    // An unsaved agent other than main has filesystem and documents, so only its model can keep it from opening files.
+
+    @Test
+    void anAgentOpensFilesOnlyOnAModelThatCallsTools() {
+        assertTrue(MediaAccess.canTake(agent("eyes", true), Kind.FILE));
+        assertFalse(MediaAccess.canTake(agent("mute", true), Kind.FILE));
+        assertTrue(MediaAccess.canTake(agent("unlisted", true), Kind.FILE),
+                "a model of unknown tool support is taken to call them");
     }
 
     @Test

@@ -126,6 +126,10 @@ public final class MessageHydrator {
         // the round's results: a provider refuses a tool call whose result does not follow it.
         var afterRound = new ArrayList<ChatMessage>();
 
+        // Read inside this transaction, which also caches the agent's tool settings for MediaAccess.of in the rebuilds
+        // after it, which hold none; the media notes are left to those rebuilds, as for a turn with no agent.
+        var access = conversation.agent == null ? MediaAccess.ALL
+                : MediaAccess.ALL.withFilesOpenable(MediaAccess.withTools(conversation.agent).filesOpenable());
         var history = ConversationService.loadRecentMessages(conversation);
         var untaken = BackgroundCompletion.untaken(conversation.id);
         // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236), behind any notice the
@@ -152,7 +156,7 @@ public final class MessageHydrator {
             }
             if (role != MessageRole.TOOL) releaseHeld(messages, afterRound);
             messages.add(switch (role != null ? role : MessageRole.USER) {
-                case USER -> hydrateUserMessage(msg, messages.size(), audioBearers, imageBearers, videoBearers);
+                case USER -> hydrateUserMessage(msg, messages.size(), audioBearers, imageBearers, videoBearers, access);
                 case ASSISTANT -> hydrateAssistantMessage(msg, toolNamesById);
                 // JCLAW-119: sanitize the tool_call_id on the TOOL-role row so
                 // it matches the normalized id on the assistant-row tool_calls.
@@ -190,7 +194,8 @@ public final class MessageHydrator {
     private static ChatMessage hydrateUserMessage(Message msg, int chatMessageIndex,
                                                   List<VisionAudioAssembler.AudioBearer> audioBearersOut,
                                                   List<VisionAudioAssembler.ImageBearer> imageBearersOut,
-                                                  List<VisionAudioAssembler.VideoBearer> videoBearersOut) {
+                                                  List<VisionAudioAssembler.VideoBearer> videoBearersOut,
+                                                  MediaAccess access) {
         var atts = msg.attachments;
         if (atts == null) atts = MessageAttachment.findByMessage(msg);
         var audioIds = new ArrayList<Long>();
@@ -210,7 +215,7 @@ public final class MessageHydrator {
         if (!videoIds.isEmpty()) {
             videoBearersOut.add(new VisionAudioAssembler.VideoBearer(chatMessageIndex, msg.id, videoIds));
         }
-        return VisionAudioAssembler.userMessageFor(msg);
+        return VisionAudioAssembler.userMessageFor(msg, true, true, access);
     }
 
     /**

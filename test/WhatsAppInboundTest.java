@@ -1,8 +1,11 @@
+import agents.MediaAccess;
+import agents.MediaSwitches;
 import channels.Channel.SendResult;
 import channels.QuotedReply;
 import channels.WhatsAppCobaltChannel;
 import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.DeliveredMessage;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
@@ -20,9 +24,11 @@ import services.Tx;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.LongFunction;
 
 /**
@@ -172,20 +178,20 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void aPictureThatCouldNotBeDownloadedReachesTheAgentAsANote() {
-        assertEquals(new QuotedReply.Turn(MISSED_PICTURE, false), WhatsAppInbound.turnText(BINDING, picture(null), 1, 0));
+        assertEquals(new QuotedReply.Turn(MISSED_PICTURE, false), WhatsAppInbound.turnText(BINDING, picture(null), 1, 0, MediaAccess.ALL));
     }
 
     @Test
     void theCaptionOfAPictureThatCouldNotBeDownloadedStillReachesTheAgent() {
         assertEquals(new QuotedReply.Turn("what is this plant?\n\n" + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 1, 0));
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 1, 0, MediaAccess.ALL));
     }
 
     @Test
     void aPictureThatDownloadedCarriesNoNote() {
         assertEquals(new QuotedReply.Turn("what is this plant?", false),
-                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0, 0));
-        assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0, 0));
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0, 0, MediaAccess.ALL));
+        assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0, 0, MediaAccess.ALL));
     }
 
     @Test
@@ -221,16 +227,16 @@ class WhatsAppInboundTest extends UnitTest {
         var inGroup = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
                 "look", part("image/jpeg", false));
         assertEquals(new QuotedReply.Turn("[Ada]: look\n\n" + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, inGroup, 1, 0));
+                WhatsAppInbound.turnText(BINDING, inGroup, 1, 0, MediaAccess.ALL));
         var captionless = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
                 null, part("image/jpeg", false));
         assertEquals(new QuotedReply.Turn("[Ada]: " + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, captionless, 1, 0));
+                WhatsAppInbound.turnText(BINDING, captionless, 1, 0, MediaAccess.ALL));
     }
 
     @Test
     void aCommandCaptionIsLeftAsTypedWhenItsPictureIsMissed() {
-        assertEquals(new QuotedReply.Turn("/new", false), WhatsAppInbound.turnText(BINDING, picture("/new"), 1, 0));
+        assertEquals(new QuotedReply.Turn("/new", false), WhatsAppInbound.turnText(BINDING, picture("/new"), 1, 0, MediaAccess.ALL));
     }
 
     // JF-1162: a file over the download limit is named as such, so the agent does not ask for it again.
@@ -241,7 +247,7 @@ class WhatsAppInboundTest extends UnitTest {
                 "our showroom", part("video/mp4", false));
         assertEquals(new QuotedReply.Turn("our showroom\n\n[The video attached to this message is larger than the 20 MB"
                 + " JClaw accepts, so it is not included. Sending it again will not help.]", false),
-                WhatsAppInbound.turnText(BINDING, video, 1, 1));
+                WhatsAppInbound.turnText(BINDING, video, 1, 1, MediaAccess.ALL));
     }
 
     @Test
@@ -258,7 +264,7 @@ class WhatsAppInboundTest extends UnitTest {
                 part("image/jpeg", false), part("image/jpeg", false));
         assertEquals(new QuotedReply.Turn("[The picture attached to this message is larger than the 20 MB JClaw accepts,"
                 + " so it is not included. Sending it again will not help.]\n" + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, album, 2, 1));
+                WhatsAppInbound.turnText(BINDING, album, 2, 1, MediaAccess.ALL));
     }
 
     @Test
@@ -267,7 +273,8 @@ class WhatsAppInboundTest extends UnitTest {
         cloud.transport = WhatsAppTransport.CLOUD_API;
         cloud.id = BINDING;
         // No access token, so the download stops before any request leaves the JVM.
-        var turn = WhatsAppInbound.inboundTurn(cloud, picture("is this ripe?"), "wa-missed-cloud");
+        var turn = withAgentOnAModelThatViews(true, agent -> WhatsAppInbound.inboundTurn(cloud, picture("is this ripe?"),
+                agent));
         assertEquals(new WhatsAppInbound.InboundTurn(
                 new QuotedReply.Turn("is this ripe?\n\n" + MISSED_PICTURE, false), List.of()), turn);
     }
@@ -277,8 +284,115 @@ class WhatsAppInboundTest extends UnitTest {
         var web = new WhatsAppBinding();
         web.transport = WhatsAppTransport.WHATSAPP_WEB;
         web.id = 9_115_601L; // no Cobalt session is registered under this id
-        var turn = WhatsAppInbound.inboundTurn(web, picture(null), "wa-missed-web");
+        var turn = withAgentOnAModelThatViews(true, agent -> WhatsAppInbound.inboundTurn(web, picture(null), agent));
         assertEquals(new WhatsAppInbound.InboundTurn(new QuotedReply.Turn(MISSED_PICTURE, false), List.of()), turn);
+    }
+
+    // JF-1162: a file the agent could not take even downloaded gets the note it would then get, not a missed one.
+
+    private static final String PICTURES_NOT_VIEWED = "[Image: you cannot view pictures, so you cannot know what it"
+            + " shows; tell the sender you cannot view pictures rather than asking for it again]";
+    private static final String AUDIO_NOT_HEARD = "[Voice note: you cannot hear audio, so you cannot know what it"
+            + " says; tell the sender you cannot hear audio rather than asking for it again]";
+    private static final String VIDEO_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows;"
+            + " tell the sender you cannot view videos rather than asking for it again]";
+
+    /** Every switch off and no tool that opens files, so no fallback model in Settings can give it anything. */
+    private static final MediaAccess TAKES_NOTHING = new MediaAccess(
+            new MediaSwitches(false, false, false, false, false, false), false, false, false, false);
+
+    @Test
+    void eachKindOfFileTheAgentCannotTakeReachesItAsTheNoteItWouldGetDownloaded() {
+        var direct = WhatsAppInboundMessage.CHAT_DIRECT;
+        assertEquals(List.of(PICTURES_NOT_VIEWED, PICTURES_NOT_VIEWED, AUDIO_NOT_HEARD, AUDIO_NOT_HEARD,
+                        VIDEO_NOT_VIEWED, "[Attached file: terms.pdf — you have no tool that can open files, so you"
+                                + " cannot read it; tell the sender you cannot open files rather than asking for it again]"),
+                List.of(picture(null),
+                        mediaMessage(WhatsAppInboundMessage.MessageType.STICKER, direct, null, part("image/webp", false)),
+                        mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, direct, null, part("audio/ogg", true)),
+                        mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, direct, null, part("audio/mpeg", false)),
+                        mediaMessage(WhatsAppInboundMessage.MessageType.VIDEO, direct, null, part("video/mp4", false)),
+                        mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, direct, null,
+                                new WhatsAppInboundMessage.PendingMedia("m-doc", "application/pdf", 0, "terms.pdf",
+                                        false)))
+                        .stream().map(msg -> WhatsAppInbound.turnText(BINDING, msg, 1, 0, TAKES_NOTHING).text())
+                        .toList());
+    }
+
+    @Test
+    void aDocumentWithNoNameIsCalledADocumentInTheNote() {
+        var doc = mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, WhatsAppInboundMessage.CHAT_DIRECT, null,
+                part("application/pdf", false));
+        assertEquals(new QuotedReply.Turn("[Attached file: a document — you have no tool that can open files, so you"
+                + " cannot read it; tell the sender you cannot open files rather than asking for it again]", false),
+                WhatsAppInbound.turnText(BINDING, doc, 1, 0, TAKES_NOTHING));
+    }
+
+    @Test
+    void aFileTooLargeForAnAgentThatCannotTakeItGetsOnlyTheCannotNote() {
+        var video = mediaMessage(WhatsAppInboundMessage.MessageType.VIDEO, WhatsAppInboundMessage.CHAT_DIRECT,
+                "our showroom", part("video/mp4", false));
+        assertEquals(new QuotedReply.Turn("our showroom\n\n" + VIDEO_NOT_VIEWED, false),
+                WhatsAppInbound.turnText(BINDING, video, 1, 1, TAKES_NOTHING));
+    }
+
+    @Test
+    void onlyTheKindTheAgentCannotTakeGetsTheCannotNote() {
+        var hearsNothing = new MediaAccess(new MediaSwitches(true, true, false, false, true, true), true, false, true,
+                true);
+        var voiceNote = mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, WhatsAppInboundMessage.CHAT_DIRECT,
+                null, part("audio/ogg", true));
+        assertEquals(List.of(new QuotedReply.Turn(MISSED_PICTURE, false), new QuotedReply.Turn(AUDIO_NOT_HEARD, false)),
+                List.of(WhatsAppInbound.turnText(BINDING, picture(null), 1, 0, hearsNothing),
+                        WhatsAppInbound.turnText(BINDING, voiceNote, 1, 0, hearsNothing)));
+    }
+
+    @Test
+    void aCommandCaptionIsLeftAsTypedWhenTheAgentCannotTakeItsPicture() {
+        assertEquals(new QuotedReply.Turn("/new", false),
+                WhatsAppInbound.turnText(BINDING, picture("/new"), 1, 0, TAKES_NOTHING));
+    }
+
+    @Test
+    void aMissedPictureForAnAgentWithVisionAndCaptionsOffReachesItAsTheCannotNote() {
+        var cloud = new WhatsAppBinding();
+        cloud.transport = WhatsAppTransport.CLOUD_API;
+        cloud.id = BINDING;
+        var turn = withAgentOnAModelThatViews(false, agent -> WhatsAppInbound.inboundTurn(cloud,
+                picture("is this ripe?"), agent));
+        assertEquals(new WhatsAppInbound.InboundTurn(
+                new QuotedReply.Turn("is this ripe?\n\n" + PICTURES_NOT_VIEWED, false), List.of()), turn);
+    }
+
+    /**
+     * Runs {@code body} with a saved agent on a model that views pictures, its vision and captions switches both set
+     * to {@code seeing}, under a provider of its own that is removed after.
+     */
+    private static <T> T withAgentOnAModelThatViews(boolean seeing, Function<Agent, T> body) {
+        var provider = "jf1162-" + UUID.randomUUID().toString().substring(0, 8);
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:9999/v1");
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models",
+                "[{\"id\":\"eyes\",\"contextWindow\":1000,\"supportsVision\":true}]");
+        ProviderRegistry.refresh();
+        var agent = Tx.run(() -> {
+            var created = AgentService.create("wa-missed-" + System.nanoTime(), provider, "eyes");
+            created.visionEnabled = seeing;
+            created.captionsEnabled = seeing;
+            created.save();
+            return created;
+        });
+        try {
+            return body.apply(agent);
+        } finally {
+            Tx.run(() -> {
+                Agent a = Agent.findById(agent.id);
+                if (a != null) AgentService.delete(a);
+                return null;
+            });
+            for (var key : List.of(".baseUrl", ".apiKey", ".models")) ConfigService.delete("provider." + provider + key);
+            ProviderRegistry.refresh();
+        }
     }
 
     // ── JCLAW-1408: the WhatsApp-Web owner number and the Main Agent rule ──

@@ -92,6 +92,19 @@ public final class VisionAudioAssembler {
      */
     private static final Cache<ChatMessage, WithMedia> WITH_MEDIA = Caffeine.newBuilder().weakKeys().build();
 
+    /**
+     * The note an agent that cannot take {@code kind} at all gets in place of such a file, the same whether the file
+     * reached JClaw or not; {@code filename} names an attached file, or the file's kind when null.
+     */
+    public static String cannotTakeNote(MediaAccess.Kind kind, @Nullable String filename) {
+        return switch (kind) {
+            case PICTURE -> PICTURES_NOT_VIEWED;
+            case AUDIO -> AUDIO_NOT_HEARD;
+            case VIDEO -> VIDEO_NOT_VIEWED;
+            case FILE -> FILE_NOT_OPENED.formatted(filename != null && !filename.isBlank() ? filename : "a document");
+        };
+    }
+
     /** Stands in for a message's images once its row is gone, as no caption can be read for them. */
     private static final String IMAGE_UNAVAILABLE =
             "[Image: auto-description unavailable — you cannot read the image contents directly]";
@@ -110,6 +123,9 @@ public final class VisionAudioAssembler {
     /** {@link #VIDEO_UNAVAILABLE} for an agent that cannot view videos at all. */
     private static final String VIDEO_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows; "
             + "tell the sender you cannot view videos rather than asking for it again]";
+    /** An attached file's note for an agent with no tool that can open it (JF-1162), in place of its workspace path. */
+    private static final String FILE_NOT_OPENED = "[Attached file: %s — you have no tool that can open files, so you "
+            + "cannot read it; tell the sender you cannot open files rather than asking for it again]";
     private static final String VIDEO_UNINTERPRETED = "[A video was attached but could not be interpreted. To handle "
             + "videos, pick a video- or image-capable model, set a dedicated video model in Settings → Video "
             + "Interpretation, or enable Image Captioning.]";
@@ -357,7 +373,7 @@ public final class VisionAudioAssembler {
         }
 
         var text = msg.content == null ? "" : msg.content;
-        var fileNotes = collectFileNotes(atts);
+        var fileNotes = collectFileNotes(atts, access);
         // Transcript blocks for the !supportsAudio branch ride INSIDE the
         // text part so the LLM sees one cohesive prompt rather than fragmented
         // text + transcript. Append after the user's typed content (if any).
@@ -530,10 +546,14 @@ public final class VisionAudioAssembler {
      * and video ride as structured content parts elsewhere (video via
      * {@link #applyVideoForCapability}, JCLAW-224), so they skip this branch.
      */
-    private static String collectFileNotes(List<MessageAttachment> atts) {
+    private static String collectFileNotes(List<MessageAttachment> atts, MediaAccess access) {
         var fileNotes = new StringBuilder();
         for (var a : atts) {
             if (a.isImage() || a.isAudio() || a.isVideo()) continue;
+            if (!access.filesOpenable()) {
+                fileNotes.append('\n').append(FILE_NOT_OPENED.formatted(a.originalFilename));
+                continue;
+            }
             fileNotes.append("\n[Attached file: ")
                     .append(a.originalFilename)
                     .append(" — workspace:")

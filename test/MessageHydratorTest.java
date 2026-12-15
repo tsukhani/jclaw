@@ -1,9 +1,13 @@
+import agents.MediaAccess;
 import agents.MessageHydrator;
+import agents.ToolRegistry;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
 import models.Agent;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +20,7 @@ import utils.GsonHolder;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Unit tests for {@link MessageHydrator} (JCLAW-309).
@@ -115,6 +120,55 @@ class MessageHydratorTest extends TransactionalUnitTest {
         assertEquals("hello there", user.content());
         // Plain user message must not carry tool_calls.
         assertNull(user.toolCalls(), "plain user message must have no tool_calls");
+    }
+
+    @Test
+    void buildMessagesTellsAnAgentWithNoToolThatOpensFilesThatItCannotOpenAnAttachedFile() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var msg = ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null);
+        attachFile(msg, "terms.pdf");
+        for (var tool : MediaAccess.FILE_TOOLS) {
+            var row = new AgentToolConfig();
+            row.agent = agent;
+            row.toolName = tool;
+            row.enabled = false;
+            row.save();
+        }
+        commitAndReopen();
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+
+        var user = MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id)).messages().get(1);
+
+        assertEquals(List.of(Map.of("type", "text", "text", "read this\n[Attached file: terms.pdf — you have no tool"
+                + " that can open files, so you cannot read it; tell the sender you cannot open files rather than"
+                + " asking for it again]")), user.content());
+    }
+
+    @Test
+    void buildMessagesGivesAnAgentThatCanOpenFilesTheAttachedFilesPath() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var msg = ConversationService.appendMessage(conv, MessageRole.USER, "read this", null, null, null);
+        var att = attachFile(msg, "terms.pdf");
+        commitAndReopen();
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+
+        var user = MessageHydrator.buildMessages("SP", Conversation.<Conversation>findById(conv.id)).messages().get(1);
+
+        assertEquals(List.of(Map.of("type", "text", "text",
+                "read this\n[Attached file: terms.pdf — workspace:" + att.storagePath + "]")), user.content());
+    }
+
+    private MessageAttachment attachFile(Message msg, String filename) {
+        var att = new MessageAttachment();
+        att.message = msg;
+        att.uuid = UUID.randomUUID().toString();
+        att.originalFilename = filename;
+        att.storagePath = agent.name + "/attachments/" + att.uuid + ".pdf";
+        att.mimeType = "application/pdf";
+        att.sizeBytes = 3L;
+        att.kind = MessageAttachment.KIND_FILE;
+        att.save();
+        return att;
     }
 
     @Test

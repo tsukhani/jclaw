@@ -893,6 +893,16 @@ public class ToolRegistry {
         return DISABLED_TOOLS_CACHE.get(agent.id, _ -> computeDisabledTools(agent));
     }
 
+    /**
+     * {@link #loadDisabledTools}'s answer when it needs no database read: an unsaved agent's, or a saved one's while
+     * the cache holds it; else null. For a caller that may hold no transaction, such as a turn's rounds after its
+     * prompt was built.
+     */
+    public static @Nullable Set<String> cachedDisabledTools(@Nullable Agent agent) {
+        if (agent == null || agent.id == null) return loadDisabledTools(agent);
+        return DISABLED_TOOLS_CACHE.getIfPresent(agent.id);
+    }
+
     /** JCLAW-228: {@code generate_image} is default-OFF for every agent (opt-in per agent). */
     private static final String GENERATE_IMAGE_TOOL = "generate_image";
     /** JCLAW-235: {@code generate_video} is default-OFF for every agent (opt-in, like generate_image). */

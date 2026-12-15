@@ -2,6 +2,8 @@ package channels;
 
 import agents.AgentRunner;
 import agents.DangerousActionGate;
+import agents.MediaAccess;
+import agents.VisionAudioAssembler;
 import models.Agent;
 import models.DeliveredMessage;
 import models.WhatsAppAcceptedMessage;
@@ -149,7 +151,7 @@ public final class WhatsAppInbound {
                 return CompletableFuture.completedFuture(null);
             }
 
-            var inbound = inboundTurn(binding, msg, agent.name);
+            var inbound = inboundTurn(binding, msg, agent);
             var peerId = conversationPeerId(msg);
             var turn = inbound.turn();
             // In a group the sender is what makes a queued message one member's (JF-237).
@@ -197,20 +199,31 @@ public final class WhatsAppInbound {
      * Downloads {@code msg}'s media and builds its turn; a part that could not be downloaded is named in the turn, so
      * the agent can ask the sender for it again rather than answer as if nothing had been sent (JF-1156).
      */
-    public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
-        var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agentName);
-        return new InboundTurn(turnText(binding.id, msg, downloads.missed(), downloads.tooLarge()), downloads.staged());
+    public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, Agent agent) {
+        var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
+        var access = downloads.missed() > 0 ? accessOf(agent) : MediaAccess.ALL;
+        return new InboundTurn(turnText(binding.id, msg, downloads.missed(), downloads.tooLarge(), access),
+                downloads.staged());
+    }
+
+    /** {@code agent} was resolved in a transaction now closed, so it is read again for its tool settings. */
+    private static MediaAccess accessOf(Agent agent) {
+        return Tx.run(() -> {
+            Agent current = Agent.findById(agent.id);
+            return current == null ? MediaAccess.ALL : MediaAccess.withTools(current);
+        });
     }
 
     public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg) {
-        return turnText(bindingId, msg, 0, 0);
+        return turnText(bindingId, msg, 0, 0, MediaAccess.ALL);
     }
 
-    /** {@code tooLarge} of the {@code missedMedia} parts were refused for their size. */
-    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg, int missedMedia, int tooLarge) {
+    /** {@code tooLarge} of the {@code missedMedia} parts were refused for their size; {@code access} is the agent's. */
+    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg, int missedMedia, int tooLarge,
+                                            MediaAccess access) {
         // A caption-less media message carries no text; the pipeline expects "", as Telegram's parser sends (JCLAW-1161).
         var text = Objects.requireNonNullElse(
-                senderAttributed(msg, withMissedMedia(msg, missedMedia, tooLarge)), "");
+                senderAttributed(msg, withMissedMedia(msg, missedMedia, tooLarge, access)), "");
         var quotedId = msg.quotedMessageId();
         if (quotedId == null) return new QuotedReply.Turn(text, false);
         var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, bindingId, null, quotedId));
@@ -237,13 +250,23 @@ public final class WhatsAppInbound {
         return "[%s]: %s".formatted(who, text);
     }
 
-    /** {@code msg}'s caption with the missed-media notes after it; a command's text is left as typed. */
-    private static @Nullable String withMissedMedia(WhatsAppInboundMessage msg, int missed, int tooLarge) {
+    /**
+     * {@code msg}'s caption with the missed-media notes after it; a command's text is left as typed. A part the agent
+     * could not take even downloaded gets the note it would then get, as sending it again cannot help (JF-1162).
+     */
+    private static @Nullable String withMissedMedia(WhatsAppInboundMessage msg, int missed, int tooLarge,
+                                                    MediaAccess access) {
         var text = msg.text();
         if (missed <= 0 || (text != null && Commands.parse(text).isPresent())) return text;
         var notes = new ArrayList<String>(2);
-        if (tooLarge > 0) notes.add(tooLargeNote(msg, tooLarge));
-        if (missed > tooLarge) notes.add(missedMediaNote(msg, missed - tooLarge));
+        var kind = accessKindOf(msg);
+        if (kind != null && !access.canTake(kind)) {
+            notes.add(VisionAudioAssembler.cannotTakeNote(kind,
+                    msg.media().isEmpty() ? null : msg.media().getFirst().filename()));
+        } else {
+            if (tooLarge > 0) notes.add(tooLargeNote(msg, tooLarge));
+            if (missed > tooLarge) notes.add(missedMediaNote(msg, missed - tooLarge));
+        }
         var note = String.join("\n", notes);
         return text == null || text.isBlank() ? note : text + "\n\n" + note;
     }
@@ -268,6 +291,16 @@ public final class WhatsAppInbound {
                 ? "[The %s attached to this message could not be downloaded, so it is not included.]".formatted(kind)
                 : "[%d %ss attached to this message could not be downloaded, so they are not included.]"
                         .formatted(missed, kind);
+    }
+
+    private static MediaAccess.@Nullable Kind accessKindOf(WhatsAppInboundMessage msg) {
+        return switch (msg.type()) {
+            case IMAGE, STICKER -> MediaAccess.Kind.PICTURE;
+            case AUDIO -> MediaAccess.Kind.AUDIO;
+            case VIDEO -> MediaAccess.Kind.VIDEO;
+            case DOCUMENT -> MediaAccess.Kind.FILE;
+            case TEXT, LOCATION, REACTION -> null;
+        };
     }
 
     private static String kindOf(WhatsAppInboundMessage msg) {
