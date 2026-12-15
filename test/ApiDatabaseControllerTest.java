@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.Play;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -62,6 +63,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         DatabaseService.dataDirForTest = null;
         DatabaseService.backupsDirForTest = null;
         DatabaseService.probeForTest = null;
+        DatabaseService.failProbeInDatabaseForTest(false);
         DatabaseSize.fileStatsForTest = null;
     }
 
@@ -260,6 +262,28 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         var json = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();
         assertEquals("CRITICAL", json.get("verdict").getAsString());
         assertTrue(json.get("reason").getAsString().contains("Repair"));
+    }
+
+    @Test
+    void aProbeThatFailsInsideTheDatabaseStillAnswersTheStatusWithItsError() {
+        login();
+        var message = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM database_probe_unanswerable_in_test").getResultList())).getMessage();
+        var probeError = message.lines().findFirst().orElseThrow();
+        DatabaseService.probeForTest = null;
+        DatabaseService.failProbeInDatabaseForTest(true);
+        try {
+            var response = GET("/api/system/database");
+
+            assertEquals(200, response.status.intValue(), getContent(response));
+            var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
+            assertEquals("CRITICAL", json.get("verdict").getAsString());
+            assertEquals("The database is not answering queries (" + probeError + "). "
+                    + "Repair rebuilds it from what is still readable; Restore replaces it with a backup.",
+                    json.get("reason").getAsString());
+        } finally {
+            DatabaseService.failProbeInDatabaseForTest(false);
+        }
     }
 
     // --- backup ---

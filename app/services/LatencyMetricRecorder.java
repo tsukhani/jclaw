@@ -3,6 +3,7 @@ package services;
 import models.LatencyMetric;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import play.db.jpa.JPA;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -54,7 +55,7 @@ public final class LatencyMetricRecorder {
     }
 
     /** Queue one sample. Cheap (constructs a detached entity, no DB); flushes inline
-     *  only when the batch threshold trips. */
+     *  only when the batch threshold trips on a thread holding no transaction. */
     public static void enqueue(@Nullable String agentId, String channel, String segment, long latencyMs) {
         if (isExcluded(agentId)) return;
         var m = new LatencyMetric();
@@ -63,7 +64,9 @@ public final class LatencyMetricRecorder {
         m.segment = segment;
         m.latencyMs = Math.max(0L, latencyMs);
         pending.add(m);
-        if (pending.size() >= BATCH_SIZE) {
+        // Never inside a transaction the thread holds, as EventLogger.record explains (JF-1084):
+        // LatencyMetricFlushJob writes the batch within 30 s instead.
+        if (pending.size() >= BATCH_SIZE && !JPA.isInsideTransaction()) {
             flush();
         }
     }

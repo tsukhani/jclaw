@@ -58,6 +58,7 @@ import utils.ErrorRendering;
 import utils.HttpFactories;
 import utils.SsrfGuard;
 import utils.StartupErrorTemplates;
+import utils.UniqueViolations;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -226,8 +227,23 @@ public class ConfigService {
                 StartupErrorTemplates.configParseFailure(key, raw, expected, fallback, fallbackSource));
     }
 
+    private static volatile @Nullable String writesFailForTest;
+
+    /**
+     * Test seam: whether each {@link #set} of {@code key} fails inside the database ahead of its write, as when the
+     * database cannot be written; null fails none. Process-wide, so it reaches a write made on a thread of its own.
+     */
+    public static void failWritesForTest(@Nullable String key) {
+        writesFailForTest = key;
+    }
+
     public static void set(String key, String value) {
-        Tx.run(() -> Config.upsert(key, storedForm(key, value)));
+        Tx.run(() -> {
+            if (key.equals(writesFailForTest)) {
+                JPA.em().createNativeQuery("SELECT * FROM config_unwritable_in_test").getResultList();
+            }
+            Config.upsert(key, storedForm(key, value));
+        });
         if (encryptsAtRest(key)) Tx.afterCommit(CredentialMask::invalidate);
         // Read-your-writes: seed the cache immediately so a later reader on a
         // different connection sees the value before the surrounding transaction
@@ -278,21 +294,23 @@ public class ConfigService {
      * overwrite. Used by the first-install credential bootstrap (JCLAW-782).
      */
     public static boolean setIfAbsent(String key, String value) {
-        boolean inserted = Tx.run(() -> {
-            if (Config.findByKey(key) != null) return false;
-            try {
+        boolean inserted;
+        try {
+            inserted = Tx.run(() -> {
+                if (Config.findByKey(key) != null) return false;
                 var config = new Config();
                 config.key = key;
                 config.value = storedForm(key, value);
                 config.save(); // flushes; the unique index rejects a concurrent insert
                 return true;
-            } catch (PersistenceException _) {
-                // A concurrent setIfAbsent inserted the same key first. The flush
-                // marks the transaction rollback-only, so Tx.run/withTransaction
-                // rolls it back cleanly — report the key as already present.
-                return false;
-            }
-        });
+            });
+        } catch (PersistenceException e) {
+            // A concurrent setIfAbsent inserted the same key first, and its unique violation doomed the transaction;
+            // any other database error is no answer to "is it set" and propagates. Caught outside Tx.run, which rolls
+            // its own transaction back on the throw (JF-1084); a joined one stays its owner's to end.
+            if (!UniqueViolations.causedBy(e)) throw e;
+            inserted = false;
+        }
         if (inserted) {
             // Mirror set(): seed the cache for read-your-writes, evicting the entry
             // if the surrounding (not-yet-committed) transaction rolls back (JCLAW-832).

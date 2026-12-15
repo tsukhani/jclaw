@@ -17,6 +17,7 @@ import play.mvc.Util;
 import services.BreachedPasswordChecker;
 import services.ConfigService;
 import services.EventLogger;
+import services.Tx;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 import utils.AppClock;
@@ -374,7 +375,10 @@ public class ApiAuthController extends Controller {
             // ConfigService hiccup must never fail an otherwise-valid login.
             if (PasswordHasher.needsRehash(storedHash)) {
                 try {
-                    ConfigService.set(PASSWORD_HASH_KEY, PasswordHasher.hash(password));
+                    var rehashed = PasswordHasher.hash(password);
+                    // Its own transaction: a write failing in the login's would doom it, answering 500 and dropping
+                    // the new session (JF-1084).
+                    Tx.inOwnTransaction(() -> ConfigService.set(PASSWORD_HASH_KEY, rehashed));
                     EventLogger.info("auth", "Upgraded admin password hash to the current work factor");
                 }
                 catch (Exception e) {

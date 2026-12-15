@@ -7,6 +7,7 @@ import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import models.Config;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.ConfigService;
 import services.EventLogger;
 import services.McpServerService;
 import services.OperatorAlerts;
@@ -129,6 +131,7 @@ class McpProtocolFallbackTest extends UnitTest {
     @AfterEach
     void tearDown() throws Exception {
         McpConnectionManager.failProtocolSwitchWritesForTest(false);
+        McpConnectionManager.failAllowlistSyncsForTest(false);
         McpConnectionManager.shutdown();
         EventLogger.clear();
         McpConnectionManager.setBackoff(1_000, 30_000);
@@ -314,6 +317,39 @@ class McpProtocolFallbackTest extends UnitTest {
     void aSwitchThatCannotBeSavedInACallersTransactionIsLoggedAndAlertedAndTheCallStillGetsTheSwitchedFailure()
             throws Exception {
         assertUnsavedSwitch("unsaved-held", true);
+    }
+
+    @Test
+    void anAllowlistSyncThatFailsInACallersTransactionIsLoggedAndLeavesTheCallersWritesToCommit() throws Exception {
+        var name = "unsynced-held";
+        var server = seed(name, "", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState(name, McpServer.Status.CONNECTED);
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM mcp_allowlist_unsyncable_in_test").getResultList())).getMessage();
+        var callersKey = "jf1084.allowlist-sync." + System.nanoTime();
+
+        List<EventLogger.Captured> logged;
+        McpConnectionManager.failAllowlistSyncsForTest(true);
+        try {
+            // The switch to the handshake republishes the server's tools inside the tool call's caller's transaction.
+            logged = EventLogger.captureMatchingForTest(
+                    e -> e.category().equals("MCP_TOOL_REGISTER") && e.message().contains("'" + name + "'"),
+                    _ -> Tx.run(() -> {
+                        assertThrows(McpException.class,
+                                () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject()));
+                        ConfigService.set(callersKey, "kept");
+                    }));
+        } finally {
+            McpConnectionManager.failAllowlistSyncsForTest(false);
+        }
+
+        assertEquals(List.of("WARN Allowlist sync failed for '" + name + "': " + databaseFailure),
+                logged.stream().map(e -> e.level() + " " + e.message()).toList());
+        assertEquals("kept", Tx.run(() -> {
+            var config = Config.findByKey(callersKey);
+            return config == null ? null : config.value;
+        }), "the failed sync left the caller's transaction to commit");
     }
 
     private void assertUnsavedSwitch(String name, boolean inCallersTransaction) throws Exception {

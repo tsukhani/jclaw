@@ -1,6 +1,7 @@
 package services;
 
 import io.opentelemetry.context.Context;
+import jakarta.persistence.RollbackException;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import org.hibernate.Session;
@@ -12,6 +13,7 @@ import utils.VirtualThreads;
 
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -25,6 +27,8 @@ public class Tx {
 
     /** ShutdownJob names each teardown virtual thread {@code shutdown-<component>}. */
     private static final String SHUTDOWN_THREAD_PREFIX = "shutdown-";
+
+    public static final String CATEGORY = "transaction";
 
     private Tx() {}
 
@@ -61,6 +65,10 @@ public class Tx {
      * null for "no such row" is the common case, and an unbounded {@code <T>} under
      * {@code @NullMarked} would launder that null into a non-null-typed variable at
      * every call site (JCLAW-1160).
+     *
+     * @throws RollbackException with {@link DoomedTransaction#MESSAGE}, once the transaction this call opened is rolled
+     *         back, when an error the block caught doomed it after it saved or tried to save something; a call that
+     *         joined its caller's transaction leaves that to the transaction's owner
      */
     @SuppressWarnings("java:S112") // Generic RuntimeException is the correct wrapper for the type-erased Throwable from F.Function0
     public static <T extends @Nullable Object> T run(F.Function0<T> block) {
@@ -73,9 +81,23 @@ public class Tx {
                 throw new RuntimeException(t);
             }
         }
+        var doomed = new AtomicReference<RollbackException>();
         try {
-            return JPA.withTransaction("default", false, block);
+            return JPA.withTransaction("default", false, () -> {
+                WriteMark.clear();
+                T result = block.apply();
+                if (DoomedTransaction.onThisThread()) {
+                    // What JPA's own commit() throws for a doomed transaction: the fork rolls it back without one.
+                    var e = new RollbackException(DoomedTransaction.MESSAGE);
+                    doomed.set(e);
+                    throw e;
+                }
+                return result;
+            });
         } catch (Throwable t) {
+            // After the rollback, so a flush this triggers cannot join the doomed transaction; only by the call that
+            // threw it, so an outer Tx.run it passes through does not log it again.
+            if (t == doomed.get()) EventLogger.error(CATEGORY, null, null, DoomedTransaction.MESSAGE, t);
             if (t instanceof RuntimeException re) throw re;
             throw new RuntimeException(t);
         }

@@ -73,6 +73,11 @@ public class EventLogger {
     private static final CopyOnWriteArraySet<Listener> LISTENERS = new CopyOnWriteArraySet<>();
     private static final int BATCH_SIZE = 20;
 
+    static {
+        // DoomedTransaction is compiled ahead of the application and cannot name this class, so it is handed the sink.
+        DoomedTransaction.reportTo(line -> error(Tx.CATEGORY, line));
+    }
+
     /** Set at the start of graceful shutdown (by {@code ShutdownJob}).
      *  Once true, EventLogger logs to the file only and skips DB persistence:
      *  H2's own exit hook can still close the database at SIGTERM, in the cases
@@ -236,7 +241,10 @@ public class EventLogger {
         event.details = details;
         pending.add(event);
 
-        if (pending.size() >= BATCH_SIZE) {
+        // Never inside a transaction the thread holds: flush's Tx.run would join it, so one failed save would doom the
+        // caller's work and the caller's rollback would lose other threads' events (JF-1084). EventLogFlushJob writes
+        // the batch within 30 s instead.
+        if (pending.size() >= BATCH_SIZE && !JPA.isInsideTransaction()) {
             flush();
         }
     }

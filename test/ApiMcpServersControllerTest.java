@@ -24,6 +24,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.BackgroundProcesses;
 import services.ConfigService;
+import services.EventLogger;
 import services.McpServerService;
 import services.Tx;
 import tools.ShellExecTool;
@@ -289,6 +290,30 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         // Spin until the controller's commit is visible to a fresh Tx; normally one no-spin read.
         awaitCommitted(() -> AgentSkillAllowedTool.count("skillName = ?1", "mcp:clean") == 0L,
                 () -> "delete must cascade through stop() and clear allowlist rows; " + cleanupDiagnostics());
+    }
+
+    @Test
+    void aDeleteWhoseAllowlistClearHitsADatabaseErrorLogsItDeletesTheServerAndAnswers200() {
+        login();
+        var name = "unclearable-" + System.nanoTime();
+        var id = createHttpServer(name, "http://127.0.0.1:1/mcp", false);
+        var prefix = "Failed to clear allowlist for '%s': ".formatted(name);
+
+        McpConnectionManager.failAllowlistClearsForTest(true);
+        List<EventLogger.Captured> warned;
+        try {
+            warned = EventLogger.captureMatchingForTest(e -> e.message().startsWith(prefix), seen -> {
+                var resp = DELETE("/api/mcp-servers/" + id);
+                assertIsOk(resp);
+                assertEquals("{\"status\":\"ok\",\"deleted\":true}", getContent(resp));
+            });
+        } finally {
+            McpConnectionManager.failAllowlistClearsForTest(false);
+        }
+
+        assertEquals(List.of("WARN MCP_TOOL_UNREGISTER"),
+                warned.stream().map(e -> e.level() + " " + e.category()).toList());
+        assertNull(Tx.run(() -> McpServer.findByName(name)), "the failed clear left the delete to commit");
     }
 
     // ==================== JCLAW-1331: masked secrets written back ====================

@@ -10,6 +10,8 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import play.db.jpa.Model;
+import services.Tx;
+import utils.UniqueViolations;
 
 import java.util.List;
 
@@ -84,23 +86,30 @@ public class ToolApprovalGrant extends Model {
 
     /**
      * Persist an always-grant for {@code (agent, toolName)}, idempotent on the
-     * unique key: a no-op if a row already exists.
+     * unique key: a no-op if a row already exists. It commits in a transaction of
+     * its own, so a collision with a concurrent upsert, which dooms the transaction
+     * it hits, never reaches a caller's (JF-1084), and the grant stands whether or
+     * not a caller's commits.
      *
      * @param grantingChannel the channel the approval was tapped on
      * @param grantingPeer    the chat/channel id it was tapped in, or {@code null}
      */
     public static void upsert(Agent agent, String toolName, String grantingChannel, String grantingPeer) {
-        if (exists(agent.id, toolName)) return;
         try {
-            var grant = new ToolApprovalGrant();
-            grant.agent = agent;
-            grant.toolName = toolName;
-            grant.grantingChannel = grantingChannel;
-            grant.grantingPeer = grantingPeer;
-            grant.save();
-        } catch (PersistenceException _) {
+            Tx.inOwnTransaction(() -> {
+                if (exists(agent.id, toolName)) return;
+                var grant = new ToolApprovalGrant();
+                grant.agent = agent;
+                grant.toolName = toolName;
+                grant.grantingChannel = grantingChannel;
+                grant.grantingPeer = grantingPeer;
+                grant.save();
+            });
+        } catch (PersistenceException e) {
             // A concurrent upsert inserted the same (agent, tool) first and the unique
             // index rejected this one — idempotent, so treat the collision as success.
+            // Any other error left no grant, and the caller must not report one.
+            if (!UniqueViolations.causedBy(e)) throw e;
         }
     }
 }

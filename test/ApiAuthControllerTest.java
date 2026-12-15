@@ -1,9 +1,14 @@
 import controllers.ApiAuthController;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.EventLogger;
+
+import java.util.List;
 
 class ApiAuthControllerTest extends FunctionalTest {
 
@@ -134,6 +139,32 @@ class ApiAuthControllerTest extends FunctionalTest {
         var stored = storedHash();
         assertEquals("1000", stored.split(":")[1], stored);
         assertTrue(utils.PasswordHasher.verify("rightpass1", stored));
+    }
+
+    @Test
+    void aLoginWhoseHashUpgradeFailsInsideTheDatabaseStillSignsIn() throws Exception {
+        var weak = hashAt("rightpass1", 999);
+        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, weak));
+        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM config_unwritable_in_test").getResultList())).getMessage();
+
+        var response = new Http.Response[1];
+        List<EventLogger.Captured> logged;
+        ConfigService.failWritesForTest(ApiAuthController.PASSWORD_HASH_KEY);
+        try {
+            logged = EventLogger.captureMatchingForTest(
+                    e -> "auth".equals(e.category()) && e.message().startsWith("Password-hash upgrade"),
+                    _ -> response[0] = POST("/api/auth/login", "application/json",
+                            "{\"username\":\"admin\",\"password\":\"rightpass1\"}"));
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+
+        assertIsOk(response[0]);
+        assertNotNull(response[0].cookies.get("PLAY_SESSION"), "the login must still start a session");
+        assertEquals(List.of("WARN Password-hash upgrade failed (login still succeeds): " + databaseFailure),
+                logged.stream().map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(weak, storedHash());
     }
 
     @Test

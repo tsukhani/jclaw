@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import jobs.LatencyMetricCleanupJob;
+import models.Config;
 import models.LatencyMetric;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +55,28 @@ class LatencyMetricsTest extends UnitTest {
         assertNotNull(total.createdAt);
         var queue = rows.stream().filter(r -> "queue_wait".equals(r.segment)).findFirst().orElseThrow();
         assertNull(queue.agentId, "an agent-less sample persists with a null agentId");
+    }
+
+    @Test
+    void aFullBatchEnqueuedInsideATransactionWaitsForAFlushOutsideIt() {
+        var ch = "lm-tx-" + System.nanoTime();
+        var callersKey = "jf1084.latency-batch." + System.nanoTime();
+
+        var seenInside = Tx.run(() -> {
+            ConfigService.set(callersKey, "kept");
+            for (var i = 0; i < 105; i++) LatencyMetricRecorder.enqueue(null, ch, "total", i);
+            return LatencyMetric.count("channel = ?1", ch);
+        });
+
+        assertEquals(0L, seenInside, "the batch was written in the caller's transaction");
+        assertEquals("kept", Tx.run(() -> {
+            var config = Config.findByKey(callersKey);
+            return config == null ? null : config.value;
+        }));
+        assertEquals(0L, (long) Tx.run(() -> LatencyMetric.count("channel = ?1", ch)),
+                "the batch waits for a flush outside a transaction");
+        LatencyMetricRecorder.flush();
+        assertEquals(105L, (long) Tx.run(() -> LatencyMetric.count("channel = ?1", ch)));
     }
 
     @Test

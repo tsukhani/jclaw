@@ -1,3 +1,4 @@
+import jakarta.persistence.PersistenceException;
 import jobs.BreakerOutageRestoreJob;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
@@ -1037,6 +1038,23 @@ class OperatorAlertsTest extends UnitTest {
         assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
                 new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
         assertNull(record(name));
+    }
+
+    @Test
+    void aDestinationReadThatFailsInACallersTransactionThrowsAtTheCallerAndLeavesItsWritesToCommit() {
+        var callersKey = "alerts-test.callers-write-" + System.nanoTime();
+
+        Tx.run(() -> {
+            ConfigService.set(callersKey, "kept");
+            OperatorAlerts.failDestinationReadsForTest(true);
+            try {
+                assertThrows(PersistenceException.class, () -> OperatorAlerts.onUnreadableCredentials(1));
+            } finally {
+                OperatorAlerts.failDestinationReadsForTest(false);
+            }
+        });
+
+        assertEquals("kept", stored(callersKey), "the failed read left the caller's transaction to commit");
     }
 
     @Test

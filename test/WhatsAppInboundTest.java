@@ -18,8 +18,10 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongFunction;
 
@@ -406,6 +408,30 @@ class WhatsAppInboundTest extends UnitTest {
             assertFalse(isRecorded(id), "the claim commits with the hand-off, never ahead of it");
             assertEquals(List.of("Message received from 15550004444 in 15550004444"),
                     dispatched(binding, cloudDm(id, "15550004444")));
+        });
+    }
+
+    @Test
+    void aDeliveryRacingAnUncommittedClaimOfItsIdIsDroppedAsADuplicate() {
+        withDisabledCloudBinding(binding -> {
+            var id = uniqueId();
+            var holderClaimed = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var holder = RaceFixture.fork(() -> Tx.run(() -> {
+                var won = WhatsAppAcceptedMessage.claim(id, Instant.now());
+                holderClaimed.countDown();
+                RaceFixture.awaitLatch(release);
+                return won;
+            }));
+            RaceFixture.awaitLatch(holderClaimed);
+
+            var racer = RaceFixture.fork(() -> dispatched(binding, cloudDm(id, "15550005555")));
+            // Past the pre-check, which cannot see the holder's uncommitted row: held on it at the insert.
+            RaceFixture.awaitInsertRunningInto("whatsapp_accepted_message");
+            release.countDown();
+
+            assertTrue(holder.join());
+            assertEquals(List.of("Duplicate WhatsApp event " + id + " dropped"), racer.join());
         });
     }
 

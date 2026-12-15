@@ -7,8 +7,8 @@ import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import play.db.jpa.Model;
+import utils.UniqueViolations;
 
-import java.sql.SQLException;
 import java.time.Instant;
 
 /**
@@ -23,8 +23,6 @@ import java.time.Instant;
         indexes = @Index(name = "idx_wa_accepted_at", columnList = "accepted_at"))
 public class WhatsAppAcceptedMessage extends Model {
 
-    private static final String UNIQUE_VIOLATION = "23505";
-
     @Column(name = "wamid", nullable = false)
     public String wamid;
 
@@ -38,8 +36,10 @@ public class WhatsAppAcceptedMessage extends Model {
 
     /**
      * Record {@code wamid} as accepted at {@code at}; true when this call inserted it, false when
-     * it was already recorded. Must run inside a transaction of its own: a duplicate leaves that
-     * transaction rollback-only. Any failure other than the unique violation propagates.
+     * it was already recorded. Must run inside a transaction of its own: a claim that loses the
+     * insert to a concurrent one throws {@link AlreadyClaimed}, and the unique violation behind it
+     * leaves that transaction rollback-only, so its caller catches it outside the transaction
+     * (JF-1084). Any other failure propagates as it is.
      */
     public static boolean claim(String wamid, Instant at) {
         if (isRecorded(wamid)) return false;
@@ -50,15 +50,19 @@ public class WhatsAppAcceptedMessage extends Model {
             row.save();
             return true;
         } catch (PersistenceException e) {
-            if (!isUniqueViolation(e)) throw e;
-            return false;
+            if (!UniqueViolations.causedBy(e)) throw e;
+            throw new AlreadyClaimed(wamid, e);
         }
     }
 
-    private static boolean isUniqueViolation(Throwable e) {
-        for (var cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) return true;
+    /**
+     * A concurrent delivery claimed the id first. Thrown only by {@link #claim}'s own insert, so a
+     * unique violation that a later write in the claim's transaction hits, such as the hand-off's,
+     * is never taken for a duplicate.
+     */
+    public static final class AlreadyClaimed extends RuntimeException {
+        AlreadyClaimed(String wamid, PersistenceException cause) {
+            super("WhatsApp message " + wamid + " was claimed by a concurrent delivery", cause);
         }
-        return false;
     }
 }

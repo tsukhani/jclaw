@@ -12,6 +12,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.RestartService;
 import services.TimezoneResolver;
+import services.Tx;
 import utils.AppClock;
 import utils.DbPoolStats;
 
@@ -58,9 +59,18 @@ public final class DatabaseService {
     public static @Nullable Path backupsDirForTest;
     /** Test seam: replaces the {@code SELECT 1} probe. */
     public static @Nullable ProbeForTest probeForTest;
+    private static volatile boolean probeFailsInDatabaseForTest;
     /** Test seam: replaces H2's {@code BACKUP TO}, which the in-memory test database refuses; it writes the zip. */
     @SuppressWarnings("java:S3077") // a test seam swapped whole, never changed in place
     private static volatile @Nullable OnlineCopyForTest onlineCopyOverride;
+
+    /**
+     * Test seam: whether the real probe, which {@link #probeForTest} replaces, fails inside the database ahead of its
+     * query, as when the database cannot answer. Process-wide, so it reaches a probe run on a thread of its own.
+     */
+    public static void failProbeInDatabaseForTest(boolean fail) {
+        probeFailsInDatabaseForTest = fail;
+    }
 
     /** Replaces the online copy with {@code seam}, or restores H2's {@code BACKUP TO} when it is null. */
     public static void setOnlineCopyForTest(@Nullable OnlineCopyForTest seam) {
@@ -557,7 +567,14 @@ public final class DatabaseService {
         } else {
             var started = System.nanoTime();
             try {
-                JPA.em().createNativeQuery("SELECT 1").getSingleResult();
+                // Its own transaction: a probe that fails inside the database dooms the one it runs in, and the status
+                // request's would then answer 500 exactly when the database is unhealthy (JF-1084).
+                Tx.inOwnTransaction(() -> {
+                    if (probeFailsInDatabaseForTest) {
+                        JPA.em().createNativeQuery("SELECT * FROM database_probe_unanswerable_in_test").getResultList();
+                    }
+                    return JPA.em().createNativeQuery("SELECT 1").getSingleResult();
+                });
                 probeMs = (System.nanoTime() - started) / 1_000_000;
             } catch (RuntimeException e) {
                 probeError = firstLine(e.getMessage());

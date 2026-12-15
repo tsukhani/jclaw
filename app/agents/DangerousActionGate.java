@@ -719,7 +719,7 @@ public final class DangerousActionGate {
     private static void recordAlwaysGrant(Agent agent, @Nullable String toolName, String channelName,
                                           @Nullable String grantingPeer, String outcomeName) {
         GRANTS.add(grantKey(agent.id, toolName));
-        Tx.run(() -> ToolApprovalGrant.upsert(agent, toolName, channelName, grantingPeer));
+        ToolApprovalGrant.upsert(agent, toolName, channelName, grantingPeer);
         EventLogger.info(LOG_CATEGORY, agent.name, channelName,
                 "Dangerous tool '%s' approved (%s) — future calls won't re-prompt (persisted)"
                         .formatted(toolName, outcomeName));

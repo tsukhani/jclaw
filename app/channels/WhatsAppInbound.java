@@ -55,7 +55,14 @@ public final class WhatsAppInbound {
 
         // The claim commits only after the hand-off, so a crash before the hand-off leaves
         // Meta's redelivery unclaimed rather than dropped (JCLAW-1520).
-        if (!Boolean.TRUE.equals(Tx.run(() -> claimAndHandOff(binding, msg)))) {
+        boolean served;
+        try {
+            served = Boolean.TRUE.equals(Tx.run(() -> claimAndHandOff(binding, msg)));
+        } catch (WhatsAppAcceptedMessage.AlreadyClaimed _) {
+            // Outside Tx.run, which has rolled back the transaction the lost claim doomed (JF-1084).
+            served = false;
+        }
+        if (!served) {
             EventLogger.info(CATEGORY_CHANNEL, null, CHANNEL_WHATSAPP,
                     "Duplicate WhatsApp event %s dropped".formatted(msg.messageId()));
         }

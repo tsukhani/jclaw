@@ -4,11 +4,8 @@ import play.test.UnitTest;
 import services.Tx;
 
 import java.time.Instant;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-1520: {@link WhatsAppAcceptedMessage#claim} is the WhatsApp inbound dedup. Each claim runs
@@ -20,20 +17,16 @@ class WhatsAppAcceptedMessageTest extends UnitTest {
         return "wamid.claim-" + System.nanoTime();
     }
 
-    private static <T> CompletableFuture<T> fork(Supplier<T> block) {
-        var result = new CompletableFuture<T>();
-        Thread.ofPlatform().start(() -> {
-            try {
-                result.complete(block.get());
-            } catch (Throwable t) {
-                result.completeExceptionally(t);
-            }
-        });
-        return result;
-    }
-
+    /**
+     * Whether claiming {@code id} won; a lost insert race is caught as the inbound dispatch catches it, outside the
+     * claim's transaction.
+     */
     private static boolean claim(String id) {
-        return Tx.run(() -> WhatsAppAcceptedMessage.claim(id, Instant.now()));
+        try {
+            return Tx.run(() -> WhatsAppAcceptedMessage.claim(id, Instant.now()));
+        } catch (WhatsAppAcceptedMessage.AlreadyClaimed _) {
+            return false;
+        }
     }
 
     private static boolean isRecorded(String id) {
@@ -66,26 +59,17 @@ class WhatsAppAcceptedMessageTest extends UnitTest {
         var id = uniqueId();
         var holderClaimed = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var holder = fork(() -> Tx.run(() -> {
+        var holder = RaceFixture.fork(() -> Tx.run(() -> {
             var won = WhatsAppAcceptedMessage.claim(id, Instant.now());
             holderClaimed.countDown();
-            try {
-                assertTrue(release.await(10, TimeUnit.SECONDS));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
+            RaceFixture.awaitLatch(release);
             return won;
         }));
-        assertTrue(holderClaimed.await(10, TimeUnit.SECONDS));
+        RaceFixture.awaitLatch(holderClaimed);
 
-        var racer = fork(() -> Tx.run(() -> WhatsAppAcceptedMessage.claim(id, Instant.now())));
-        try {
-            // H2 holds the racer on the uncommitted row until the holder ends, or reports it at once.
-            racer.get(500, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException _) {
-            // still waiting on the holder's transaction
-        }
+        var racer = RaceFixture.fork(() -> claim(id));
+        // Past the pre-check, which cannot see the holder's uncommitted row: held on it at the insert.
+        RaceFixture.awaitInsertRunningInto("whatsapp_accepted_message");
         release.countDown();
 
         assertTrue(holder.get(10, TimeUnit.SECONDS));

@@ -109,6 +109,8 @@ public final class McpConnectionManager {
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private static volatile boolean protocolSwitchWritesFailForTest;
+    private static volatile boolean allowlistClearsFailForTest;
+    private static volatile boolean allowlistSyncsFailForTest;
 
     /** JCLAW-1168: every failing call here costs the full {@link #DEFAULT_REQUEST_TIMEOUT}, and a
      *  turn rarely makes ten calls to one server, so three timeouts in a row is what opens it. */
@@ -582,8 +584,9 @@ public final class McpConnectionManager {
     /** Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. */
     private static void recordProtocolSwitch(Entry entry, McpServer server, String reason) {
         if (server.id != null) {
+            var serverId = server.id;
             try {
-                saveProtocolSwitch(server.id, reason);
+                Tx.inOwnTransaction(() -> saveProtocolSwitch(serverId, reason));
             } catch (RuntimeException _) { /* best effort persistence */ }
         }
         announceProtocolSwitch(entry, server, reason);
@@ -764,6 +767,22 @@ public final class McpConnectionManager {
      */
     public static void failProtocolSwitchWritesForTest(boolean fail) {
         protocolSwitchWritesFailForTest = fail;
+    }
+
+    /**
+     * Test seam: whether each allowlist clear fails inside the database ahead of its delete, as when the database cannot
+     * be written. Process-wide, so it reaches a clear made on a thread of its own.
+     */
+    public static void failAllowlistClearsForTest(boolean fail) {
+        allowlistClearsFailForTest = fail;
+    }
+
+    /**
+     * Test seam: whether each allowlist sync after a tool-list change fails inside the database ahead of its writes,
+     * as when the database cannot be written. Process-wide, so it reaches a sync made on a thread of its own.
+     */
+    public static void failAllowlistSyncsForTest(boolean fail) {
+        allowlistSyncsFailForTest = fail;
     }
 
     /** The backoff before the last reopen of {@code serverName}'s tools/list_changed stream; 0 before any. */
@@ -1139,9 +1158,16 @@ public final class McpConnectionManager {
         // JCLAW-32: keep the DB-authoritative allowlist in sync with the
         // in-memory ToolRegistry on every tool-list change. Idempotent —
         // McpAllowlist.registerForAllAgents clears the prior set first so
-        // a shrinking tool list doesn't leave orphaned grants.
+        // a shrinking tool list doesn't leave orphaned grants. Its own transaction:
+        // a protocol switch runs this inside a tool call's caller's, which a failed
+        // sync must not doom (JF-1084).
         try {
-            Tx.run(() -> McpAllowlist.registerForAllAgents(serverName, defs));
+            Tx.inOwnTransaction(() -> {
+                if (allowlistSyncsFailForTest) {
+                    JPA.em().createNativeQuery("SELECT * FROM mcp_allowlist_unsyncable_in_test").getResultList();
+                }
+                McpAllowlist.registerForAllAgents(serverName, defs);
+            });
         } catch (RuntimeException e) {
             EventLogger.warn("MCP_TOOL_REGISTER",
                     "Allowlist sync failed for '%s': %s".formatted(serverName, e.getMessage()));
@@ -1152,7 +1178,8 @@ public final class McpConnectionManager {
      *  the same tx as the {@code MCP_TOOL_UNREGISTER} log entry, so the
      *  audit trail can never disagree with the live row state. Used by
      *  every disconnect path: explicit {@link #stop}, watchdog teardown,
-     *  and connect-failure rollback. */
+     *  and connect-failure rollback. That tx is its own, so a failure it
+     *  logs leaves a caller's, such as a server delete's, to commit. */
     private static void clearAllowlistAndAudit(String serverName) {
         // During graceful shutdown JPA is tearing down, so this DELETE cannot begin a
         // transaction — and it is redundant: the next boot's registerForAllAgents clears the
@@ -1160,7 +1187,10 @@ public final class McpConnectionManager {
         // avoids a spurious "begin transaction failed" WARN; runtime disconnects still revoke.
         if (EventLogger.isShuttingDown()) return;
         try {
-            Tx.run(() -> {
+            Tx.inOwnTransaction(() -> {
+                if (allowlistClearsFailForTest) {
+                    JPA.em().createNativeQuery("SELECT * FROM mcp_allowlist_unclearable_in_test").getResultList();
+                }
                 int removed = McpAllowlist.unregister(serverName);
                 if (removed == 0) return;
                 var ev = new EventLog();
@@ -1236,7 +1266,7 @@ public final class McpConnectionManager {
         var truncated = error != null && error.length() > McpServer.LAST_ERROR_MAX_CHARS
                 ? error.substring(0, McpServer.LAST_ERROR_MAX_CHARS) : error;
         try {
-            Tx.run(() -> JPA.em().createQuery(
+            Tx.inOwnTransaction(() -> JPA.em().createQuery(
                         "UPDATE McpServer s SET s.status = :status, s.lastError = :err, s.updatedAt = :now WHERE s.id = :id")
                         .setParameter("status", status)
                         .setParameter("err", truncated)
@@ -1249,7 +1279,8 @@ public final class McpConnectionManager {
     private static void persistTurnedOff(Long serverId, String lastError) {
         if (serverId == null) return;
         try {
-            Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.enabled = false, s.status = :status,"
+            Tx.inOwnTransaction(() -> JPA.em()
+                    .createQuery("UPDATE McpServer s SET s.enabled = false, s.status = :status,"
                             + " s.lastError = :err, s.lastDisconnectedAt = :now, s.turnedOffAt = :now, s.updatedAt = :now"
                             + " WHERE s.id = :id")
                     .setParameter("status", McpServer.Status.ERROR)
@@ -1278,7 +1309,7 @@ public final class McpConnectionManager {
                         "UPDATE McpServer s SET s.lastDisconnectedAt = :now, s.updatedAt = :now WHERE s.id = :id";
                 default -> throw new IllegalArgumentException("Unsupported timestamp column: " + column);
             };
-            Tx.run(() -> JPA.em().createQuery(jpql)
+            Tx.inOwnTransaction(() -> JPA.em().createQuery(jpql)
                         .setParameter("now", AppClock.now())
                         .setParameter("id", serverId)
                         .executeUpdate());
@@ -1288,7 +1319,7 @@ public final class McpConnectionManager {
     private static void persistProtocolVersion(Long serverId, @Nullable String version) {
         if (serverId == null) return;
         try {
-            saveProtocolVersion(serverId, version);
+            Tx.inOwnTransaction(() -> saveProtocolVersion(serverId, version));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
@@ -1302,7 +1333,8 @@ public final class McpConnectionManager {
     private static void persistProbeTimedOut(Long serverId) {
         if (serverId == null) return;
         try {
-            Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.probeTimedOutAt = :now WHERE s.id = :id")
+            Tx.inOwnTransaction(() -> JPA.em()
+                        .createQuery("UPDATE McpServer s SET s.probeTimedOutAt = :now WHERE s.id = :id")
                         .setParameter("now", AppClock.now())
                         .setParameter("id", serverId)
                         .executeUpdate());

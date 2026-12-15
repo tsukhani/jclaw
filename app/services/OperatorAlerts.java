@@ -85,6 +85,7 @@ public final class OperatorAlerts {
     private static volatile boolean recordsRestored;
     private static volatile boolean recordReadsFailForTest;
     private static volatile boolean recordWritesFailForTest;
+    private static volatile boolean destinationReadsFailForTest;
 
     private static final List<Consumer<String>> LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> PERSONA_LISTENERS = new CopyOnWriteArrayList<>();
@@ -356,6 +357,7 @@ public final class OperatorAlerts {
         recordsRestored = false;
         recordReadsFailForTest = false;
         recordWritesFailForTest = false;
+        destinationReadsFailForTest = false;
     }
 
     /**
@@ -372,6 +374,14 @@ public final class OperatorAlerts {
      */
     public static void failRecordWritesForTest(boolean fail) {
         recordWritesFailForTest = fail;
+    }
+
+    /**
+     * Test seam: whether each read of the alert destination fails inside the database, as when it cannot be read.
+     * Process-wide, so it reaches a read made on a thread of its own.
+     */
+    public static void failDestinationReadsForTest(boolean fail) {
+        destinationReadsFailForTest = fail;
     }
 
     /**
@@ -668,8 +678,14 @@ public final class OperatorAlerts {
         }
     }
 
+    /** Read in a transaction of its own, so a read that fails inside the database leaves a caller's to commit. */
     private static @Nullable String destination() {
-        var spec = ConfigService.get(KEY);
+        var spec = Tx.inOwnTransaction(() -> {
+            if (destinationReadsFailForTest) {
+                JPA.em().createNativeQuery("SELECT * FROM alert_destination_unreadable_in_test").getResultList();
+            }
+            return ConfigService.get(KEY);
+        });
         return spec == null || spec.isBlank() ? null : spec.trim();
     }
 }

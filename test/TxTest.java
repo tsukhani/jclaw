@@ -1,4 +1,8 @@
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.FlushModeType;
+import jakarta.persistence.NoResultException;
+import jakarta.persistence.PersistenceException;
+import jakarta.persistence.RollbackException;
 import models.EventLog;
 import org.hibernate.Session;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
@@ -8,7 +12,10 @@ import play.db.jpa.JPA;
 import play.libs.F;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.DoomedTransaction;
+import services.EventLogger;
 import services.Tx;
+import services.WriteMark;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -92,6 +99,151 @@ class TxTest extends UnitTest {
         }));
         assertEquals("boom", thrown.getMessage());
         assertNull(thrown.getCause(), "RuntimeException must not be wrapped");
+    }
+
+    // --- JF-1084: a transaction an error caught inside it doomed fails visibly ---
+
+    @Test
+    void aBlockThatWroteAndThenCaughtADatabaseErrorThrowsThatNothingWasSavedAndLogsItOnce() {
+        var events = EventLogger.captureForTest(() -> {
+            var thrown = assertThrows(RollbackException.class, () -> Tx.run(() -> {
+                eventRow("tx-test.doomed").save();
+                doomWithACaughtDatabaseError();
+                return "reported as saved";
+            }));
+            assertEquals(DoomedTransaction.MESSAGE, thrown.getMessage());
+        });
+
+        assertEquals(0L, rows("tx-test.doomed"));
+        assertEquals(List.of("ERROR " + DoomedTransaction.MESSAGE), doomedLines(events));
+    }
+
+    @Test
+    void aBlockThatCatchesAnErrorThatDoesNotDoomTheTransactionReturnsAndCommits() {
+        // JPA leaves a transaction it reports NoResultException in to commit, unlike a database error.
+        var events = EventLogger.captureForTest(() -> assertEquals("saved", Tx.run(() -> {
+            eventRow("tx-test.not-doomed").save();
+            try {
+                JPA.em().createQuery("select e from EventLog e where e.id = -1", EventLog.class).getSingleResult();
+                fail("control: no row has id -1");
+            } catch (NoResultException _) {
+                // carried on from
+            }
+            return "saved";
+        })));
+
+        assertEquals(1L, rows("tx-test.not-doomed"));
+        assertEquals(List.of(), doomedLines(events));
+    }
+
+    @Test
+    void aJoinedBlockThatDoomsItsCallersTransactionReturnsAndTheCallersTxRunThrows() {
+        var joined = new AtomicReference<String>();
+        var events = EventLogger.captureForTest(() -> assertThrows(RollbackException.class, () -> Tx.run(() -> {
+            eventRow("tx-test.callers").save();
+            joined.set(Tx.run(() -> {
+                doomWithACaughtDatabaseError();
+                return "returned to the caller";
+            }));
+            return null;
+        })));
+
+        assertEquals("returned to the caller", joined.get());
+        assertEquals(0L, rows("tx-test.callers"));
+        assertEquals(List.of("ERROR " + DoomedTransaction.MESSAGE), doomedLines(events));
+    }
+
+    @Test
+    void aDoomedOwnTransactionThrowsAtItsCallerAndIsLoggedOnlyWhereItRolledBack() {
+        // The own transaction logs on a thread of its own, and nothing names this test there: any doomed transaction
+        // the JVM logs meanwhile counts, and would itself be a defect to fix.
+        var events = EventLogger.captureMatchingForTest(e -> Tx.CATEGORY.equals(e.category()),
+                seen -> assertThrows(RollbackException.class, () -> Tx.run(() -> {
+                    eventRow("tx-test.outer").save();
+                    Tx.inOwnTransaction(() -> {
+                        eventRow("tx-test.own").save();
+                        doomWithACaughtDatabaseError();
+                    });
+                })));
+
+        assertEquals(0L, rows("tx-test.outer"));
+        assertEquals(0L, rows("tx-test.own"));
+        assertEquals(1, events.size(), () -> "logged by the own transaction, not again by its caller's: " + events);
+    }
+
+    @Test
+    void aReadOnlyBlockThatCatchesADatabaseErrorReturnsItsValueAndLogsNothing() {
+        var events = EventLogger.captureForTest(() -> assertEquals("read", Tx.run(() -> {
+            EventLog.count("category = ?1", "tx-test.read-only");
+            doomWithACaughtDatabaseError();
+            return "read";
+        })));
+
+        assertEquals(List.of(), doomedLines(events));
+    }
+
+    @Test
+    void aBlockWithAnUnflushedChangeThatCatchesADatabaseErrorThrows() {
+        var thrown = assertThrows(RollbackException.class, () -> Tx.run(() -> {
+            // So the failing query does not flush the insert first: the change must still be pending at the check.
+            JPA.em().setFlushMode(FlushModeType.COMMIT);
+            JPA.em().persist(eventRow("tx-test.unflushed"));
+            doomWithACaughtDatabaseError();
+            assertFalse(WriteMark.isSet(), "control: no statement that may write ran, so only the pending change counts");
+            return "reported as saved";
+        }));
+
+        assertEquals(DoomedTransaction.MESSAGE, thrown.getMessage());
+        assertEquals(0L, rows("tx-test.unflushed"));
+    }
+
+    @Test
+    void aFailedWriteAloneThrowsAsAnAttemptToSave() {
+        var thrown = assertThrows(RollbackException.class, () -> Tx.run(() -> {
+            try {
+                JPA.em().createNativeQuery("INSERT INTO tx_test_no_such_table VALUES (1)").executeUpdate();
+                fail("control: the insert must fail inside the database");
+            } catch (PersistenceException _) {
+                // Caught and carried on from, as an optional write's site does.
+            }
+            return "reported as saved";
+        }));
+
+        assertEquals(DoomedTransaction.MESSAGE, thrown.getMessage());
+    }
+
+    @Test
+    void aBlockThatNeverTouchesTheDatabaseLeavesItsEntityManagerUnopened() {
+        var context = Tx.run(() -> JPA.currentEntityManager.get().get(JPA.DEFAULT));
+
+        assertFalse(context.materialized, "the check opened an entity manager the block never asked for");
+    }
+
+    private static void doomWithACaughtDatabaseError() {
+        try {
+            JPA.em().createNativeQuery("SELECT * FROM tx_test_no_such_table").getResultList();
+            fail("control: the query must fail inside the database");
+        } catch (PersistenceException _) {
+            // Caught and carried on from, as the code the guard is for does.
+        }
+    }
+
+    private static EventLog eventRow(String category) {
+        var row = new EventLog();
+        row.level = "INFO";
+        row.category = category;
+        row.message = "written in the block";
+        row.timestamp = Instant.now();
+        return row;
+    }
+
+    private static long rows(String category) {
+        return Tx.run(() -> EventLog.count("category = ?1", category));
+    }
+
+    private static List<String> doomedLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> Tx.CATEGORY.equals(e.category()))
+                .map(e -> e.level() + " " + e.message()).toList();
     }
 
     // --- afterCommit: eviction ordering (JCLAW-1042) ---
