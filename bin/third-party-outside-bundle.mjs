@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes gradle/third-party-outside-bundle.json: what an install puts in place outside the release bundle, with each
 // component's license — the sidecars' Python packages and the native binaries those packages bundle, the Docker
-// image's OS packages, and the ffmpeg Playwright downloads on first use — for THIRD-PARTY-NOTICES.md (JF-594).
+// image's OS packages, and what Playwright and sherpa-onnx download on first use — for THIRD-PARTY-NOTICES.md (JF-594).
 // Contract and exit codes: bin/README.md.
 
 import { spawnSync } from "node:child_process";
@@ -16,7 +16,14 @@ import { browsersPath, lockedDriverVersion, pinnedRevisions } from "./playwright
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 export const INVENTORY = join("gradle", "third-party-outside-bundle.json");
 export const KINDS = ["sidecar-package", "bundled-binary", "image-package", "first-use-download"];
-const SECTIONS = { sidecars: ["sidecar-package", "bundled-binary"], image: ["image-package"], playwright: ["first-use-download"] };
+const SHERPA_USES = ["JVM-native speech engine", "voice detector"];
+// Each section owns the components it writes, so rewriting one keeps every other section's.
+const SECTIONS = {
+  sidecars: (c) => c.kind === "sidecar-package" || c.kind === "bundled-binary",
+  image: (c) => c.kind === "image-package",
+  playwright: (c) => c.kind === "first-use-download" && (c.usedBy ?? []).includes("browser tool"),
+  sherpa: (c) => c.kind === "first-use-download" && (c.usedBy ?? []).some((u) => SHERPA_USES.includes(u)),
+};
 const DEFAULT_IMAGE = "ghcr.io/tsukhani/jclaw";
 const IMAGE_PLATFORMS = ["linux/amd64", "linux/arm64"];
 const TRIPLETS = { "linux/amd64": "x86_64-linux-gnu", "linux/arm64": "aarch64-linux-gnu" };
@@ -32,12 +39,14 @@ const PLAYWRIGHT_ZIPS = {
   "macos-arm64": ["ffmpeg-mac-arm64.zip", "ffmpeg-mac"], "linux-x86_64": ["ffmpeg-linux.zip", "ffmpeg-linux"],
   "linux-arm64": ["ffmpeg-linux-arm64.zip", "ffmpeg-linux"],
 };
+// The same three platforms, by sherpa-onnx's own names (services.voice.SherpaNative).
+const SHERPA_PLATFORMS = ["osx-aarch64", "linux-x64", "linux-aarch64"];
 
 const USAGE = `Usage: node bin/third-party-outside-bundle.mjs [--only <sections>] [--image <ref>]
        node bin/third-party-outside-bundle.mjs --check
 
-  (none)            rewrite ${INVENTORY}: every section, reading uv, PyPI, the image and Playwright's builds
-  --only <list>     rewrite only these comma-separated sections (sidecars, image, playwright), keeping the others
+  (none)            rewrite ${INVENTORY}: every section, reading uv, PyPI, the image, Playwright's builds and sherpa-onnx's
+  --only <list>     rewrite only these comma-separated sections (sidecars, image, playwright, sherpa), keeping the others
   --image <ref>     the image to read (default ${DEFAULT_IMAGE}:v<the version in conf/application.conf>)
   --check           read nothing outside the clone; exit 1 when ${INVENTORY} is malformed, carries a reason, or
                     differs from what a sidecar declares or sets
@@ -1314,6 +1323,86 @@ async function playwrightSection(log) {
   return { components: [component], problems, source: { read: today(), driver, revision, cachedBuildsRead: local } };
 }
 
+// ── sherpa-onnx ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The sherpa-onnx release installs download (SherpaNative.VERSION, which SherpaNativeTest keeps equal to the classpath jar's). */
+export function sherpaNativeVersion(javaSource) {
+  return /\bString\s+VERSION\s*=\s*"([^"]+)"/.exec(javaSource ?? "")?.[1] ?? null;
+}
+
+/** The voice archives the JVM-native speech engine downloads (TtsJvmEngine.SPECS), by their extracted folder names. */
+export function sherpaVoices(javaSource) {
+  return [...(javaSource ?? "").matchAll(/new Spec\(RELEASE \+ "([^"/]+)\.tar\.bz2"/g)].map((m) => m[1]).sort();
+}
+
+/**
+ * True when a JNI library has eSpeak NG compiled in: two of its internal functions beside the names of the data tables
+ * its own code opens. A library linking a separate libespeak-ng would name only its public espeak_ API, which the
+ * Linux builds of sherpa-onnx 1.13.4 do not even name as espeak_ng_Initialize.
+ */
+export function hasEspeakNg(binary) {
+  return ["SelectTranslator", "LoadDictionary", "phontab", "phonindex", "intonations"].every((marker) => binary.includes(marker));
+}
+
+async function sherpaSection(log) {
+  const version = sherpaNativeVersion(readFileSync(join(PROJECT_ROOT, "app", "services", "voice", "SherpaNative.java"), "utf8"));
+  if (!version) throw new Error("app/services/voice/SherpaNative.java names no VERSION");
+  const voices = sherpaVoices(readFileSync(join(PROJECT_ROOT, "app", "services", "tts", "TtsJvmEngine.java"), "utf8"));
+  if (!voices.length) throw new Error("app/services/tts/TtsJvmEngine.java names no voice archive");
+  const problems = [];
+  const carrying = [];
+  for (const classifier of SHERPA_PLATFORMS) {
+    const url = `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version}/sherpa-onnx-native-lib-${classifier}-v${version}.jar`;
+    const zip = new RemoteZip(url);
+    const entry = (await zip.entries()).find((e) => /\/libsherpa-onnx-jni\.(?:so|dylib)$/.test(e.name));
+    if (!entry) {
+      problems.push(`${url} holds no libsherpa-onnx-jni`);
+      continue;
+    }
+    const found = hasEspeakNg(await zip.read(entry));
+    log(`sherpa-onnx ${version} ${classifier}: eSpeak NG ${found ? "compiled in" : "not found"}`);
+    if (found) carrying.push(classifier);
+    else problems.push(`${url}: no eSpeak NG in ${entry.name}; the jar's record in gradle/third-party-licenses.json names it`);
+  }
+  // The voices are too large to read through ranges; an extracted copy, where this clone holds one, must still carry the data.
+  const extracted = voices.filter((v) => existsSync(join(PROJECT_ROOT, "data", "tts-models", "sherpa", v)));
+  for (const v of extracted.filter((v) => !existsSync(join(PROJECT_ROOT, "data", "tts-models", "sherpa", v, "espeak-ng-data")))) {
+    problems.push(`data/tts-models/sherpa/${v} holds no espeak-ng-data`);
+  }
+  const install = "Downloaded the first time the JVM-native speech engine or the voice detector runs: into the install's data folder, "
+    + "onto the data volume in the Docker image";
+  const espeak = "https://github.com/espeak-ng/espeak-ng";
+  const components = [
+    {
+      kind: "first-use-download", name: "sherpa-onnx native library, with ONNX Runtime", versions: [version], license: "Apache-2.0 AND MIT",
+      licenseFrom: "sherpa-onnx's LICENSE (Apache 2.0) and ONNX Runtime's (MIT); the jar's POM declares none",
+      source: "https://github.com/k2-fsa/sherpa-onnx", usedBy: SHERPA_USES, install,
+    },
+    {
+      kind: "first-use-download", name: "eSpeak NG data", versions: voices.map((v) => `as bundled in the ${v} voice`), license: "GPL-3.0-or-later",
+      licenseFrom: `eSpeak NG's own license: the espeak-ng-data folder each voice archive holds is eSpeak NG's dictionaries and phoneme tables${
+        extracted.length ? `, found in the extracted ${extracted.join(" and ")}` : ""}`,
+      source: espeak, usedBy: ["JVM-native speech engine"],
+      install: "Downloaded with its voice, when the operator downloads one under Settings > Speech: into the install's data folder, "
+        + "onto the data volume in the Docker image",
+    },
+  ];
+  if (carrying.length) {
+    components.push({
+      kind: "first-use-download", name: "eSpeak NG", versions: [`as compiled into sherpa-onnx native library ${version}`], license: "GPL-3.0-or-later",
+      licenseFrom: `eSpeak NG's own license; found in libsherpa-onnx-jni by its internal functions and the data tables it opens, for ${carrying.join(", ")}`,
+      source: espeak, usedBy: SHERPA_USES, install,
+    });
+  }
+  for (const c of components) c.copyleftOnly = isCopyleftOnly(c.license);
+  return { components, problems, source: { read: today(), version, platforms: carrying, voices, voicesExtracted: extracted } };
+}
+
+/** The inventory with [section]'s components replaced by [fresh], every other section's kept. */
+export function replaceSection(components, section, fresh) {
+  return [...components.filter((c) => !SECTIONS[section](c)), ...fresh];
+}
+
 // ── Inventory ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export function compareVersions(a, b) {
@@ -1336,7 +1425,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const HEADER = {
   comment: "Generated by bin/third-party-outside-bundle.mjs; do not edit by hand. What an install puts in place outside "
     + "the release bundle, which THIRD-PARTY-NOTICES.md lists apart: the sidecars' Python packages and the native "
-    + "binaries those packages bundle, the Docker image's OS packages, and the ffmpeg Playwright downloads on first use.",
+    + "binaries those packages bundle, the Docker image's OS packages, and what Playwright and sherpa-onnx download on first use.",
   copyleftRule: "copyleftOnly is true when every way to take the component's license includes a GPL, LGPL or AGPL "
     + "license, any version, with or without an exception (JF-519). Why JClaw puts each such component in place is "
     + "written by hand under copyleftOutsideBundle in gradle/third-party-licenses.json, never here.",
@@ -1436,9 +1525,10 @@ async function main(argv) {
       let result;
       if (section === "sidecars") result = await sidecarSection(log);
       else if (section === "image") result = imageSection(args.image ?? defaultImage(), log);
-      else result = await playwrightSection(log);
+      else if (section === "playwright") result = await playwrightSection(log);
+      else result = await sherpaSection(log);
       sources[section] = result.source;
-      components = [...components.filter((c) => !SECTIONS[section].includes(c.kind)), ...result.components];
+      components = replaceSection(components, section, result.components);
       problems.push(...result.problems);
     }
   } catch (e) {

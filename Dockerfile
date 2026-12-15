@@ -40,8 +40,8 @@
 # instead of the target's. Emulated (the Jenkins agent registers QEMU binfmt to
 # produce arm64), the forked playPrecompile JVM ran ~21x slower and then
 # deadlocked in JVM shutdown after logging "Done.", hanging the build until the
-# pipeline timeout. Everything this stage emits is arch-neutral except
-# sherpa-onnx's native lib, which -PtargetArch selects for the target below.
+# pipeline timeout. Everything this stage emits is arch-neutral: the bundle
+# carries no sherpa-onnx native lib, which JClaw fetches on first use (JF-1097).
 # Major tag plus digest: Azul re-pushes version tags with OS updates, so only a
 # digest is reproducible, and Renovate bumps it on each push.
 FROM --platform=$BUILDPLATFORM azul/zulu-openjdk:25@sha256:619853c48bc54a7f79c610dfdc3c8025fa34f196de471cd22cd8c769dbabbe4d AS bundle-stage
@@ -51,9 +51,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # TARGETARCH and BUILDARCH are buildx-provided global ARGs (amd64, arm64,
 # …) that have to be redeclared inside each stage that wants to read them;
 # without the ARG lines they stay empty in this stage's RUN commands.
-# TARGETARCH picks the sherpa-onnx native lib (-PtargetArch, the one
-# arch-specific artifact in the dependency graph); both key the cache
-# mounts below.
+# Both key the cache mounts below.
 ARG TARGETARCH
 ARG BUILDARCH
 
@@ -177,7 +175,7 @@ RUN --mount=type=cache,target=/root/.gradle,id=gradle-${BUILDARCH}-${TARGETARCH}
     --mount=type=cache,target=/root/.cache/pnpm-store \
     --mount=type=cache,target=/src/frontend/node_modules,id=node_modules-${BUILDARCH}-${TARGETARCH} \
     git init -q && \
-    ./gradlew --no-daemon playBundle -PtargetArch=${TARGETARCH} && \
+    ./gradlew --no-daemon playBundle && \
     mkdir /staging && \
     unzip -q dist/jclaw-bundle.zip -d /staging && \
     rm dist/jclaw-bundle.zip

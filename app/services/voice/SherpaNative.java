@@ -23,9 +23,9 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Where sherpa-onnx's native libraries come from (JF-188). Gradle puts only the build host's native-lib jar on
- * the classpath, and the release bundle is built on Linux x64, so the bundle carries none: a bundle install
- * fetches its own platform's jar on first use, checks it against a pinned SHA-256, and points sherpa at the
- * libraries extracted from it. {@link #VERSION} must track the sherpa-onnx jar on the classpath;
+ * the classpath, and its JNI library has eSpeak NG (GPL-3.0-or-later) compiled in, so no bundle carries one, the
+ * Docker image's included (JF-1097): an install fetches its own platform's jar on first use, checks it against a
+ * pinned SHA-256, and points sherpa at the libraries extracted from it. {@link #VERSION} must track the sherpa-onnx jar on the classpath;
  * SherpaNativeTest fails when a bump changes it.
  */
 public final class SherpaNative {

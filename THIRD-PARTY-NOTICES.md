@@ -1095,7 +1095,10 @@ Neither the release bundle nor the Docker image carries these: JClaw downloads t
 
 | Component | Version | License | Used by | Downloaded | Source |
 |---|---|---|---|---|---|
+| eSpeak NG | as compiled into sherpa-onnx native library 1.13.4 | GPL-3.0-or-later | JVM-native speech engine, voice detector | Downloaded the first time the JVM-native speech engine or the voice detector runs: into the install's data folder, onto the data volume in the Docker image | https://github.com/espeak-ng/espeak-ng |
+| eSpeak NG data | as bundled in the kokoro-multi-lang-v1_0 voice, as bundled in the vits-piper-en_US-amy-low voice | GPL-3.0-or-later | JVM-native speech engine | Downloaded with its voice, when the operator downloads one under Settings > Speech: into the install's data folder, onto the data volume in the Docker image | https://github.com/espeak-ng/espeak-ng |
 | FFmpeg (Playwright build) | n7.0.1-playwright-build-1013 | LGPL-2.1-or-later | browser tool | Downloaded on first use beside Chromium, when the browser tool first runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image | https://github.com/microsoft/playwright/tree/main/browser_patches/ffmpeg |
+| sherpa-onnx native library, with ONNX Runtime | 1.13.4 | Apache-2.0 AND MIT | JVM-native speech engine, voice detector | Downloaded the first time the JVM-native speech engine or the voice detector runs: into the install's data folder, onto the data volume in the Docker image | https://github.com/k2-fsa/sherpa-onnx |
 
 ## Copyleft-only components outside the bundle
 
@@ -1121,7 +1124,8 @@ below in place outside the bundle, each under such licenses only, for the reason
 | dirmngr | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | dpkg | 1.23.7ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/dpkg | the Docker image's Ubuntu base | docker-ubuntu-base |
 | e2fsprogs | 1.47.2-3ubuntu4 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/e2fsprogs | the Docker image's Ubuntu base | docker-ubuntu-base |
-| eSpeak NG | as bundled in espeakng-loader 0.2.4 | GPL-3.0-or-later | https://github.com/espeak-ng/espeak-ng | the tts sidecar | tts-sidecar-speech |
+| eSpeak NG | as bundled in espeakng-loader 0.2.4, as compiled into sherpa-onnx native library 1.13.4 | GPL-3.0-or-later | https://github.com/espeak-ng/espeak-ng | the JVM-native speech engine; the tts sidecar; the voice detector | tts-sidecar-speech, jvm-voice-espeak-ng |
+| eSpeak NG data | as bundled in the kokoro-multi-lang-v1_0 voice, as bundled in the vits-piper-en_US-amy-low voice | GPL-3.0-or-later | https://github.com/espeak-ng/espeak-ng | the JVM-native speech engine | jvm-voice-espeak-ng |
 | ffmpeg | 7:8.0.1-3ubuntu2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ffmpeg | the Docker image, for ffmpeg | docker-ffmpeg |
 | FFmpeg (imageio-ffmpeg build), Linux x86_64 | n9.0.2-17-g2a571b6068-20260930 | GPL-3.0-or-later | https://ffmpeg.org | the video sidecar | video-sidecar-ffmpeg |
 | FFmpeg (imageio-ffmpeg build), macOS arm64 | 9.0 | GPL-2.0-or-later | https://ffmpeg.org | the video sidecar | video-sidecar-ffmpeg |
@@ -1297,6 +1301,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 - **docker-tesseract:** JClaw reads the text in images (OCR) by running Ubuntu's tesseract-ocr as a separate process; these are what apt installs with it.
 - **docker-ubuntu-base:** Part of the Ubuntu base system the Docker image is built on (ubuntu:26.04), there before the image's build installs anything. The image carries each package's copyright file under /usr/share/doc.
 - **gcc-runtime:** Compiled Python packages the sidecars install, such as numpy, scipy and torch, carry the GCC runtime their code was built against (libgomp, libgfortran, libgcc_s and libquadmath) and load it in the sidecar's own Python process. The runtime libraries are under the GPL with the GCC Runtime Library Exception, which lets code under any license link them; libquadmath is under the LGPL.
+- **jvm-voice-espeak-ng:** The JVM-native speech engine and the voice detector run sherpa-onnx's native library, whose JNI library has eSpeak NG compiled in to turn text into phonemes, and the engine's voices carry eSpeak NG's data. Neither the release bundle nor the Docker image carries them (JF-1097): JClaw downloads the library the first time either feature runs, into the data folder (the data volume in the Docker image), and a voice when the operator downloads it under Settings > Speech. Unlike the sidecars, the library loads in JClaw's own process.
 - **libsndfile:** soundfile, which the speech sidecars read and write audio files with, carries libsndfile in its wheel and loads it in the sidecar's own Python process, never in JClaw's.
 - **playwright-ffmpeg:** Playwright, which JClaw's browser tool drives, downloads its own ffmpeg build with Chromium, and BrowserSetup installs the two together the first time the tool runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image. Playwright runs it as a separate process only to record videos of pages, which JClaw never asks for.
 - **pyav-libraries:** PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP and libunistring (TLS), and the ALSA library (Linux sound). They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP.

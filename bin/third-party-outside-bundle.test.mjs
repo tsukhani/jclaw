@@ -14,9 +14,9 @@ import { deflateRawSync } from "node:zlib";
 import {
   INVENTORY, RemoteZip, alternatives, classifierLicenses, classifyBinary, debianCopyright, debianLicense,
   declaredDependencies, declaredRequirements, dependencyGroups, dependencyRoots, explicitPackages, ffmpegLicense, identifyLicenseText,
-  imageSource, isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
-  parseArgs, parseDpkgStatus, pickWheels, render, requirementKey, resolutionSettings, resolveIn, scriptBlock, sidecarEnvironments, sidecarNames,
-  untar, validate, wheelPlatform,
+  hasEspeakNg, imageSource, isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
+  parseArgs, parseDpkgStatus, pickWheels, render, replaceSection, requirementKey, resolutionSettings, resolveIn, scriptBlock, sherpaNativeVersion,
+  sherpaVoices, sidecarEnvironments, sidecarNames, untar, validate, wheelPlatform,
 } from "./third-party-outside-bundle.mjs";
 
 const SIDECARS = ["asr", "diarize", "fetch", "image", "stealth", "tts", "video"];
@@ -311,7 +311,8 @@ test("the packages an image's build names come from its history's apt-get instal
 });
 
 test("the command line takes sections and an image, and refuses anything else", () => {
-  deepStrictEqual(parseArgs([]), { only: ["sidecars", "image", "playwright"], image: null, check: false, help: false, error: null });
+  deepStrictEqual(parseArgs([]), { only: ["sidecars", "image", "playwright", "sherpa"], image: null, check: false, help: false, error: null });
+  deepStrictEqual(parseArgs(["--only", "sherpa"]).only, ["sherpa"]);
   deepStrictEqual(parseArgs(["--only", "image", "--image", "ghcr.io/x/y:v1"]).only, ["image"]);
   strictEqual(parseArgs(["--only", "sidecar"]).error, "unknown section sidecar");
   strictEqual(parseArgs(["--frobnicate"]).error, "unknown argument --frobnicate");
@@ -357,6 +358,44 @@ test("the ffmpeg imageio-ffmpeg bundles is copyleft-only GPL, for the video side
   ]);
 });
 
+test("eSpeak NG counts as compiled into a library only by its internal functions beside the data tables it opens", () => {
+  const all = "\0SelectTranslator\0LoadDictionary\0phontab\0phonindex\0intonations\0";
+  strictEqual(hasEspeakNg(Buffer.from(all)), true);
+  strictEqual(hasEspeakNg(Buffer.from("\0espeak_ng_Initialize\0espeak_Initialize\0")), false, "the public API alone, as a library linking libespeak-ng names it");
+  strictEqual(hasEspeakNg(Buffer.from(all.replace("intonations", "x"))), false, "one table missing");
+  strictEqual(hasEspeakNg(Buffer.from(all.replace("LoadDictionary", "x"))), false, "one internal function missing");
+  strictEqual(hasEspeakNg(Buffer.alloc(0)), false);
+});
+
+test("the sherpa-onnx version and voices come from the code that downloads them", () => {
+  strictEqual(sherpaNativeVersion('    public static final String VERSION = "1.13.4";'), "1.13.4");
+  strictEqual(sherpaNativeVersion("no version here"), null);
+  deepStrictEqual(sherpaVoices(`Map.of("b", new Spec(RELEASE + "voice-b.tar.bz2", "voice-b", Kind.VITS, "b.onnx"),
+      "a", new Spec(RELEASE + "voice-a.tar.bz2", "voice-a", Kind.KOKORO, "model.onnx"));`), ["voice-a", "voice-b"]);
+  deepStrictEqual(sherpaVoices(""), []);
+});
+
+test("rewriting the sherpa or the playwright section keeps the other's first-use downloads", () => {
+  const ffmpeg = { kind: "first-use-download", name: "FFmpeg (Playwright build)", usedBy: ["browser tool"] };
+  const sherpa = { kind: "first-use-download", name: "eSpeak NG", usedBy: ["JVM-native speech engine", "voice detector"] };
+  const image = { kind: "image-package", name: "bash", usedBy: ["image"] };
+  const fresh = { ...sherpa, versions: ["2"] };
+  deepStrictEqual(replaceSection([ffmpeg, sherpa, image], "sherpa", [fresh]), [ffmpeg, image, fresh]);
+  deepStrictEqual(replaceSection([ffmpeg, sherpa, image], "playwright", []), [sherpa, image]);
+});
+
+test("the committed inventory lists the sherpa-onnx release and voices the code downloads, eSpeak NG copyleft-only within them", () => {
+  const read = (path) => readFileSync(join(ROOT, path), "utf8");
+  const version = sherpaNativeVersion(read("app/services/voice/SherpaNative.java"));
+  const voices = sherpaVoices(read("app/services/tts/TtsJvmEngine.java"));
+  const sherpa = inventory().components.filter((c) => c.kind === "first-use-download" && !c.usedBy.includes("browser tool"));
+  deepStrictEqual(sherpa.map((c) => [c.name, c.versions, c.license, c.copyleftOnly, c.usedBy]), [
+    ["eSpeak NG", [`as compiled into sherpa-onnx native library ${version}`], "GPL-3.0-or-later", true, ["JVM-native speech engine", "voice detector"]],
+    ["eSpeak NG data", voices.map((v) => `as bundled in the ${v} voice`), "GPL-3.0-or-later", true, ["JVM-native speech engine"]],
+    ["sherpa-onnx native library, with ONNX Runtime", [version], "Apache-2.0 AND MIT", false, ["JVM-native speech engine", "voice detector"]],
+  ]);
+});
+
 test("an image package says how the image came by it, and a Zulu one points at Azul rather than Launchpad", () => {
   const byName = new Map(inventory().components.filter((c) => c.kind === "image-package").map((c) => [c.name, c]));
   deepStrictEqual(["bash", "ffmpeg", "libavcodec62"].map((n) => [byName.get(n).installedAs, byName.get(n).dependencyOf]),
@@ -367,7 +406,7 @@ test("an image package says how the image came by it, and a Zulu one points at A
 });
 
 test("Playwright's ffmpeg is listed as copyleft-only and downloaded on first use", () => {
-  const [ffmpeg, ...more] = inventory().components.filter((c) => c.kind === "first-use-download");
+  const [ffmpeg, ...more] = inventory().components.filter((c) => c.kind === "first-use-download" && c.usedBy.includes("browser tool"));
   deepStrictEqual([more.length, ffmpeg.name, ffmpeg.license, ffmpeg.copyleftOnly, ffmpeg.install.startsWith("Downloaded on first use"), ffmpeg.licenseFrom],
     [0, "FFmpeg (Playwright build)", "LGPL-2.1-or-later", true, true,
       "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip and ffmpeg-linux-arm64.zip for revision 1013"]);

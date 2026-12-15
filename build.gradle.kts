@@ -631,25 +631,21 @@ dependencies {
     // JCLAW-793: sherpa-onnx returns to the JVM — deliberately — as the
     // operator-selectable "JVM-native" TTS engine (Settings > Speech), an
     // alternative to the Python sidecar. Apache-2.0. The classes jar is
-    // platform-neutral; the native-lib jar carries libsherpa-onnx-jni and the ONNX
-    // Runtime library it links against, so this does NOT pull
-    // com.microsoft.onnxruntime. Selected for the target host below; CPU
+    // platform-neutral; the native-lib jar carries libsherpa-onnx-jni, with eSpeak
+    // NG (GPL-3.0-or-later) compiled in, and the ONNX Runtime library it links
+    // against, so this does NOT pull com.microsoft.onnxruntime. CPU
     // inference (RTF ~0.03 for Piper, validated in the JCLAW-793 spike) — the
     // GPU path stays on the sidecar (Qwen3-TTS/vLLM). Resolved via the Ivy repo.
     //
     // This is the only architecture-specific artifact in the whole resolved
-    // graph, so it alone decides whether a bundle is portable; playBundle leaves
-    // it out unless -PtargetArch names the target (JF-188, below). -PtargetArch
-    // (Docker's TARGETARCH: amd64/arm64) exists because the image's bundle
-    // stage builds natively on $BUILDPLATFORM and cross-targets — keying off
-    // os.arch there would ship the builder's x64 lib inside the arm64 image.
-    // Blank (an unset ARG expands -PtargetArch= to the empty string) means
-    // unspecified, not x64 — otherwise the guard silently fails the arm64 way.
+    // graph, and the only one carrying GPL code, so it serves the build host's
+    // dev runs and tests alone: playBundle leaves it out of every bundle, the
+    // Docker image's included, and an install fetches its own platform's on
+    // first use (services.voice.SherpaNative; JF-188, JF-1097).
     val sherpaVersion = "1.13.4"
     val sherpaNativeClassifier = run {
         val os = System.getProperty("os.name").lowercase()
-        val arch = ((findProperty("targetArch") as String?)?.takeIf { it.isNotBlank() }
-            ?: System.getProperty("os.arch")).lowercase()
+        val arch = System.getProperty("os.arch").lowercase()
         val a = if (arch.contains("aarch64") || arch.contains("arm64")) "aarch64" else "x64"
         when {
             os.contains("mac") || os.contains("darwin") -> "osx-$a"
@@ -820,9 +816,9 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 // ArchUnit, jetCheck and MockWebServer are `implementation` only because playPrecompile, which
 // compiles test/ in test mode, reads the main runtime classpath (see their declarations); no app/
 // class loads one.
-// sherpa-onnx's native-lib jar is the build host's platform only, so a bundle for no named target
-// drops it and fetches its own host's on first use (services.voice.SherpaNative, JF-188). Docker
-// builds its bundle for one -PtargetArch and keeps that platform's.
+// sherpa-onnx's native-lib jar is the build host's platform only and has eSpeak NG (GPL-3.0-or-later)
+// compiled in, so no bundle carries it, and an install fetches its own on first use
+// (services.voice.SherpaNative; JF-188, JF-1097).
 // framework/lib also carries the fork's test runner and build tools: JUnit and its companions
 // for Gradle's test task and /@tests, and Ivy for resolving framework/dependencies.yml or an app's
 // conf/dependencies.yml (JClaw has none).
@@ -830,9 +826,7 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 // launcher's .classpath from playClasspath, and framework/lib/ and its .classpath entries from
 // frameworkLib, so filtering each keeps a jar out of both.
 tasks.named<play.gradle.PlayBundleTask>("playBundle") {
-    val forOneTarget = (findProperty("targetArch") as String?)?.isNotBlank() == true
-    val excludedJarPrefixes = listOf("driver-bundle-", "archunit-", "jetCheck-", "mockwebserver3-") +
-        if (forOneTarget) emptyList() else listOf("sherpa-onnx-native-lib-")
+    val excludedJarPrefixes = listOf("driver-bundle-", "archunit-", "jetCheck-", "mockwebserver3-", "sherpa-onnx-native-lib-")
     val excludedFrameworkJarPrefixes = listOf(
         "junit-jupiter-", "junit-platform-", "hamcrest-", "opentest4j-", "apiguardian-api-", "ivy-",
     )

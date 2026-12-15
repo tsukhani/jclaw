@@ -631,14 +631,14 @@ Exit 0 wrote the table or found it current, exit 1 `--check` found it stale, exi
 
 ```bash
 node bin/third-party-outside-bundle.mjs                      # rewrite gradle/third-party-outside-bundle.json, every section
-node bin/third-party-outside-bundle.mjs --only sidecars      # one or more of sidecars, image, playwright; the rest kept
+node bin/third-party-outside-bundle.mjs --only sidecars      # one or more of sidecars, image, playwright, sherpa; the rest kept
 node bin/third-party-outside-bundle.mjs --only image --image ghcr.io/tsukhani/jclaw:v1.0.37
 node bin/third-party-outside-bundle.mjs --check              # offline: exit 1 when the file is malformed or out of step
 ```
 
 `THIRD-PARTY-NOTICES.md` covers the release bundle. What an install adds outside it is copyleft where it must be, and
 the notices list it apart, in sections marked not in the release bundle (JF-519, JF-594), from this inventory, which
-`./gradlew thirdPartyNotices` reads offline. Its three sections each rewrite their own components:
+`./gradlew thirdPartyNotices` reads offline. Its four sections each rewrite their own components:
 
 - `sidecars`: `uv lock --refresh` on a copy of each sidecar's `pyproject.toml` (every directory under `sidecar/` that
   has one, as `thirdPartyNotices` finds them), and `uv lock --script --refresh` on a copy of each script with a PEP 723
@@ -658,12 +658,17 @@ the notices list it apart, in sections marked not in the release bundle (JF-519,
   `dependencyOf`), from the image's history and apt's records.
 - `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for macOS arm64 and
   for both Linux platforms the image runs on, and the builds in this machine's Playwright cache run with `-L`.
+- `sherpa`: the sherpa-onnx native library the JVM-native speech engine and the voice detector download on first use,
+  at the version `SherpaNative.VERSION` names, read from its GitHub release for the same three platforms; its JNI library
+  counts as carrying eSpeak NG when it holds eSpeak NG's internal functions and data-table names (JF-1097). The voices
+  `TtsJvmEngine` downloads carry eSpeak NG's data; they are too large to read through ranges, so the run checks only an
+  extracted copy this clone holds under `data/tts-models/sherpa/`.
 
 A component is `copyleftOnly` when every way to take its license includes a GPL, LGPL or AGPL license, any version,
 with or without an exception. The inventory records facts only: why JClaw puts a copyleft-only component in place is
 written by hand under `copyleftOutsideBundle` in `gradle/third-party-licenses.json`, which `thirdPartyNotices` matches
-by name and by use (`usedBy`: "the tts sidecar", "the browser tool", "the Docker image's Ubuntu base", "the Docker image,
-for ffmpeg"), so a new copyleft-only component, or a new use of one, fails the task until a reason covers it. A
+by name and by use (`usedBy`: "the tts sidecar", "the browser tool", "the JVM-native speech engine", "the Docker image's
+Ubuntu base", "the Docker image, for ffmpeg"), so a new copyleft-only component, or a new use of one, fails the task until a reason covers it. A
 sidecar package records the declared dependencies that pull it in (`dependencyOf`), which is what a reason cites. Each
 environment's `declares` keeps its requirements as written and its `settings` the other lines uv resolves by
 (`requires-python`, and the `[tool.uv]` tables, a git source among them, extras and dependency groups), and the task

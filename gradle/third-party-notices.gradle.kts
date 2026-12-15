@@ -511,13 +511,11 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
             distignored.none { path.startsWith(it) } && recordedSkillDirs.none { path.startsWith(it) }
     }.forEach { unrecorded += "file $it: a license file of third-party content; record that content under \"files\"" }
 
-    // A bundle for no -PtargetArch drops each platform's native jar (build.gradle.kts, JF-188), so a record marked
-    // targetOnly, and a permissive record for its jar, can be stale only in a bundle built for one target, the Docker
-    // image's, which ships that jar.
-    val forOneTarget = (findProperty("targetArch") as String?)?.isNotBlank() == true
-    val targetOnlyRecords = jarOverrides.filterValues { (it as? Map<*, *>)?.get("targetOnly") == true }
-    val targetOnly = targetOnlyRecords.keys.map { "jars.$it" }.toSet()
-    val targetOnlyNames = if (forOneTarget) emptySet() else targetOnlyRecords.values.mapNotNull { (it as? Map<*, *>)?.get("name")?.toString() }.toSet()
+    // playBundle leaves a notBundled jar out of every bundle (build.gradle.kts), so neither its record nor a permissive
+    // record for it can be stale; the record stays to judge a bundle that carries the jar again (JF-1097).
+    val notBundledRecords = jarOverrides.filterValues { (it as? Map<*, *>)?.get("notBundled") == true }
+    val notBundled = notBundledRecords.keys.map { "jars.$it" }.toSet()
+    val notBundledNames = notBundledRecords.values.mapNotNull { (it as? Map<*, *>)?.get("name")?.toString() }.toSet()
     @Suppress("UNCHECKED_CAST") val inventory = JsonSlurper().parse(outsideIn) as Map<String, Any?>
     val entries = outsideEntries(inventory)
     val outsideComponents = outsideBundleComponents(entries)
@@ -527,7 +525,7 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     val stale = (jarOverrides.keys.map { "jars.$it" } + moduleOverrides.keys.map { "modules.$it" } + jsOverrides.keys.map { "js.$it" } +
         jsAlsoShipped.keys.map { "jsAlsoShipped.$it" } + skillOverrides.keys.map { "skills.$it" } + fileOverrides.keys.map { "files.$it" } +
         reasons.map { "copyleftOutsideBundle.${it.key}" })
-        .filter { it !in used && (forOneTarget || it !in targetOnly) } + stalePermissive(permissive, shipped, targetOnlyNames)
+        .filter { it !in used && it !in notBundled } + stalePermissive(permissive, shipped, notBundledNames)
     val outOfStep = declarationsOutOfStep(sidecarDeclarations(sidecarsDir), resolvedDeclarations(inventory)) +
         settingsOutOfStep(sidecarFiles(sidecarsDir).mapValues { resolutionSettings(it.value) }, resolvedEnvironments(inventory, "settings"))
     noticesFailure(unrecorded, bundledCopyleft(shipped), unreasoned, stale, outOfStep, classifierDisagreements(entries),
@@ -1423,6 +1421,12 @@ fun licenseRuleFailures(): List<String> {
             "| FFmpeg (Playwright build) | n7.0.1 | LGPL-2.1-or-later | browser tool | How FFmpeg (Playwright build) arrives. | https://example.org/FFmpeg (Playwright build) |",
             "",
         ).joinToString("\n", postfix = "\n"))
+
+    // Read from the real record: no bundle carries the jar, so its record is all that refuses one that would (JF-1097).
+    val sherpaJar = "sherpa-onnx-native-lib-*.jar"
+    val sherpaRecord = section(section(JsonSlurper().parse(overridesIn) as Map<String, Any?>, "jars"), sherpaJar)
+    expect("a bundle carrying sherpa-onnx's native library, by its recorded license",
+        bundledCopyleft(listOf("jar" to component(sherpaJar, licensesOf(sherpaRecord["license"])))).size, 1)
     return failed
 }
 

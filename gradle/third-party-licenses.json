@@ -1,5 +1,5 @@
 {
-  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. A license is an SPDX id or expression; a list offers alternatives, as a POM's <licenses> does, and a component whose parts carry different licenses joins them with AND. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked targetOnly is checked only in a bundle built for one -PtargetArch. Nothing here lets in a bundled component whose only licenses are GPL, LGPL or AGPL (JF-593). copyleftOutsideBundle gives the reason for each such component an install puts in place outside the bundle, which gradle/third-party-outside-bundle.json lists: names (* a wildcard) select the components it covers, and usedBy, when given, the uses: \"the <name> sidecar\", \"the browser tool\", \"the Docker image's Ubuntu base\", or \"the Docker image, for <package>\" for a package the image's build names and for each one apt installs with it. Every use of such a component needs a reason, and a reason that covers none is stale. A commercial or proprietary alternative, such as LicenseRef-Commercial, never lets a GPL-family component in, held, paid or not (JF-661). No bundled component may be usable only under a license that restricts its use, noncommercial or source-available (JF-661). A commercial or proprietary license, or a LicenseRef- id, says nothing by its name of what it allows, so it counts only once permissiveLicenses maps the component's name, as THIRD-PARTY-NOTICES.md lists it, to the evidence that the license lets JClaw use and ship it with no copyleft and no restriction on use, and, where it is paid, that JClaw holds it; a record for a component naming no such license is stale.",
+  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. A license is an SPDX id or expression; a list offers alternatives, as a POM's <licenses> does, and a component whose parts carry different licenses joins them with AND. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked notBundled names a jar on the classpath that playBundle leaves out of every bundle, so it is never stale, and its license judges any bundle that carries the jar again (JF-1097). Nothing here lets in a bundled component whose only licenses are GPL, LGPL or AGPL (JF-593). copyleftOutsideBundle gives the reason for each such component an install puts in place outside the bundle, which gradle/third-party-outside-bundle.json lists: names (* a wildcard) select the components it covers, and usedBy, when given, the uses: \"the <name> sidecar\", \"the browser tool\", \"the JVM-native speech engine\", \"the voice detector\", \"the Docker image's Ubuntu base\", or \"the Docker image, for <package>\" for a package the image's build names and for each one apt installs with it. Every use of such a component needs a reason, and a reason that covers none is stale. A commercial or proprietary alternative, such as LicenseRef-Commercial, never lets a GPL-family component in, held, paid or not (JF-661). No bundled component may be usable only under a license that restricts its use, noncommercial or source-available (JF-661). A commercial or proprietary license, or a LicenseRef- id, says nothing by its name of what it allows, so it counts only once permissiveLicenses maps the component's name, as THIRD-PARTY-NOTICES.md lists it, to the evidence that the license lets JClaw use and ship it with no copyleft and no restriction on use, and, where it is paid, that JClaw holds it; a record for a component naming no such license is stale.",
   "jars": {
     "play-*.jar": {
       "name": "Play Framework 1.x (tsukhani/play1 fork)",
@@ -34,13 +34,13 @@
     },
     "sherpa-onnx-native-lib-*.jar": {
       "name": "sherpa-onnx native library, with ONNX Runtime",
-      "license": "Apache-2.0 AND MIT",
+      "license": "Apache-2.0 AND MIT AND GPL-3.0-or-later",
       "source": "https://github.com/k2-fsa/sherpa-onnx",
       "copyright": [
         "Copyright (c) Microsoft Corporation"
       ],
-      "note": "The jar holds sherpa-onnx's JNI library (Apache 2.0, like sherpa-onnx itself) and ONNX Runtime 1.27.0 (MIT, https://github.com/microsoft/onnxruntime); its POM declares no license. Only a bundle built for one platform ships it, as the Docker image does.",
-      "targetOnly": true
+      "note": "The jar holds sherpa-onnx's JNI library (Apache 2.0, like sherpa-onnx itself), with eSpeak NG (GPL-3.0-or-later, https://github.com/espeak-ng/espeak-ng) compiled into it, and ONNX Runtime 1.27.0 (MIT, https://github.com/microsoft/onnxruntime); its POM declares no license. No bundle ships it: JClaw downloads it on first use (services.voice.SherpaNative), and gradle/third-party-outside-bundle.json lists that download.",
+      "notBundled": true
     }
   },
   "modules": {
@@ -143,6 +143,16 @@
         "the tts sidecar"
       ],
       "reason": "The tts sidecar reads replies aloud on the operator's machine, and its speech libraries pull these in: misaki needs num2words, phonemizer-fork and espeakng-loader, whose wheel carries the eSpeak NG library; chatterbox-tts needs pykakasi; chatterbox-tts and mlx-audio need soxr. They live in the sidecar's own Python environment and load in its process, never in JClaw's, which talks to the sidecar over HTTP."
+    },
+    "jvm-voice-espeak-ng": {
+      "names": [
+        "eSpeak NG*"
+      ],
+      "usedBy": [
+        "the JVM-native speech engine",
+        "the voice detector"
+      ],
+      "reason": "The JVM-native speech engine and the voice detector run sherpa-onnx's native library, whose JNI library has eSpeak NG compiled in to turn text into phonemes, and the engine's voices carry eSpeak NG's data. Neither the release bundle nor the Docker image carries them (JF-1097): JClaw downloads the library the first time either feature runs, into the data folder (the data volume in the Docker image), and a voice when the operator downloads it under Settings > Speech. Unlike the sidecars, the library loads in JClaw's own process."
     },
     "playwright-ffmpeg": {
       "names": [
