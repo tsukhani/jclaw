@@ -2,6 +2,7 @@ import agents.McpServerCatalog;
 import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import mcp.McpAllowlist;
 import mcp.McpConnectionManager;
 import mcp.McpServerTool;
@@ -52,7 +53,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * End-to-end test for {@link McpConnectionManager} with a real Node-based
@@ -216,7 +220,7 @@ class McpConnectionManagerTest extends UnitTest {
     // ==================== JF-1074: an announced outage across a restart ====================
 
     @Test
-    void anOutageAnnouncedBeforeAShutdownOutlivesItAndTheBootConnectAndEndsOnTheFirstToolCallThatWorks()
+    void anOutageAnnouncedBeforeAShutdownOutlivesItAndEndsWithOneMessageWhenTheBootConnectSucceeds()
             throws Exception {
         var name = "restored-" + System.nanoTime();
         var breaker = "mcp:" + name;
@@ -232,17 +236,136 @@ class McpConnectionManagerTest extends UnitTest {
             McpConnectionManager.shutdown();
             assertEquals(subject, outageRecord(breaker), "a shutdown ends no outage");
             OperatorAlerts.restartForTest();
-            McpConnectionManager.connect(server);
-            awaitState(name, McpServer.Status.CONNECTED, 10);
-            assertEquals(subject, outageRecord(breaker), "a boot's connect ends no outage");
-            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+            McpConnectionManager.connectAndAwait(server).get(10, TimeUnit.SECONDS);
+            assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+            assertNull(outageRecord(breaker), "the boot's connect ended the outage");
             assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
         });
 
         assertEquals(List.of(
                 new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true),
-                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
-        assertNull(outageRecord(breaker));
+                new OperatorAlerts.Sent("JClaw: MCP server '" + name
+                        + "' reconnected after JClaw restarted: calls to it are allowed again", true)), sent);
+    }
+
+    @Test
+    void aBootConnectWhoseServerDiesBeforeTheReadyCheckKeepsTheOutageAndSendsNothing() throws Exception {
+        var name = "dies-at-publish-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var pids = Files.createTempFile("mcp-cm-pids-", ".txt");
+        pids.toFile().deleteOnExit();
+        var server = seedStdioServer(name, "require('fs').appendFileSync(%s, process.pid + '\\n');\n"
+                .formatted(new JsonPrimitive(pids.toString())) + FIXTURE_SCRIPT);
+        // No reconnect within the test: one that worked would end the outage.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+
+        try {
+            var sent = alertsNaming(name, () -> {
+                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                CircuitBreakers.remove(breaker);
+                OperatorAlerts.restartForTest();
+                assertEquals(subject, outageRecord(breaker), "control: the outage outlived the restart");
+                assertTrue(connectKillingTheServerAtPublish(server, pids), "control: the server died at publish");
+                assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status(name));
+                assertEquals(subject, outageRecord(breaker));
+                assertTrue(OperatorAlerts.outageAnnounced(breaker));
+            });
+
+            assertEquals(List.of(new OperatorAlerts.Sent(
+                    "JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true)), sent);
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    /**
+     * Connects {@code server}, killing each process it started, as listed in {@code pids}, when the connect logs that
+     * the server is up. The listener runs on the connect's own thread, so the kill lands after the tools are published
+     * and before the connect checks that its client is still READY. Returns once the connect is done, and whether the
+     * disconnect had torn the connection down before that check. Only this JVM's own child processes are killed, and
+     * the listener throws nothing into the connect: a failure of its own is thrown here, once the connect is done.
+     */
+    private static boolean connectKillingTheServerAtPublish(McpServer server, Path pids) {
+        var connected = "MCP server '" + server.name + "' connected over ";
+        var tornDown = new AtomicBoolean();
+        var failure = new AtomicReference<Throwable>();
+        EventLogger.captureMatchingForTest(e -> {
+            if (!e.message().startsWith(connected)) return false;
+            try {
+                var listed = Files.readAllLines(pids).stream().map(Long::parseLong).collect(Collectors.toSet());
+                var children = ProcessHandle.current().descendants().filter(p -> listed.contains(p.pid())).toList();
+                if (children.isEmpty()) throw new IllegalStateException("none of " + listed + " is this JVM's child");
+                children.forEach(ProcessHandle::destroyForcibly);
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (McpConnectionManager.status(server.name) != McpServer.Status.DISCONNECTED
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                tornDown.set(McpConnectionManager.status(server.name) == McpServer.Status.DISCONNECTED);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                failure.set(ex);
+            } catch (Throwable ex) {
+                failure.set(ex);
+            }
+            return true;
+        }, _ -> awaitFirstConnect(server));
+        if (failure.get() != null) throw new AssertionError("killing the server at publish failed", failure.get());
+        return tornDown.get();
+    }
+
+    private static void awaitFirstConnect(McpServer server) {
+        try {
+            McpConnectionManager.connectAndAwait(server).get(20, TimeUnit.SECONDS);
+        } catch (Exception ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    @Test
+    void aBootConnectWhoseOutageRecordCannotBeDeletedStaysConnectedAndLogsWhy() throws Exception {
+        var name = "undeletable-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var server = seedStdioServer(name, FIXTURE_SCRIPT);
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+        // A connect torn down by the failure retries later than the test looks, so it cannot pass by reconnecting.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+
+        try {
+            var sent = alertsNaming(name, () -> {
+                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                CircuitBreakers.remove(breaker);
+                OperatorAlerts.restartForTest();
+                OperatorAlerts.failRecordWritesForTest(true);
+                List<EventLogger.Captured> events;
+                try {
+                    events = EventLogger.captureMatchingForTest(
+                            e -> e.message().startsWith("MCP server '" + name + "' connected, but"),
+                            _ -> awaitFirstConnect(server));
+                } finally {
+                    OperatorAlerts.failRecordWritesForTest(false);
+                }
+
+                assertEquals(List.of("WARN MCP_CONNECT MCP server '" + name + "' connected, but clearing its breaker"
+                                + " or ending its outage failed: java.lang.IllegalStateException: the record was not"
+                                + " deleted (test)"),
+                        events.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+                assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+                assertNull(McpConnectionManager.lastError(name));
+                assertEquals(subject, outageRecord(breaker));
+                assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+                assertNull(outageRecord(breaker), "the call that worked ended the outage the connect could not");
+            });
+
+            assertEquals(List.of(
+                    new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true),
+                    new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
+        } finally {
+            McpConnectionManager.stop(name);
+        }
     }
 
     @Test

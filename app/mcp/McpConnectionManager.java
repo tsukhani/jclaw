@@ -671,6 +671,16 @@ public final class McpConnectionManager {
     }
 
     /**
+     * What a connect whose client is READY does about the server's outage: clears its breaker, then ends an outage
+     * restored after a restart, which the clearing cannot reach since that breaker starts closed (JF-1082). Public so a
+     * test can drive it without a live server.
+     */
+    public static void onConnected(String serverName) {
+        clearUnlessIsolated(breaker(serverName));
+        OperatorAlerts.onMcpServerConnected(serverName);
+    }
+
+    /**
      * This server's tool-call breaker, created on first use. Per-server by design:
      * one broken server must not fail-fast a healthy one.
      */
@@ -843,7 +853,13 @@ public final class McpConnectionManager {
                 handleDisconnect(entry, server);
             } else {
                 // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
-                clearUnlessIsolated(breaker(server.name));
+                try {
+                    onConnected(server.name);
+                } catch (RuntimeException e) {
+                    // Inside doConnect's try, a failure here would tear down the connection it reports on.
+                    EventLogger.warn(CATEGORY_CONNECT, ("MCP server '%s' connected, but clearing its breaker or ending"
+                            + " its outage failed: %s").formatted(server.name, e));
+                }
                 if (client.isModern() && client.toolsListChangedOffered()) openListen(entry, server, client);
             }
             signalFirstAttemptResolved(entry, attempt);

@@ -422,8 +422,8 @@ class OperatorAlertsTest extends UnitTest {
             McpConnectionManager.breaker(isolated).trip();
             failThrice(McpConnectionManager.breaker(announced));
             McpConnectionManager.breaker(announced).trip();
-            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(isolated));
-            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(announced));
+            McpConnectionManager.onConnected(isolated);
+            McpConnectionManager.onConnected(announced);
         });
 
         for (var server : List.of(isolated, announced)) {
@@ -453,6 +453,237 @@ class OperatorAlertsTest extends UnitTest {
         assertEquals(Reason.PROBE_SUCCEEDED, breaker.stats().reason(), "the reconnect did not move it");
         assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
                 new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), true)), sent);
+    }
+
+    // ── JF-1082: a connect ends an MCP outage restored after a restart ──
+
+    @Test
+    void anMcpOutageRestoredAtStartEndsWithOneMessageWhenTheServerConnectsAndNothingAfter() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            assertTrue(OperatorAlerts.outageAnnounced(name), "control: the start job restored the outage");
+            McpConnectionManager.onConnected(server);
+            assertEquals(State.CLOSED, McpConnectionManager.breaker(server).state());
+            assertNull(McpConnectionManager.breaker(server).stats().reason(), "control: the connect moved no breaker");
+            assertNull(record(name));
+            assertFalse(OperatorAlerts.outageAnnounced(name));
+            McpConnectionManager.breaker(server).recordSuccess();
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(reconnectedAfterRestart(server), true)), sent);
+    }
+
+    @Test
+    void aConnectWithNoOutageRestoredSendsNothing() {
+        var unannounced = mcpServer();
+        var neverDown = mcpServer();
+
+        var unsent = OperatorAlerts.captureSentForTest(() -> failThrice(McpConnectionManager.breaker(unannounced)));
+        assertEquals(List.of(), unsent);
+        restart(McpConnectionManager.BREAKER_PREFIX + unannounced);
+        var sent = sentNaming("alerts-mcp-", () -> {
+            McpConnectionManager.onConnected(unannounced);
+            McpConnectionManager.onConnected(neverDown);
+            McpConnectionManager.onConnected(neverDown);
+        });
+
+        assertEquals(List.of(), sent);
+        assertNull(record(McpConnectionManager.BREAKER_PREFIX + unannounced));
+    }
+
+    @Test
+    void aConnectThatFailsKeepsAnMcpOutageRestoredAtStartAndSendsNothing() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+        var row = Tx.run(() -> McpServer.findByName(server));
+        // No retry within the test: each would be another failed connect, and the twentieth turns the server off.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+        try {
+            var sent = sentNaming(server, () -> {
+                failThrice(McpConnectionManager.breaker(server));
+                restart(name);
+                new BreakerOutageRestoreJob().doJob();
+                assertTrue(OperatorAlerts.outageAnnounced(name), "control: the start job restored the outage");
+                try {
+                    McpConnectionManager.connectAndAwait(row).get(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                assertEquals(McpServer.Status.ERROR, McpConnectionManager.status(server));
+                assertEquals("Failed to connect to /127.0.0.1:1", McpConnectionManager.lastError(server));
+                assertEquals(subject, record(name));
+                assertTrue(OperatorAlerts.outageAnnounced(name));
+            });
+
+            assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+        } finally {
+            McpConnectionManager.stop(server);
+            McpConnectionManager.setBackoff(McpConnectionManager.Backoff.DEFAULT);
+        }
+    }
+
+    @Test
+    void aRestoredMcpOutageWhoseBreakerOpensAgainEndsWithTheReconnectMessageAloneWhenTheServerConnects() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            failThrice(McpConnectionManager.breaker(server));
+            assertEquals(State.OPEN, McpConnectionManager.breaker(server).state());
+            assertEquals(subject, record(name), "still down: the same outage goes on");
+            McpConnectionManager.onConnected(server);
+            assertEquals(Reason.RECONNECTED, McpConnectionManager.breaker(server).stats().reason());
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(reconnected(server), true)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aRestoredMcpOutageACallEndsFirstSendsNothingMoreWhenTheServerConnects() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            McpConnectionManager.breaker(server).recordSuccess();
+            assertNull(record(name));
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
+    }
+
+    @Test
+    void aRestoredMcpOutageTheOperatorIsolatesSendsNothingWhenTheServerConnects() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            McpConnectionManager.breaker(server).trip();
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+        assertEquals(subject, record(name), "isolating it ends nothing, and neither does the connect");
+        assertTrue(OperatorAlerts.outageAnnounced(name));
+        assertEquals(State.OPEN, McpConnectionManager.breaker(server).state());
+        assertEquals(Reason.MANUAL_TRIP, McpConnectionManager.breaker(server).stats().reason());
+    }
+
+    @Test
+    void aRestoredMcpOutageWhoseRecordCannotBeDeletedStaysStandingSendsNothingAndEndsAtTheNextConnect() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            OperatorAlerts.failRecordWritesForTest(true);
+            try {
+                var thrown = assertThrows(IllegalStateException.class, () -> McpConnectionManager.onConnected(server));
+                assertEquals("the record was not deleted (test)", thrown.getMessage());
+            } finally {
+                OperatorAlerts.failRecordWritesForTest(false);
+            }
+            assertEquals(subject, record(name));
+            assertTrue(OperatorAlerts.outageAnnounced(name), "memory keeps the outage the delete could not end");
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(reconnectedAfterRestart(server), true)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aConnectEndsOnlyItsOwnServersRestoredOutage() {
+        var connecting = mcpServer();
+        var down = mcpServer();
+        var downName = McpConnectionManager.BREAKER_PREFIX + down;
+        var downSubject = "MCP server '" + down + "'";
+
+        var sent = sentNaming("alerts-mcp-", () -> {
+            failThrice(McpConnectionManager.breaker(down));
+            restart(downName);
+            new BreakerOutageRestoreJob().doJob();
+            McpConnectionManager.onConnected(connecting);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(downSubject), true)), sent);
+        assertEquals(downSubject, record(downName));
+        assertTrue(OperatorAlerts.outageAnnounced(downName));
+    }
+
+    @Test
+    void aConnectBeforeTheStartJobRestoresTheRecordsAndEndsItsServersOutage() {
+        var server = mcpServer();
+        var other = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var otherName = McpConnectionManager.BREAKER_PREFIX + other;
+
+        var sent = sentNaming("alerts-mcp-", () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            failThrice(McpConnectionManager.breaker(other));
+            restart(name);
+            restart(otherName);
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage("MCP server '" + server + "'"), true),
+                new OperatorAlerts.Sent(outage("MCP server '" + other + "'"), true),
+                new OperatorAlerts.Sent(reconnectedAfterRestart(server), true)), sent);
+        assertNull(record(name));
+        assertTrue(OperatorAlerts.outageAnnounced(otherName), "the connect restored the other server's outage too");
+    }
+
+    @Test
+    void aConnectWhoseRestoreCannotReadTheRecordsSendsNothingAndTheNextConnectEndsTheOutage() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            restart(name);
+            OperatorAlerts.failRecordReadsForTest(true);
+            try {
+                McpConnectionManager.onConnected(server);
+                assertEquals(subject, record(name), "control: nothing was restored, so nothing ended");
+            } finally {
+                OperatorAlerts.failRecordReadsForTest(false);
+            }
+            McpConnectionManager.onConnected(server);
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(reconnectedAfterRestart(server), true)), sent);
+        assertNull(record(name));
     }
 
     @Test
@@ -1064,6 +1295,10 @@ class OperatorAlertsTest extends UnitTest {
 
     private static String reconnected(String server) {
         return "JClaw: MCP server '" + server + "' reconnected: calls to it are allowed again";
+    }
+
+    private static String reconnectedAfterRestart(String server) {
+        return "JClaw: MCP server '" + server + "' reconnected after JClaw restarted: calls to it are allowed again";
     }
 
     /**

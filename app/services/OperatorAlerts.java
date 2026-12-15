@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * Messages to the operator, on a channel they chose, when unattended work fails (JCLAW-1279): a
@@ -82,6 +83,7 @@ public final class OperatorAlerts {
     private static final Map<String, String> RESTORED = new ConcurrentHashMap<>();
     private static volatile boolean recordsRestored;
     private static volatile boolean recordReadsFailForTest;
+    private static volatile boolean recordWritesFailForTest;
 
     private static final List<Consumer<String>> LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> PERSONA_LISTENERS = new CopyOnWriteArrayList<>();
@@ -152,7 +154,7 @@ public final class OperatorAlerts {
         if (last != null && now.isBefore(last.plus(REPEAT_WINDOW))) return null;
         outage.announced = true;
         LAST_ANNOUNCED.put(name, now);
-        ConfigService.set(BREAKER_KEY_PREFIX + name, subject);
+        writeRecord(name, subject);
         return "JClaw alert: " + BreakerAlarms.describe(subject, transition);
     }
 
@@ -169,13 +171,21 @@ public final class OperatorAlerts {
      * restored from its record ends here, so with none standing for {@code name} this is one in-memory check.
      */
     public static void onBreakerSucceeded(String name) {
-        if (recordsRestored && !RESTORED.containsKey(name)) return;
-        endRestoredOutage(name);
+        endRestoredOutage(name, OperatorAlerts::restartRecoveryAlert);
     }
 
     /** Called by {@link DependencyHealth} when its check reaches the local provider that breaker {@code name} guards. */
     public static void onRecheckWorked(String name) {
-        endRestoredOutage(name);
+        endRestoredOutage(name, OperatorAlerts::restartRecoveryAlert);
+    }
+
+    /**
+     * Called by {@link McpConnectionManager#onConnected} after a connect whose client is READY. The breaker of an
+     * outage restored after a restart starts closed, so the connect moves it nowhere and no transition ends that
+     * outage: this does, as a call that works would.
+     */
+    public static void onMcpServerConnected(String serverName) {
+        endRestoredOutage(McpConnectionManager.BREAKER_PREFIX + serverName, OperatorAlerts::restartReconnectAlert);
     }
 
     /**
@@ -200,16 +210,20 @@ public final class OperatorAlerts {
         return outage != null && outage.announced;
     }
 
-    private static void endRestoredOutage(String name) {
+    private static void endRestoredOutage(String name, UnaryOperator<String> alert) {
+        if (recordsRestored && !RESTORED.containsKey(name)) return;
         String subject;
         synchronized (OperatorAlerts.class) {
             restoreOnce();
-            subject = RESTORED.remove(name);
+            subject = RESTORED.get(name);
             if (subject == null) return;
-            OUTAGES.remove(name);
+            // Deleted first: a delete that throws keeps the outage in memory, to end at its next sign of life, where a
+            // record left behind on its own would be restored and ended a second time after the next restart.
             deleteRecord(name);
+            RESTORED.remove(name);
+            OUTAGES.remove(name);
         }
-        send(restartRecoveryAlert(subject), !namesOperatorSetProvider(name));
+        send(alert.apply(subject), !namesOperatorSetProvider(name));
     }
 
     public static String restartRecoveryAlert(String subject) {
@@ -217,9 +231,17 @@ public final class OperatorAlerts {
     }
 
     /**
+     * Says what a connect proves, that the server answers again, and that JClaw restarted since the outage was
+     * announced.
+     */
+    public static String restartReconnectAlert(String subject) {
+        return "JClaw: %s reconnected after JClaw restarted: calls to it are allowed again".formatted(subject);
+    }
+
+    /**
      * Called once at application start, so that a call that works finds the restored outages without taking the lock
      * or reading the database. Until it has run, or after it failed to read the records, the next breaker event,
-     * success or check restores them instead.
+     * success, check or connect restores them instead.
      */
     public static synchronized void restoreBreakerOutages() {
         restoreOnce();
@@ -291,13 +313,19 @@ public final class OperatorAlerts {
         }
     }
 
+    private static void writeRecord(String name, String subject) {
+        if (recordWritesFailForTest) throw new IllegalStateException("the record was not written (test)");
+        ConfigService.set(BREAKER_KEY_PREFIX + name, subject);
+    }
+
     private static void deleteRecord(String name) {
+        if (recordWritesFailForTest) throw new IllegalStateException("the record was not deleted (test)");
         ConfigService.delete(BREAKER_KEY_PREFIX + name);
     }
 
     /**
      * Test seam: forget what a restart forgets of breaker outages, those held in memory and the repeat window, so the
-     * next breaker event, success or check restores the standing records.
+     * next breaker event, success, check or connect restores the standing records.
      */
     public static synchronized void restartForTest() {
         OUTAGES.clear();
@@ -305,11 +333,20 @@ public final class OperatorAlerts {
         RESTORED.clear();
         recordsRestored = false;
         recordReadsFailForTest = false;
+        recordWritesFailForTest = false;
     }
 
     /** Test seam: whether each restore fails to read the records, as when the database cannot be read. */
     public static void failRecordReadsForTest(boolean fail) {
         recordReadsFailForTest = fail;
+    }
+
+    /**
+     * Test seam: whether each write or delete of an outage record throws, as when the database cannot be written.
+     * Process-wide, so it reaches a connect's or a call's own thread.
+     */
+    public static void failRecordWritesForTest(boolean fail) {
+        recordWritesFailForTest = fail;
     }
 
     /**
