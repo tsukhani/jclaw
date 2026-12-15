@@ -50,7 +50,7 @@ public final class OllamaProvider extends LlmProvider {
     }
 
     @Override
-    protected void disableReasoning(JsonObject request) {
+    protected void disableReasoning(JsonObject request, String model) {
         // The OpenAI-compat /v1 endpoint accepts reasoning_effort: "none" as the
         // first-class "off" signal (confirmed in Ollama docs). We previously sent
         // {@code "think": false}, which is a native-API field the /v1 shim silently

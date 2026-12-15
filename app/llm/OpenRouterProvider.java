@@ -39,19 +39,14 @@ public final class OpenRouterProvider extends LlmProvider {
     }
 
     /**
-     * JCLAW-794: {@code minimal}, not {@code none}, is how reasoning is turned off here.
+     * Think off asks for {@code enabled: false}, and {@code effort: minimal} of a model that refuses it
+     * ({@link OpenRouterReasoning}): DeepSeek takes {@code minimal} as a hint and keeps reasoning (JF-1172).
      *
-     * <p>OpenRouter rejects {@code effort: "none"} outright on a growing set of models —
-     * "Reasoning is mandatory for this endpoint and cannot be disabled", HTTP 400, not
-     * retried — and the set is no longer exotic: measured 2026-08-05 it covers
-     * gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.6-flash, deepseek-r1 and
-     * gpt-oss-120b. Where it is still accepted it changes nothing, because those models
-     * report zero reasoning tokens with the parameter omitted anyway. So {@code none} is a
-     * directive that either fails the request or does nothing.
-     *
-     * <p>{@code minimal} was accepted by every model probed and keeps the token saving the
-     * off-switch exists for: zero reasoning tokens across the Gemini line, 3 on
-     * gpt-oss-120b, 20 on deepseek-r1 — against a hard failure today.
+     * <p>Never {@code effort: none} (JCLAW-794): OpenRouter refuses it outright on a growing set of models —
+     * "Reasoning is mandatory for this endpoint and cannot be disabled", HTTP 400 — measured 2026-08-05 on
+     * gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.6-flash, deepseek-r1 and gpt-oss-120b, and changes nothing
+     * on the rest. {@code minimal} was accepted by every model probed then: zero reasoning tokens across the Gemini
+     * line, 3 on gpt-oss-120b, 20 on deepseek-r1.
      *
      * <p>Deliberately NOT lifted into {@link LlmProvider} or copied to the other providers.
      * Ollama rejects {@code minimal} ("invalid reasoning value: 'minimal' (must be high,
@@ -60,10 +55,13 @@ public final class OpenRouterProvider extends LlmProvider {
      * why this is a per-provider override.
      */
     @Override
-    protected void disableReasoning(JsonObject request) {
-        var reasoning = new JsonObject();
-        reasoning.addProperty("effort", "minimal");
-        request.add("reasoning", reasoning);
+    protected void disableReasoning(JsonObject request, String model) {
+        request.add("reasoning", OpenRouterReasoning.off(model));
+    }
+
+    @Override
+    protected boolean refusedReasoningOff(String model, Throwable failure) {
+        return OpenRouterReasoning.refusedOff(model, failure);
     }
 
     @Override

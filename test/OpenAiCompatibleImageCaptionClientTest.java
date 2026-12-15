@@ -1,5 +1,9 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.LlmResilience;
+import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ProviderConfig;
+import llm.OpenRouterProvider;
 import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
@@ -17,6 +21,7 @@ import services.caption.CaptionException;
 import services.caption.OpenAiCompatibleImageCaptionClient;
 import services.caption.OpenAiImageCaptionClient;
 import services.caption.OpenRouterImageCaptionClient;
+import utils.CircuitBreakers;
 
 import java.util.List;
 import java.util.UUID;
@@ -139,6 +144,36 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
         assertEquals("a dog standing next to a red bicycle", second);
         assertEquals(3, server.getRequestCount(), "one refusal, then one request per picture");
         var minimal = JsonParser.parseString("{\"effort\":\"minimal\"}");
+        assertEquals(JsonParser.parseString("{\"enabled\":false}"), body(server.takeRequest()).get("reasoning"));
+        assertEquals(minimal, body(server.takeRequest()).get("reasoning"));
+        assertEquals(minimal, body(server.takeRequest()).get("reasoning"));
+    }
+
+    @Test
+    void aModelThatRefusedToStopReasoningOnAChatTurnIsCaptionedAtMinimalEffortFromTheStart() throws Exception {
+        server.enqueue(new MockResponse.Builder().code(400).addHeader("Content-Type", "application/json")
+                .body(jsonBuf("{\"error\":{\"message\":\"Reasoning is mandatory for this endpoint and cannot be "
+                        + "disabled.\",\"code\":400}}"))
+                .build());
+        server.enqueue(reply("{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\","
+                + "\"content\":\"hello\"}}"));
+        server.enqueue(reply(CAPTIONED));
+        var providerName = "jf1172-shared-" + UUID.randomUUID();
+        var chat = new OpenRouterProvider(new ProviderConfig(providerName, server.url("/v1").toString(), "sk-test",
+                List.of()));
+        try {
+            var reply = chat.chat(model, List.of(ChatMessage.user("hi")), null, null, null, null);
+
+            assertEquals("hello", reply.choices().getFirst().message().content());
+
+            assertEquals("a dog standing next to a red bicycle",
+                    new OpenRouterImageCaptionClient(testClient).captionDataUrl(PICTURE));
+        } finally {
+            CircuitBreakers.remove(LlmResilience.breakerName(providerName));
+        }
+
+        var minimal = JsonParser.parseString("{\"effort\":\"minimal\"}");
+        assertEquals(3, server.getRequestCount(), "the chat turn's refusal and its second ask, then one caption");
         assertEquals(JsonParser.parseString("{\"enabled\":false}"), body(server.takeRequest()).get("reasoning"));
         assertEquals(minimal, body(server.takeRequest()).get("reasoning"));
         assertEquals(minimal, body(server.takeRequest()).get("reasoning"));

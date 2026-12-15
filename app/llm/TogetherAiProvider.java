@@ -41,7 +41,7 @@ public final class TogetherAiProvider extends LlmProvider {
     }
 
     @Override
-    protected void disableReasoning(JsonObject request) {
+    protected void disableReasoning(JsonObject request, String model) {
         var reasoning = new JsonObject();
         reasoning.addProperty("enabled", false);
         request.add("reasoning", reasoning);

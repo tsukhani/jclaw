@@ -205,9 +205,25 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * when thinkingMode is off.
      *
      * @param request the outgoing request body the subclass may mutate
+     * @param model   the model the request goes to
      */
-    protected void disableReasoning(JsonObject request) {
+    protected void disableReasoning(JsonObject request, String model) {
         // Default: no action (most providers don't need explicit disable)
+    }
+
+    /**
+     * Whether {@code failure} is the provider refusing {@link #disableReasoning}'s setting for {@code model}. True asks
+     * once more, with the setting {@link #disableReasoning} gives then.
+     */
+    protected boolean refusedReasoningOff(String model, Throwable failure) {
+        return false;
+    }
+
+    /** Whether {@code request} went out with {@link #disableReasoning}'s setting, and {@code failure} refused it. */
+    private boolean refusedReasoningOff(ChatRequest request, Throwable failure) {
+        var thinkOff = request.thinkingMode() == null || request.thinkingMode().isBlank();
+        return thinkOff && mandatoryThinkingLevel(request.model()).isEmpty()
+                && refusedReasoningOff(request.model(), failure);
     }
 
     /**
@@ -598,17 +614,15 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                                   @Nullable Integer timeoutSeconds, @Nullable String channel, boolean timeoutEndsCall) {
         String responseBody;
         try {
-            responseBody = executeWithRetry(wire.uri(), wire.serialize(request), request.model(),
-                    timeoutSeconds, channel, timeoutEndsCall);
+            responseBody = sendAskingReasoningOffOnce(wire, request, timeoutSeconds, channel, timeoutEndsCall);
         } catch (RuntimeException e) {
             // JCLAW-1076: the provider has just told us this model can't use
             // tools. Retry once without them rather than failing the turn. The
             // retry carries no tools, so it cannot raise this error again.
             if (!sentTools(request) || !ToolCapabilityMemo.isToolsUnsupported(e)) throw e;
             ToolCapabilityMemo.record(config.name(), request.model());
-            var retry = withoutTools(request);
-            responseBody = executeWithRetry(wire.uri(), wire.serialize(retry), retry.model(),
-                    timeoutSeconds, channel, timeoutEndsCall);
+            responseBody = sendAskingReasoningOffOnce(wire, withoutTools(request), timeoutSeconds, channel,
+                    timeoutEndsCall);
         }
         // A provider can return a 200 whose body is garbage (truncated JSON, an
         // HTML error page, a missing "choices" array). Parsing then throws a raw
@@ -621,6 +635,19 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             throw e;
         } catch (RuntimeException e) {
             throw new LlmException("Malformed 200 response from " + config.name(), e);
+        }
+    }
+
+    /** {@code request} sent, and sent once more if the provider refuses to turn its model's reasoning off (JF-1172). */
+    private String sendAskingReasoningOffOnce(ChatWire wire, ChatRequest request, @Nullable Integer timeoutSeconds,
+                                              @Nullable String channel, boolean timeoutEndsCall) {
+        try {
+            return executeWithRetry(wire.uri(), wire.serialize(request), request.model(),
+                    timeoutSeconds, channel, timeoutEndsCall);
+        } catch (RuntimeException e) {
+            if (!refusedReasoningOff(request, e)) throw e;
+            return executeWithRetry(wire.uri(), wire.serialize(request), request.model(),
+                    timeoutSeconds, channel, timeoutEndsCall);
         }
     }
 
@@ -787,27 +814,33 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         var client = HttpFactories.llmStreamingGuarded();
         Thread.ofVirtual().name("llm-stream").start(call.context().wrap(() ->
                 streamOnce(wire, client, request, observedChunk, observedComplete, observedError,
-                        publishTransport, channel, true)));
+                        publishTransport, channel, true, true)));
     }
 
     /**
      * One streaming attempt on {@code wire}. {@code mayRetryWithoutTools} is false on the retry,
-     * so a tools-unsupported error can be handled at most once (JCLAW-1076); a wire whose
+     * so a tools-unsupported error can be handled at most once (JCLAW-1076), and
+     * {@code mayAskReasoningOffAgain} likewise for a refusal to turn reasoning off (JF-1172); a wire whose
      * endpoint turns out absent hands the request to the OpenAI-compatible wire, once and only
      * while nothing has streamed (JCLAW-1158).
      */
-    @SuppressWarnings("java:S107") // same shape as chatStream, plus the wire, its client, the cancel handle and the retry latch
+    @SuppressWarnings("java:S107") // same shape as chatStream, plus the wire, its client, the cancel handle and the retry latches
     private void streamOnce(ChatWire wire, OkHttpClient client, ChatRequest request,
                             Consumer<ChatCompletionChunk> onChunk,
                             Runnable onComplete, Consumer<Exception> onError,
                             Consumer<Runnable> publishCancel,
                             @Nullable String channel,
-                            boolean mayRetryWithoutTools) {
+                            boolean mayRetryWithoutTools, boolean mayAskReasoningOffAgain) {
         // Retrying after tokens have reached the user would replay them. A
         // tools-unsupported 400 is a request rejection so nothing has streamed
         // yet, but the latch makes that a guarantee rather than an assumption.
         var emitted = new AtomicBoolean(false);
         Consumer<Throwable> handleFailure = t -> {
+            if (mayAskReasoningOffAgain && !emitted.get() && refusedReasoningOff(request, t)) {
+                streamOnce(wire, client, request, onChunk, onComplete, onError,
+                        publishCancel, channel, mayRetryWithoutTools, false);
+                return;
+            }
             var tools = request.tools();
             var retryable = mayRetryWithoutTools && !emitted.get()
                     && tools != null && !tools.isEmpty()
@@ -815,13 +848,13 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (retryable) {
                 ToolCapabilityMemo.record(config.name(), request.model());
                 streamOnce(wire, client, withoutTools(request), onChunk, onComplete, onError,
-                        publishCancel, channel, false);
+                        publishCancel, channel, false, mayAskReasoningOffAgain);
                 return;
             }
             if (wire != openAiWire && !emitted.get() && wire.endpointAbsent(t)) {
                 noteEndpointAbsent(wire, t);
                 streamOnce(openAiWire, client, request, onChunk, onComplete, onError,
-                        publishCancel, channel, mayRetryWithoutTools);
+                        publishCancel, channel, mayRetryWithoutTools, mayAskReasoningOffAgain);
                 return;
             }
             onError.accept(t instanceof Exception ex ? ex : new LlmException("Stream error", t));
@@ -1632,7 +1665,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         } else {
             mandatoryThinkingLevel(request.model()).ifPresentOrElse(
                     level -> addReasoningParams(obj, level),
-                    () -> disableReasoning(obj));
+                    () -> disableReasoning(obj, request.model()));
         }
         applyCacheDirectives(obj, request);
         stripCacheBoundaryMarker(obj);

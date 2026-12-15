@@ -40,7 +40,7 @@ public final class OpenAiProvider extends LlmProvider {
     }
 
     @Override
-    protected void disableReasoning(JsonObject request) {
+    protected void disableReasoning(JsonObject request, String model) {
         // JCLAW-851: the base is a no-op, so before this the Think toggle sent no
         // off-signal at all on any OpenAI-compatible provider — the same omission
         // as extractReasoningFromDelta below, in the opposite direction.
