@@ -184,11 +184,59 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
                 "extension salvaged from the document filename");
     }
 
+    // The address shape the Graph API returned on the live instance and documents for media downloads (JF-1155).
+    @Test
+    void downloadsMediaFromMetasLookasideHostWithTheToken() throws Exception {
+        var agent = AgentService.create("wa-dl-lookaside", "openrouter", "gpt-4.1");
+        var payload = "fake-jpeg-bytes".getBytes();
+        graph.enqueue(new MockResponse.Builder()
+                .code(200)
+                .body("{\"url\":\"https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1005&ext=1734270524&hash=ATsample\","
+                        + "\"mime_type\":\"image/jpeg\",\"id\":\"1005\"}")
+                .build());
+        installCdnClient(req -> cdnOk(req, payload, "image/jpeg"));
+
+        var input = WhatsAppMediaDownloader.downloadOne(
+                "tok", media("1005", "image/jpeg", null), agent.name,
+                graph.url("/v21.0/").toString());
+
+        assertNotNull(input, "Meta's lookaside address must be downloaded");
+        assertEquals("image/jpeg", input.mimeType());
+        assertEquals(1, seen.size());
+        assertEquals("lookaside.fbsbx.com", seen.get(0).url().host());
+        assertEquals("Bearer tok", seen.get(0).header("Authorization"));
+        var staged = AgentService.acquireWorkspacePath(agent.name, "attachments/staging").resolve(input.attachmentId());
+        assertEquals(payload.length, Files.size(staged));
+    }
+
+    @Test
+    void refusesAnotherFbsbxHostBeforeSendingTheToken() throws Exception {
+        var agent = AgentService.create("wa-dl-fbsbx", "openrouter", "gpt-4.1");
+        graph.enqueue(new MockResponse.Builder()
+                .code(200)
+                .body("{\"url\":\"https://cdn.fbsbx.com/v/t59/abc.jpg\"}")
+                .build());
+        installCdnClient(req -> { throw new AssertionError("must refuse before any CDN request"); });
+
+        var input = WhatsAppMediaDownloader.downloadOne(
+                "tok", media("1006", "image/jpeg", null), agent.name,
+                graph.url("/v21.0/").toString());
+
+        assertNull(input);
+        assertTrue(seen.isEmpty(), "the token must never go to another fbsbx.com host");
+    }
+
     @Test
     void isCdnHostAllowlist() {
         assertTrue(WhatsAppMediaDownloader.isCdnHost("mmg.whatsapp.net"));
         assertTrue(WhatsAppMediaDownloader.isCdnHost("scontent.xx.fbcdn.net"));
         assertTrue(WhatsAppMediaDownloader.isCdnHost("media.cdn.whatsapp.net"));
+        assertTrue(WhatsAppMediaDownloader.isCdnHost("lookaside.fbsbx.com"));
+        assertTrue(WhatsAppMediaDownloader.isCdnHost("LOOKASIDE.FBSBX.COM"));
+        assertFalse(WhatsAppMediaDownloader.isCdnHost("cdn.fbsbx.com"));
+        assertFalse(WhatsAppMediaDownloader.isCdnHost("fbsbx.com"));
+        assertFalse(WhatsAppMediaDownloader.isCdnHost("evil-lookaside.fbsbx.com"));
+        assertFalse(WhatsAppMediaDownloader.isCdnHost("lookaside.fbsbx.com.evil.com"));
         assertFalse(WhatsAppMediaDownloader.isCdnHost("evil.example.com"));
         assertFalse(WhatsAppMediaDownloader.isCdnHost("notwhatsapp.net.evil.com"));
         assertFalse(WhatsAppMediaDownloader.isCdnHost(null));

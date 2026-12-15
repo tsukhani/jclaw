@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -60,6 +61,10 @@ public final class WhatsAppMediaDownloader {
      *  must resolve under one of these before we attach the token or stream bytes. */
     private static final List<String> CDN_HOST_SUFFIXES =
             List.of(".fbcdn.net", ".whatsapp.net", ".cdn.whatsapp.net");
+
+    /** Matched whole: the Graph lookup returns Meta's media download host, and fbsbx.com's other hosts serve
+     *  user-uploaded files, which must never receive the access token. */
+    private static final Set<String> CDN_HOSTS = Set.of("lookaside.fbsbx.com");
 
     /**
      * SSRF-hardened client for the second-step CDN byte fetch — the shared recipe from
@@ -260,11 +265,12 @@ public final class WhatsAppMediaDownloader {
         };
     }
 
-    /** True when {@code host} resolves under one of WhatsApp's media CDN suffixes.
-     *  Public for the default-package test seam. */
+    /** True when {@code host} is Meta's media download host or resolves under one of WhatsApp's media CDN
+     *  suffixes. Public for the default-package test seam. */
     public static boolean isCdnHost(String host) {
         if (host == null) return false;
         var h = host.toLowerCase(Locale.ROOT);
+        if (CDN_HOSTS.contains(h)) return true;
         for (var suffix : CDN_HOST_SUFFIXES) {
             if (h.endsWith(suffix)) return true;
         }
