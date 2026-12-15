@@ -151,6 +151,9 @@ describe('ModelCapabilityPills', () => {
   })
 })
 
+const AUDIO_ON = { audioEnabled: true, transcriptionEnabled: true }
+const VIDEO_ON = { videoEnabled: true, videoInterpretationEnabled: true }
+
 describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-1157)', () => {
   const VISION_ON = 'vision is on — this agent\'s model is sent pictures. Click to turn it off.'
   const VISION_OFF = 'vision is off — this agent\'s model is not sent pictures, as if it had no vision. Click to turn it on.'
@@ -164,7 +167,7 @@ describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-
     return mountSuspended(ModelCapabilityPills, {
       props: {
         model: model as never,
-        media: { visionEnabled, captionsEnabled, audioEnabled: true, transcriptionEnabled: true },
+        media: { visionEnabled, captionsEnabled, ...AUDIO_ON, ...VIDEO_ON },
       },
     })
   }
@@ -214,7 +217,7 @@ describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: {
         model: { id: 'm', supportsVision: true },
-        media: { visionEnabled: true, captionsEnabled: true, audioEnabled: true, transcriptionEnabled: true },
+        media: { visionEnabled: true, captionsEnabled: true, ...AUDIO_ON, ...VIDEO_ON },
         readonly: true,
       },
     })
@@ -239,7 +242,7 @@ describe('ModelCapabilityPills — an agent\'s audio and transcription switches 
     return mountSuspended(ModelCapabilityPills, {
       props: {
         model: model as never,
-        media: { visionEnabled: true, captionsEnabled: true, audioEnabled, transcriptionEnabled },
+        media: { visionEnabled: true, captionsEnabled: true, audioEnabled, transcriptionEnabled, ...VIDEO_ON },
       },
     })
   }
@@ -281,6 +284,65 @@ describe('ModelCapabilityPills — an agent\'s audio and transcription switches 
     expect(audioGroup(wrapper).find(`span[title="${NO_AUDIO}"]`).text()).toBe('audio')
     await button(wrapper, 'transcription')!.trigger('click')
     expect(wrapper.emitted('toggle')).toEqual([['transcription']])
+  })
+})
+
+describe('ModelCapabilityPills — an agent\'s video and video interpretation switches (JF-1160)', () => {
+  const VIDEO_SWITCH_ON = 'video is on — this agent\'s model is sent videos. Click to turn it off.'
+  const VIDEO_SWITCH_OFF = 'video is off — this agent\'s model is not sent videos, as if it had no video. '
+    + 'Click to turn it on.'
+  const NO_VIDEO = 'video — this model does not accept video, so videos reach it as the interpretation switch says'
+  const INTERPRETATION_ON = 'interpretation is on — a video the model is not sent reaches it as a description from '
+    + 'the video model set in Settings, or as its frames. Click to turn it off.'
+  const INTERPRETATION_OFF = 'interpretation is off — a video the model is not sent reaches it as a note that it '
+    + 'cannot view videos, and neither it nor its frames go to the video or caption model. Click to turn it on.'
+
+  function mountWith(model: Record<string, unknown> | null, videoEnabled: boolean, videoInterpretationEnabled: boolean) {
+    return mountSuspended(ModelCapabilityPills, {
+      props: {
+        model: model as never,
+        media: { visionEnabled: true, captionsEnabled: true, ...AUDIO_ON, videoEnabled, videoInterpretationEnabled },
+      },
+    })
+  }
+  const videoGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('[role="group"][aria-label="video"]')
+  const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
+    videoGroup(w).findAll('button').find(b => b.text() === label)
+
+  it('makes the video pill a switch beside an interpretation switch, each toggling its own setting', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsVideo: true }, true, true)
+    await nextTick()
+
+    const video = button(wrapper, 'video')!
+    const interpretation = button(wrapper, 'interpretation')!
+    expect([video.attributes('aria-pressed'), video.attributes('title')]).toEqual(['true', VIDEO_SWITCH_ON])
+    expect([interpretation.attributes('aria-pressed'), interpretation.attributes('title')])
+      .toEqual(['true', INTERPRETATION_ON])
+
+    await video.trigger('click')
+    await interpretation.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['video'], ['videoInterpretation']])
+  })
+
+  it('shows each switch off as the agent has it', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsVideo: true }, false, false)
+    await nextTick()
+
+    const video = button(wrapper, 'video')!
+    const interpretation = button(wrapper, 'interpretation')!
+    expect([video.attributes('aria-pressed'), video.attributes('title')]).toEqual(['false', VIDEO_SWITCH_OFF])
+    expect([interpretation.attributes('aria-pressed'), interpretation.attributes('title')])
+      .toEqual(['false', INTERPRETATION_OFF])
+  })
+
+  it('shows the video pill off and not clickable for a model without video, while interpretation still switches', async () => {
+    const wrapper = await mountWith({ id: 'still' }, true, true)
+    await nextTick()
+
+    expect(button(wrapper, 'video')).toBeUndefined()
+    expect(videoGroup(wrapper).find(`span[title="${NO_VIDEO}"]`).text()).toBe('video')
+    await button(wrapper, 'interpretation')!.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['videoInterpretation']])
   })
 })
 

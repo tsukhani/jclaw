@@ -15,19 +15,21 @@ import services.video.VideoInterpretationRouter;
  *
  * @param picturesNative whether the agent's own model views pictures with its vision switch applied
  * @param audioNative    whether the agent's own model hears audio with its audio switch applied
+ * @param videoNative    whether the agent's own model watches video with its video switch applied
  */
-public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolean audioNative) {
+public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolean audioNative, boolean videoNative) {
 
     public enum Kind { PICTURE, AUDIO, VIDEO }
 
     /** Every switch on, on a model that takes everything: a turn with no agent. */
-    public static final MediaAccess ALL = new MediaAccess(MediaSwitches.ALL_ON, true, true);
+    public static final MediaAccess ALL = new MediaAccess(MediaSwitches.ALL_ON, true, true, true);
 
     public static MediaAccess of(@Nullable Agent agent) {
         if (agent == null) return ALL;
         var switches = MediaSwitches.of(agent);
         var model = ownModel(agent, switches);
-        return new MediaAccess(switches, model != null && model.supportsVision(), model != null && model.supportsAudio());
+        return new MediaAccess(switches, model != null && model.supportsVision(), model != null && model.supportsAudio(),
+                model != null && model.supportsVideo());
     }
 
     /**
@@ -37,14 +39,11 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolea
      * to takes.
      */
     public static boolean canTake(Agent agent, Kind kind) {
-        var model = ownModel(agent, MediaSwitches.of(agent));
+        var access = of(agent);
         return switch (kind) {
-            case PICTURE -> of(agent).picturesAtAll();
-            case AUDIO -> of(agent).audioAtAll();
-            // Frames go to a model with vision, or are summarized from the caption model's descriptions of them.
-            case VIDEO -> model != null && (model.supportsVideo() || model.supportsVision())
-                    || VideoInterpretationRouter.configuredService().isPresent()
-                    || CaptionRouter.configuredService().isPresent();
+            case PICTURE -> access.picturesAtAll();
+            case AUDIO -> access.audioAtAll();
+            case VIDEO -> access.videoAtAll();
         };
     }
 
@@ -66,6 +65,21 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolea
     /** Whether the agent can take audio at all, as such or as its transcript. */
     public boolean audioAtAll() {
         return audioNative || audioTranscribed();
+    }
+
+    /**
+     * Whether a video the model is not sent as such reaches it another way: interpretation on, with a video model set,
+     * a model that views its frames, or a caption model to summarize them. The captions switch covers pictures only.
+     */
+    public boolean videoInterpreted() {
+        return switches.videoInterpretation() && (picturesNative
+                || VideoInterpretationRouter.configuredService().isPresent()
+                || CaptionRouter.configuredService().isPresent());
+    }
+
+    /** Whether the agent can take a video at all, as such or interpreted. */
+    public boolean videoAtAll() {
+        return videoNative || videoInterpreted();
     }
 
     private static @Nullable ModelInfo ownModel(Agent agent, MediaSwitches switches) {

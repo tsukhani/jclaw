@@ -76,6 +76,8 @@ public class ApiAgentsController extends Controller {
     private static final String KEY_CAPTIONS_ENABLED = "captionsEnabled";
     private static final String KEY_AUDIO_ENABLED = "audioEnabled";
     private static final String KEY_TRANSCRIPTION_ENABLED = "transcriptionEnabled";
+    private static final String KEY_VIDEO_ENABLED = "videoEnabled";
+    private static final String KEY_VIDEO_INTERPRETATION_ENABLED = "videoInterpretationEnabled";
     private static final String KEY_MEMORY_AUTOCAPTURE_PROVIDER = "memoryAutocaptureProvider";
     private static final String KEY_MEMORY_AUTOCAPTURE_MODEL = "memoryAutocaptureModel";
     private static final String KEY_COMPACTION_PROVIDER = "compactionProvider";
@@ -158,7 +160,8 @@ public class ApiAgentsController extends Controller {
     public record AgentRequest(String name, String modelProvider, String modelId,
                                String thinkingMode, String description, Boolean enabled,
                                Boolean serviceAgent, Boolean visionEnabled, Boolean captionsEnabled,
-                               Boolean audioEnabled, Boolean transcriptionEnabled) {}
+                               Boolean audioEnabled, Boolean transcriptionEnabled, Boolean videoEnabled,
+                               Boolean videoInterpretationEnabled) {}
 
     public record WorkspaceFileRequest(String content) {}
 
@@ -188,7 +191,9 @@ public class ApiAgentsController extends Controller {
                              boolean visionEnabled,
                              boolean captionsEnabled,
                              boolean audioEnabled,
-                             boolean transcriptionEnabled) {
+                             boolean transcriptionEnabled,
+                             boolean videoEnabled,
+                             boolean videoInterpretationEnabled) {
         static AgentView of(Agent a) {
             return of(a, AgentService.isProviderConfigured(a.modelProvider, a.modelId));
         }
@@ -228,7 +233,9 @@ public class ApiAgentsController extends Controller {
                     a.visionEnabled,
                     a.captionsEnabled,
                     a.audioEnabled,
-                    a.transcriptionEnabled);
+                    a.transcriptionEnabled,
+                    a.videoEnabled,
+                    a.videoInterpretationEnabled);
         }
     }
 
@@ -684,6 +691,10 @@ public class ApiAgentsController extends Controller {
         if (audio != null) agent.audioEnabled = audio;
         var transcription = JsonArgs.optBoolean(body, KEY_TRANSCRIPTION_ENABLED);
         if (transcription != null) agent.transcriptionEnabled = transcription;
+        var video = JsonArgs.optBoolean(body, KEY_VIDEO_ENABLED);
+        if (video != null) agent.videoEnabled = video;
+        var interpretation = JsonArgs.optBoolean(body, KEY_VIDEO_INTERPRETATION_ENABLED);
+        if (interpretation != null) agent.videoInterpretationEnabled = interpretation;
     }
 
     /**

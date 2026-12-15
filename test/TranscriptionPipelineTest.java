@@ -40,11 +40,11 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
 
     /** Transcription off, on a model without audio: the agent cannot hear audio at all. */
     private static final MediaAccess TRANSCRIPTION_OFF =
-            new MediaAccess(new MediaSwitches(true, true, true, false), true, false);
+            new MediaAccess(new MediaSwitches(true, true, true, false, true, true), true, false, true);
     /** Transcription off, on a model with audio: a voice note sent as text is one it could not take this time. */
     private static final MediaAccess TRANSCRIPTION_OFF_WITH_AUDIO =
-            new MediaAccess(new MediaSwitches(true, true, true, false), true, true);
-    private static final MediaAccess NO_AUDIO = new MediaAccess(MediaSwitches.ALL_ON, true, false);
+            new MediaAccess(new MediaSwitches(true, true, true, false, true, true), true, true, true);
+    private static final MediaAccess NO_AUDIO = new MediaAccess(MediaSwitches.ALL_ON, true, false, true);
     private static final List<String> ENGINE_KEYS =
             List.of("transcription.provider", "provider.openai.baseUrl", "provider.openai.apiKey");
 

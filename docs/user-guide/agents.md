@@ -193,17 +193,18 @@ The Main Agent cannot be disabled.
 
 ## Capability pills
 
-Each agent row shows a strip of capability pills derived from the chosen model. Apart from **vision**, **captions**, **audio** and **transcription**, a pill only appears when the model supports it:
+Each agent row shows a strip of capability pills derived from the chosen model. Apart from **vision**, **captions**, **audio**, **transcription**, **video** and **interpretation**, a pill only appears when the model supports it:
 
 - **thinking**: the model surfaces its internal thought process.
 - **vision**: the model accepts image inputs natively.
 - **captions**: whether pictures the model is not sent reach it as a description.
 - **audio**: the model handles voice notes directly (no transcript pre-step).
 - **transcription**: whether voice notes the model is not sent reach it as a transcript.
-- **video**: the model accepts video inputs natively. Other models fall back to the dedicated video model or frame extraction.
+- **video**: the model accepts video inputs natively.
+- **interpretation**: whether videos the model is not sent reach it as a description or as their frames.
 - **no tools**: the model cannot call tools, so this agent's tools and skills will stay silent.
 
-The **thinking**, **vision**, **captions**, **audio** and **transcription** pills are switches. Clicking one on an agent's row saves it at once; in the Edit Agent form, it is saved with the form. The other pills only tell you what the model supports.
+The **thinking**, **vision**, **captions**, **audio**, **transcription**, **video** and **interpretation** pills are switches. Clicking one on an agent's row saves it at once; in the Edit Agent form, it is saved with the form. The other pills only tell you what the model supports.
 
 - **thinking** turns the agent's reasoning on or off. A model that always thinks shows a locked-on thinking pill that you cannot turn off.
 - **vision** decides whether the agent's model is sent pictures. Off, pictures reach the agent as they would reach a model without vision: as described by the captions switch. This covers pictures sent in every channel, pictures a tool returns (such as a screenshot), the fallback model, and side questions. A model without vision shows the pill off, and you cannot click it.
@@ -215,6 +216,13 @@ When the agent cannot view pictures at all (vision is off or the model has none,
 - **transcription** decides what the agent gets for a voice note or audio file its model is not sent. On, it gets a transcript from the engine set in [Settings → Transcription](/guide#settings-transcription). Off, it gets a note instead, and the audio sent in this agent's conversations is never sent to the transcription engine. This also holds for audio that already has a transcript, such as one copied from another agent's conversation. Speech on a live call in voice mode is not affected.
 
 When the agent cannot hear audio at all (audio is off or the model has none, and transcription is off or no engine is set), the note tells it so plainly, and the agent tells the sender it cannot hear audio. The `diarize_audio` tool writes a transcript of its own, so switch that tool off too if this agent must have no way to hear audio.
+
+- **video** decides whether the agent's model is sent videos. Off, they reach the agent as they would reach a model without video: as described by the interpretation switch. This covers the same places as vision. A model without video shows the pill off, and you cannot click it.
+- **interpretation** decides what the agent gets for a video its model is not sent. On, it gets what [Settings → Video Interpretation](/guide#settings-video-interpretation) describes: a description from the video model, the video's frames as pictures, or a summary of its frames from the caption model. Off, it gets a note instead, and neither the video nor its frames are sent to the video model or the caption model for this agent. This also holds for a video that already has a description or summary, such as one copied from another agent's conversation.
+
+With **vision** off, a video's frames are not sent as pictures: the agent gets the frame summary instead, as a model without vision does. The **captions** switch covers pictures only: a video's frame summary follows the **interpretation** switch.
+
+When the agent cannot view videos at all (video is off or the model has none, and interpretation is off or nothing is set to interpret a video), the note tells it so plainly, and the agent tells the sender it cannot view videos.
 
 Every switch is on for every agent until you turn it off.
 

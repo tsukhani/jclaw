@@ -107,6 +107,9 @@ public final class VisionAudioAssembler {
     /** {@link #AUDIO_UNAVAILABLE} for an agent that cannot hear audio at all. */
     private static final String AUDIO_NOT_HEARD = "[Voice note: you cannot hear audio, so you cannot know what it "
             + "says; tell the sender you cannot hear audio rather than asking for it again]";
+    /** {@link #VIDEO_UNAVAILABLE} for an agent that cannot view videos at all. */
+    private static final String VIDEO_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows; "
+            + "tell the sender you cannot view videos rather than asking for it again]";
     private static final String VIDEO_UNINTERPRETED = "[A video was attached but could not be interpreted. To handle "
             + "videos, pick a video- or image-capable model, set a dedicated video model in Settings → Video "
             + "Interpretation, or enable Image Captioning.]";
@@ -183,28 +186,32 @@ public final class VisionAudioAssembler {
 
         /**
          * Outside a Tx: each video's parts as {@code model} takes them, by attachment id. One sent as parts it takes is
-         * sent the same, a whole clip goes to one with vision as {@link VideoUnderstandingDispatcher#dispatchAsFrames}
-         * gives it, and any other as {@link VideoUnderstandingDispatcher#dispatchAsText} gives it.
+         * sent the same; any other goes as a note when the agent's video interpretation is off, else to a model with
+         * vision as {@link VideoUnderstandingDispatcher#dispatchAsFrames} gives it, and to any other as
+         * {@link VideoUnderstandingDispatcher#dispatchAsText} gives it.
          */
-        Map<Long, List<Map<String, Object>>> partsFor(Takes model) {
+        Map<Long, List<Map<String, Object>>> partsFor(Takes model, MediaAccess access) {
             var parts = new LinkedHashMap<Long, List<Map<String, Object>>>();
             sent.forEach((attId, sentParts) -> {
                 if (sentParts.stream().allMatch(model::part)) {
                     parts.put(attId, sentParts);
+                } else if (!access.switches().videoInterpretation()) {
+                    parts.put(attId, videoNote(access));
                 } else if (model.vision()) {
-                    parts.put(attId, made(asFrames, attId, VideoUnderstandingDispatcher::dispatchAsFrames));
+                    parts.put(attId, made(asFrames, attId, VideoUnderstandingDispatcher::dispatchAsFrames, access));
                 } else {
-                    parts.put(attId, made(asText, attId, VideoUnderstandingDispatcher::dispatchAsText));
+                    parts.put(attId, made(asText, attId, VideoUnderstandingDispatcher::dispatchAsText, access));
                 }
             });
             return parts;
         }
 
         private static List<Map<String, Object>> made(Map<Long, List<Map<String, Object>>> made, Long attId,
-                                                      Function<MessageAttachment, List<Map<String, Object>>> dispatch) {
+                                                      Function<MessageAttachment, List<Map<String, Object>>> dispatch,
+                                                      MediaAccess access) {
             var parts = made.get(attId);
             if (parts == null) {
-                parts = videoParts(attId, dispatch);
+                parts = videoParts(attId, dispatch, access);
                 made.put(attId, parts);
             }
             return parts;
@@ -440,7 +447,7 @@ public final class VisionAudioAssembler {
         var videoParts = new HashMap<Integer, Map<Long, List<Map<String, Object>>>>();
         found.forEach((index, withMedia) -> {
             var videos = withMedia.videos();
-            if (videos != null) videoParts.put(index, videos.partsFor(takes));
+            if (videos != null) videoParts.put(index, videos.partsFor(takes, access));
         });
         return Tx.run(() -> {
             var rewritten = new ArrayList<>(request);
@@ -480,6 +487,7 @@ public final class VisionAudioAssembler {
         var uploadImages = withMedia.imagesAsPixels() ? withMedia.imageAttachmentIds().size() : 0;
         var imageNote = access.picturesAtAll() ? IMAGE_UNAVAILABLE : PICTURES_NOT_VIEWED;
         var audioNote = access.audioAtAll() ? AUDIO_UNAVAILABLE : AUDIO_NOT_HEARD;
+        var videoNote = access.videoAtAll() ? VIDEO_UNAVAILABLE : VIDEO_NOT_VIEWED;
         var parts = new ArrayList<Map<String, Object>>();
         var images = 0;
         String lastNote = null;
@@ -491,9 +499,9 @@ public final class VisionAudioAssembler {
                     continue;
                 }
                 var note = switch (String.valueOf(((Map<?, ?>) p).get("type"))) {
-                    case "image_url" -> images++ < uploadImages ? imageNote : VIDEO_UNAVAILABLE;
+                    case "image_url" -> images++ < uploadImages ? imageNote : videoNote;
                     case "input_audio" -> audioNote;
-                    default -> VIDEO_UNAVAILABLE;
+                    default -> videoNote;
                 };
                 if (!note.equals(lastNote)) parts.add(Map.of("type", "text", "text", note));
                 lastNote = note;
@@ -825,10 +833,10 @@ public final class VisionAudioAssembler {
         if (videoBearers == null || videoBearers.isEmpty()) return messages;
         var supportsAudio = model != null && model.supportsAudio();
         var supportsVision = model != null && model.supportsVision();
+        var access = MediaAccess.of(agent);
 
         // Phase 1 (no Tx during sampling/captioning): dispatch each video attachment to its strategy.
-        var partsByMessage = dispatchVideoParts(videoBearers,
-                att -> VideoUnderstandingDispatcher.dispatch(att, model, agent));
+        var partsByMessage = dispatchVideoParts(videoBearers, att -> videoFor(att, model, agent, access), access);
 
         // Phase 2 (fresh Tx): rebuild each affected user message and append the video parts.
         return Tx.run(() -> {
@@ -837,7 +845,7 @@ public final class VisionAudioAssembler {
                 if (!holdsUserTurn(rewritten, b.chatMessageIndex())) continue;
                 var msg = (Message) Message.findById(b.msgId());
                 if (msg == null) continue;
-                var base = userMessageFor(msg, supportsAudio, supportsVision, MediaAccess.of(agent));
+                var base = userMessageFor(msg, supportsAudio, supportsVision, access);
                 var byVideo = partsByMessage.get(b.msgId());
                 var spliced = spliceVideoParts(base, byVideo == null ? null : flatten(byVideo));
                 if (byVideo != null && spliced != base && carriesMedia(spliced)) {
@@ -858,29 +866,49 @@ public final class VisionAudioAssembler {
      * (JCLAW-1232).
      */
     private static Map<Long, Map<Long, List<Map<String, Object>>>> dispatchVideoParts(
-            List<VideoBearer> videoBearers, Function<MessageAttachment, List<Map<String, Object>>> dispatch) {
+            List<VideoBearer> videoBearers, Function<MessageAttachment, List<Map<String, Object>>> dispatch,
+            MediaAccess access) {
         var partsByMessage = new HashMap<Long, Map<Long, List<Map<String, Object>>>>();
         for (var b : videoBearers) {
             var byVideo = new LinkedHashMap<Long, List<Map<String, Object>>>();
-            for (var attId : b.videoAttachmentIds()) byVideo.put(attId, videoParts(attId, dispatch));
+            for (var attId : b.videoAttachmentIds()) byVideo.put(attId, videoParts(attId, dispatch, access));
             partsByMessage.put(b.msgId(), byVideo);
         }
         return partsByMessage;
     }
 
     /**
+     * No Tx held: {@code video}'s parts for {@code model}. With the agent's video interpretation off, only a model that
+     * takes the clip whole is sent it, any other a note, and neither the clip nor its frames reach the video or caption
+     * model (JF-1160).
+     */
+    private static List<Map<String, Object>> videoFor(MessageAttachment video, @Nullable ModelInfo model, Agent agent,
+                                                      MediaAccess access) {
+        if (access.switches().videoInterpretation()) return VideoUnderstandingDispatcher.dispatch(video, model, agent);
+        var whole = VideoUnderstandingDispatcher.wholeClipOrNull(video, model);
+        return whole != null ? whole : videoNote(access);
+    }
+
+    /** A video the model is not sent, for an agent with video interpretation off. */
+    private static List<Map<String, Object>> videoNote(MediaAccess access) {
+        return List.of(Map.of("type", "text", "text", access.videoAtAll() ? VIDEO_UNAVAILABLE : VIDEO_NOT_VIEWED));
+    }
+
+    /**
      * No Tx held: {@code dispatch}'s parts for the video attachment {@code attId}, none when its row is gone. A failure
-     * degrades to a short text note rather than failing the turn.
+     * degrades to a short text note rather than failing the turn, which tells an agent that cannot view videos at all
+     * so.
      */
     private static List<Map<String, Object>> videoParts(Long attId,
-                                                        Function<MessageAttachment, List<Map<String, Object>>> dispatch) {
+                                                        Function<MessageAttachment, List<Map<String, Object>>> dispatch,
+                                                        MediaAccess access) {
         var att = Tx.run(() -> (MessageAttachment) MessageAttachment.findById(attId));
         if (att == null) return List.of();
         try {
             return dispatch.apply(att);
         } catch (RuntimeException e) {
             EventLogger.warn("video", "Video understanding failed for attachment %d: %s".formatted(attId, e.getMessage()));
-            return List.of(Map.of("type", "text", "text", VIDEO_UNINTERPRETED));
+            return List.of(Map.of("type", "text", "text", access.videoAtAll() ? VIDEO_UNINTERPRETED : VIDEO_NOT_VIEWED));
         }
     }
 

@@ -349,7 +349,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         MessageAttachment.delete("message.id = ?1", message.id);
         Message.delete("id = ?1", message.id);
         JPA.em().clear();
-        var cannotView = new MediaAccess(new MediaSwitches(false, false, true, true), false, true);
+        var cannotView = new MediaAccess(new MediaSwitches(false, false, true, true, true, true), false, true, true);
 
         assertEquals(List.of(userParts(
                 Map.of("type", "text", "text", "what's in these?\n[The image above is in your workspace at \""
@@ -473,7 +473,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         MessageAttachment.delete("message.id = ?1", message.id);
         Message.delete("id = ?1", message.id);
         JPA.em().clear();
-        var cannotHear = new MediaAccess(new MediaSwitches(true, true, false, false), true, false);
+        var cannotHear = new MediaAccess(new MediaSwitches(true, true, false, false, true, true), true, false, true);
 
         assertEquals(List.of(userParts(
                 Map.of("type", "text", "text", "what's in these?\n[The audio above is in your workspace at \""

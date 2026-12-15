@@ -85,6 +85,7 @@ function setupAgentsApi(opts?: {
       memoryAutocaptureProvider: 'ollama-cloud', memoryAutocaptureModel: 'kimi-k2.5',
       fallbackProvider: null, fallbackModelId: null, visionEnabled: true, captionsEnabled: true,
       audioEnabled: true, transcriptionEnabled: true,
+      videoEnabled: true, videoInterpretationEnabled: true,
       createdAt: '2026-04-01T10:00:00Z',
       updatedAt: '2026-04-22T10:00:00Z',
     },
@@ -106,6 +107,7 @@ function setupAgentsApi(opts?: {
       memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
       fallbackProvider: null, fallbackModelId: null, visionEnabled: true, captionsEnabled: true,
       audioEnabled: true, transcriptionEnabled: true,
+      videoEnabled: true, videoInterpretationEnabled: true,
       createdAt: '2026-04-10T10:00:00Z',
       updatedAt: '2026-04-20T10:00:00Z',
     },
@@ -122,7 +124,7 @@ function setupAgentsApi(opts?: {
       { key: 'provider.openai.apiKey', value: 'sk-****' },
       {
         key: 'provider.openai.models',
-        value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false,"supportsVision":true,"supportsAudio":true}]',
+        value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false,"supportsVision":true,"supportsAudio":true,"supportsVideo":true}]',
       },
     ],
   }))
@@ -777,6 +779,58 @@ describe('Agents page — an agent\'s audio and transcription switches (JF-1159)
     await vi.waitFor(() => expect(sent).toHaveLength(1))
 
     expect(sent[0]).toMatchObject({ audioEnabled: false, transcriptionEnabled: false })
+  })
+})
+
+describe('Agents page — an agent\'s video and video interpretation switches (JF-1160)', () => {
+  function capturePut() {
+    const sent: Record<string, unknown>[] = []
+    registerEndpoint('/api/agents/2', {
+      method: 'PUT',
+      handler: async (event) => {
+        const { readBody } = await import('h3')
+        sent.push(await readBody(event) as Record<string, unknown>)
+        return { id: 2 }
+      },
+    })
+    return sent
+  }
+  const video = (component: VueWrapper) => component.findAll('[role="group"][aria-label="video"]')
+  const switchIn = (group: ReturnType<typeof video>[number], label: string) =>
+    group.findAll('button').find(b => b.text() === label)!
+
+  it('PUTs only the switch clicked on an agent\'s row', async () => {
+    const sent = capturePut()
+    setupAgentsApi()
+    const component = await mountSuspended(Agents)
+    await flushPromises()
+
+    const [main, helper] = video(component)
+    expect(video(component)).toHaveLength(2)
+    expect(main!.findAll('button').map(b => b.text()), 'the main agent\'s model has no video').toEqual(['interpretation'])
+    await switchIn(helper!, 'video').trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    await switchIn(helper!, 'interpretation').trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+
+    expect(sent).toEqual([{ videoEnabled: false }, { videoInterpretationEnabled: false }])
+  })
+
+  it('saves both switches with the Edit Agent form', async () => {
+    const sent = capturePut()
+    setupAgentsApi()
+    const component = await mountSuspended(Agents)
+    await flushPromises()
+    await openHelperEdit(component)
+
+    const group = component.find('[data-tour="agent-edit-form"]').find('[role="group"][aria-label="video"]')
+    await switchIn(group as never, 'video').trigger('click')
+    await switchIn(group as never, 'interpretation').trigger('click')
+    expect(group.findAll('button').map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false'])
+    await component.findAll('button').find(b => b.attributes('title') === 'Save')!.trigger('click')
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+
+    expect(sent[0]).toMatchObject({ videoEnabled: false, videoInterpretationEnabled: false })
   })
 })
 
@@ -2257,6 +2311,7 @@ describe('Agents page — personal and service agents', () => {
     expect(postBody).toMatchObject({
       name: 'front-desk', serviceAgent,
       visionEnabled: true, captionsEnabled: true, audioEnabled: true, transcriptionEnabled: true,
+      videoEnabled: true, videoInterpretationEnabled: true,
     })
   })
 

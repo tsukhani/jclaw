@@ -166,6 +166,19 @@ public class Agent extends TimestampedModel {
     @ColumnDefault("true")
     public boolean transcriptionEnabled = true;
 
+    /** JF-1160: off, this agent's model is sent its videos as if it had no video, whatever its provider lists. */
+    @Column(name = "video_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean videoEnabled = true;
+
+    /**
+     * JF-1160: off, a video this agent's model does not take as such reaches it as a note, and neither the video nor
+     * its frames go to the video model or the caption model for it.
+     */
+    @Column(name = "video_interpretation_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean videoInterpretationEnabled = true;
+
     /**
      * JF-136: whether this agent's persona files were approved as they stood when approvals arrived. An agent
      * created since starts with its templates approved; one from before is seeded the first time JClaw reads them.

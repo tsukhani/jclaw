@@ -34,6 +34,10 @@ export interface Agent {
   audioEnabled: boolean
   /** JF-1159: off, a voice note the model is not sent reaches it as a note, never as a transcript. */
   transcriptionEnabled: boolean
+  /** JF-1160: off, the agent's model is sent videos as if it had no video. */
+  videoEnabled: boolean
+  /** JF-1160: off, a video the model is not sent reaches it as a note, and never goes to the video or caption model. */
+  videoInterpretationEnabled: boolean
   /** JCLAW-534: true when the extractor model is inherited from the agent's default model (no override set). */
   memoryAutocaptureModelInherited: boolean
   /** JCLAW-534: effective extractor provider/model — the agent's default when inherited, else the override. */

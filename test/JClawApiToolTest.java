@@ -758,7 +758,8 @@ class JClawApiToolTest extends TransactionalUnitTest {
     void discoverListsTheMediaSwitchesAmongTheFieldsAnAgentWriteTakes() {
         var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/agents\"}", null).lines().toList();
         var body = "  [body: name, modelProvider, modelId, thinkingMode, description, enabled, serviceAgent, "
-                + "visionEnabled, captionsEnabled, audioEnabled, transcriptionEnabled]";
+                + "visionEnabled, captionsEnabled, audioEnabled, transcriptionEnabled, videoEnabled, "
+                + "videoInterpretationEnabled]";
         assertEquals(List.of("- POST /api/agents - Create an agent" + body),
                 lines.stream().filter(l -> l.startsWith("- POST /api/agents ")).toList());
         assertEquals(List.of("- PUT /api/agents/{id} - Update an agent by id" + body),

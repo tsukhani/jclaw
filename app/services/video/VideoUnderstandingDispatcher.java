@@ -28,7 +28,7 @@ import java.util.Map;
  * <ol>
  *   <li>{@code supportsVideo} + clip within the inline size cap → {@link Strategy#NATIVE_VIDEO}
  *       ({@link VideoUrlAdapter}, the whole video as a {@code video_url}); an over-cap clip degrades
- *       to frames-as-images (a video model also has vision);</li>
+ *       to frames-as-images, or to what a model without vision gets when this one has none;</li>
  *   <li>else {@code supportsVision} → {@link Strategy#MULTI_IMAGE} ({@link MultiImageVideoAdapter},
  *       sampled frames as still images), falling back to the text summary if frame extraction fails
  *       (no ffmpeg / corrupt video);</li>
@@ -80,14 +80,24 @@ public final class VideoUnderstandingDispatcher {
         // Rule 1 — the chat model the user picked is video-capable, so IT interprets the video. Send
         // the whole clip as a video_url part (the format video-capable models accept; validated live),
         // when it's small enough to inline. An over-cap clip would blow past provider body limits, so
-        // it degrades to frames-as-images — a video-capable model also has vision, so it reads them.
+        // it degrades to frames-as-images, which an agent with its vision switched off is not sent (JF-1160).
         if (supportsVideo) {
-            return VideoUrlAdapter.isWithinInlineCap(video)
-                    ? nativeVideo(video)
-                    : multiImageOrTextSummary(video, agent);
+            if (VideoUrlAdapter.isWithinInlineCap(video)) return nativeVideo(video);
+            return supportsVision ? multiImageOrTextSummary(video, agent) : withoutVideo(video, false, agent);
         }
 
         return withoutVideo(video, supportsVision, agent);
+    }
+
+    /**
+     * The whole clip as {@link #dispatch} sends it to {@code model}, or null when {@code model} takes no video or the clip
+     * is over the inline cap: all an agent with video interpretation off is sent of a video (JF-1160).
+     */
+    public static @Nullable List<Map<String, Object>> wholeClipOrNull(MessageAttachment video,
+                                                                      @Nullable ModelInfo model) {
+        if (!video.isVideo()) throw new VideoAdapterException("not a video attachment");
+        return model != null && model.supportsVideo() && VideoUrlAdapter.isWithinInlineCap(video)
+                ? nativeVideo(video) : null;
     }
 
     /**

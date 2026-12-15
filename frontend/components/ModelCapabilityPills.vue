@@ -15,22 +15,24 @@
  * value but the model thinks anyway, so a clickable toggle would lie about
  * the wire-level effect. Tooltip explains why.
  *
- * Given an agent's `media` switches, the vision and audio pills are that
- * agent's switches (JF-1157, JF-1159): each shows whenever there are switches,
- * off and no switch for a model without that input, with its fallback switch
- * (captions, transcription) beside it. Without them, or readonly, the vision,
- * audio and video pills only say what the model takes.
+ * Given an agent's `media` switches, the vision, audio and video pills are
+ * that agent's switches (JF-1157, JF-1159, JF-1160): each shows whenever there
+ * are switches, off and no switch for a model without that input, with its
+ * fallback switch (captions, transcription, interpretation) beside it. Without
+ * them, or readonly, they only say what the model takes.
  */
 import type { ProviderModel } from '~/composables/useProviders'
 import type { Component } from 'vue'
 import {
-  Captions, CaptionsOff, Eye, EyeOff, FileText, FileX, Lightbulb, Volume2, VolumeOff, Video, WrenchOff,
+  Captions, CaptionsOff, Eye, EyeOff, FileText, FileX, Lightbulb, MessageSquareOff, MessageSquareText, Volume2,
+  VolumeOff, Video, VideoOff, WrenchOff,
 } from '@lucide/vue'
 import { modelSupportsTools } from '~/composables/useProviders'
 import type { MediaPillTitles } from '~/components/MediaPillSwitch.vue'
 import { PILL_OFF_CLS, pillIconCls, pillSizeCls } from '~/utils/capability-pill'
 
-export type Capability = 'thinking' | 'vision' | 'captions' | 'audio' | 'transcription'
+export type Capability = 'thinking' | 'vision' | 'captions' | 'audio' | 'transcription' | 'video'
+  | 'videoInterpretation'
 
 /** An agent's media switches, as the agents API returns them. */
 export interface AgentMediaSwitches {
@@ -38,6 +40,8 @@ export interface AgentMediaSwitches {
   captionsEnabled: boolean
   audioEnabled: boolean
   transcriptionEnabled: boolean
+  videoEnabled: boolean
+  videoInterpretationEnabled: boolean
 }
 
 /** What a media pill's switches show and which capability each toggles. */
@@ -75,6 +79,16 @@ const AUDIO_TITLES: MediaPillTitles = {
     + 'audio, and is never sent to the transcription engine. Click to turn it on.',
 }
 
+const VIDEO_TITLES: MediaPillTitles = {
+  on: 'video is on — this agent\'s model is sent videos. Click to turn it off.',
+  off: 'video is off — this agent\'s model is not sent videos, as if it had no video. Click to turn it on.',
+  unsupported: 'video — this model does not accept video, so videos reach it as the interpretation switch says',
+  fallbackOn: 'interpretation is on — a video the model is not sent reaches it as a description from the video model '
+    + 'set in Settings, or as its frames. Click to turn it off.',
+  fallbackOff: 'interpretation is off — a video the model is not sent reaches it as a note that it cannot view videos, '
+    + 'and neither it nor its frames go to the video or caption model. Click to turn it on.',
+}
+
 const props = withDefaults(defineProps<{
   model: ProviderModel | null | undefined
   /** Current thinking value — any non-empty string counts as "on". */
@@ -98,7 +112,7 @@ const props = withDefaults(defineProps<{
 defineEmits<(e: 'toggle', capability: Capability) => void>()
 
 interface PillDef {
-  capability: Capability | 'vision' | 'audio' | 'video' | 'no-tools'
+  capability: Capability | 'no-tools'
   label: string
   icon: typeof Lightbulb
   /** Gates rendering — the list is filtered on it, so it reads as "show this pill". */
@@ -194,6 +208,18 @@ const pills = computed<PillDef[]>(() => {
       onCls: 'text-purple-700 dark:text-purple-400 border-purple-400/40 bg-purple-400/5',
       interactive: false,
       locked: false,
+      media: switches && {
+        group: 'video',
+        offIcon: VideoOff,
+        enabled: switches.videoEnabled,
+        toggles: 'video',
+        fallbackLabel: 'interpretation',
+        fallbackIcon: MessageSquareText,
+        fallbackOffIcon: MessageSquareOff,
+        fallbackEnabled: switches.videoInterpretationEnabled,
+        fallbackToggles: 'videoInterpretation',
+        titles: VIDEO_TITLES,
+      },
     },
     {
       // The only pill that marks an absence. Tool-calling is near-universal, so

@@ -165,6 +165,52 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals(List.of(false, false), List.of(stored.audioEnabled, stored.transcriptionEnabled));
     }
 
+    @Test
+    void anAgentStartsWithVideoAndVideoInterpretationOnAndAPartialPutTurnsEachOffAlone() {
+        login();
+        var id = createAgent("video-switches");
+        assertEquals(List.of(true, true), videoSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"videoEnabled\":false}"));
+        assertEquals(List.of(false, true), videoSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"videoInterpretationEnabled\":false}"));
+        assertEquals(List.of(false, false), videoSwitches(getContent(GET("/api/agents/" + id))));
+        assertEquals(List.of(true, true, true, true), List.of(mediaSwitches(getContent(GET("/api/agents/" + id))),
+                audioSwitches(getContent(GET("/api/agents/" + id)))).stream().flatMap(List::stream).toList(),
+                "the picture and audio switches are left as they were");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"description\":\"unrelated\"}"));
+        assertEquals(List.of(false, false), videoSwitches(getContent(GET("/api/agents/" + id))),
+                "a PUT that names neither switch leaves both as stored");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"videoEnabled\":true,\"videoInterpretationEnabled\":true}"));
+        assertEquals(List.of(true, true), videoSwitches(getContent(GET("/api/agents/" + id))));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        assertEquals(List.of(true, true), List.of(stored.videoEnabled, stored.videoInterpretationEnabled));
+    }
+
+    @Test
+    void anAgentCreatedWithItsVideoSwitchesOffIsStoredWithThemOff() {
+        login();
+        var resp = POST("/api/agents", "application/json", """
+                {"name": "video-created-off", "modelProvider": "openrouter", "modelId": "gpt-4.1",
+                 "videoEnabled": false, "videoInterpretationEnabled": false}
+                """);
+        assertIsOk(resp);
+
+        assertEquals(List.of(false, false), videoSwitches(getContent(resp)));
+        var id = Long.valueOf(extractId(getContent(resp)));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        assertEquals(List.of(false, false), List.of(stored.videoEnabled, stored.videoInterpretationEnabled));
+    }
+
+    private static List<Boolean> videoSwitches(String agentJson) {
+        var json = JsonParser.parseString(agentJson).getAsJsonObject();
+        return List.of(json.get("videoEnabled").getAsBoolean(), json.get("videoInterpretationEnabled").getAsBoolean());
+    }
+
     private static List<Boolean> audioSwitches(String agentJson) {
         var json = JsonParser.parseString(agentJson).getAsJsonObject();
         return List.of(json.get("audioEnabled").getAsBoolean(), json.get("transcriptionEnabled").getAsBoolean());

@@ -104,6 +104,21 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertFalse(ModelResolver.modelInfo(audioOff(agent("eyes", true)), registered(), "eyes").supportsAudio());
     }
 
+    @Test
+    void anAgentWithVideoOffResolvesItsModelWithoutVideoAndOtherwiseAsListed() {
+        var listed = listed("watcher");
+
+        var resolved = ModelResolver.resolveModelInfo(videoOff(agent("watcher", true)), new Conversation(), registered())
+                .orElseThrow();
+
+        assertEquals(new ModelInfo(listed.id(), listed.name(), listed.contextWindow(), listed.maxTokens(),
+                listed.supportsThinking(), listed.supportsVision(), listed.supportsAudio(), false, listed.supportsTools(),
+                listed.promptPrice(), listed.completionPrice(), listed.cachedReadPrice(), listed.cacheWritePrice(),
+                listed.thinkingLevels(), listed.alwaysThinks()), resolved);
+        assertFalse(ModelResolver.modelInfo(videoOff(agent("watcher", true)), registered(), "watcher").supportsVideo());
+        assertTrue(ModelResolver.modelInfo(agent("watcher", true), registered(), "watcher").supportsVideo());
+    }
+
     // --- MediaAccess.canTake: whether an agent can take a kind of media at all ---
 
     @Test
@@ -139,18 +154,27 @@ class AgentMediaSwitchesTest extends UnitTest {
     }
 
     @Test
-    void anAgentTakesVideoAsSuchAsFramesOrThroughAVideoOrCaptionModel() {
+    void anAgentTakesVideoAsSuchWithVideoOnOrWithInterpretationOnAsFramesOrThroughAVideoOrCaptionModel() {
         assertTrue(MediaAccess.canTake(agent("watcher", true), Kind.VIDEO));
+        assertTrue(MediaAccess.canTake(interpretationOff(agent("watcher", true)), Kind.VIDEO),
+                "a model that watches video needs no interpretation");
+        assertFalse(MediaAccess.canTake(videoOff(agent("watcher", true)), Kind.VIDEO), "nothing is set to interpret it");
         assertTrue(MediaAccess.canTake(agent("eyes", true), Kind.VIDEO), "its frames go to a model with vision");
+        assertFalse(MediaAccess.canTake(interpretationOff(agent("eyes", true)), Kind.VIDEO), "frames are interpretation");
         assertFalse(MediaAccess.canTake(agent("eyes", false), Kind.VIDEO), "nor as frames with vision off");
         assertFalse(MediaAccess.canTake(agent("blind", true), Kind.VIDEO));
 
         ConfigService.set("video.provider", "openrouter");
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.VIDEO));
+        assertTrue(MediaAccess.canTake(videoOff(agent("watcher", true)), Kind.VIDEO));
+        assertFalse(MediaAccess.canTake(interpretationOff(agent("blind", true)), Kind.VIDEO));
 
         ConfigService.set("video.provider", "");
         ConfigService.set("caption.provider", "openai");
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.VIDEO), "a summary of its captioned frames");
+        assertTrue(MediaAccess.canTake(captionsOff(agent("blind", true)), Kind.VIDEO),
+                "the captions switch covers pictures only");
+        assertFalse(MediaAccess.canTake(interpretationOff(agent("blind", true)), Kind.VIDEO));
     }
 
     @Test
@@ -173,6 +197,16 @@ class AgentMediaSwitchesTest extends UnitTest {
 
     private static Agent transcriptionOff(Agent agent) {
         agent.transcriptionEnabled = false;
+        return agent;
+    }
+
+    private static Agent videoOff(Agent agent) {
+        agent.videoEnabled = false;
+        return agent;
+    }
+
+    private static Agent interpretationOff(Agent agent) {
+        agent.videoInterpretationEnabled = false;
         return agent;
     }
 

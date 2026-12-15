@@ -15,19 +15,23 @@ import org.jspecify.annotations.Nullable;
  * @param audio         off, the agent's model is sent its audio as a model without audio is (JF-1159)
  * @param transcription off, audio the model does not hear reaches it as a note and never goes to the transcription
  *                      engine
+ * @param video         off, the agent's model is sent its videos as a model without video is (JF-1160)
+ * @param videoInterpretation off, a video the model does not take as such reaches it as a note, and neither it nor its
+ *                      frames go to the video model or the caption model
  */
-public record MediaSwitches(boolean vision, boolean captions, boolean audio, boolean transcription) {
+public record MediaSwitches(boolean vision, boolean captions, boolean audio, boolean transcription, boolean video,
+                            boolean videoInterpretation) {
 
     /** Every switch on: what a turn with no agent, or an agent as it starts, gets. */
-    public static final MediaSwitches ALL_ON = new MediaSwitches(true, true, true, true);
+    public static final MediaSwitches ALL_ON = new MediaSwitches(true, true, true, true, true, true);
 
     public static MediaSwitches of(@Nullable Agent agent) {
         return agent == null ? ALL_ON : new MediaSwitches(agent.visionEnabled, agent.captionsEnabled,
-                agent.audioEnabled, agent.transcriptionEnabled);
+                agent.audioEnabled, agent.transcriptionEnabled, agent.videoEnabled, agent.videoInterpretationEnabled);
     }
 
     /** {@code model} as the agent's model is sent media: without each input whose switch is off. */
     public @Nullable ModelInfo applyTo(@Nullable ModelInfo model) {
-        return model == null ? null : model.withMedia(vision, audio, true);
+        return model == null ? null : model.withMedia(vision, audio, video);
     }
 }

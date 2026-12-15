@@ -1,4 +1,7 @@
+import agents.MediaAccess;
+import agents.MediaSwitches;
 import agents.MessageHydrator;
+import agents.ModelResolver;
 import agents.VisionAudioAssembler;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
@@ -620,6 +623,233 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var agent = agent("vis");
         var att = imageAttachment(agent);
         assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsText(att));
+    }
+
+    // --- an agent's video and video interpretation switches (JF-1160) ---
+
+    private static final String VIDEO_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows; "
+            + "tell the sender you cannot view videos rather than asking for it again]";
+
+    @Test
+    void anAgentWithVideoOffSendsAModelWithVideoItsClipAsTheFramesAModelWithoutVideoGets() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = switched(agent("gemini-pro"), true, false, true);
+
+        var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
+
+        assertEquals(List.of(0, 2), List.of(pixelParts(request, "video_url"), pixelParts(request, "image_url")));
+    }
+
+    @Test
+    void anAgentWithVisionOffGetsAVideoAsItsFrameSummaryNotItsFrames() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = switched(agent("vis"), false, true, true);
+
+        var request = assembledAs(summarized(videoAttachmentWithFile(agent, "web", 4)), agent);
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)), request);
+    }
+
+    @Test
+    void anAgentWithVisionOffGetsAClipTooLargeToSendWholeAsItsFrameSummaryNotItsFrames() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = switched(agent("gemini-pro"), false, true, true);
+        var att = summarized(oversized(videoAttachmentWithFile(agent, "web", 4)));
+
+        var request = overCap(() -> assembledAs(att, agent));
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)), request);
+    }
+
+    @Test
+    void withInterpretationOffAVideoReachesAModelWithVisionAsANoteAndNeverGoesToTheVideoModel() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = switched(agent("vis"), true, true, false);
+
+            var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(0, server.getRequestCount());
+        });
+    }
+
+    @Test
+    void withInterpretationOffADescriptionAndSummaryStoredOnACopiedVideoAreNotSent() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = switched(agent("txt"), true, true, false);
+            var copied = summarized(described(videoAttachmentWithFile(agent, "web", 4), WATERFALL, DESCRIBER));
+
+            var request = assembledAs(copied, agent);
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(0, server.getRequestCount());
+        });
+    }
+
+    @Test
+    void withInterpretationOffAModelWithVideoStillGetsTheWholeClip() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = switched(agent("gemini-pro"), true, true, false);
+
+        var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
+
+        assertEquals(List.of(1, 0), List.of(pixelParts(request, "video_url"), pixelParts(request, "image_url")));
+    }
+
+    @Test
+    void withInterpretationOffAClipTooLargeToSendWholeReachesAModelWithVideoAsUnavailable() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = switched(agent("gemini-pro"), true, true, false);
+        var att = summarized(oversized(videoAttachmentWithFile(agent, "web", 4)));
+
+        var request = overCap(() -> assembledAs(att, agent));
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_UNAVAILABLE)), request);
+    }
+
+    @Test
+    void withNothingSetToInterpretVideoAnAgentWithNeitherVideoNorVisionIsToldItCannotViewVideos() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("txt");
+
+        var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+    }
+
+    @Test
+    void withInterpretationOffAWholeClipReachesAFallbackWithoutVideoAsANoteAndNeverGoesToTheVideoModel()
+            throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = switched(agent("gemini-pro"), true, true, false);
+            var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
+            assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_UNAVAILABLE)),
+                    VisionAudioAssembler.forModel(request, VISION_ONLY, MediaAccess.of(agent)));
+            assertEquals(0, server.getRequestCount());
+        });
+    }
+
+    @Test
+    void aWholeClipWhoseRowIsGoneTellsAnAgentThatCannotViewVideosSo() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("gemini-pro");
+        var video = videoAttachmentWithFile(agent, "web", 4);
+        var request = assembled(video, agent);
+        assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
+        deleteRows(video.message);
+        var cannotView = new MediaAccess(new MediaSwitches(true, true, true, true, false, false), true, true, false);
+
+        assertEquals(withQuestion(request, userParts(Map.of("type", "text", "text", QUESTION),
+                        Map.of("type", "text", "text", VIDEO_NOT_VIEWED))),
+                VisionAudioAssembler.forModel(request, VISION_ONLY, cannotView));
+    }
+
+    @Test
+    void anAgentWithCaptionsOffStillGetsAVideoAsASummaryTheCaptionModelMadeOfItsFrames() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        captioning(server -> {
+            var agent = agent("txt");
+            agent.captionsEnabled = false;
+            agent.save();
+            var att = videoAttachmentWithFile(agent, "web", 4);
+
+            var request = assembledAs(att, agent);
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + reloaded(att).videoSummary)),
+                    request);
+            assertEquals(CAPTIONED_SUMMARY, reloaded(att).videoSummary);
+            assertEquals(3, server.getRequestCount(), "two frames captioned, then the overview");
+        });
+    }
+
+    @Test
+    void withInterpretationOffAVideoIsNeverSentToTheCaptionModel() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        captioning(server -> {
+            var agent = switched(agent("txt"), true, true, false);
+            var att = videoAttachmentWithFile(agent, "web", 4);
+
+            var request = assembledAs(att, agent);
+
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(0, server.getRequestCount());
+            assertNull(reloaded(att).videoSummary);
+        });
+    }
+
+    /** A 4-second clip's summary as {@link #captioning} has the caption model and the agent's model answer. */
+    private static final String CAPTIONED_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
+            + "[00:00:01] A test pattern\n[00:00:03] A test pattern\n\nOverview: A test pattern";
+
+    /** {@code agent} with these switches, saved. */
+    private static Agent switched(Agent agent, boolean vision, boolean video, boolean interpretation) {
+        agent.visionEnabled = vision;
+        agent.videoEnabled = video;
+        agent.videoInterpretationEnabled = interpretation;
+        agent.save();
+        return agent;
+    }
+
+    /** {@link #assembled} for {@code agent}'s model as its switches leave it, as a turn resolves it. */
+    private static List<ChatMessage> assembledAs(MessageAttachment att, Agent agent) {
+        var hydration = MessageHydrator.buildMessages("sys", att.message.conversation);
+        assertEquals(1, hydration.videoBearers().size(), "test precondition: the video's turn is a bearer");
+        return VisionAudioAssembler.applyVideoForCapability(hydration.messages(), hydration.videoBearers(), agent,
+                ModelResolver.modelInfo(agent, ProviderRegistry.get(agent.modelProvider), agent.modelId));
+    }
+
+    /** {@code att} marked as larger than the 1 MiB inline cap {@link #overCap} sets; its file stays small to sample. */
+    private static MessageAttachment oversized(MessageAttachment att) {
+        att.sizeBytes = 2L * 1024 * 1024;
+        att.save();
+        return att;
+    }
+
+    private static <T> T overCap(java.util.function.Supplier<T> body) {
+        ConfigService.set("video.maxInlineMb", "1");
+        ConfigService.clearCache();
+        try {
+            return body.get();
+        } finally {
+            ConfigService.set("video.maxInlineMb", "");
+            ConfigService.clearCache();
+        }
+    }
+
+    /**
+     * {@code body} with a caption model set, on a server that also stands in for the test provider, answering each
+     * request with "A test pattern".
+     */
+    private static void captioning(WithServer body) throws Exception {
+        try (var server = new mockwebserver3.MockWebServer()) {
+            server.start();
+            ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
+            ConfigService.set("provider.openai.apiKey", "sk-test");
+            ConfigService.set("provider.test.baseUrl", server.url("/").toString());
+            ConfigService.set("caption.provider", "openai");
+            ConfigService.set("caption.model", "gpt-4o-mini");
+            ConfigService.clearCache();
+            ProviderRegistry.refresh();
+            for (int i = 0; i < 4; i++) {
+                server.enqueue(new mockwebserver3.MockResponse.Builder().code(200)
+                        .addHeader("Content-Type", "application/json")
+                        .body(new okio.Buffer().writeUtf8("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
+                                + "\"message\":{\"role\":\"assistant\",\"content\":\"A test pattern\"}}]}"))
+                        .build());
+            }
+            body.run(server);
+        } finally {
+            ConfigService.set("caption.provider", "");
+            ConfigService.set("caption.model", "");
+            ConfigService.set("provider.test.baseUrl", "http://127.0.0.1:1");
+            ConfigService.clearCache();
+            ProviderRegistry.refresh();
+        }
     }
 
     /** The request built for {@code att}'s conversation, its video spliced in as {@code agent}'s model takes it. */

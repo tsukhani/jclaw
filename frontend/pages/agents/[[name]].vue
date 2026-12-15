@@ -120,6 +120,8 @@ interface AgentForm {
   captionsEnabled: boolean
   audioEnabled: boolean
   transcriptionEnabled: boolean
+  videoEnabled: boolean
+  videoInterpretationEnabled: boolean
 }
 const form = ref<AgentForm>({
   name: '',
@@ -135,6 +137,8 @@ const form = ref<AgentForm>({
   captionsEnabled: true,
   audioEnabled: true,
   transcriptionEnabled: true,
+  videoEnabled: true,
+  videoInterpretationEnabled: true,
 })
 // Snapshot of the agent form at load time (or after a successful save). See
 // formDirty below — together they gate the Save button so it's only active
@@ -1019,6 +1023,8 @@ function newAgent() {
     captionsEnabled: true,
     audioEnabled: true,
     transcriptionEnabled: true,
+    videoEnabled: true,
+    videoInterpretationEnabled: true,
   }
   formBaseline.value = { ...form.value }
   creating.value = true
@@ -1045,6 +1051,8 @@ function editAgent(agent: Agent) {
     captionsEnabled: agent.captionsEnabled,
     audioEnabled: agent.audioEnabled,
     transcriptionEnabled: agent.transcriptionEnabled,
+    videoEnabled: agent.videoEnabled,
+    videoInterpretationEnabled: agent.videoInterpretationEnabled,
   }
   formBaseline.value = { ...form.value }
   void nextTick(() => {
@@ -1152,7 +1160,9 @@ function toggleFormCapability(capability: Capability) {
   else if (capability === 'vision') form.value.visionEnabled = !form.value.visionEnabled
   else if (capability === 'captions') form.value.captionsEnabled = !form.value.captionsEnabled
   else if (capability === 'audio') form.value.audioEnabled = !form.value.audioEnabled
-  else form.value.transcriptionEnabled = !form.value.transcriptionEnabled
+  else if (capability === 'transcription') form.value.transcriptionEnabled = !form.value.transcriptionEnabled
+  else if (capability === 'video') form.value.videoEnabled = !form.value.videoEnabled
+  else form.value.videoInterpretationEnabled = !form.value.videoInterpretationEnabled
 }
 
 // Pill toggle from a listing row — persists immediately via a partial PUT
@@ -1169,7 +1179,9 @@ async function toggleListingCapability(agent: Agent | undefined, capability: Cap
   else if (capability === 'vision') body.visionEnabled = !agent.visionEnabled
   else if (capability === 'captions') body.captionsEnabled = !agent.captionsEnabled
   else if (capability === 'audio') body.audioEnabled = !agent.audioEnabled
-  else body.transcriptionEnabled = !agent.transcriptionEnabled
+  else if (capability === 'transcription') body.transcriptionEnabled = !agent.transcriptionEnabled
+  else if (capability === 'video') body.videoEnabled = !agent.videoEnabled
+  else body.videoInterpretationEnabled = !agent.videoInterpretationEnabled
   if (await listSave.attempt(() => $fetch(`/api/agents/${agent.id}`, { method: 'PUT', body }))) refresh()
 }
 
