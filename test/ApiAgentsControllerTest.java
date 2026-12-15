@@ -125,6 +125,51 @@ class ApiAgentsControllerTest extends FunctionalTest {
         assertEquals(List.of(false, false), List.of(stored.visionEnabled, stored.captionsEnabled));
     }
 
+    @Test
+    void anAgentStartsWithAudioAndTranscriptionOnAndAPartialPutTurnsEachOffAlone() {
+        login();
+        var id = createAgent("audio-switches");
+        assertEquals(List.of(true, true), audioSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"audioEnabled\":false}"));
+        assertEquals(List.of(false, true), audioSwitches(getContent(GET("/api/agents/" + id))));
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"transcriptionEnabled\":false}"));
+        assertEquals(List.of(false, false), audioSwitches(getContent(GET("/api/agents/" + id))));
+        assertEquals(List.of(true, true), mediaSwitches(getContent(GET("/api/agents/" + id))),
+                "the picture switches are left as they were");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json", "{\"description\":\"unrelated\"}"));
+        assertEquals(List.of(false, false), audioSwitches(getContent(GET("/api/agents/" + id))),
+                "a PUT that names neither switch leaves both as stored");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"audioEnabled\":true,\"transcriptionEnabled\":true}"));
+        assertEquals(List.of(true, true), audioSwitches(getContent(GET("/api/agents/" + id))));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(Long.valueOf(id)));
+        assertEquals(List.of(true, true), List.of(stored.audioEnabled, stored.transcriptionEnabled));
+    }
+
+    @Test
+    void anAgentCreatedWithItsAudioSwitchesOffIsStoredWithThemOff() {
+        login();
+        var resp = POST("/api/agents", "application/json", """
+                {"name": "audio-created-off", "modelProvider": "openrouter", "modelId": "gpt-4.1",
+                 "audioEnabled": false, "transcriptionEnabled": false}
+                """);
+        assertIsOk(resp);
+
+        assertEquals(List.of(false, false), audioSwitches(getContent(resp)));
+        var id = Long.valueOf(extractId(getContent(resp)));
+        var stored = services.Tx.run(() -> Agent.<Agent>findById(id));
+        assertEquals(List.of(false, false), List.of(stored.audioEnabled, stored.transcriptionEnabled));
+    }
+
+    private static List<Boolean> audioSwitches(String agentJson) {
+        var json = JsonParser.parseString(agentJson).getAsJsonObject();
+        return List.of(json.get("audioEnabled").getAsBoolean(), json.get("transcriptionEnabled").getAsBoolean());
+    }
+
     private static List<Boolean> mediaSwitches(String agentJson) {
         var json = JsonParser.parseString(agentJson).getAsJsonObject();
         return List.of(json.get("visionEnabled").getAsBoolean(), json.get("captionsEnabled").getAsBoolean());

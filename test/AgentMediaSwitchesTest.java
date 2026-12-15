@@ -90,6 +90,20 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertNull(ModelResolver.modelInfo(agent("eyes", false), registered(), "unlisted"));
     }
 
+    @Test
+    void anAgentWithAudioOffResolvesItsModelWithoutAudioAndOtherwiseAsListed() {
+        var listed = listed("eyes");
+
+        var resolved = ModelResolver.resolveModelInfo(audioOff(agent("eyes", true)), new Conversation(), registered())
+                .orElseThrow();
+
+        assertEquals(new ModelInfo(listed.id(), listed.name(), listed.contextWindow(), listed.maxTokens(),
+                listed.supportsThinking(), true, false, listed.supportsVideo(), listed.supportsTools(),
+                listed.promptPrice(), listed.completionPrice(), listed.cachedReadPrice(), listed.cacheWritePrice(),
+                listed.thinkingLevels(), listed.alwaysThinks()), resolved);
+        assertFalse(ModelResolver.modelInfo(audioOff(agent("eyes", true)), registered(), "eyes").supportsAudio());
+    }
+
     // --- MediaAccess.canTake: whether an agent can take a kind of media at all ---
 
     @Test
@@ -109,13 +123,19 @@ class AgentMediaSwitchesTest extends UnitTest {
     }
 
     @Test
-    void anAgentTakesAudioAsSuchOrThroughATranscriptionEngine() {
+    void anAgentTakesAudioAsSuchWithAudioOnOrAsTranscriptsWithTranscriptionOnAndAnEngineSet() {
         assertTrue(MediaAccess.canTake(agent("eyes", true), Kind.AUDIO));
-        assertFalse(MediaAccess.canTake(agent("blind", true), Kind.AUDIO));
+        assertFalse(MediaAccess.canTake(audioOff(agent("eyes", true)), Kind.AUDIO), "no transcription engine is set");
+        assertFalse(MediaAccess.canTake(agent("blind", true), Kind.AUDIO), "no transcription engine is set");
 
         ConfigService.set("transcription.provider", "openai");
 
+        assertTrue(MediaAccess.canTake(audioOff(agent("eyes", true)), Kind.AUDIO));
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.AUDIO));
+        assertFalse(MediaAccess.canTake(transcriptionOff(audioOff(agent("eyes", true))), Kind.AUDIO));
+        assertFalse(MediaAccess.canTake(transcriptionOff(agent("blind", true)), Kind.AUDIO));
+        assertTrue(MediaAccess.canTake(transcriptionOff(agent("eyes", true)), Kind.AUDIO),
+                "a model that hears audio needs no transcripts");
     }
 
     @Test
@@ -144,6 +164,16 @@ class AgentMediaSwitchesTest extends UnitTest {
 
         assertEquals(List.of(true, true, true), List.of(MediaAccess.canTake(unlisted, Kind.PICTURE),
                 MediaAccess.canTake(unlisted, Kind.AUDIO), MediaAccess.canTake(unlisted, Kind.VIDEO)));
+    }
+
+    private static Agent audioOff(Agent agent) {
+        agent.audioEnabled = false;
+        return agent;
+    }
+
+    private static Agent transcriptionOff(Agent agent) {
+        agent.transcriptionEnabled = false;
+        return agent;
     }
 
     private static Agent captionsOff(Agent agent) {

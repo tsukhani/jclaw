@@ -162,7 +162,10 @@ describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-
 
   function mountWith(model: Record<string, unknown> | null, visionEnabled: boolean, captionsEnabled: boolean) {
     return mountSuspended(ModelCapabilityPills, {
-      props: { model: model as never, media: { visionEnabled, captionsEnabled } },
+      props: {
+        model: model as never,
+        media: { visionEnabled, captionsEnabled, audioEnabled: true, transcriptionEnabled: true },
+      },
     })
   }
   const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
@@ -209,12 +212,75 @@ describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-
 
   it('keeps the vision pill a plain label when readonly', async () => {
     const wrapper = await mountSuspended(ModelCapabilityPills, {
-      props: { model: { id: 'm', supportsVision: true }, media: { visionEnabled: true, captionsEnabled: true }, readonly: true },
+      props: {
+        model: { id: 'm', supportsVision: true },
+        media: { visionEnabled: true, captionsEnabled: true, audioEnabled: true, transcriptionEnabled: true },
+        readonly: true,
+      },
     })
     await nextTick()
 
     expect(wrapper.findAll('button')).toHaveLength(0)
     expect(wrapper.text()).toBe('vision')
+  })
+})
+
+describe('ModelCapabilityPills — an agent\'s audio and transcription switches (JF-1159)', () => {
+  const AUDIO_ON = 'audio is on — this agent\'s model is sent voice notes and audio files. Click to turn it off.'
+  const AUDIO_OFF = 'audio is off — this agent\'s model is not sent voice notes or audio files, as if it had no audio. '
+    + 'Click to turn it on.'
+  const NO_AUDIO = 'audio — this model does not accept audio, so voice notes reach it as the transcription switch says'
+  const TRANSCRIPTION_ON = 'transcription is on — a voice note the model is not sent reaches it as a transcript from the '
+    + 'transcription engine set in Settings. Click to turn it off.'
+  const TRANSCRIPTION_OFF = 'transcription is off — a voice note the model is not sent reaches it as a note that it cannot '
+    + 'hear audio, and is never sent to the transcription engine. Click to turn it on.'
+
+  function mountWith(model: Record<string, unknown> | null, audioEnabled: boolean, transcriptionEnabled: boolean) {
+    return mountSuspended(ModelCapabilityPills, {
+      props: {
+        model: model as never,
+        media: { visionEnabled: true, captionsEnabled: true, audioEnabled, transcriptionEnabled },
+      },
+    })
+  }
+  const audioGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('[role="group"][aria-label="audio"]')
+  const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
+    audioGroup(w).findAll('button').find(b => b.text() === label)
+
+  it('makes the audio pill a switch beside a transcription switch, each toggling its own setting', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsAudio: true }, true, true)
+    await nextTick()
+
+    const audio = button(wrapper, 'audio')!
+    const transcription = button(wrapper, 'transcription')!
+    expect([audio.attributes('aria-pressed'), audio.attributes('title')]).toEqual(['true', AUDIO_ON])
+    expect([transcription.attributes('aria-pressed'), transcription.attributes('title')])
+      .toEqual(['true', TRANSCRIPTION_ON])
+
+    await audio.trigger('click')
+    await transcription.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['audio'], ['transcription']])
+  })
+
+  it('shows each switch off as the agent has it', async () => {
+    const wrapper = await mountWith({ id: 'm', supportsAudio: true }, false, false)
+    await nextTick()
+
+    const audio = button(wrapper, 'audio')!
+    const transcription = button(wrapper, 'transcription')!
+    expect([audio.attributes('aria-pressed'), audio.attributes('title')]).toEqual(['false', AUDIO_OFF])
+    expect([transcription.attributes('aria-pressed'), transcription.attributes('title')])
+      .toEqual(['false', TRANSCRIPTION_OFF])
+  })
+
+  it('shows the audio pill off and not clickable for a model without audio, while transcription still switches', async () => {
+    const wrapper = await mountWith({ id: 'deaf' }, true, true)
+    await nextTick()
+
+    expect(button(wrapper, 'audio')).toBeUndefined()
+    expect(audioGroup(wrapper).find(`span[title="${NO_AUDIO}"]`).text()).toBe('audio')
+    await button(wrapper, 'transcription')!.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['transcription']])
   })
 })
 

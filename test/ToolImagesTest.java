@@ -1072,7 +1072,7 @@ class ToolImagesTest extends UnitTest {
         var images = new ToolImages(_ -> {
             asked.incrementAndGet();
             return "A red bicycle.";
-        }, new MediaAccess(new MediaSwitches(true, false), false));
+        }, new MediaAccess(new MediaSwitches(true, false, true, true), false, true));
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
                 result(new ToolImage("tool-images/a.png", JPEG, 2, 2, 2, 2))});
 
@@ -1087,7 +1087,7 @@ class ToolImagesTest extends UnitTest {
 
     @Test
     void withNoCaptionModelSetAnAgentWithoutVisionIsToldItCannotViewPictures() throws Exception {
-        var images = new ToolImages(_ -> null, new MediaAccess(MediaSwitches.ALL_ON, false));
+        var images = new ToolImages(_ -> null, new MediaAccess(MediaSwitches.ALL_ON, false, true));
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
                 result(new ToolImage("tool-images/a.png", JPEG, 2, 2, 2, 2))});
 
@@ -1097,7 +1097,7 @@ class ToolImagesTest extends UnitTest {
     @Test
     void anAgentThatViewsPicturesIsToldOnlyThatThisImageCouldNotBeShown() throws Exception {
         var noModel = new ToolImages(_ -> null, MediaAccess.ALL);
-        var captionsOff = new ToolImages(_ -> "A red bicycle.", new MediaAccess(new MediaSwitches(true, false), true));
+        var captionsOff = new ToolImages(_ -> "A red bicycle.", new MediaAccess(new MediaSwitches(true, false, true, true), true, true));
         for (var images : List.of(noModel, captionsOff)) {
             addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
                     result(new ToolImage("tool-images/a.png", JPEG, 2, 2, 2, 2))});

@@ -10,20 +10,24 @@ import org.jspecify.annotations.Nullable;
  * {@link ModelResolver} applies the media switches to every model it hands a reader, and each fallback step reads its
  * own switch here, so no reader decides either for itself.
  *
- * @param vision   off, the agent's model is sent its pictures as a model without vision is
- * @param captions off, a picture the model does not view reaches it as a note and never goes to the caption model
+ * @param vision        off, the agent's model is sent its pictures as a model without vision is
+ * @param captions      off, a picture the model does not view reaches it as a note and never goes to the caption model
+ * @param audio         off, the agent's model is sent its audio as a model without audio is (JF-1159)
+ * @param transcription off, audio the model does not hear reaches it as a note and never goes to the transcription
+ *                      engine
  */
-public record MediaSwitches(boolean vision, boolean captions) {
+public record MediaSwitches(boolean vision, boolean captions, boolean audio, boolean transcription) {
 
     /** Every switch on: what a turn with no agent, or an agent as it starts, gets. */
-    public static final MediaSwitches ALL_ON = new MediaSwitches(true, true);
+    public static final MediaSwitches ALL_ON = new MediaSwitches(true, true, true, true);
 
     public static MediaSwitches of(@Nullable Agent agent) {
-        return agent == null ? ALL_ON : new MediaSwitches(agent.visionEnabled, agent.captionsEnabled);
+        return agent == null ? ALL_ON : new MediaSwitches(agent.visionEnabled, agent.captionsEnabled,
+                agent.audioEnabled, agent.transcriptionEnabled);
     }
 
     /** {@code model} as the agent's model is sent media: without each input whose switch is off. */
     public @Nullable ModelInfo applyTo(@Nullable ModelInfo model) {
-        return model == null ? null : model.withMedia(vision, true, true);
+        return model == null ? null : model.withMedia(vision, audio, true);
     }
 }

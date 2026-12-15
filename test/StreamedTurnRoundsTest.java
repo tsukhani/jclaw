@@ -251,6 +251,22 @@ class StreamedTurnRoundsTest extends UnitTest {
     }
 
     @Test
+    void anAudioFormatRefusedForAnAgentWithTranscriptionOffIsResentWithANoteAndTheTurnGoesOn() {
+        script.addAll(List.of(json(toolCall()), status(400, AUDIO_REFUSAL), json(reply("Understood."))));
+        var convo = transcriptionOff(seedConversation(provider));
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Understood.", false, List.of(), null, false),
+                outcome);
+        assertEquals(3, bodies.size());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the resend carries no audio");
+        assertEquals(PICTURE_QUESTION + unavailableBlock(voiceNote), mediaText(bodies.get(2)),
+                "the transcript stored on the voice note is not this agent's");
+    }
+
+    @Test
     void anAudioFormatRefusedInALaterRoundWithNoTranscriptEndsTheTurnWithTheRefusal() {
         script.addAll(List.of(json(toolCall()), status(400, AUDIO_REFUSAL), json(reply("Never sent."))));
         var convo = seedConversation(provider);
@@ -761,6 +777,23 @@ class StreamedTurnRoundsTest extends UnitTest {
         return "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio file \"media.mp3\" is in your workspace "
                 + "at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO) + "\" — manage it with the "
                 + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]";
+    }
+
+    /** What stands in for the seeded question's voice note when its model could not take it this time. */
+    private static String unavailableBlock(Long questionId) {
+        return "\n\n[Voice note media.mp3: transcription unavailable (the audio file \"media.mp3\" is in your "
+                + "workspace at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO) + "\" — manage it with "
+                + "the documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]";
+    }
+
+    private static Conversation transcriptionOff(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.transcriptionEnabled = false;
+            agent.save();
+        });
+        convo.agent.transcriptionEnabled = false;
+        return convo;
     }
 
     /** The text that stands in for the seeded question's picture. */

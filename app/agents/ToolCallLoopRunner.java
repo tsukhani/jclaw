@@ -534,8 +534,11 @@ public final class ToolCallLoopRunner {
             audioState.transcriptAwaited = true;
             // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
             // refusal usually comes back ahead of.
-            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(currentMessages, audioBearers, false);
-            if (!AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
+            var access = MediaAccess.of(agent);
+            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(currentMessages, audioBearers, false,
+                    access);
+            // With transcription off the agent's audio goes as a note, which nothing is missing for.
+            if (access.switches().transcription() && !AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 // No usable transcript means we'd just send fallback
                 // notes — better to fail with a clear error than
                 // ship a degraded prompt the user can't tell came
@@ -554,7 +557,7 @@ public final class ToolCallLoopRunner {
             // to its caption.
             if (visionState.sendsCaptions()) {
                 rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false,
-                        MediaAccess.of(agent));
+                        access);
             }
             return LlmCallExceptionOutcome.retry(new ArrayList<>(rewritten));
         }

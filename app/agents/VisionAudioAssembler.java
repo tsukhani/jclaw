@@ -104,6 +104,9 @@ public final class VisionAudioAssembler {
     /** Stands in for a message's audio once its row is gone, as no transcript can be read for it. */
     private static final String AUDIO_UNAVAILABLE =
             "[Voice note: transcription unavailable — you cannot hear the audio directly]";
+    /** {@link #AUDIO_UNAVAILABLE} for an agent that cannot hear audio at all. */
+    private static final String AUDIO_NOT_HEARD = "[Voice note: you cannot hear audio, so you cannot know what it "
+            + "says; tell the sender you cannot hear audio rather than asking for it again]";
     private static final String VIDEO_UNINTERPRETED = "[A video was attached but could not be interpreted. To handle "
             + "videos, pick a video- or image-capable model, set a dedicated video model in Settings → Video "
             + "Interpretation, or enable Image Captioning.]";
@@ -351,7 +354,7 @@ public final class VisionAudioAssembler {
         // Transcript blocks for the !supportsAudio branch ride INSIDE the
         // text part so the LLM sees one cohesive prompt rather than fragmented
         // text + transcript. Append after the user's typed content (if any).
-        var transcriptBlocks = supportsAudio ? "" : collectTranscriptBlocks(atts);
+        var transcriptBlocks = supportsAudio ? "" : collectTranscriptBlocks(atts, access);
         // Caption blocks (JCLAW-215) ride in the text part the same way for the
         // !supportsVision branch, so a text-only model "sees" the image as a
         // description instead of an image_url part it can't accept.
@@ -421,7 +424,7 @@ public final class VisionAudioAssembler {
         }
         if (found.isEmpty()) return request;
         // Phase 1 (no Tx): the transcripts in flight, and the caption and video models.
-        if (!takes.audio() && !awaitPendingTranscripts(found.entrySet().stream()
+        if (!takes.audio() && access.switches().transcription() && !awaitPendingTranscripts(found.entrySet().stream()
                 .filter(e -> e.getValue().audioAsAudio())
                 .map(e -> new AudioBearer(e.getKey(), e.getValue().msgId(), e.getValue().audioAttachmentIds()))
                 .toList())) {
@@ -476,6 +479,7 @@ public final class VisionAudioAssembler {
                                                     WithMedia withMedia) {
         var uploadImages = withMedia.imagesAsPixels() ? withMedia.imageAttachmentIds().size() : 0;
         var imageNote = access.picturesAtAll() ? IMAGE_UNAVAILABLE : PICTURES_NOT_VIEWED;
+        var audioNote = access.audioAtAll() ? AUDIO_UNAVAILABLE : AUDIO_NOT_HEARD;
         var parts = new ArrayList<Map<String, Object>>();
         var images = 0;
         String lastNote = null;
@@ -488,7 +492,7 @@ public final class VisionAudioAssembler {
                 }
                 var note = switch (String.valueOf(((Map<?, ?>) p).get("type"))) {
                     case "image_url" -> images++ < uploadImages ? imageNote : VIDEO_UNAVAILABLE;
-                    case "input_audio" -> AUDIO_UNAVAILABLE;
+                    case "input_audio" -> audioNote;
                     default -> VIDEO_UNAVAILABLE;
                 };
                 if (!note.equals(lastNote)) parts.add(Map.of("type", "text", "text", note));
@@ -541,22 +545,36 @@ public final class VisionAudioAssembler {
      * symmetric with {@link #collectCaptionBlocks}: without it the model has
      * no way to know the audio exists as a file, and answers "I only receive
      * the transcribed text" to any file-management request about it.
+     *
+     * <p>With transcription off, or no engine set, an agent whose model does not hear audio is told plainly that it
+     * cannot, so it tells the sender rather than asking for the file again (JF-1159); that note leaves out
+     * {@code diarize_audio}, which would transcribe it.
      */
-    private static String collectTranscriptBlocks(List<MessageAttachment> atts) {
+    private static String collectTranscriptBlocks(List<MessageAttachment> atts, MediaAccess access) {
         var transcriptBlocks = new StringBuilder();
         for (var a : atts) {
             if (!a.isAudio()) continue;
             var transcript = a.transcript;
+            var path = AttachmentService.workspaceRelativePath(a);
             var fileNote = " (the audio file"
                     + (a.originalFilename != null ? " \"" + a.originalFilename + "\"" : "")
-                    + " is in your workspace at \"" + AttachmentService.workspaceRelativePath(a)
+                    + " is in your workspace at \"" + path
                     + "\" — manage it with the documents/filesystem tools, or use diarize_audio to "
                     + "identify speakers or enroll this voice)";
-            if (transcript != null && !transcript.isBlank()) {
+            // A transcript stored on the row, made for another agent or before transcription went off, is not this one's.
+            if (access.switches().transcription() && transcript != null && !transcript.isBlank()) {
                 transcriptBlocks.append("\n\n[Voice note transcription: ")
                         .append(transcript.trim())
                         .append(fileNote)
                         .append("]");
+            } else if (!access.audioAtAll()) {
+                transcriptBlocks.append("\n\n[Voice note")
+                        .append(a.originalFilename != null ? " \"" + a.originalFilename + "\"" : "")
+                        .append(": a voice note or audio file was sent here, but you cannot hear audio, so you cannot "
+                                + "know what it says; tell the sender you cannot hear audio rather than asking for it "
+                                + "again. The file is in your workspace at \"")
+                        .append(path)
+                        .append("\", which you can move/copy/send with the documents or filesystem tools]");
             } else {
                 transcriptBlocks.append("\n\n[Voice note ")
                         .append(a.originalFilename != null ? a.originalFilename : "unnamed")
@@ -692,13 +710,13 @@ public final class VisionAudioAssembler {
      * happy path keeps zero added latency.
      */
     static List<ChatMessage> applyTranscriptsForCapability(
-            List<ChatMessage> messages, List<AudioBearer> audioBearers, boolean supportsAudio) {
+            List<ChatMessage> messages, List<AudioBearer> audioBearers, boolean supportsAudio, MediaAccess access) {
         if (supportsAudio || audioBearers == null || audioBearers.isEmpty()) return messages;
 
         // Phase 1 (no Tx): await each in-flight future. Bounded timeout
         // protects against a stuck Whisper from blocking the LLM call
-        // indefinitely.
-        if (!awaitPendingTranscripts(audioBearers)) return messages;
+        // indefinitely. With transcription off no transcript is read, so none is waited for.
+        if (access.switches().transcription() && !awaitPendingTranscripts(audioBearers)) return messages;
 
         // Phase 2 (fresh Tx): refetch each affected message + rebuild.
         return Tx.run(() -> {
@@ -707,7 +725,7 @@ public final class VisionAudioAssembler {
                 if (!holdsUserTurn(rewritten, b.chatMessageIndex())) continue;
                 var msg = (Message) Message.findById(b.msgId());
                 if (msg == null) continue;
-                rewritten.set(b.chatMessageIndex(), userMessageFor(msg, false));
+                rewritten.set(b.chatMessageIndex(), userMessageFor(msg, false, true, access));
             }
             return rewritten;
         });

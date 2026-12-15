@@ -349,7 +349,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         MessageAttachment.delete("message.id = ?1", message.id);
         Message.delete("id = ?1", message.id);
         JPA.em().clear();
-        var cannotView = new MediaAccess(new MediaSwitches(false, false), false);
+        var cannotView = new MediaAccess(new MediaSwitches(false, false, true, true), false, true);
 
         assertEquals(List.of(userParts(
                 Map.of("type", "text", "text", "what's in these?\n[The image above is in your workspace at \""
@@ -464,6 +464,24 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 Map.of("type", "text", "text",
                         "[Voice note: transcription unavailable — you cannot hear the audio directly]"))),
                 VisionAudioAssembler.forModel(request, model(true, false, false)));
+    }
+
+    @Test
+    void aMessageWhoseRowIsGoneTellsAnAgentThatCannotHearAudioSo() throws Exception {
+        var clip = persistAttachment("clip.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[] {4, 5});
+        var request = List.of(VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), true, true));
+        MessageAttachment.delete("message.id = ?1", message.id);
+        Message.delete("id = ?1", message.id);
+        JPA.em().clear();
+        var cannotHear = new MediaAccess(new MediaSwitches(true, true, false, false), true, false);
+
+        assertEquals(List.of(userParts(
+                Map.of("type", "text", "text", "what's in these?\n[The audio above is in your workspace at \""
+                        + workspacePath(clip) + "\" — use that path with the documents, filesystem or diarize_audio "
+                        + "tools]"),
+                Map.of("type", "text", "text", "[Voice note: you cannot hear audio, so you cannot know what it says; "
+                        + "tell the sender you cannot hear audio rather than asking for it again]"))),
+                VisionAudioAssembler.forModel(request, model(true, false, false), cannotHear));
     }
 
     @Test

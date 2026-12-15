@@ -14,19 +14,20 @@ import services.video.VideoInterpretationRouter;
  * so plainly that the agent tells the sender rather than asking for the file again, from one that failed this time.
  *
  * @param picturesNative whether the agent's own model views pictures with its vision switch applied
+ * @param audioNative    whether the agent's own model hears audio with its audio switch applied
  */
-public record MediaAccess(MediaSwitches switches, boolean picturesNative) {
+public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolean audioNative) {
 
     public enum Kind { PICTURE, AUDIO, VIDEO }
 
     /** Every switch on, on a model that takes everything: a turn with no agent. */
-    public static final MediaAccess ALL = new MediaAccess(MediaSwitches.ALL_ON, true);
+    public static final MediaAccess ALL = new MediaAccess(MediaSwitches.ALL_ON, true, true);
 
     public static MediaAccess of(@Nullable Agent agent) {
         if (agent == null) return ALL;
         var switches = MediaSwitches.of(agent);
         var model = ownModel(agent, switches);
-        return new MediaAccess(switches, model != null && model.supportsVision());
+        return new MediaAccess(switches, model != null && model.supportsVision(), model != null && model.supportsAudio());
     }
 
     /**
@@ -39,7 +40,7 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative) {
         var model = ownModel(agent, MediaSwitches.of(agent));
         return switch (kind) {
             case PICTURE -> of(agent).picturesAtAll();
-            case AUDIO -> model != null && model.supportsAudio() || TranscriptionRouter.configuredService().isPresent();
+            case AUDIO -> of(agent).audioAtAll();
             // Frames go to a model with vision, or are summarized from the caption model's descriptions of them.
             case VIDEO -> model != null && (model.supportsVideo() || model.supportsVision())
                     || VideoInterpretationRouter.configuredService().isPresent()
@@ -55,6 +56,16 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative) {
     /** Whether the agent can take a picture at all, as such or as its description. */
     public boolean picturesAtAll() {
         return picturesNative || picturesDescribed();
+    }
+
+    /** Whether audio the model is not sent reaches it as a transcript: transcription on, with an engine set. */
+    public boolean audioTranscribed() {
+        return switches.transcription() && TranscriptionRouter.configuredService().isPresent();
+    }
+
+    /** Whether the agent can take audio at all, as such or as its transcript. */
+    public boolean audioAtAll() {
+        return audioNative || audioTranscribed();
     }
 
     private static @Nullable ModelInfo ownModel(Agent agent, MediaSwitches switches) {

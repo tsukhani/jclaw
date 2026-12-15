@@ -193,22 +193,30 @@ The Main Agent cannot be disabled.
 
 ## Capability pills
 
-Each agent row shows a strip of capability pills derived from the chosen model. Apart from **vision** and **captions**, a pill only appears when the model supports it:
+Each agent row shows a strip of capability pills derived from the chosen model. Apart from **vision**, **captions**, **audio** and **transcription**, a pill only appears when the model supports it:
 
 - **thinking**: the model surfaces its internal thought process.
 - **vision**: the model accepts image inputs natively.
 - **captions**: whether pictures the model is not sent reach it as a description.
 - **audio**: the model handles voice notes directly (no transcript pre-step).
+- **transcription**: whether voice notes the model is not sent reach it as a transcript.
 - **video**: the model accepts video inputs natively. Other models fall back to the dedicated video model or frame extraction.
 - **no tools**: the model cannot call tools, so this agent's tools and skills will stay silent.
 
-The **thinking**, **vision** and **captions** pills are switches. Clicking one on an agent's row saves it at once; in the Edit Agent form, it is saved with the form. The other pills only tell you what the model supports.
+The **thinking**, **vision**, **captions**, **audio** and **transcription** pills are switches. Clicking one on an agent's row saves it at once; in the Edit Agent form, it is saved with the form. The other pills only tell you what the model supports.
 
 - **thinking** turns the agent's reasoning on or off. A model that always thinks shows a locked-on thinking pill that you cannot turn off.
 - **vision** decides whether the agent's model is sent pictures. Off, pictures reach the agent as they would reach a model without vision: as described by the captions switch. This covers pictures sent in every channel, pictures a tool returns (such as a screenshot), the fallback model, and side questions. A model without vision shows the pill off, and you cannot click it.
 - **captions** decides what the agent gets for a picture its model is not sent. On, it gets a description written by the caption model set in [Settings → Image Captioning](/guide#settings-image-captioning). Off, it gets a note instead, and the picture is never sent to the caption model for this agent. This also holds for a picture that already has a description, such as one copied from another agent's conversation.
 
-When the agent cannot view pictures at all (vision is off or the model has none, and captions are off or no caption model is set), the note tells it so plainly. The agent then tells the sender it cannot view pictures, rather than asking them to send the picture again. Both switches are on for every agent until you turn them off.
+When the agent cannot view pictures at all (vision is off or the model has none, and captions are off or no caption model is set), the note tells it so plainly. The agent then tells the sender it cannot view pictures, rather than asking them to send the picture again.
+
+- **audio** decides whether the agent's model is sent voice notes and audio files. Off, they reach the agent as they would reach a model without audio: as described by the transcription switch. This covers the same places as vision. A model without audio shows the pill off, and you cannot click it.
+- **transcription** decides what the agent gets for a voice note or audio file its model is not sent. On, it gets a transcript from the engine set in [Settings → Transcription](/guide#settings-transcription). Off, it gets a note instead, and the audio sent in this agent's conversations is never sent to the transcription engine. This also holds for audio that already has a transcript, such as one copied from another agent's conversation. Speech on a live call in voice mode is not affected.
+
+When the agent cannot hear audio at all (audio is off or the model has none, and transcription is off or no engine is set), the note tells it so plainly, and the agent tells the sender it cannot hear audio. The `diarize_audio` tool writes a transcript of its own, so switch that tool off too if this agent must have no way to hear audio.
+
+Every switch is on for every agent until you turn it off.
 
 This page is the only place the defaults change. The model picker and Think pill in [Chat](/guide#chat-model-and-thinking-for-this-conversation), and `/model` and `/think` on the other channels (the `/model` switch only from the binding's owner, see [Slash commands](/guide#chat-slash-commands)), override them for one conversation. The agent stays as you set it here.
 

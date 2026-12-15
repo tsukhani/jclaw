@@ -206,10 +206,10 @@ class CaptionPipelineTest extends TransactionalUnitTest {
     // ── JF-1157: an agent's captions switch ─────────────────────────
 
     /** Captions off, on a model without vision: the agent cannot view pictures at all. */
-    private static final MediaAccess CAPTIONS_OFF = new MediaAccess(new MediaSwitches(true, false), false);
+    private static final MediaAccess CAPTIONS_OFF = new MediaAccess(new MediaSwitches(true, false, true, true), false, true);
     /** Captions off, on a model with vision: a picture sent as text is one it could not view this time. */
-    private static final MediaAccess CAPTIONS_OFF_WITH_VISION = new MediaAccess(new MediaSwitches(true, false), true);
-    private static final MediaAccess NO_VISION = new MediaAccess(MediaSwitches.ALL_ON, false);
+    private static final MediaAccess CAPTIONS_OFF_WITH_VISION = new MediaAccess(new MediaSwitches(true, false, true, true), true, true);
+    private static final MediaAccess NO_VISION = new MediaAccess(MediaSwitches.ALL_ON, false, true);
 
     @Test
     void captionsOffSendsANoteInPlaceOfTheCaptionStoredOnThePicture() throws Exception {

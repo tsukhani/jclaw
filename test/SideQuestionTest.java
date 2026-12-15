@@ -1211,6 +1211,58 @@ class SideQuestionTest extends UnitTest {
     }
 
     /** {@code convo} with its agent's switches set, stored and on the instance the side question is given. */
+    @Test
+    void anAgentWithAudioOffGetsItsVoiceNoteAsItsTranscriptThoughTheModelHasAudio() {
+        model.listing(HeldModel.Capability.VISION, HeldModel.Capability.AUDIO);
+        var convo = audioSwitched(seed("web"), false, true);
+        var upload = seedPictureAndNote(convo);
+        answer = _ -> completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(userParts(PICTURE_AND_NOTE + transcriptBlock(upload.note()) + imageNote(upload.picture()),
+                        imagePart(PHOTO)), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    @Test
+    void anAgentWithTranscriptionOffGetsANoteInPlaceOfTheTranscriptStoredOnItsVoiceNote() {
+        model.listing(HeldModel.Capability.VISION);
+        var convo = audioSwitched(seed("web"), true, false);
+        var upload = seedPictureAndNote(convo);
+        answer = _ -> completion(SIDE);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(userParts(PICTURE_AND_NOTE + cannotHearNote(upload.note()) + imageNote(upload.picture()),
+                        imagePart(PHOTO)), message("assistant", "Noted."),
+                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+                afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
+    }
+
+    private static Conversation audioSwitched(Conversation convo, boolean audio, boolean transcription) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.audioEnabled = audio;
+            agent.transcriptionEnabled = transcription;
+            agent.save();
+        });
+        convo.agent.audioEnabled = audio;
+        convo.agent.transcriptionEnabled = transcription;
+        return convo;
+    }
+
+    /** What a model is sent for a voice note when the agent cannot hear audio at all. */
+    private static String cannotHearNote(String note) {
+        return "\n\n[Voice note \"note.mp3\": a voice note or audio file was sent here, but you cannot hear audio, so "
+                + "you cannot know what it says; tell the sender you cannot hear audio rather than asking for it again. "
+                + "The file is in your workspace at \"" + note + "\", which you can move/copy/send with the documents or "
+                + "filesystem tools]";
+    }
+
     private static Conversation switched(Conversation convo, boolean vision, boolean captions) {
         Tx.run(() -> {
             Agent agent = Agent.findById(convo.agent.id);
@@ -1289,8 +1341,19 @@ class SideQuestionTest extends UnitTest {
         var convo = seed("web");
         var note = seedNote(convo);
         answer = request -> sendsMedia(request) ? null : completion(SIDE);
+        var engine = ConfigService.get("transcription.provider");
+        // An engine is set, so the missing transcript is one it made no words of, not a voice note the agent cannot hear.
+        Tx.run(() -> ConfigService.set("transcription.provider", "openai"));
 
-        var result = btw(convo, ASK);
+        Commands.Result result;
+        try {
+            result = btw(convo, ASK);
+        } finally {
+            Tx.run(() -> {
+                if (engine == null) ConfigService.delete("transcription.provider");
+                else ConfigService.set("transcription.provider", engine);
+            });
+        }
 
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
         assertEquals(List.of(userParts(NOTE_QUESTION + "\n\n[Voice note note.mp3: transcription unavailable"

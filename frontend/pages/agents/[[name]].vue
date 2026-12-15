@@ -118,6 +118,8 @@ interface AgentForm {
   serviceAgent: boolean
   visionEnabled: boolean
   captionsEnabled: boolean
+  audioEnabled: boolean
+  transcriptionEnabled: boolean
 }
 const form = ref<AgentForm>({
   name: '',
@@ -131,6 +133,8 @@ const form = ref<AgentForm>({
   serviceAgent: false,
   visionEnabled: true,
   captionsEnabled: true,
+  audioEnabled: true,
+  transcriptionEnabled: true,
 })
 // Snapshot of the agent form at load time (or after a successful save). See
 // formDirty below — together they gate the Save button so it's only active
@@ -1013,6 +1017,8 @@ function newAgent() {
     serviceAgent: false,
     visionEnabled: true,
     captionsEnabled: true,
+    audioEnabled: true,
+    transcriptionEnabled: true,
   }
   formBaseline.value = { ...form.value }
   creating.value = true
@@ -1037,6 +1043,8 @@ function editAgent(agent: Agent) {
     serviceAgent: agent.serviceAgent ?? false,
     visionEnabled: agent.visionEnabled,
     captionsEnabled: agent.captionsEnabled,
+    audioEnabled: agent.audioEnabled,
+    transcriptionEnabled: agent.transcriptionEnabled,
   }
   formBaseline.value = { ...form.value }
   void nextTick(() => {
@@ -1142,7 +1150,9 @@ function toggleFormCapability(capability: Capability) {
       : defaultThinkingLevel(selectedModel.value)
   }
   else if (capability === 'vision') form.value.visionEnabled = !form.value.visionEnabled
-  else form.value.captionsEnabled = !form.value.captionsEnabled
+  else if (capability === 'captions') form.value.captionsEnabled = !form.value.captionsEnabled
+  else if (capability === 'audio') form.value.audioEnabled = !form.value.audioEnabled
+  else form.value.transcriptionEnabled = !form.value.transcriptionEnabled
 }
 
 // Pill toggle from a listing row — persists immediately via a partial PUT
@@ -1157,7 +1167,9 @@ async function toggleListingCapability(agent: Agent | undefined, capability: Cap
       : defaultThinkingLevel(modelForAgent(agent))
   }
   else if (capability === 'vision') body.visionEnabled = !agent.visionEnabled
-  else body.captionsEnabled = !agent.captionsEnabled
+  else if (capability === 'captions') body.captionsEnabled = !agent.captionsEnabled
+  else if (capability === 'audio') body.audioEnabled = !agent.audioEnabled
+  else body.transcriptionEnabled = !agent.transcriptionEnabled
   if (await listSave.attempt(() => $fetch(`/api/agents/${agent.id}`, { method: 'PUT', body }))) refresh()
 }
 

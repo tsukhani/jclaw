@@ -800,7 +800,7 @@ public class ConversationService {
                     // in PendingTranscripts so AgentRunner's text-only branch
                     // and the format-rejection retry path can await it on demand
                     // without blocking the prepared-data transaction.
-                    dispatchTranscription(att);
+                    if (conversation.agent.transcriptionEnabled) dispatchTranscription(att);
                 }
             }
         }

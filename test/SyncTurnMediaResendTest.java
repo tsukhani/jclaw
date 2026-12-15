@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
+import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
@@ -169,6 +170,50 @@ class SyncTurnMediaResendTest extends UnitTest {
         assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
     }
 
+    // --- an agent's audio and transcription switches (JF-1159) ---
+
+    @Test
+    void anAgentWithAudioOffSendsAModelWithAudioItsVoiceNoteAsItsTranscript() {
+        script.add(json(reply("At noon.")));
+        var convo = switched(seedConversation(provider), false, true);
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var result = runSync(convo);
+
+        assertEquals("At noon.", result.response());
+        assertEquals(1, bodies.size());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no audio is sent");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(0)));
+    }
+
+    @Test
+    void anAgentWithAudioAndTranscriptionOffIsToldItCannotHearItsVoiceNote() {
+        script.add(json(reply("I cannot hear audio.")));
+        var convo = switched(seedConversation(provider), false, false);
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var result = runSync(convo);
+
+        assertEquals("I cannot hear audio.", result.response());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + cannotHearBlock(voiceNote), mediaText(bodies.get(0)),
+                "the transcript stored on the voice note is not this agent's");
+    }
+
+    @Test
+    void aVoiceNoteRefusedForAnAgentWithTranscriptionOffIsResentWithANoteRatherThanEndingTheTurn() {
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), json(reply("Understood."))));
+        var convo = switched(seedConversation(provider), true, false);
+        var voiceNote = seedVoiceNote(convo, null);
+
+        var result = runSync(convo);
+
+        assertEquals("Understood.", result.response());
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + unavailableBlock(voiceNote), mediaText(bodies.get(1)));
+    }
+
     // --- the pictures beside a voice note sent again as its transcript ---
 
     @Test
@@ -220,6 +265,19 @@ class SyncTurnMediaResendTest extends UnitTest {
     }
 
     // --- helpers ---
+
+    /** {@code convo} with its agent's audio and transcription switches set as given, in the row and on the turn. */
+    private static Conversation switched(Conversation convo, boolean audio, boolean transcription) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.audioEnabled = audio;
+            agent.transcriptionEnabled = transcription;
+            agent.save();
+        });
+        convo.agent.audioEnabled = audio;
+        convo.agent.transcriptionEnabled = transcription;
+        return convo;
+    }
 
     private AgentRunner.RunResult runSync(Conversation convo) {
         return AgentRunner.run(convo.agent, convo, ASK);
@@ -339,6 +397,21 @@ class SyncTurnMediaResendTest extends UnitTest {
         return "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio file \"media.mp3\" is in your workspace "
                 + "at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO) + "\" — manage it with the "
                 + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]";
+    }
+
+    /** What stands in for the seeded question's voice note when the agent cannot hear audio at all. */
+    private static String cannotHearBlock(Long questionId) {
+        return "\n\n[Voice note \"media.mp3\": a voice note or audio file was sent here, but you cannot hear audio, so "
+                + "you cannot know what it says; tell the sender you cannot hear audio rather than asking for it again. "
+                + "The file is in your workspace at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO)
+                + "\", which you can move/copy/send with the documents or filesystem tools]";
+    }
+
+    /** What stands in for the seeded question's voice note when its model could not take it this time. */
+    private static String unavailableBlock(Long questionId) {
+        return "\n\n[Voice note media.mp3: transcription unavailable (the audio file \"media.mp3\" is in your "
+                + "workspace at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO) + "\" — manage it with "
+                + "the documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]";
     }
 
     /** The text that stands in for the seeded question's picture. */

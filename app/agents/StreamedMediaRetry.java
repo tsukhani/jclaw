@@ -123,8 +123,9 @@ public final class StreamedMediaRetry {
             audioDowngraded = true;
             // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
             // refusal usually comes back ahead of (JCLAW-165).
-            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false);
-            if (!AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
+            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false, access);
+            // With transcription off the agent's audio goes as a note, which nothing is missing for.
+            if (access.switches().transcription() && !AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 transcriptMissing = true;
                 AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
                         "no_transcript_after_rejection", true);

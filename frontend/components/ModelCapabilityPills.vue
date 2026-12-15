@@ -15,23 +15,43 @@
  * value but the model thinks anyway, so a clickable toggle would lie about
  * the wire-level effect. Tooltip explains why.
  *
- * Given an agent's `media` switches, the vision pill is that agent's switch
- * (JF-1157): it shows whenever there are switches, off and no switch for a
- * model without vision, with the captions switch beside it. Without them, or
- * readonly, the vision, audio and video pills only say what the model takes.
+ * Given an agent's `media` switches, the vision and audio pills are that
+ * agent's switches (JF-1157, JF-1159): each shows whenever there are switches,
+ * off and no switch for a model without that input, with its fallback switch
+ * (captions, transcription) beside it. Without them, or readonly, the vision,
+ * audio and video pills only say what the model takes.
  */
 import type { ProviderModel } from '~/composables/useProviders'
-import { Captions, CaptionsOff, Eye, EyeOff, Lightbulb, Volume2, Video, WrenchOff } from '@lucide/vue'
+import type { Component } from 'vue'
+import {
+  Captions, CaptionsOff, Eye, EyeOff, FileText, FileX, Lightbulb, Volume2, VolumeOff, Video, WrenchOff,
+} from '@lucide/vue'
 import { modelSupportsTools } from '~/composables/useProviders'
 import type { MediaPillTitles } from '~/components/MediaPillSwitch.vue'
 import { PILL_OFF_CLS, pillIconCls, pillSizeCls } from '~/utils/capability-pill'
 
-export type Capability = 'thinking' | 'vision' | 'captions'
+export type Capability = 'thinking' | 'vision' | 'captions' | 'audio' | 'transcription'
 
 /** An agent's media switches, as the agents API returns them. */
 export interface AgentMediaSwitches {
   visionEnabled: boolean
   captionsEnabled: boolean
+  audioEnabled: boolean
+  transcriptionEnabled: boolean
+}
+
+/** What a media pill's switches show and which capability each toggles. */
+interface MediaPill {
+  group: string
+  offIcon: Component
+  enabled: boolean
+  toggles: Capability
+  fallbackLabel: string
+  fallbackIcon: Component
+  fallbackOffIcon: Component
+  fallbackEnabled: boolean
+  fallbackToggles: Capability
+  titles: MediaPillTitles
 }
 
 const VISION_TITLES: MediaPillTitles = {
@@ -42,6 +62,17 @@ const VISION_TITLES: MediaPillTitles = {
     + 'set in Settings. Click to turn them off.',
   fallbackOff: 'captions are off — a picture the model is not sent reaches it as a note that it cannot view pictures, '
     + 'and is never sent to the caption model. Click to turn them on.',
+}
+
+const AUDIO_TITLES: MediaPillTitles = {
+  on: 'audio is on — this agent\'s model is sent voice notes and audio files. Click to turn it off.',
+  off: 'audio is off — this agent\'s model is not sent voice notes or audio files, as if it had no audio. '
+    + 'Click to turn it on.',
+  unsupported: 'audio — this model does not accept audio, so voice notes reach it as the transcription switch says',
+  fallbackOn: 'transcription is on — a voice note the model is not sent reaches it as a transcript from the '
+    + 'transcription engine set in Settings. Click to turn it off.',
+  fallbackOff: 'transcription is off — a voice note the model is not sent reaches it as a note that it cannot hear '
+    + 'audio, and is never sent to the transcription engine. Click to turn it on.',
 }
 
 const props = withDefaults(defineProps<{
@@ -84,13 +115,14 @@ interface PillDef {
    *  user can distinguish "always-on" from a regular "on" at a glance. */
   locked: boolean
   /** Renders as the agent's media switch with its fallback beside it. */
-  switches?: boolean
+  media?: MediaPill
 }
 
 const mediaSwitches = computed(() => (props.readonly ? null : props.media))
 
 const pills = computed<PillDef[]>(() => {
-  if (!props.model && !mediaSwitches.value) return []
+  const switches = mediaSwitches.value ?? undefined
+  if (!props.model && !switches) return []
   const m: ProviderModel = props.model ?? { id: '' }
   // Pure reasoners always think regardless of thinkingMode — render with the
   // darker locked-on shade and a filled bulb, matching the chat composer's
@@ -118,7 +150,18 @@ const pills = computed<PillDef[]>(() => {
       onCls: 'text-sky-700 dark:text-sky-400 border-sky-400/40 bg-sky-400/5',
       interactive: false,
       locked: false,
-      switches: !!mediaSwitches.value,
+      media: switches && {
+        group: 'pictures',
+        offIcon: EyeOff,
+        enabled: switches.visionEnabled,
+        toggles: 'vision',
+        fallbackLabel: 'captions',
+        fallbackIcon: Captions,
+        fallbackOffIcon: CaptionsOff,
+        fallbackEnabled: switches.captionsEnabled,
+        fallbackToggles: 'captions',
+        titles: VISION_TITLES,
+      },
     },
     {
       capability: 'audio',
@@ -129,6 +172,18 @@ const pills = computed<PillDef[]>(() => {
       onCls: 'text-amber-700 dark:text-amber-400 border-amber-400/40 bg-amber-400/5',
       interactive: false,
       locked: false,
+      media: switches && {
+        group: 'audio',
+        offIcon: VolumeOff,
+        enabled: switches.audioEnabled,
+        toggles: 'audio',
+        fallbackLabel: 'transcription',
+        fallbackIcon: FileText,
+        fallbackOffIcon: FileX,
+        fallbackEnabled: switches.transcriptionEnabled,
+        fallbackToggles: 'transcription',
+        titles: AUDIO_TITLES,
+      },
     },
     {
       capability: 'video',
@@ -156,7 +211,7 @@ const pills = computed<PillDef[]>(() => {
     },
   ]
   return all
-    .filter(p => p.supported || p.switches)
+    .filter(p => p.supported || p.media)
     .map(p => (props.readonly ? { ...p, interactive: false } : p))
 })
 
@@ -197,21 +252,21 @@ function tooltip(p: PillDef): string {
       :key="p.capability"
     >
       <MediaPillSwitch
-        v-if="p.switches && mediaSwitches"
-        media="pictures"
+        v-if="p.media"
+        :media="p.media.group"
         :label="p.label"
-        :icon="Eye"
-        :off-icon="EyeOff"
+        :icon="p.icon"
+        :off-icon="p.media.offIcon"
         :native="p.supported"
-        :enabled="mediaSwitches.visionEnabled"
-        fallback-label="captions"
-        :fallback-icon="Captions"
-        :fallback-off-icon="CaptionsOff"
-        :fallback-enabled="mediaSwitches.captionsEnabled"
-        :titles="VISION_TITLES"
+        :enabled="p.media.enabled"
+        :fallback-label="p.media.fallbackLabel"
+        :fallback-icon="p.media.fallbackIcon"
+        :fallback-off-icon="p.media.fallbackOffIcon"
+        :fallback-enabled="p.media.fallbackEnabled"
+        :titles="p.media.titles"
         :on-cls="p.onCls"
         :size="size"
-        @toggle="(which) => $emit('toggle', which === 'media' ? 'vision' : 'captions')"
+        @toggle="(which) => $emit('toggle', which === 'media' ? p.media!.toggles : p.media!.fallbackToggles)"
       />
       <button
         v-else-if="p.interactive"

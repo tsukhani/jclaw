@@ -151,6 +151,22 @@ public class Agent extends TimestampedModel {
     public boolean captionsEnabled = true;
 
     /**
+     * JF-1159: off, this agent's model is sent its voice notes and audio files as if it had no audio, whatever its
+     * provider lists.
+     */
+    @Column(name = "audio_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean audioEnabled = true;
+
+    /**
+     * JF-1159: off, a voice note or audio file this agent's model does not hear reaches it as a note, never as a
+     * transcript, and its conversations' audio is never sent to the transcription engine.
+     */
+    @Column(name = "transcription_enabled", nullable = false)
+    @ColumnDefault("true")
+    public boolean transcriptionEnabled = true;
+
+    /**
      * JF-136: whether this agent's persona files were approved as they stood when approvals arrived. An agent
      * created since starts with its templates approved; one from before is seeded the first time JClaw reads them.
      */

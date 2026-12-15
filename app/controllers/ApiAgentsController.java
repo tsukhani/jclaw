@@ -74,6 +74,8 @@ public class ApiAgentsController extends Controller {
     private static final String KEY_MEMORY_AUTOCAPTURE_ENABLED = "memoryAutocaptureEnabled";
     private static final String KEY_VISION_ENABLED = "visionEnabled";
     private static final String KEY_CAPTIONS_ENABLED = "captionsEnabled";
+    private static final String KEY_AUDIO_ENABLED = "audioEnabled";
+    private static final String KEY_TRANSCRIPTION_ENABLED = "transcriptionEnabled";
     private static final String KEY_MEMORY_AUTOCAPTURE_PROVIDER = "memoryAutocaptureProvider";
     private static final String KEY_MEMORY_AUTOCAPTURE_MODEL = "memoryAutocaptureModel";
     private static final String KEY_COMPACTION_PROVIDER = "compactionProvider";
@@ -155,7 +157,8 @@ public class ApiAgentsController extends Controller {
 
     public record AgentRequest(String name, String modelProvider, String modelId,
                                String thinkingMode, String description, Boolean enabled,
-                               Boolean serviceAgent, Boolean visionEnabled, Boolean captionsEnabled) {}
+                               Boolean serviceAgent, Boolean visionEnabled, Boolean captionsEnabled,
+                               Boolean audioEnabled, Boolean transcriptionEnabled) {}
 
     public record WorkspaceFileRequest(String content) {}
 
@@ -183,7 +186,9 @@ public class ApiAgentsController extends Controller {
                              @Nullable String fallbackModelId,
                              boolean serviceAgent,
                              boolean visionEnabled,
-                             boolean captionsEnabled) {
+                             boolean captionsEnabled,
+                             boolean audioEnabled,
+                             boolean transcriptionEnabled) {
         static AgentView of(Agent a) {
             return of(a, AgentService.isProviderConfigured(a.modelProvider, a.modelId));
         }
@@ -221,7 +226,9 @@ public class ApiAgentsController extends Controller {
                     a.fallbackModelId,
                     a.serviceAgent,
                     a.visionEnabled,
-                    a.captionsEnabled);
+                    a.captionsEnabled,
+                    a.audioEnabled,
+                    a.transcriptionEnabled);
         }
     }
 
@@ -673,6 +680,10 @@ public class ApiAgentsController extends Controller {
         if (vision != null) agent.visionEnabled = vision;
         var captions = JsonArgs.optBoolean(body, KEY_CAPTIONS_ENABLED);
         if (captions != null) agent.captionsEnabled = captions;
+        var audio = JsonArgs.optBoolean(body, KEY_AUDIO_ENABLED);
+        if (audio != null) agent.audioEnabled = audio;
+        var transcription = JsonArgs.optBoolean(body, KEY_TRANSCRIPTION_ENABLED);
+        if (transcription != null) agent.transcriptionEnabled = transcription;
     }
 
     /**

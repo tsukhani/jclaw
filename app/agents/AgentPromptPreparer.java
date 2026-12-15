@@ -281,11 +281,12 @@ final class AgentPromptPreparer {
                                             @Nullable ModelInfo model) {
         var supportsAudio = model != null && model.supportsAudio();
         var supportsVision = model != null && model.supportsVision();
+        var access = MediaAccess.of(agent);
         var transcribed = VisionAudioAssembler.applyTranscriptsForCapability(hydration.messages(),
-                hydration.audioBearers(), supportsAudio);
+                hydration.audioBearers(), supportsAudio, access);
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
-                supportsVision, supportsAudio, MediaAccess.of(agent));
+                supportsVision, supportsAudio, access);
         return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model);
     }
 
