@@ -14,11 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * JCLAW-960: the recall query's embedding is a blocking HTTP round-trip and must not run
  * with a pooled DB connection checked out.
  *
- * <p>{@code AgentPromptPreparer} deliberately folds the whole prompt prologue into ONE
- * {@code Tx.run} — its javadoc calls it "one round-trip to the connection pool" — and
- * {@code SystemPromptAssembler.assemble} runs inside it, with {@code renderCoreMemories}
- * having already issued {@code Memory.findCore}. So the connection is checked out before
- * recall's embedding call even starts. This is the read-path twin of the defect JCLAW-807
+ * <p>A turn recalls inside one {@code Tx.run}, {@code SystemPromptAssembler.recallForTurn}'s
+ * (JF-1090), with {@code renderCoreMemories} having already issued {@code Memory.findCore}.
+ * So the connection is checked out before recall's embedding call even starts. This is the read-path twin of the defect JCLAW-807
  * removed from the write path, and it violates the store's own written contract.
  *
  * <p>Both arms below run the SAME recall inside the SAME transaction shape. The only

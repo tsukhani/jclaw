@@ -570,6 +570,16 @@ public class Memory extends Model {
                 + " AND (authorType IS NULL OR authorType <> ?3)", pk, "core", MemoryAuthorType.GUEST_TURN);
     }
 
+    private static volatile @Nullable Long coreReadsFailForTest;
+
+    /**
+     * Test seam: whether {@link #findCore} for the agent {@code agentPk} fails inside the database, as when its table
+     * cannot be read; null fails none. Process-wide, so it reaches a read made on a thread of its own.
+     */
+    public static void failCoreReadsForTest(@Nullable Long agentPk) {
+        coreReadsFailForTest = agentPk;
+    }
+
     /**
      * High-importance {@code core}-category memories for session-start auto-load
      * (JCLAW-40), ranked by importance then recency and bounded by {@code limit}
@@ -583,6 +593,9 @@ public class Memory extends Model {
     public static List<Memory> findCore(String agentId, double minImportance, int limit) {
         Long pk = parsePk(agentId);
         if (pk == null) return List.of();
+        if (pk.equals(coreReadsFailForTest)) {
+            JPA.em().createNativeQuery("SELECT * FROM memory_core_unreadable_in_test").getResultList();
+        }
         return findVisible(MemoryScope.NONE,
                 "agent.id = ?1 AND category = ?2 AND importance >= ?3 AND supersededAt IS NULL"
                         + " ORDER BY importance DESC, updatedAt DESC",

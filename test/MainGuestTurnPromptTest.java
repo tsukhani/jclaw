@@ -241,6 +241,12 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSyncTurnInATelegramGroupWithNoOwnerBoundIsSentOnlyTheGuestsView() throws Exception {
+        // An unbound ownerInitiated is a guest: the sync path reads the turn's memories through its conversation.
+        assertEquals(guestView(GROUP_GUEST), syncTurn(mainId, "telegram", GROUP));
+    }
+
+    @Test
     void aGuestsMessageDrainedFromTheQueueIsStillSentOnlyTheGuestsView() throws Exception {
         assertEquals(guestView(GROUP_GUEST), drainedTurn(mainId, GROUP, false));
     }

@@ -282,6 +282,66 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
         assertFalse(SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt().contains("## Core Memories"));
     }
 
+    // --- JF-1090: a turn reads its memories before its prologue's transaction ---
+
+    @Test
+    void memoriesReadBeforeThePrologueBuildTheSamePromptAsMemoriesReadInsideIt() {
+        var agent = newAgent("spa-recall-first");
+        store(agent, "MARKER_FIRST_CORE the operator's workshop is in Ipoh", "core", 0.9);
+        store(agent, "MARKER_FIRST_FACT kayak trips start at the jetty", "fact", 0.6);
+        var chat = services.ConversationService.create(agent, "whatsapp", "60111");
+        guestMemory(agent, chat, KAYAK, "fact");
+
+        var inside = SystemPromptAssembler.assemble(agent, "kayak", null, chat.channelType, null, chat);
+        var first = SystemPromptAssembler.assemble(agent, "kayak", null, chat.channelType, null, chat,
+                SystemPromptAssembler.recallForTurn(agent, "kayak", null, chat.id));
+
+        assertEquals(inside.systemPrompt(), first.systemPrompt());
+        assertEquals(inside.recalledMemories(), first.recalledMemories());
+        // Control: both blocks are there, and the guest's memory was read through the chat's scope.
+        assertEquals(1, countOccurrences(first.systemPrompt(), "MARKER_FIRST_CORE"));
+        assertEquals(1, countOccurrences(first.recalledMemories(), "MARKER_FIRST_FACT"));
+        assertEquals(1, countOccurrences(first.recalledMemories(), "MARKER_KAYAK"));
+    }
+
+    @Test
+    void memoriesReadBeforeThePrologueKeepAGuestsMemoryInTheirOwnChat() {
+        var agent = newAgent("spa-recall-first-scope");
+        guestMemory(agent, services.ConversationService.create(agent, "whatsapp", "60111"), KAYAK, "fact");
+        var other = services.ConversationService.create(agent, "whatsapp", "60222");
+
+        assertEquals(new SystemPromptAssembler.TurnMemories("", "", false),
+                SystemPromptAssembler.recallForTurn(agent, "kayak", null, other.id));
+        assertEquals(new SystemPromptAssembler.TurnMemories("", "", false),
+                SystemPromptAssembler.recallForTurn(agent, "kayak", null, null), "a task fire has no chat");
+    }
+
+    @Test
+    void aBlankMessageReadsOnlyItsCoreMemoriesBeforeItsPrologue() {
+        var agent = newAgent("spa-recall-blank");
+        store(agent, "MARKER_BLANK_CORE the operator's workshop is in Ipoh", "core", 0.9);
+        store(agent, "MARKER_BLANK_FACT kayak trips start at the jetty", "fact", 0.6);
+
+        var memories = SystemPromptAssembler.recallForTurn(agent, "", null, null);
+
+        assertNotNull(memories);
+        assertEquals("", memories.recalled());
+        assertFalse(memories.fromOthers());
+        assertEquals(1, countOccurrences(memories.core(), "MARKER_BLANK_CORE"));
+        assertEquals(memories, SystemPromptAssembler.recallForTurn(agent, null, null, null));
+        assertEquals(memories, SystemPromptAssembler.recallForTurn(agent, " \n\t", null, null));
+        assertEquals(SystemPromptAssembler.assemble(agent, "", null, "web", null, null, null).systemPrompt(),
+                SystemPromptAssembler.assemble(agent, "", null, "web", null, null, memories).systemPrompt());
+    }
+
+    @Test
+    void theLoadTestAgentReadsNoMemoriesBeforeItsPrologue() {
+        var loadtest = new Agent();
+        loadtest.name = services.LoadTestRunner.LOADTEST_AGENT_NAME;
+
+        assertNull(SystemPromptAssembler.recallForTurn(loadtest, "kayak", null, null), "its prompt carries no memory");
+    }
+
     // --- JCLAW-976: injected memory text must not forge a section boundary ---
 
     @Test

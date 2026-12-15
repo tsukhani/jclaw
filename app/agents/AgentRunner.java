@@ -853,9 +853,9 @@ public class AgentRunner {
                                                                     @Nullable Long taskRunId,
                                                                     SteerJoin.@Nullable Source steer) {
         // The fire path runs on db-scheduler's virtual-thread carrier with
-        // no inherited JPA Tx — the chat path inherits one from the
-        // [agent-stream] thread's request-scoped context, but Tasks have no
-        // such context. SystemPromptAssembler reads McpServer via
+        // no JPA Tx, as a chat turn's thread holds none (its routes are
+        // @NoTransaction, JCLAW-199): recallForTurn below relies on that to
+        // commit on its own. SystemPromptAssembler reads McpServer via
         // McpServerCatalog, and ToolRegistry.getToolDefsForAgent reads
         // AgentToolConfig — both need a live EntityManager. Bundle them
         // into one short Tx that commits well before the long-running LLM
@@ -865,9 +865,14 @@ public class AgentRunner {
         }
         var ownerTools = fireOffersOwnerTools(taskRunId);
         var guestOfMain = DangerousActionGate.guestTurnInMainsWorkspace(agent, null);
+        // JCLAW-960: embed outside any Tx, so no pooled connection is held across the round-trip; then the
+        // memories, in a Tx of their own, so a recall error cannot doom the prelude's (JF-1090).
+        var queryEmbedding = QueryEmbedPrefetch.embed(userPrompt);
+        var memories = SystemPromptAssembler.recallForTurn(agent, userPrompt, queryEmbedding, null);
         var prelude = Tx.run(() -> new Prelude(
                 SystemPromptAssembler.assemble(agent, userPrompt,
-                        ToolRegistry.turnDisabled(agent, allowedTools, ownerTools, guestOfMain), null),
+                        ToolRegistry.turnDisabled(agent, allowedTools, ownerTools, guestOfMain), null,
+                        queryEmbedding, null, memories),
                 ToolRegistry.forTurn(TaskToolPolicy.restrict(ToolRegistry.getToolDefsForAgent(agent),
                         allowedTools, taskName, agent.name), ownerTools, guestOfMain)));
         var assembled = prelude.assembled();

@@ -51,7 +51,7 @@ final class AgentPromptPreparer {
     private AgentPromptPreparer() {}
 
     /**
-     * Read-only prologue data computed for the synchronous path in a single
+     * Read-only prologue data computed for the synchronous path in the prologue's
      * JPA transaction. Threads the resolved provider pair and the media bearers
      * through to the capability-rewrite step and the tool loop, and the turn's
      * recalled memories and withheld skills through to the trailing message.
@@ -69,9 +69,11 @@ final class AgentPromptPreparer {
     ) {}
 
     /**
-     * Bundle of read-only prologue data computed in a single JPA transaction.
-     * Used by the streaming path to fold what used to be 5+ separate
-     * {@code Tx.run} blocks into one round-trip to the connection pool.
+     * Bundle of read-only prologue data computed in the prologue's JPA transaction,
+     * with the memories {@link SystemPromptAssembler#recallForTurn} read just before
+     * it. Used by the streaming path to fold what used to be 5+ separate
+     * {@code Tx.run} blocks into one round-trip to the connection pool, after the
+     * memories' own.
      */
     record PreparedPrologue(
         SystemPromptAssembler.AssembledPrompt assembled,
@@ -87,16 +89,19 @@ final class AgentPromptPreparer {
     /**
      * Synchronous prologue Tx: persist the user message, re-fetch the managed
      * conversation, assemble the system prompt + compaction summary + parent-context,
-     * hydrate messages and tool definitions, and resolve the provider. Returns
-     * {@link Optional#empty()} (after persisting the canned error via the sink) when no
-     * provider is configured.
+     * hydrate messages and tool definitions, and resolve the provider. The turn's
+     * memories are read before it, in a transaction of their own
+     * ({@link SystemPromptAssembler#recallForTurn}). Returns {@link Optional#empty()}
+     * (after persisting the canned error via the sink) when no provider is configured.
      */
     static Optional<PreparedData> prepareSyncData(Agent agent, String userMessage,
                                         @Nullable List<AttachmentService.Input> attachments,
                                         Long conversationId, AgentExecutionSink sink, LatencyTrace trace) {
-        // JCLAW-960: BEFORE the Tx. Everything below runs in one transaction by design, so
-        // recall's embedding round-trip would otherwise hold a pooled connection across it.
+        // JCLAW-960: BEFORE any Tx, so recall's embedding round-trip holds no pooled connection.
         var queryEmbedding = QueryEmbedPrefetch.embed(userMessage);
+        // JF-1090: before the Tx that saves the user's message, so a recall error
+        // cannot roll that message back.
+        var memories = SystemPromptAssembler.recallForTurn(agent, userMessage, queryEmbedding, conversationId);
         return Tx.run(() -> {
             // Re-read inside the transaction; the caller resolved this id moments ago, so a
             // miss means the row vanished mid-turn rather than a bad id.
@@ -108,7 +113,7 @@ final class AgentPromptPreparer {
 
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var assembled = SystemPromptAssembler.assemble(agent, userMessage, turnDisabled(agent, conv, ownerReadsAlone),
-                    conv.channelType, queryEmbedding, conv);
+                    conv.channelType, queryEmbedding, conv, memories);
             var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled.systemPrompt(), conv), conv);
 
             // JCLAW-108: resolve the provider from the effective provider name
@@ -184,8 +189,10 @@ final class AgentPromptPreparer {
     /**
      * Run the streaming prologue Tx: load disabled tools, fetch the managed conversation, assemble
      * the system prompt + compaction summary + parent-context, hydrate messages and
-     * tool definitions. Fold everything into ONE transaction so nested Tx.run calls
-     * inside helpers don't open additional connections.
+     * tool definitions. Everything but the turn's memories runs in this one transaction,
+     * so nested Tx.run calls inside helpers open no further connection; the memories are
+     * read just before it, in a transaction of their own
+     * ({@link SystemPromptAssembler#recallForTurn}), so a recall error cannot doom it.
      *
      * <p>{@code channelType} is the inbound surface of <em>this</em> turn, which
      * drives the assembler's channel guidance. It is normally identical to the
@@ -197,8 +204,9 @@ final class AgentPromptPreparer {
      */
     static PreparedPrologue buildStreamingPrologue(Agent agent, Conversation conversation,
                                                    String channelType, String userMessage) {
-        // JCLAW-960: BEFORE the Tx — see the sibling call in prepareSyncData.
+        // JCLAW-960 and JF-1090: BEFORE the Tx — see the sibling calls in prepareSyncData.
         var queryEmbedding = QueryEmbedPrefetch.embed(userMessage);
+        var memories = SystemPromptAssembler.recallForTurn(agent, userMessage, queryEmbedding, conversation.id);
         return Tx.run(() -> {
             var convo = Objects.requireNonNull(ConversationService.findById(conversation.id),
                     "conversation disappeared mid-turn");
@@ -208,7 +216,7 @@ final class AgentPromptPreparer {
             var disabledTools = turnDisabled != null ? turnDisabled : ToolRegistry.loadDisabledTools(agent);
             var promptChannel = channelType != null ? channelType : convo.channelType;
             var assembled0 = SystemPromptAssembler.assemble(agent, userMessage, disabledTools, promptChannel,
-                    queryEmbedding, convo);
+                    queryEmbedding, convo, memories);
             var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled0.systemPrompt(), convo), convo);
             var toolDefs = turnTools(agent, convo, ownerReadsAlone);
             return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone), hydration.messages(),
