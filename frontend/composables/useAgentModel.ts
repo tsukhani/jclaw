@@ -61,6 +61,10 @@ export interface UseAgentModel {
   visionSupported: ComputedRef<boolean>
   audioSupported: ComputedRef<boolean>
   videoSupported: ComputedRef<boolean>
+  /** The agent's own switch takes the input away from whichever model the chat runs on (JF-1157, JF-1159, JF-1160). */
+  visionSwitchedOff: ComputedRef<boolean>
+  audioSwitchedOff: ComputedRef<boolean>
+  videoSwitchedOff: ComputedRef<boolean>
   thinkingMenuOpen: Ref<boolean>
   thinkPillRef: Ref<HTMLButtonElement | null>
   thinkingMenuStyle: Ref<Record<string, string>>
@@ -220,16 +224,15 @@ export function useAgentModel(deps: UseAgentModelDeps): UseAgentModel {
   // metadata (OpenRouter architecture.input_modalities, Ollama capabilities)
   // or the operator-toggled checkbox in Settings; see ModelDiscoveryService.
   const visionSupported = computed(() => selectedModelInfo.value?.supportsVision === true)
-  // JCLAW-165: capability indicator only — there's no per-agent audio toggle
-  // to drive (transcription gives every model an audio path). The pill in
-  // the composer signals "this model handles audio natively"; voice notes
-  // to non-supportsAudio models go through the transcription pipeline
-  // transparently.
+  // JCLAW-165: voice notes to a model without audio go through the transcription pipeline.
   const audioSupported = computed(() => selectedModelInfo.value?.supportsAudio === true)
-  // Capability indicator only — uploaded videos work on any model. A
-  // supportsVideo model watches the clip natively; others route to the dedicated
-  // video model (Settings → Video Interpretation), then to frames/captions.
+  // Uploaded videos work on any model: one without video gets the dedicated video model's description, then
+  // frames or a captioned summary.
   const videoSupported = computed(() => selectedModelInfo.value?.supportsVideo === true)
+  // An agent row from before the switches has none, which leaves the input on.
+  const visionSwitchedOff = computed(() => selectedAgent.value?.visionEnabled === false)
+  const audioSwitchedOff = computed(() => selectedAgent.value?.audioEnabled === false)
+  const videoSwitchedOff = computed(() => selectedAgent.value?.videoEnabled === false)
 
   // --- Pill toggle state ---
 
@@ -508,6 +511,9 @@ export function useAgentModel(deps: UseAgentModelDeps): UseAgentModel {
     visionSupported,
     audioSupported,
     videoSupported,
+    visionSwitchedOff,
+    audioSwitchedOff,
+    videoSwitchedOff,
     thinkingMenuOpen,
     thinkPillRef,
     thinkingMenuStyle,

@@ -56,6 +56,87 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('Chat page — the composer\'s media pills follow the agent\'s switches (JF-1165)', () => {
+  const VISION_ON = 'This model accepts image inputs natively. Other models receive a generated text description.'
+  const AUDIO_ON = 'This model handles audio natively. Voice notes pass through directly; non-audio models receive a '
+    + 'transcript.'
+  const VIDEO_ON = 'This model accepts video natively. Other models route to the dedicated video model, then to frames '
+    + 'or a captioned summary.'
+  const VISION_OFF = 'Vision is off for this agent: its model is not sent pictures, as if it had no vision. Change it on '
+    + 'the Agents page.'
+  const AUDIO_OFF = 'Audio is off for this agent: its model is not sent voice notes or audio files, as if it had no '
+    + 'audio. Change it on the Agents page.'
+  const VIDEO_OFF = 'Video is off for this agent: its model is not sent videos, as if it had no video. Change it on '
+    + 'the Agents page.'
+
+  /** An agent on a model that takes pictures, audio and video, its switches as {@code agent} holds them. */
+  function serveAgent(agent: { visionEnabled: boolean, audioEnabled: boolean, videoEnabled: boolean }) {
+    registerEndpoint('/api/agents', () => [
+      { id: 1, name: 'media-agent', modelProvider: 'ollama-cloud', modelId: 'omni', enabled: true, isMain: true,
+        thinkingMode: null, providerConfigured: true, captionsEnabled: true, transcriptionEnabled: true,
+        videoInterpretationEnabled: true, ...agent },
+    ])
+    registerEndpoint('/api/config', () => ({
+      entries: [
+        { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
+        { key: 'provider.ollama-cloud.apiKey', value: 'xxxx****' },
+        { key: 'provider.ollama-cloud.models', value: '[{"id":"omni","name":"Omni","supportsThinking":false,'
+          + '"supportsVision":true,"supportsAudio":true,"supportsVideo":true}]' },
+      ],
+    }))
+    registerEndpoint('/api/conversations', () => [])
+  }
+
+  /** Each media pill as the composer shows it: its element, title, text and classes. */
+  function pills(component: VueWrapper) {
+    return ['Vision', 'Audio', 'Video'].map((label) => {
+      const pill = component.findAll('span[title]').find(s => s.text().startsWith(label))!
+      return { tag: pill.element.tagName, title: pill.attributes('title'), text: pill.text(), muted: pill.classes()
+        .includes('text-fg-muted') }
+    })
+  }
+
+  it('shows each media pill off when the agent has its switch off, though the model accepts that input', async () => {
+    serveAgent({ visionEnabled: false, audioEnabled: false, videoEnabled: false })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+
+    expect(pills(component)).toEqual([
+      { tag: 'SPAN', title: VISION_OFF, text: 'Vision: off for this agent', muted: true },
+      { tag: 'SPAN', title: AUDIO_OFF, text: 'Audio: off for this agent', muted: true },
+      { tag: 'SPAN', title: VIDEO_OFF, text: 'Video: off for this agent', muted: true },
+    ])
+  })
+
+  it('shows a pill whose switch is on as before, beside one whose switch is off', async () => {
+    serveAgent({ visionEnabled: true, audioEnabled: false, videoEnabled: true })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+
+    expect(pills(component)).toEqual([
+      { tag: 'SPAN', title: VISION_ON, text: 'Vision', muted: false },
+      { tag: 'SPAN', title: AUDIO_OFF, text: 'Audio: off for this agent', muted: true },
+      { tag: 'SPAN', title: VIDEO_ON, text: 'Video', muted: false },
+    ])
+  })
+
+  it('shows a switch changed on the agents page when the chat is opened again, with no reload', async () => {
+    const switches = { visionEnabled: true, audioEnabled: true, videoEnabled: true }
+    serveAgent(switches)
+    const first = await mountSuspended(Chat)
+    await flushPromises()
+    expect(pills(first).map(p => p.title)).toEqual([VISION_ON, AUDIO_ON, VIDEO_ON])
+    first.unmount()
+
+    switches.visionEnabled = false
+    serveAgent(switches)
+    const again = await mountSuspended(Chat)
+    await flushPromises()
+
+    expect(pills(again).map(p => p.title)).toEqual([VISION_OFF, AUDIO_ON, VIDEO_ON])
+  })
+})
+
 /** Answers each send as a started turn in conversation 42, whose rows start empty. */
 function startTurnsIn42() {
   registerEndpoint('/api/conversations/42/messages', () => [])

@@ -4,6 +4,7 @@ import {
   ArrowUturnLeftIcon,
   BoltIcon,
   EyeIcon,
+  EyeSlashIcon,
   FilmIcon,
   LightBulbIcon,
   MicrophoneIcon,
@@ -11,6 +12,8 @@ import {
   PaperClipIcon,
   PencilSquareIcon,
   SpeakerWaveIcon,
+  SpeakerXMarkIcon,
+  VideoCameraSlashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 // Solid lightbulb for the active-reasoning header — the outline bulb on the
@@ -200,6 +203,9 @@ const {
   visionSupported,
   audioSupported,
   videoSupported,
+  visionSwitchedOff,
+  audioSwitchedOff,
+  videoSwitchedOff,
   thinkingMenuOpen,
   thinkPillRef,
   thinkingMenuStyle,
@@ -647,6 +653,8 @@ const interruptsChip = computed(() => queueIsOperators.value && queueActions.alw
 // Beside a capability pill, the chip leaves the footer's even side tracks too narrow below 30rem: they squeeze the attach
 // and record buttons into a column (390 px with Think). There each side track takes its buttons' width, and below
 // 28.5rem, where the chip's word no longer fits beside Stop and Send, the chip keeps only its icon.
+// The Think pill's off look, for a media pill the agent's switch turns off.
+const MEDIA_PILL_OFF_CLS = 'border border-border text-fg-muted'
 const interruptsChipCrowded = computed(() => interruptsChip.value
   && (thinkingSupported.value || visionSupported.value || audioSupported.value || videoSupported.value))
 const composerForm = ref<HTMLFormElement | null>(null)
@@ -2185,7 +2193,7 @@ function exportConversation() {
                 when active the pill paints in the capability colour; inactive
                 pills stay outlined neutral. Visible only when the model
                 advertises the capability. Think flips thinkingMode null ↔
-                remembered level; Vision/Audio flip their *Enabled override.
+                remembered level; the media pills only inform.
                 Grouped in the row's center track; the 1fr side tracks keep
                 this group anchored to the container midpoint regardless of
                 how many capability pills render.
@@ -2221,58 +2229,66 @@ function exportConversation() {
                   Think
                 </button>
                 <!--
-                  Vision pill: capability indicator only. Shown when the model
-                  accepts images natively (image_url). JCLAW-215: images are
-                  accepted on non-vision models too — they're captioned
-                  server-side into a text description — so this is now a
-                  "native vs captioned" hint, not a gate. Span, not button.
+                  Vision, Audio and Video pills: what the model takes, and only
+                  informational, as an agent's switches are changed on the
+                  Agents page. A pill whose switch is off there shows off: the
+                  agent's model is not sent that input, whatever it accepts
+                  (JF-1165). Images, audio and video are accepted on any model,
+                  so none of these gates an upload.
                 -->
                 <span
                   v-if="visionSupported"
-                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium bg-sky-500/15 text-sky-700 dark:text-sky-400 cursor-default"
-                  title="This model accepts image inputs natively. Other models receive a generated text description."
+                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium cursor-default"
+                  :class="visionSwitchedOff ? MEDIA_PILL_OFF_CLS : 'bg-sky-500/15 text-sky-700 dark:text-sky-400'"
+                  :title="visionSwitchedOff
+                    ? 'Vision is off for this agent: its model is not sent pictures, as if it had no vision. Change it on the Agents page.'
+                    : 'This model accepts image inputs natively. Other models receive a generated text description.'"
                 >
-                  <EyeIcon
+                  <component
+                    :is="visionSwitchedOff ? EyeSlashIcon : EyeIcon"
                     class="w-3.5 h-3.5"
                     aria-hidden="true"
                   />
-                  Vision
+                  Vision<span
+                    v-if="visionSwitchedOff"
+                    class="sr-only"
+                  >: off for this agent</span>
                 </span>
-                <!--
-                  JCLAW-165: capability indicator only. Renders when the
-                  active model advertises native audio passthrough; not a
-                  toggle — voice notes to non-supportsAudio models still go
-                  through the transcription pipeline transparently. Span,
-                  not button — there's no behaviour to invite clicking on.
-                -->
                 <span
                   v-if="audioSupported"
-                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium bg-amber-500/15 text-amber-800 dark:text-amber-400 cursor-default"
-                  title="This model handles audio natively. Voice notes pass through directly; non-audio models receive a transcript."
+                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium cursor-default"
+                  :class="audioSwitchedOff ? MEDIA_PILL_OFF_CLS : 'bg-amber-500/15 text-amber-800 dark:text-amber-400'"
+                  :title="audioSwitchedOff
+                    ? 'Audio is off for this agent: its model is not sent voice notes or audio files, as if it had no audio. Change it on the Agents page.'
+                    : 'This model handles audio natively. Voice notes pass through directly; non-audio models receive a transcript.'"
                 >
-                  <SpeakerWaveIcon
+                  <component
+                    :is="audioSwitchedOff ? SpeakerXMarkIcon : SpeakerWaveIcon"
                     class="w-3.5 h-3.5"
                     aria-hidden="true"
                   />
-                  Audio
+                  Audio<span
+                    v-if="audioSwitchedOff"
+                    class="sr-only"
+                  >: off for this agent</span>
                 </span>
-                <!--
-                  Video pill: capability indicator only. Shown when the model
-                  accepts video natively (Qwen-VL). Uploaded videos work on any
-                  model — non-video models route to the dedicated video model
-                  (Settings → Video Interpretation), else frames/captions. Span,
-                  not a gate.
-                -->
                 <span
                   v-if="videoSupported"
-                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium bg-purple-500/15 text-purple-700 dark:text-purple-400 cursor-default"
-                  title="This model accepts video natively. Other models route to the dedicated video model, then to frames or a captioned summary."
+                  class="inline-flex items-center gap-1.5 px-3 h-8 rounded-full text-xs font-medium cursor-default"
+                  :class="videoSwitchedOff ? MEDIA_PILL_OFF_CLS : 'bg-purple-500/15 text-purple-700 dark:text-purple-400'"
+                  :title="videoSwitchedOff
+                    ? 'Video is off for this agent: its model is not sent videos, as if it had no video. Change it on the Agents page.'
+                    : 'This model accepts video natively. Other models route to the dedicated video model, then to frames or a captioned summary.'"
                 >
-                  <FilmIcon
+                  <component
+                    :is="videoSwitchedOff ? VideoCameraSlashIcon : FilmIcon"
                     class="w-3.5 h-3.5"
                     aria-hidden="true"
                   />
-                  Video
+                  Video<span
+                    v-if="videoSwitchedOff"
+                    class="sr-only"
+                  >: off for this agent</span>
                 </span>
                 <ChatShellTip
                   v-if="interruptsChip"
