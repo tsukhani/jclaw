@@ -260,6 +260,8 @@ final class SubagentChildBootstrap {
         var inherited = parentConv != null ? parentConv : AgentRunner.taskFireParent(ToolContext.taskRunId());
         // The list rides down with every child, or a fenced task would leave its fence by delegating.
         if (inherited != null) childConv.enabledToolNames = inherited.enabledToolNames;
+        // A fire's guest-of-main ruling covers only the chats it started (DangerousActionGate.guestTurnOfMain).
+        childConv.fireTaskRunId = parentConv != null ? parentConv.fireTaskRunId : DangerousActionGate.boundFireTaskRunId();
         // An agent_spawn callee is the operator's agent, configured with the model its work needs.
         var resolved = ownModel ? new SubagentModel(childAgent.modelProvider, childAgent.modelId)
                 : resolveSubagentModel(inherited, childAgent, modelProviderOverride, modelIdOverride);

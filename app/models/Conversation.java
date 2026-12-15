@@ -12,6 +12,7 @@ import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.List;
@@ -256,6 +257,11 @@ public class Conversation extends TimestampedModel {
      */
     @Column(name = "enabled_tool_names", columnDefinition = "TEXT")
     public String enabledToolNames;
+
+    /** The run whose fire started this chat's tree (a fire's child and every chat below it copy it); null when no fire
+     *  started it. A fire's guest-of-main ruling covers only its own tree ({@code DangerousActionGate.guestTurnOfMain}). */
+    @Column(name = "fire_task_run_id")
+    public @Nullable Long fireTaskRunId;
 
     /**
      * The agent's current list from its {@code checklist} tool, as a JSON array of

@@ -81,8 +81,10 @@ import java.util.regex.Pattern;
  * created. With nothing bound the origin stays unknown and fails closed. That origin is
  * a <em>floor</em> for everything the fire reaches, including a dispatch that does carry
  * a conversation, so a spawned child cannot borrow the operator's web trust one hop out;
- * whether a turn of main is a guest's ({@link #guestTurnOfMain}) the fire decides both ways,
- * so an owner's fire makes its child the operator's though the child's own chat would answer guest.
+ * whether a turn of main is a guest's ({@link #guestTurnOfMain}) the fire decides both ways for
+ * its own turn and the chats it started ({@link Conversation#fireTaskRunId}), so an owner's fire
+ * makes its child the operator's though the child's own chat would answer guest; any other chat is judged
+ * by {@link #operatorTurn}, which the fire's origin still floors.
  *
  * <h2>Session / always scope</h2>
  * <p>An {@code APPROVED_SESSION} or {@code APPROVED_ALWAYS} tap records a
@@ -150,9 +152,11 @@ public final class DangerousActionGate {
      * The task fire running on this thread, if any (JCLAW-1021). Inheritable because every
      * fork on the fire path ({@link ParallelToolExecutor}, the subagent runners) starts a
      * fresh virtual thread from the loop's thread. An owner's fire makes main's turn the operator's
-     * ({@link #guestTurnOfMain}), so a fork that runs another conversation's turn starts with
-     * {@code inheritInheritableThreadLocals(false)}, as {@link QueueDrainOrchestrator} and
-     * {@link utils.VirtualThreads#startUnbound} do.
+     * ({@link #guestTurnOfMain}) only on its own turn and the chats it started, so a binding leaked onto
+     * another conversation's turn falls back to that chat's own ruling. A fork that runs another conversation's
+     * turn still starts with {@code inheritInheritableThreadLocals(false)}, as {@link QueueDrainOrchestrator} and
+     * {@link utils.VirtualThreads#startUnbound} do: a leaked binding would still lower another chat's turn, the
+     * operator's own included, through {@link #effectiveOrigin}'s floor.
      */
     private static final InheritableThreadLocal<FireScope> FIRE = new InheritableThreadLocal<>();
 
@@ -259,19 +263,35 @@ public final class DangerousActionGate {
 
     /**
      * Whether this is a guest's turn of main (JF-1060): main's memories, {@code USER.md} and
-     * {@code BOOTSTRAP.md} are the operator's, so such a turn reads none of them. Inside a task fire the
-     * fire decides, for the fire and for every subagent it spawns: a guest's when
-     * {@link AgentRunner#fireOffersOwnerTools} denies it the owner-only tools (JF-148). A child's chat
-     * carries only the fire's origin, which a fire of a task the owner made in their DM shares with a
-     * guest's (JF-1114). Outside a fire, in a saved chat, the {@link #operatorTurn} that writes the turn's
-     * memories as a guest's decides it, and a subagent's chat carries the trust of the turn that spawned it.
-     * Bound to neither, as for the prompt breakdown, it is the operator's.
+     * {@code BOOTSTRAP.md} are the operator's, so such a turn reads none of them. A task fire decides for
+     * its own turn and for every chat it started, which records its run in {@link Conversation#fireTaskRunId}:
+     * a guest's when {@link AgentRunner#fireOffersOwnerTools} denies it the owner-only tools (JF-148). A child's
+     * chat carries only the fire's origin, which a fire of a task the owner made in their DM shares with a
+     * guest's (JF-1114). Any other saved chat, in a fire or not, is decided by the {@link #operatorTurn} that
+     * writes the turn's memories as a guest's, floored by a fire's origin, so a fire bound on a thread running
+     * another chat's turn never raises it (JF-1164); a subagent's chat carries the trust of the turn that spawned
+     * it. Bound to neither, as for the prompt breakdown, it is the operator's.
      */
     public static boolean guestTurnOfMain(Agent agent, @Nullable Long conversationId) {
         if (!agent.isMain()) return false;
         var fire = FIRE.get();
-        if (fire != null) return !AgentRunner.fireOffersOwnerTools(fire.taskRunId());
+        if (fire != null && (conversationId == null || startedBy(fire, conversationId))) {
+            return !AgentRunner.fireOffersOwnerTools(fire.taskRunId());
+        }
         return conversationId != null && !operatorTurn(conversationId);
+    }
+
+    /**
+     * Whether {@code fire}'s run started the tree of chats {@code conversationId} belongs to, as
+     * {@link Conversation#fireTaskRunId} records it (a fire's child and every chat below it copy it; null when no fire
+     * started it). A fire with no run started none.
+     */
+    private static boolean startedBy(FireScope fire, Long conversationId) {
+        var taskRunId = fire.taskRunId();
+        return taskRunId != null && taskRunId.equals(Tx.run(() -> {
+            Conversation c = Conversation.findById(conversationId);
+            return c == null ? null : c.fireTaskRunId;
+        }));
     }
 
     /**
@@ -332,6 +352,12 @@ public final class DangerousActionGate {
                 FIRE.set(previous);
             }
         }
+    }
+
+    /** The run of the task fire bound on this thread, which a chat the fire starts records; null outside a fire. */
+    public static @Nullable Long boundFireTaskRunId() {
+        var fire = FIRE.get();
+        return fire == null ? null : fire.taskRunId();
     }
 
     /**

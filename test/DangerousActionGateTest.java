@@ -1116,9 +1116,9 @@ class DangerousActionGateTest extends UnitTest {
         shortApprovalTimeout();
         var main = boundMain();
         var child = subagentOf(main);
-        // A fire-started child's chat carries the fire's origin, which classifies as untrusted.
-        var childConv = conversationId(child, "telegram", null);
         var ownersRun = taskRun(main, Boolean.TRUE);
+        // A fire-started child's chat carries the fire's origin, which classifies as untrusted.
+        var childConv = chatStartedBy(ownersRun, child, null);
 
         var guest = DangerousActionGate.withFireOrigin("telegram", ownersRun,
                 () -> DangerousActionGate.guestTurnInMainsWorkspace(child, childConv));
@@ -1136,8 +1136,8 @@ class DangerousActionGateTest extends UnitTest {
         shortApprovalTimeout();
         var main = boundMain();
         var child = subagentOf(main);
-        var childConv = conversationId(child, "telegram", null);
         var guestsRun = taskRun(main, null);
+        var childConv = chatStartedBy(guestsRun, child, null);
 
         var guest = DangerousActionGate.withFireOrigin("telegram", guestsRun,
                 () -> DangerousActionGate.guestTurnInMainsWorkspace(child, childConv));
@@ -1145,6 +1145,95 @@ class DangerousActionGateTest extends UnitTest {
                 () -> DangerousActionGate.refusal(child, childConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
 
         assertEquals(true, guest, "the child of a guest's fire is a guest's turn of main");
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
+    }
+
+    @Test
+    void aGrandchildOfMainUnderTheOwnersTelegramFireIsNoGuest() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var child = subagentOf(main);
+        var grandchild = subagentOf(child);
+        var ownersRun = taskRun(main, Boolean.TRUE);
+        var childConv = chatStartedBy(ownersRun, child, null);
+        var grandchildConv = chatStartedBy(ownersRun, grandchild, childConv);
+
+        var guest = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(grandchild, grandchildConv));
+        var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.refusal(grandchild, grandchildConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(false, guest, "a grandchild of the owner's fire is no guest's turn of main");
+        assertEquals(DangerousActionGate.abortResult(DANGEROUS_TOOL), reply,
+                "the grandchild asked, and nobody tapped within the timeout");
+        assertEquals(1, server.countRequests("sendMessage"), "the grandchild's call sends one prompt on main's binding");
+    }
+
+    // ── JF-1164: a fire's ruling counts only for the chats it started, so a binding leaked onto another turn raises nothing ──
+
+    @Test
+    void anOwnersFireLeakedOntoAGuestsChatOfMainLeavesItAGuestsTurn() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var group = conversationId(main, "telegram", "-100300");
+        var ownersRun = taskRun(main, Boolean.TRUE);
+
+        var guest = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(main, group));
+        var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.refusal(main, group, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(true, guest, "a guest's group chat of main stays a guest's under the owner's fire");
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "the guest's turn asks the owner nothing");
+    }
+
+    // A web fire's origin floors nothing, so the ruling has to read the chat's own channel.
+    @Test
+    void anOwnersWebFireLeakedOntoAnAppChatOfMainLeavesItAGuestsTurn() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var appChat = conversationId(main, "app", null);
+        var ownersRun = taskRun(main, Boolean.TRUE);
+
+        var guest = DangerousActionGate.withFireOrigin("web", ownersRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(main, appChat));
+        var reply = DangerousActionGate.withFireOrigin("web", ownersRun,
+                () -> DangerousActionGate.refusal(main, appChat, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(true, guest, "a hosted app's chat of main stays a guest's under the owner's web fire");
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "the guest's turn asks the owner nothing");
+    }
+
+    // An eval capture binds a fire with no run, and an unstamped chat records none: null must not match null.
+    @Test
+    void aFireWithNoRunMatchesNoUnstampedChat() {
+        var main = boundMain();
+        var appChat = conversationId(main, "app", null);
+
+        var guest = DangerousActionGate.withFireOrigin("web",
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(main, appChat));
+
+        assertEquals(true, guest, "a hosted app's chat of main stays a guest's under a run-less web fire");
+    }
+
+    @Test
+    void aChatAnotherFireStartedIsJudgedByItsOwnRulingUnderTheOwnersFire() {
+        shortApprovalTimeout();
+        var main = boundMain();
+        var child = subagentOf(main);
+        var guestsRun = taskRun(main, null);
+        var ownersRun = taskRun(main, Boolean.TRUE);
+        var guestsChildConv = chatStartedBy(guestsRun, child, null);
+
+        var guest = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.guestTurnInMainsWorkspace(child, guestsChildConv));
+        var reply = DangerousActionGate.withFireOrigin("telegram", ownersRun,
+                () -> DangerousActionGate.refusal(child, guestsChildConv, DANGEROUS_TOOL, SCREENSHOT, DANGEROUS_TOOL));
+
+        assertEquals(true, guest, "the guest's fire's child stays a guest's turn of main under the owner's fire");
         assertEquals(NOT_ON_THIS_TURN, reply);
         assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
     }
@@ -1232,6 +1321,17 @@ class DangerousActionGateTest extends UnitTest {
 
     private static Long conversationId(Agent agent, String channel, String peerId) {
         return Tx.run(() -> ConversationService.create((Agent) Agent.findById(agent.id), channel, peerId).id);
+    }
+
+    /** A chat of {@code agent} as a spawn in the Telegram fire of {@code taskRunId} makes one, under {@code parentConv}. */
+    private static Long chatStartedBy(Long taskRunId, Agent agent, Long parentConv) {
+        return Tx.run(() -> {
+            var conv = ConversationService.create((Agent) Agent.findById(agent.id), "telegram", null);
+            conv.parentConversation = parentConv == null ? null : Conversation.findById(parentConv);
+            conv.fireTaskRunId = taskRunId;
+            conv.save();
+            return conv.id;
+        });
     }
 
     /** One {@code danger_tool} call dispatched as a guest's turn does it, offered {@code offered}; the tool message's text. */

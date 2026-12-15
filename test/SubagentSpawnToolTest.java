@@ -348,6 +348,64 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertEquals("[\"subagent_spawn\",\"web_search\"]", run.childConversation.enabledToolNames);
     }
 
+    // JF-1164: a fire's owner-or-guest ruling counts only for the chats it started, which carry its run.
+    @Test
+    void aSpawnInATaskFireRecordsTheFiresRunOnTheChildsChat() throws Exception {
+        startLlmServer(simpleResponse("child done"));
+        configureProvider();
+        var parent = createAgent("p-fire-stamp", "spawn-provider", "test-model");
+        var taskRunId = seedTaskRun(parent);
+        commitAndReopen();
+
+        var json = JsonParser.parseString(
+                spawnInTaskFire(parent.id, taskRunId, "telegram", "{\"task\":\"do work\"}")).getAsJsonObject();
+
+        assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.findById(Long.parseLong(json.get("run_id").getAsString()));
+        assertEquals(taskRunId, run.childConversation.fireTaskRunId);
+    }
+
+    @Test
+    void aSpawnInAChatRecordsNoFireOnTheChildsChat() throws Exception {
+        startLlmServer(simpleResponse("child done"));
+        configureProvider();
+        var parent = createAgent("p-chat-stamp", "spawn-provider", "test-model");
+        var chat = ConversationService.create(parent, "web", "u-chat-stamp");
+        commitAndReopen();
+
+        var json = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, chat.id,
+                "{\"task\":\"do work\"}")).getAsJsonObject();
+
+        assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.findById(Long.parseLong(json.get("run_id").getAsString()));
+        assertEquals(chat.id, run.childConversation.parentConversation.id, "control: the child's chat is a new one");
+        assertNull(run.childConversation.fireTaskRunId);
+    }
+
+    @Test
+    void aNestedSpawnCopiesTheFireItsParentChatRecords() throws Exception {
+        startLlmServer(simpleResponse("child done"));
+        configureProvider();
+        var parent = createAgent("p-nested-stamp", "spawn-provider", "test-model");
+        var taskRunId = seedTaskRun(parent);
+        var firesChildConversation = ConversationService.create(parent, "telegram", null);
+        firesChildConversation.fireTaskRunId = taskRunId;
+        firesChildConversation.save();
+        commitAndReopen();
+
+        var json = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, firesChildConversation.id,
+                "{\"task\":\"do work\"}")).getAsJsonObject();
+
+        assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.findById(Long.parseLong(json.get("run_id").getAsString()));
+        assertEquals(firesChildConversation.id, run.childConversation.parentConversation.id,
+                "control: the grandchild's chat is a new one");
+        assertEquals(taskRunId, run.childConversation.fireTaskRunId);
+    }
+
     @Test
     void aSubagentOfAPinnedTaskRunsOnTheTasksModel() throws Exception {
         startLlmServer(simpleResponse("child done"));
@@ -3315,7 +3373,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var parent = Tx.run(() -> (Agent) Agent.findById(parentAgentId));
-                resultRef.set(agents.DangerousActionGate.withFireOrigin(origin, () ->
+                resultRef.set(agents.DangerousActionGate.withFireOrigin(origin, taskRunId, () ->
                         agents.ToolContext.withScope(null, taskRunId, () ->
                                 new SubagentSpawnTool().execute(argsJson, parent))));
             } catch (Exception e) {
