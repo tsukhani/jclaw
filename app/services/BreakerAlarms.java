@@ -64,9 +64,13 @@ public final class BreakerAlarms {
                     : "%s tripped on %s: %d of the last %d calls failed, %d were slow"
                             .formatted(subject, transition.reason(), stats.failures(),
                                     stats.samples(), stats.slowCalls());
-            case CLOSED -> transition.reason() == CircuitBreaker.Reason.MANUAL_RESET
-                    ? "%s restored by the operator".formatted(subject)
-                    : "%s recovered: its probes succeeded and calls are flowing again".formatted(subject);
+            case CLOSED -> switch (transition.reason()) {
+                case MANUAL_RESET -> "%s restored by the operator".formatted(subject);
+                case RECONNECTED -> "%s reconnected: calls to it are allowed again".formatted(subject);
+                case PROBE_SUCCEEDED -> "%s recovered: its probes succeeded and calls are flowing again"
+                        .formatted(subject);
+                default -> "%s closed: calls to it are allowed again".formatted(subject);
+            };
             case HALF_OPEN -> "%s is being probed: the next few calls decide whether it reopens"
                     .formatted(subject);
         };

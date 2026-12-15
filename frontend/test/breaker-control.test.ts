@@ -58,6 +58,15 @@ describe('BreakerControl', () => {
     expect(wrapper.text()).not.toContain('1 recent calls')
   })
 
+  it('reads a breaker a reconnect closed as serving with no calls yet, not as restored by the operator', async () => {
+    const wrapper = await mountSuspended(BreakerControl, {
+      props: { breaker: breaker({ name: 'mcp:files', subsystem: 'mcp', target: 'files', samples: 0, reason: 'RECONNECTED', manual: false }) },
+    })
+
+    expect(wrapper.findAll('span').map(s => s.text())).toEqual(['CLOSED', 'no calls yet'])
+    expect(wrapper.find('button').attributes('aria-label')).toBe('Isolate files')
+  })
+
   it('does not isolate until the confirmation resolves', async () => {
     let tripped = false
     registerEndpoint('/api/breakers/trip', {

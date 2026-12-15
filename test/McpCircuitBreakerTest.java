@@ -7,6 +7,8 @@ import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
@@ -224,11 +226,66 @@ class McpCircuitBreakerTest extends UnitTest {
         McpConnectionManager.clearUnlessIsolated(breaker);
         assertEquals(CircuitBreaker.State.CLOSED, breaker.state(),
                 "the dead client's failures are no evidence about the fresh one");
+        assertEquals(CircuitBreaker.Reason.RECONNECTED, breaker.stats().reason(),
+                "a reconnect is the server's doing, not the operator's restore");
+        assertEquals(0, breaker.stats().samples());
 
         breaker.trip();
         McpConnectionManager.clearUnlessIsolated(breaker);
         assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "the operator's trip is the operator's to lift");
         assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, breaker.stats().reason());
+    }
+
+    @Test
+    void aReconnectClosesABreakerThatIsProbingAsReconnected() {
+        var nanos = new FakeNanos();
+        var breaker = freshBreaker(nanos);
+        driveFailures(breaker, 3, () -> { throw new McpException("hung"); });
+        nanos.advanceMillis(McpConnectionManager.BREAKER_CONFIG.cooldownMillis());
+        assertTrue(breaker.allowRequest());
+        assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.state());
+
+        McpConnectionManager.clearUnlessIsolated(breaker);
+
+        assertEquals(CircuitBreaker.State.CLOSED, breaker.state());
+        assertEquals(CircuitBreaker.Reason.RECONNECTED, breaker.stats().reason());
+    }
+
+    @Test
+    void anIsolationOutlastsAReconnectForItsCooldownAndOnceProbingIsClosedByOne() {
+        var nanos = new FakeNanos();
+        var breaker = freshBreaker(nanos);
+        breaker.trip();
+        var cooldown = McpConnectionManager.BREAKER_CONFIG.cooldownMillis();
+
+        nanos.advanceMillis(cooldown - 1);
+        McpConnectionManager.clearUnlessIsolated(breaker);
+        assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "a millisecond before the cooldown ends");
+        assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, breaker.stats().reason());
+
+        nanos.advanceMillis(1);
+        McpConnectionManager.clearUnlessIsolated(breaker);
+        assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, breaker.stats().reason(),
+                "the cooldown is over, but no call has moved the breaker to probing yet");
+
+        assertTrue(breaker.allowRequest());
+        assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.state());
+        assertEquals(CircuitBreaker.Reason.COOLDOWN_ELAPSED, breaker.stats().reason());
+        McpConnectionManager.clearUnlessIsolated(breaker);
+        assertEquals(CircuitBreaker.State.CLOSED, breaker.state());
+        assertEquals(CircuitBreaker.Reason.RECONNECTED, breaker.stats().reason());
+    }
+
+    @Test
+    void aReconnectMovesNoBreakerThatIsAlreadyClosed() {
+        var breaker = freshBreaker(new FakeNanos());
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        breaker.setTransitionListener(seen::add);
+
+        McpConnectionManager.clearUnlessIsolated(breaker);
+
+        assertEquals(List.of(), seen);
+        assertNull(breaker.stats().reason(), "a breaker that never moved has no reason");
     }
 
     @Test

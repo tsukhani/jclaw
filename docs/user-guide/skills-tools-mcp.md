@@ -396,7 +396,7 @@ Two independent guards keep a misbehaving server from taking a whole turn down w
 
 A resource read counts the same as a tool call: it has the same 30 s timeout and counts toward the same breaker. Listing a server's resources does not count. If the list fails, or the breaker is open, the agent still gets the server's actions, with a note that the resources could not be listed.
 
-A tool that runs and reports its own error (a file that does not exist, a query that fails) does not count against the breaker: the server answered, and that is tool-level semantics. A successful reconnect clears a breaker that opened on its own, since the dead client's failures say nothing about the fresh one.
+A tool that runs and reports its own error (a file that does not exist, a query that fails) does not count against the breaker: the server answered, and that is tool-level semantics. A successful reconnect clears a breaker that opened on its own, since the dead client's failures say nothing about the fresh one. If JClaw told you the server went down, it then messages you that the server reconnected.
 
 An MCP tool error names the server and says which of three things failed: the connection (the server never answered; its row on this page shows the connection state), the protocol (it answered with a JSON-RPC error, broke the contract, or timed out; its own log is the place to look), or the tool itself (it ran and rejected the arguments). Like the built-in tools' errors, each comes as what broke, what to check, and how to retry.
 

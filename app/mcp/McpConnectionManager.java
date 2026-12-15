@@ -659,16 +659,15 @@ public final class McpConnectionManager {
 
     /**
      * What a successful (re)connect does to the server's breaker: the dead client's failures
-     * are no evidence about the fresh one, so an autonomous open is cleared — but an operator's
-     * trip is the operator's to lift (JCLAW-1187). Public so a test can drive it without a
-     * live server.
+     * are no evidence about the fresh one, so a breaker that is open on its own or probing is
+     * closed through {@link CircuitBreaker#reconnected()}, not {@code reset()}: the operator's
+     * restore ends an announced outage silently, and a reconnect must say so (JF-1077). An
+     * operator's trip is the operator's to lift (JCLAW-1187), for its cooldown: once a call
+     * after the cooldown has moved the breaker to probing, a reconnect closes it too. Public so
+     * a test can drive it without a live server.
      */
     public static void clearUnlessIsolated(CircuitBreaker breaker) {
-        var stats = breaker.stats();
-        if (stats.state() == CircuitBreaker.State.CLOSED || stats.reason() == CircuitBreaker.Reason.MANUAL_TRIP) {
-            return;
-        }
-        breaker.reset();
+        breaker.reconnected();
     }
 
     /**
@@ -831,8 +830,6 @@ public final class McpConnectionManager {
             entry.failedConnects = 0;
             entry.listenAttempts.set(0);
             entry.listenAckedAtNanos = null;
-            // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
-            clearUnlessIsolated(breaker(server.name));
             persistStatus(server.id, McpServer.Status.CONNECTED, null);
             persistTimestamp(server.id, "lastConnectedAt");
             persistProtocolVersion(server.id, client.protocolVersion());
@@ -844,8 +841,10 @@ public final class McpConnectionManager {
             // connection marked CONNECTED.
             if (client.state() != McpClient.State.READY) {
                 handleDisconnect(entry, server);
-            } else if (client.isModern() && client.toolsListChangedOffered()) {
-                openListen(entry, server, client);
+            } else {
+                // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
+                clearUnlessIsolated(breaker(server.name));
+                if (client.isModern() && client.toolsListChangedOffered()) openListen(entry, server, client);
             }
             signalFirstAttemptResolved(entry, attempt);
         } catch (Exception e) {

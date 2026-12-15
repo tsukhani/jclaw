@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * JCLAW-1279: what reaches the operator's alert channel when unattended work fails, and what does
@@ -339,7 +340,7 @@ class OperatorAlertsTest extends UnitTest {
     }
 
     @Test
-    void anMcpOutageAReconnectClearsLeavesNoRecordAndSendsNothingAfterARestart() {
+    void anMcpOutageAReconnectClearsEndsWithTheReconnectMessageAndSendsNothingMoreAfterARestart() {
         var server = mcpServer();
         var name = McpConnectionManager.BREAKER_PREFIX + server;
         var subject = "MCP server '" + server + "'";
@@ -348,12 +349,110 @@ class OperatorAlertsTest extends UnitTest {
             failThrice(McpConnectionManager.breaker(server));
             McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(server));
             assertEquals(State.CLOSED, McpConnectionManager.breaker(server).state());
+            assertEquals(Reason.RECONNECTED, McpConnectionManager.breaker(server).stats().reason());
             assertNull(record(name));
             restart(name);
             McpConnectionManager.breaker(server).recordSuccess();
         });
 
-        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent(reconnected(server), true)), sent);
+    }
+
+    @Test
+    void anMcpOutageAReconnectEndsWhileItsBreakerProbesEndsWithTheReconnectMessage() {
+        var server = mcpServer();
+        var nanos = new AtomicLong();
+        var breaker = mcpBreakerOn(server, nanos);
+
+        var sent = sentNaming(server, () -> {
+            failThrice(breaker);
+            nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(McpConnectionManager.BREAKER_CONFIG.cooldownMillis()));
+            assertTrue(breaker.admit().probe(), "control: the cooldown is over");
+            assertEquals(State.HALF_OPEN, breaker.state());
+            McpConnectionManager.clearUnlessIsolated(breaker);
+        });
+
+        assertEquals(State.CLOSED, breaker.state());
+        assertEquals(Reason.RECONNECTED, breaker.stats().reason());
+        assertNull(record(McpConnectionManager.BREAKER_PREFIX + server));
+        assertEquals(List.of(new OperatorAlerts.Sent(outage("MCP server '" + server + "'"), true),
+                new OperatorAlerts.Sent(reconnected(server), true)), sent);
+    }
+
+    @Test
+    void anMcpBreakerThatOpenedWithNoDestinationSendsNothingWhenAReconnectClosesIt() {
+        var server = mcpServer();
+
+        var unsent = OperatorAlerts.captureSentForTest(() -> failThrice(McpConnectionManager.breaker(server)));
+        var sent = sentNaming(server,
+                () -> McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(server)));
+
+        assertEquals(List.of(), unsent);
+        assertEquals(State.CLOSED, McpConnectionManager.breaker(server).state());
+        assertEquals(Reason.RECONNECTED, McpConnectionManager.breaker(server).stats().reason());
+        assertEquals(List.of(), sent, "an outage that was not announced has no reconnect to announce");
+        assertNull(record(McpConnectionManager.BREAKER_PREFIX + server));
+    }
+
+    @Test
+    void anAnnouncedMcpOutageTheOperatorRestoresByHandEndsSilentlyAndALaterReconnectMovesNothing() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            McpConnectionManager.breaker(server).reset();
+            assertNull(record(name));
+            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(server));
+        });
+
+        assertEquals(State.CLOSED, McpConnectionManager.breaker(server).state());
+        assertEquals(Reason.MANUAL_RESET, McpConnectionManager.breaker(server).stats().reason());
+        assertEquals(List.of(new OperatorAlerts.Sent(outage("MCP server '" + server + "'"), true)), sent);
+    }
+
+    @Test
+    void aReconnectLeavesAnIsolatedMcpServerIsolatedAndSendsNothingWhetherOrNotItsOutageWasAnnounced() {
+        var isolated = mcpServer();
+        var announced = mcpServer();
+        var announcedSubject = "MCP server '" + announced + "'";
+
+        var sent = sentNaming("alerts-mcp-", () -> {
+            McpConnectionManager.breaker(isolated).trip();
+            failThrice(McpConnectionManager.breaker(announced));
+            McpConnectionManager.breaker(announced).trip();
+            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(isolated));
+            McpConnectionManager.clearUnlessIsolated(McpConnectionManager.breaker(announced));
+        });
+
+        for (var server : List.of(isolated, announced)) {
+            assertEquals(State.OPEN, McpConnectionManager.breaker(server).state(), server);
+            assertEquals(Reason.MANUAL_TRIP, McpConnectionManager.breaker(server).stats().reason(), server);
+        }
+        assertNull(record(McpConnectionManager.BREAKER_PREFIX + isolated));
+        assertEquals(announcedSubject, record(McpConnectionManager.BREAKER_PREFIX + announced),
+                "neither isolating it nor the reconnect ends the outage");
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(announcedSubject), true)), sent);
+    }
+
+    @Test
+    void aReconnectMovesNoClosedMcpBreakerSoAnOutageItsProbesEndedIsNotAnnouncedTwice() {
+        var server = mcpServer();
+        var subject = "MCP server '" + server + "'";
+        var nanos = new AtomicLong();
+        var breaker = mcpBreakerOn(server, nanos);
+
+        var sent = sentNaming(server, () -> {
+            failThrice(breaker);
+            nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(McpConnectionManager.BREAKER_CONFIG.cooldownMillis()));
+            closeThroughProbes(breaker);
+            McpConnectionManager.clearUnlessIsolated(breaker);
+        });
+
+        assertEquals(Reason.PROBE_SUCCEEDED, breaker.stats().reason(), "the reconnect did not move it");
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), true)), sent);
     }
 
     @Test
@@ -961,6 +1060,19 @@ class OperatorAlertsTest extends UnitTest {
 
     private static String outage(String subject) {
         return "JClaw alert: " + BreakerAlarms.describe(subject, trip());
+    }
+
+    private static String reconnected(String server) {
+        return "JClaw: MCP server '" + server + "' reconnected: calls to it are allowed again";
+    }
+
+    /**
+     * A breaker watched as server {@code server}'s is, on {@code nanos} rather than the clock so its cooldown needs no
+     * wait. It stays out of the registry, so {@link McpConnectionManager#breaker} still answers with another.
+     */
+    private static CircuitBreaker mcpBreakerOn(String server, AtomicLong nanos) {
+        return BreakerAlarms.watch(new CircuitBreaker(McpConnectionManager.BREAKER_CONFIG, nanos::get),
+                McpConnectionManager.BREAKER_PREFIX + server, "MCP server '" + server + "'");
     }
 
     private static Transition trip() {

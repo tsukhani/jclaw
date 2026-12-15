@@ -51,7 +51,7 @@ public final class CircuitBreaker {
     /** Why the breaker moved. Carried on a {@link Transition} so a listener can log it. */
     public enum Reason {
         FAILURE_RATE, SLOW_CALL_RATE, CONSECUTIVE_FAILURES, COOLDOWN_ELAPSED,
-        PROBE_SUCCEEDED, PROBE_FAILED, PROBE_SLOW,
+        PROBE_SUCCEEDED, PROBE_FAILED, PROBE_SLOW, RECONNECTED,
         MANUAL_TRIP, MANUAL_RESET;
 
         /** The two an operator causes, which must never read back as the breaker moving by itself. */
@@ -294,6 +294,27 @@ public final class CircuitBreaker {
         Transition transition;
         synchronized (this) {
             transition = toClosed(Reason.MANUAL_RESET);
+        }
+        dispatch(transition);
+    }
+
+    /**
+     * Close and clear the outcome window because the guarded client was replaced by a fresh one,
+     * whose health the old client's failures say nothing about. Not the operator's restore: it
+     * closes with {@link Reason#RECONNECTED}, so it never reads back as their decision.
+     *
+     * <p>Does nothing, keeping the window, to a breaker that is CLOSED or that the operator isolated
+     * ({@link Reason#MANUAL_TRIP}), the operator's to lift. An isolation lasts its cooldown: once a
+     * call after it has moved the breaker to HALF_OPEN, a reconnect closes it as any probing one.
+     * The guard is judged under the monitor, so a trip or a close landing just before is never
+     * overwritten.
+     */
+    public void reconnected() {
+        Transition transition = null;
+        synchronized (this) {
+            if (state != State.CLOSED && lastReason != Reason.MANUAL_TRIP) {
+                transition = toClosed(Reason.RECONNECTED);
+            }
         }
         dispatch(transition);
     }

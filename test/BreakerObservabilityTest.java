@@ -12,6 +12,7 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.BreakerAlarms;
+import services.EventLogger;
 import services.telemetry.BreakerMetrics;
 import services.telemetry.OtelRuntime;
 import utils.CircuitBreaker;
@@ -97,6 +98,34 @@ class BreakerObservabilityTest extends UnitTest {
         assertTrue(BreakerAlarms.describe("MCP server 'files'",
                         transition(CircuitBreaker.State.CLOSED, CircuitBreaker.Reason.PROBE_SUCCEEDED, 0, 0, 0))
                 .contains("its probes succeeded"));
+    }
+
+    @Test
+    void aReconnectReadsAsTheServerReconnectingNotAsTheOperatorsRestore() {
+        assertEquals("MCP server 'files' reconnected: calls to it are allowed again",
+                BreakerAlarms.describe("MCP server 'files'",
+                        transition(CircuitBreaker.State.CLOSED, CircuitBreaker.Reason.RECONNECTED, 0, 0, 0)));
+    }
+
+    @Test
+    void aCloseForAnyOtherReasonClaimsNeitherProbesNorAReconnect() {
+        assertEquals("MCP server 'files' closed: calls to it are allowed again",
+                BreakerAlarms.describe("MCP server 'files'",
+                        transition(CircuitBreaker.State.CLOSED, CircuitBreaker.Reason.COOLDOWN_ELAPSED, 0, 0, 0)));
+    }
+
+    @Test
+    void aReconnectIsLoggedAsALineOfItsOwn() {
+        var name = "jf1077-log-" + System.nanoTime();
+        var breaker = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000L));
+        breaker.recordFailure();
+        breaker.setTransitionListener(BreakerAlarms.listener(name, "MCP server '" + name + "'"));
+
+        var events = EventLogger.captureForTest(breaker::reconnected);
+
+        assertEquals(List.of("INFO MCP server '" + name + "' reconnected: calls to it are allowed again"),
+                events.stream().filter(e -> e.category().equals(BreakerAlarms.CATEGORY))
+                        .map(e -> e.level() + " " + e.message()).toList());
     }
 
     @Test

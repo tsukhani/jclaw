@@ -4,6 +4,8 @@ import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -451,6 +453,111 @@ class CircuitBreakerTest extends UnitTest {
 
         assertEquals(CircuitBreaker.Reason.MANUAL_TRIP, seen.get(0).reason());
         assertEquals(CircuitBreaker.Reason.MANUAL_RESET, seen.get(1).reason());
+    }
+
+    @Test
+    void aReconnectForcesAnOpenBreakerClosedAndClearsItsWindowAsItsOwnReason() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 60_000), new FakeNanos());
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+        cb.recordSuccess();
+        cb.recordFailure();
+        assertEquals(CircuitBreaker.State.OPEN, cb.state());
+
+        cb.reconnected();
+
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
+        assertTrue(cb.allowRequest());
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, CircuitBreaker.Reason.RECONNECTED),
+                cb.stats());
+        assertEquals(2, seen.size());
+        assertEquals(new CircuitBreaker.Transition(CircuitBreaker.State.OPEN, CircuitBreaker.State.CLOSED,
+                CircuitBreaker.Reason.RECONNECTED, cb.stats()), seen.get(1));
+    }
+
+    @Test
+    void aReconnectClosesAProbingBreakerAndAProbeReportingAfterItIsAnOrdinarySample() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 1_000), nanos);
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+        cb.recordFailure();
+        nanos.advanceMillis(1_000);
+        var probe = cb.admit();
+        assertEquals(CircuitBreaker.State.HALF_OPEN, cb.state());
+
+        cb.reconnected();
+        cb.recordSuccess(0L, probe.probeWindow());
+
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 0, 0, CircuitBreaker.Reason.RECONNECTED),
+                cb.stats());
+        assertEquals(List.of(CircuitBreaker.Reason.FAILURE_RATE, CircuitBreaker.Reason.COOLDOWN_ELAPSED,
+                CircuitBreaker.Reason.RECONNECTED), seen.stream().map(CircuitBreaker.Transition::reason).toList());
+    }
+
+    @Test
+    void onlyTheOperatorsTripAndResetAreManualAndAReconnectIsNot() {
+        var manual = Arrays.stream(CircuitBreaker.Reason.values()).filter(CircuitBreaker.Reason::manual).toList();
+
+        assertEquals(List.of(CircuitBreaker.Reason.MANUAL_TRIP, CircuitBreaker.Reason.MANUAL_RESET), manual);
+    }
+
+    @Test
+    void aReconnectsTransitionIsDispatchedWithoutHoldingTheMonitor() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
+        cb.recordFailure();
+        var observed = new AtomicReference<CircuitBreaker.State>();
+        var probed = new CountDownLatch(1);
+        var probedInsideTheListener = new AtomicReference<Boolean>();
+        cb.setTransitionListener(t -> {
+            var probe = new Thread(() -> {
+                observed.set(cb.state());
+                probed.countDown();
+            });
+            probe.start();
+            try {
+                probedInsideTheListener.set(probed.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        cb.reconnected();
+
+        assertEquals(Boolean.TRUE, probedInsideTheListener.get(),
+                "another thread read the state while the listener ran, so the monitor was free");
+        assertEquals(CircuitBreaker.State.CLOSED, observed.get());
+    }
+
+    @Test
+    void aReconnectMovesNoClosedBreakerAndKeepsItsWindow() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000), new FakeNanos());
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+        cb.recordSuccess();
+        cb.recordFailure();
+
+        cb.reconnected();
+
+        assertEquals(List.of(), seen);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 2, 1, 0, null), cb.stats());
+    }
+
+    @Test
+    void aReconnectLeavesABreakerTheOperatorIsolatedOpenAndSendsNothing() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000), new FakeNanos());
+        cb.recordFailure();
+        cb.trip();
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+
+        cb.reconnected();
+
+        assertEquals(List.of(), seen);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 1, 1, 0, CircuitBreaker.Reason.MANUAL_TRIP),
+                cb.stats());
+        assertFalse(cb.allowRequest(), "still isolated");
     }
 
     @Test
