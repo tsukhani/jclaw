@@ -1122,6 +1122,208 @@ class OperatorAlertsTest extends UnitTest {
         return ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name).updatedAt();
     }
 
+    // ── JF-1085: an outage still open at a restart keeps the repeat window of its alert ──
+
+    @Test
+    void aRestoredOutageThatEndsAndReopensWithinFifteenMinutesOfItsAlertIsNotAnnouncedAgain() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            atTime(T0, () -> failThrice(LlmResilience.breakerFor(provider)));
+            assertEquals(T0, updatedAt(name), "control: the record was written when the outage was announced");
+            restartAt(T0.plus(Duration.ofMinutes(2)), name);
+            atTime(T0.plus(Duration.ofMinutes(3)), () -> LlmResilience.breakerFor(provider).recordSuccess());
+            atTime(T0.plus(Duration.ofMinutes(5)), () -> failThrice(LlmResilience.breakerFor(provider)));
+            assertEquals(State.OPEN, LlmResilience.breakerFor(provider).state(), "control: the breaker reopened");
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name), "an outage that was not announced keeps no record");
+    }
+
+    @Test
+    void aRestoredOutageThatEndsAndReopensMoreThanFifteenMinutesAfterItsAlertIsAnnounced() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            atTime(T0, () -> failThrice(LlmResilience.breakerFor(provider)));
+            restartAt(T0.plus(Duration.ofMinutes(2)), name);
+            atTime(T0.plus(Duration.ofMinutes(3)), () -> LlmResilience.breakerFor(provider).recordSuccess());
+            atTime(T0.plus(Duration.ofMinutes(16)), () -> failThrice(LlmResilience.breakerFor(provider)));
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false),
+                new OperatorAlerts.Sent(reopenedAfterASuccess(subject), false)), sent);
+        assertEquals(subject, record(name));
+    }
+
+    @Test
+    void aRestoredOutageWhoseBreakerReopensWithNoEndInBetweenIsNotAnnouncedAgainEvenOnceTheWindowIsOver() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            atTime(T0, () -> failThrice(LlmResilience.breakerFor(provider)));
+            restartAt(T0.plus(Duration.ofMinutes(2)), name);
+            atTime(T0.plus(Duration.ofMinutes(16)), () -> failThrice(LlmResilience.breakerFor(provider)));
+            assertEquals(State.OPEN, LlmResilience.breakerFor(provider).state(), "control: the breaker reopened");
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false)), sent);
+        assertTrue(OperatorAlerts.outageAnnounced(name), "the outage announced before the restart goes on");
+        assertEquals(subject, record(name));
+    }
+
+    @Test
+    void anOutageThatEndedBeforeTheRestartKeepsNoWindowSoItsReopeningAfterItIsAnnouncedAtOnce() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            atTime(T0, () -> failThrice(LlmResilience.breakerFor(provider)));
+            atTime(T0.plus(Duration.ofMinutes(1)), () -> closeThroughProbes(LlmResilience.breakerFor(provider)));
+            assertNull(record(name), "control: the outage ended before the restart");
+            restartAt(T0.plus(Duration.ofMinutes(2)), name);
+            atTime(T0.plus(Duration.ofMinutes(5)), () -> failThrice(LlmResilience.breakerFor(provider)));
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false),
+                new OperatorAlerts.Sent(outage(subject), false)), sent);
+        assertEquals(subject, record(name));
+    }
+
+    @Test
+    void aRecordWrittenAheadOfTheClockCountsAsWrittenAtTheRestoreSoTheWindowRunsFromThere() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var ahead = T0.plus(Duration.ofHours(1));
+
+        var sent = sentNaming(provider, () -> {
+            atTime(ahead, () -> failThrice(LlmResilience.breakerFor(provider)));
+            assertEquals(ahead, updatedAt(name), "control: the record's write time is ahead of the restart's clock");
+            restartAt(T0, name);
+            atTime(T0.plus(Duration.ofMinutes(1)), () -> LlmResilience.breakerFor(provider).recordSuccess());
+            atTime(T0.plus(Duration.ofMinutes(10)), () -> failThrice(LlmResilience.breakerFor(provider)));
+            atTime(T0.plus(Duration.ofMinutes(12)), () -> closeThroughProbes(LlmResilience.breakerFor(provider)));
+            atTime(T0.plus(Duration.ofMinutes(16)), () -> failThrice(LlmResilience.breakerFor(provider)));
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false),
+                new OperatorAlerts.Sent(outage(subject), false)), sent,
+                "held back at 10 min after the restore, announced at 16: not an hour on, when the record says");
+    }
+
+    @Test
+    void aRecordRestoredLateNeverMovesTheWindowOfAnAlertThisJvmSentSinceEarlier() {
+        var name = breaker();
+        assertNotNull(at(T0, name, trip()));
+        restart(name);
+
+        OperatorAlerts.failRecordReadsForTest(true);
+        withRecordWritesFailing(() -> {
+            assertNotNull(at(T0.plus(Duration.ofMinutes(20)), name, trip()), "control: no record read holds it back");
+            assertNotNull(at(T0.plus(Duration.ofMinutes(21)), name, recover()));
+        });
+        assertEquals(T0, updatedAt(name), "control: the alert at 20 min saved no record, so the one standing is older");
+        OperatorAlerts.failRecordReadsForTest(false);
+        atTime(T0.plus(Duration.ofMinutes(22)), OperatorAlerts::restoreBreakerOutages);
+        assertTrue(OperatorAlerts.outageAnnounced(name), "control: the record was taken back");
+        OperatorAlerts.onBreakerSucceeded(name);
+
+        assertNull(at(T0.plus(Duration.ofMinutes(25)), name, trip()), "inside the window of the alert sent at 20 min");
+    }
+
+    @Test
+    void anOutageReannouncedOverARecordAFailedDeleteLeftStandingKeepsTheWindowOfItsNewAlertOverARestart() {
+        var name = breaker();
+        assertNotNull(at(T0, name, trip()));
+        withRecordWritesFailing(() -> assertNotNull(at(T0.plus(Duration.ofMinutes(1)), name, recover())));
+        assertEquals(SUBJECT, record(name), "control: the failed delete left the record standing");
+
+        assertNotNull(at(T0.plus(Duration.ofMinutes(30)), name, trip()));
+        assertEquals(T0.plus(Duration.ofMinutes(30)), updatedAt(name), "the record says when the new alert was sent");
+        restartAt(T0.plus(Duration.ofMinutes(32)), name);
+        OperatorAlerts.onBreakerSucceeded(name);
+
+        assertNull(at(T0.plus(Duration.ofMinutes(35)), name, trip()), "inside the window of the alert sent at 30 min");
+    }
+
+    @Test
+    void aRecordRestoredLateKeepsItsWindowForAnUnannouncedOutageThisJvmTrackedSince() {
+        var name = breaker();
+        assertNotNull(at(T0, name, trip()));
+        restart(name);
+
+        OperatorAlerts.failRecordReadsForTest(true);
+        assertNull(at(T0.plus(Duration.ofMinutes(1)), name, move(State.CLOSED, State.OPEN, Reason.MANUAL_TRIP)));
+        OperatorAlerts.failRecordReadsForTest(false);
+        atTime(T0.plus(Duration.ofMinutes(2)), OperatorAlerts::restoreBreakerOutages);
+        assertFalse(OperatorAlerts.outageAnnounced(name), "control: the outage this JVM tracked since stands");
+        assertNull(at(T0.plus(Duration.ofMinutes(3)), name, move(State.OPEN, State.CLOSED, Reason.MANUAL_RESET)));
+
+        assertNull(at(T0.plus(Duration.ofMinutes(5)), name, trip()), "inside the window of the alert sent before");
+    }
+
+    @Test
+    void aReopeningAfterARestoreIsHeldBackUntilTheWindowOfTheRecordsAlertEndsAndAnnouncedFromItsEnd() {
+        var name = breaker();
+        var window = OperatorAlerts.REPEAT_WINDOW;
+        assertNotNull(at(T0, name, trip()));
+        restartAt(T0.plus(Duration.ofMinutes(2)), name);
+        OperatorAlerts.onBreakerSucceeded(name);
+
+        assertNull(at(T0.plus(window).minusSeconds(1), name, trip()), "a second before the window ends");
+        assertNull(at(T0.plus(window).minusSeconds(1), name, recover()), "control: the held-back outage ends silently");
+        assertNotNull(at(T0.plus(window), name, trip()), "as the window ends");
+    }
+
+    @Test
+    void anOutageARestoredWindowHeldBackIsAnnouncedAtItsFirstOpeningOnceTheWindowEnds() {
+        var name = breaker();
+        var window = OperatorAlerts.REPEAT_WINDOW;
+        var probeFailed = move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED);
+        assertNotNull(at(T0, name, trip()));
+        restartAt(T0.plus(Duration.ofMinutes(2)), name);
+        OperatorAlerts.onBreakerSucceeded(name);
+        assertNull(at(T0.plus(Duration.ofMinutes(3)), name, trip()));
+
+        assertNull(at(T0.plus(window).minusSeconds(1), name, probeFailed), "a second before the window ends");
+        assertEquals("JClaw alert: " + BreakerAlarms.describe(SUBJECT, probeFailed),
+                at(T0.plus(window), name, probeFailed), "the first opening once the window ends");
+        assertEquals("JClaw: " + BreakerAlarms.describe(SUBJECT, recover()),
+                at(T0.plus(window).plusSeconds(60), name, recover()), "announced, so its recovery is too");
+    }
+
+    /** {@link #restart}, then the start job's restore of the standing records, with the clock at {@code when}. */
+    private static void restartAt(Instant when, String name) {
+        restart(name);
+        atTime(when, OperatorAlerts::restoreBreakerOutages);
+    }
+
+    private static void atTime(Instant when, Runnable body) {
+        AppClock.runWith(Clock.fixed(when, ZoneOffset.UTC), body);
+    }
+
+    /** The alert of a breaker that reopens on its first two failures after a success: 2 of its last 3 calls failed. */
+    private static String reopenedAfterASuccess(String subject) {
+        var stats = new Stats(State.OPEN, 3, 2, 0, Reason.FAILURE_RATE);
+        return "JClaw alert: " + BreakerAlarms.describe(subject,
+                new Transition(State.CLOSED, State.OPEN, Reason.FAILURE_RATE, stats));
+    }
+
     // ── JF-1088: an outage record that is not saved or deleted never costs the alert or the recovery in the same run ──
 
     @Test

@@ -44,8 +44,10 @@ import java.util.function.UnaryOperator;
  * <p>An announced breaker outage is also kept in {@code alerts.breaker.<name>}, holding the breaker's subject, until
  * it ends. A restart forgets the outage and starts the breaker closed, so no transition would ever end it: each
  * standing record is taken back at application start as the same announced outage, and the first sign the provider
- * works ends it with one message (JF-1074). A record that fails to save leaves the outage announced without one, so a
- * restart forgets it (JF-1088).
+ * works ends it with one message (JF-1074). The record's write time, when the outage was announced, carries its
+ * {@link #REPEAT_WINDOW} over the restart, so an outage that ends after it and reopens is not announced again within
+ * the window (JF-1085); one that ended before the restart keeps no window. A record that fails to save leaves the
+ * outage announced without one, so a restart forgets it (JF-1088).
  *
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
@@ -273,7 +275,7 @@ public final class OperatorAlerts {
         for (var record : records) {
             var name = record.key().substring(BREAKER_KEY_PREFIX.length());
             try {
-                restore(name, record.value());
+                restore(name, record.value(), record.updatedAt());
             } catch (RuntimeException e) {
                 EventLogger.warn(CATEGORY, "The record of %s's outage was not restored: %s".formatted(name, e));
             }
@@ -282,7 +284,12 @@ public final class OperatorAlerts {
         recordsRestored = true;
     }
 
-    private static void restore(String name, @Nullable String subject) {
+    private static void restore(String name, @Nullable String subject, Instant announcedAt) {
+        // Used as is, a write time ahead of this clock would hold back every reopening for as long as the clock runs
+        // behind; an alert this JVM sent since is the newer one.
+        var now = AppClock.now();
+        LAST_ANNOUNCED.merge(name, announcedAt.isAfter(now) ? now : announcedAt,
+                (held, seeded) -> held.isAfter(seeded) ? held : seeded);
         // Tracked already, after a read that failed: this JVM's own state is the newer.
         if (OUTAGES.containsKey(name)) return;
         if (subject == null || subject.isBlank() || providerGone(name)) {
@@ -335,6 +342,9 @@ public final class OperatorAlerts {
     private static void writeRecord(String name, String subject) {
         Tx.inOwnTransaction(() -> {
             if (recordWritesFailForTest) throw new IllegalStateException("the record was not written (test)");
+            // Replaced, not updated: an update to the same subject keeps the old write time, which a restart takes as
+            // when this outage was announced. The set's lookup flushes the delete, so its insert meets no old row.
+            ConfigService.delete(BREAKER_KEY_PREFIX + name);
             ConfigService.set(BREAKER_KEY_PREFIX + name, subject);
         });
     }
