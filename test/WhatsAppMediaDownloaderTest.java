@@ -260,10 +260,10 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
     @Test
     void downloadAllYieldsEmptyWhenMessageHasNoMedia() {
         var binding = cloudBinding("tok");
-        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 0),
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 0, 0),
                 WhatsAppMediaDownloader.downloadAll(binding, msgWithMedia(List.of()), "wa-dl-none"),
                 "an empty media list must short-circuit to no inputs and no missed part");
-        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 0),
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 0, 0),
                 WhatsAppMediaDownloader.downloadAll(binding, msgWithMedia(null), "wa-dl-none"),
                 "a null media list must short-circuit to no inputs and no missed part");
     }
@@ -274,11 +274,11 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var msg = msgWithMedia(List.of(media("1015", "image/jpeg", null)));
         services.EventLogger.clear();
         var logged = services.EventLogger.captureForTest(() -> {
-            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1),
+            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0),
                     WhatsAppMediaDownloader.downloadAll(binding, msg, "wa-dl-notoken"),
                     "a binding with no access token must skip every part (no way to authenticate) and count it");
             binding.accessToken = "   ";
-            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1),
+            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0),
                     WhatsAppMediaDownloader.downloadAll(binding, msg, "wa-dl-notoken"),
                     "a blank token is as unusable as a missing one");
         });
@@ -321,6 +321,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         assertEquals(1, downloads.staged().size());
         assertEquals("whatsapp-2003", downloads.staged().get(0).originalFilename());
         assertEquals(1, downloads.missed());
+        assertEquals(0, downloads.tooLarge(), "a failed lookup is not a size refusal");
     }
 
     @Test
@@ -334,8 +335,58 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var downloads = WhatsAppMediaDownloader.downloadAll(cloudBinding("tok"),
                 msgWithMedia(List.of(media("2005", "image/jpeg", null))), agent.name, graph.url("/v21.0/").toString());
 
-        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1), downloads);
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0), downloads);
         assertTrue(seen.isEmpty(), "the refused host must never be asked");
+    }
+
+    // JF-1162: a part over the download limit is counted apart, as sending it again cannot help.
+
+    @Test
+    void downloadAllCountsAPartOverTheSizeLimitAsTooLarge() throws Exception {
+        var agent = AgentService.create("wa-dl-too-large", "openrouter", "gpt-4.1");
+        graph.enqueue(graphUrl("2101"));
+        var big = new byte[20 * 1024 * 1024 + 1];
+        installCdnClient(req -> cdnOk(req, big, "video/mp4"));
+
+        var downloads = WhatsAppMediaDownloader.downloadAll(cloudBinding("tok"),
+                msgWithMedia(List.of(media("2101", "video/mp4", null))), agent.name, graph.url("/v21.0/").toString());
+
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 1), downloads);
+    }
+
+    @Test
+    void downloadAllAcceptsAPartAtExactlyTheSizeLimit() throws Exception {
+        var agent = AgentService.create("wa-dl-at-limit", "openrouter", "gpt-4.1");
+        graph.enqueue(graphUrl("2102"));
+        var atLimit = new byte[20 * 1024 * 1024];
+        installCdnClient(req -> cdnOk(req, atLimit, "video/mp4"));
+
+        var downloads = WhatsAppMediaDownloader.downloadAll(cloudBinding("tok"),
+                msgWithMedia(List.of(media("2102", "video/mp4", null))), agent.name, graph.url("/v21.0/").toString());
+
+        assertEquals(1, downloads.staged().size());
+        assertEquals(0, downloads.missed());
+        assertEquals(0, downloads.tooLarge());
+    }
+
+    @Test
+    void downloadAllTellsATooLargePartFromAFailedOne() throws Exception {
+        var agent = AgentService.create("wa-dl-mixed", "openrouter", "gpt-4.1");
+        graph.enqueue(graphUrl("2103"));
+        graph.enqueue(new MockResponse.Builder().code(500).body("{}").build());
+        graph.enqueue(graphUrl("2105"));
+        var big = new byte[20 * 1024 * 1024 + 1];
+        installCdnClient(req -> req.url().encodedPath().contains("2103")
+                ? cdnOk(req, big, "video/mp4") : cdnOk(req, "ok".getBytes(), "video/mp4"));
+
+        var downloads = WhatsAppMediaDownloader.downloadAll(cloudBinding("tok"),
+                msgWithMedia(List.of(media("2103", "video/mp4", null), media("2104", "video/mp4", null),
+                        media("2105", "video/mp4", null))),
+                agent.name, graph.url("/v21.0/").toString());
+
+        assertEquals(1, downloads.staged().size());
+        assertEquals(2, downloads.missed());
+        assertEquals(1, downloads.tooLarge());
     }
 
     @Test
@@ -347,7 +398,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         for (int i = 0; i < 10; i++) {
             parts.add(media(i % 2 == 0 ? "" : null, "image/jpeg", null));
         }
-        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 10),
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 10, 0),
                 WhatsAppMediaDownloader.downloadAll(binding, msgWithMedia(parts), "wa-dl-blank"),
                 "every part is missed, the two past the cap included");
     }
@@ -558,7 +609,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var msg = msgWithMedia(List.of(media("COBALT-MSG-1", "image/jpeg", null)));
 
         // No session registered for the binding: every part is skipped.
-        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1),
+        assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0),
                 WhatsAppMediaDownloader.downloadAll(binding, msg, "wa-dl-cobalt"),
                 "no live session → media skipped (message still delivers without it) and counted");
 
@@ -569,7 +620,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var handles = (Map<Long, WhatsAppCobaltSession>) handlesField.get(null);
         handles.put(binding.id, new WhatsAppCobaltSession(binding.id));
         try {
-            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1),
+            assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 1, 0),
                     WhatsAppMediaDownloader.downloadAll(binding, msg, "wa-dl-cobalt"),
                     "a session without a Cobalt handle must degrade the same way");
         } finally {

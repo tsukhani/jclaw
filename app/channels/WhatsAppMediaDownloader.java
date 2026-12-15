@@ -81,10 +81,41 @@ public final class WhatsAppMediaDownloader {
 
     /**
      * What {@link #downloadAll} staged, and how many of the message's media parts it did not: each part yields at
-     * most one staged input, so the rest failed, were refused or lay past {@link #MAX_INBOUND_FILES}.
+     * most one staged input, so the rest failed, were refused or lay past {@link #MAX_INBOUND_FILES}. {@code tooLarge}
+     * counts the missed parts refused for being over {@link #MAX_FILE_BYTES}, which sending again cannot cure.
      */
-    public record Downloads(List<AttachmentService.Input> staged, int missed) {
-        static final Downloads NONE = new Downloads(List.of(), 0);
+    public record Downloads(List<AttachmentService.Input> staged, int missed, int tooLarge) {
+        static final Downloads NONE = new Downloads(List.of(), 0, 0);
+    }
+
+    /** What became of one media part. */
+    private sealed interface Part permits Staged, TooLarge, Failed {}
+
+    private record Staged(AttachmentService.Input input) implements Part {}
+
+    private record TooLarge() implements Part {}
+
+    private record Failed() implements Part {}
+
+    private static final Part TOO_LARGE = new TooLarge();
+    private static final Part FAILED = new Failed();
+
+    /** Parts collected for {@link Downloads}. */
+    private static final class Tally {
+        private final List<AttachmentService.Input> staged = new ArrayList<>();
+        private int tooLarge;
+
+        void add(Part part) {
+            switch (part) {
+                case Staged(var input) -> staged.add(input);
+                case TooLarge _ -> tooLarge++;
+                case Failed _ -> { }
+            }
+        }
+
+        Downloads of(int parts) {
+            return new Downloads(List.copyOf(staged), parts - staged.size(), tooLarge);
+        }
     }
 
     /** Stage every media part on {@code msg} for {@code binding}'s transport. */
@@ -100,11 +131,12 @@ public final class WhatsAppMediaDownloader {
         if (parts == null || parts.isEmpty()) {
             return Downloads.NONE;
         }
-        var staged = switch (binding.transport) {
-            case CLOUD_API -> downloadCloudApi(binding, msg, agentName, apiBase);
-            case WHATSAPP_WEB -> downloadCobalt(binding, msg, agentName);
-        };
-        return new Downloads(staged, parts.size() - staged.size());
+        var tally = new Tally();
+        switch (binding.transport) {
+            case CLOUD_API -> downloadCloudApi(binding, msg, agentName, apiBase, tally);
+            case WHATSAPP_WEB -> downloadCobalt(binding, msg, agentName, tally);
+        }
+        return tally.of(parts.size());
     }
 
     /**
@@ -117,24 +149,19 @@ public final class WhatsAppMediaDownloader {
      * WhatsApp's media CDNs, with a {@link #MAX_FILE_BYTES} cap. A failed part is
      * logged and skipped (the message still delivers with whatever parts succeeded).
      */
-    private static List<AttachmentService.Input> downloadCloudApi(
-            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName, String apiBase) {
+    private static void downloadCloudApi(
+            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName, String apiBase, Tally tally) {
         var token = binding.accessToken;
         if (token == null || token.isBlank()) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Cloud-API media download skipped: binding has no access token");
-            return List.of();
+            return;
         }
-        var inputs = new ArrayList<AttachmentService.Input>();
         int count = 0;
         for (var pending : msg.media()) {
             if (count++ >= MAX_INBOUND_FILES) break;
-            var input = downloadOne(token, pending, agentName, apiBase);
-            if (input != null) {
-                inputs.add(input);
-            }
+            tally.add(cloudPart(token, pending, agentName, apiBase));
         }
-        return List.copyOf(inputs);
     }
 
     /**
@@ -146,11 +173,16 @@ public final class WhatsAppMediaDownloader {
     public static AttachmentService.@Nullable Input downloadOne(String token,
                                                       WhatsAppInboundMessage.PendingMedia pending,
                                                       String agentName, String apiBase) {
+        return cloudPart(token, pending, agentName, apiBase) instanceof Staged(var input) ? input : null;
+    }
+
+    private static Part cloudPart(String token, WhatsAppInboundMessage.PendingMedia pending, String agentName,
+                                  String apiBase) {
         var mediaId = pending.mediaId();
-        if (mediaId == null || mediaId.isBlank()) return null;
+        if (mediaId == null || mediaId.isBlank()) return FAILED;
 
         var cdnUrl = resolveCdnUrl(token, mediaId, apiBase, agentName);
-        if (cdnUrl == null) return null;
+        if (cdnUrl == null) return FAILED;
 
         var uuid = UUID.randomUUID().toString();
         var extension = Filenames.extensionOf(pending.filename());
@@ -162,12 +194,13 @@ public final class WhatsAppMediaDownloader {
         } catch (IOException e) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Cloud-API media staging dir failed: " + e.getMessage());
-            return null;
+            return FAILED;
         }
         Path stagedPath = WorkspacePathGuard.acquireContained(stagingDir, leaf);
-        if (!streamCdnToStaging(cdnUrl, token, stagedPath, agentName)) {
+        var streamed = streamCdnToStaging(cdnUrl, token, stagedPath, agentName);
+        if (streamed != null) {
             StagedDownload.bestEffortDelete(stagedPath);
-            return null;
+            return streamed;
         }
 
         var mime = pending.mimeType() != null && !pending.mimeType().isBlank()
@@ -181,7 +214,7 @@ public final class WhatsAppMediaDownloader {
         } catch (IOException _) {
             size = 0L;
         }
-        return new AttachmentService.Input(uuid, originalFilename, mime, size, kind);
+        return new Staged(new AttachmentService.Input(uuid, originalFilename, mime, size, kind));
     }
 
     /**
@@ -230,10 +263,10 @@ public final class WhatsAppMediaDownloader {
      * {@link StagedDownload}. Scheme + CDN-host allowlist are validated before the
      * request is built (the SSRF DNS gate on {@link #DOWNLOAD_CLIENT} covers hostname
      * resolution); the byte transfer, {@link #MAX_FILE_BYTES} cap, and cleanup are
-     * owned by {@link StagedDownload#fetch}. Returns true on success.
+     * owned by {@link StagedDownload#fetch}. Returns null on success, else why the part was missed.
      */
-    private static boolean streamCdnToStaging(String cdnUrl, String token,
-                                              Path stagedPath, String agentName) {
+    private static @Nullable Part streamCdnToStaging(String cdnUrl, String token,
+                                                     Path stagedPath, String agentName) {
         final URI uri;
         try {
             uri = URI.create(cdnUrl);
@@ -241,12 +274,12 @@ public final class WhatsAppMediaDownloader {
         } catch (Exception e) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Cloud-API media download failed: " + e.getMessage());
-            return false;
+            return FAILED;
         }
         if (!isCdnHost(uri.getHost())) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Cloud-API media: refusing non-CDN host " + uri.getHost());
-            return false;
+            return FAILED;
         }
         var req = new Request.Builder()
                 .url(cdnUrl)
@@ -254,26 +287,26 @@ public final class WhatsAppMediaDownloader {
                 .get()
                 .build();
         return switch (StagedDownload.fetch(DOWNLOAD_CLIENT, req, stagedPath)) {
-            case StagedDownload.Ok _ -> true;
+            case StagedDownload.Ok _ -> null;
             case StagedDownload.TooBig _ -> {
                 EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                         "Cloud-API media exceeds 20 MiB cap; dropped");
-                yield false;
+                yield TOO_LARGE;
             }
             case StagedDownload.Redirect(int code, _) -> {
                 EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                         "Cloud-API media download HTTP " + code);
-                yield false;
+                yield FAILED;
             }
             case StagedDownload.HttpError(int code) -> {
                 EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                         "Cloud-API media download HTTP " + code);
-                yield false;
+                yield FAILED;
             }
             case StagedDownload.Failed(String message) -> {
                 EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                         "Cloud-API media download failed: " + message);
-                yield false;
+                yield FAILED;
             }
         };
     }
@@ -321,34 +354,30 @@ public final class WhatsAppMediaDownloader {
      * path is unchanged. Oversized or failed parts are skipped (logged), never
      * thrown.
      */
-    private static List<AttachmentService.Input> downloadCobalt(
-            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
+    private static void downloadCobalt(
+            WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName, Tally tally) {
         var session = WhatsAppCobaltRunner.session(binding.id);
         if (session == null || session.whatsapp() == null) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "No live WhatsApp-Web session for binding %s; skipping media".formatted(binding.id));
-            return List.of();
+            return;
         }
 
-        var staged = new ArrayList<AttachmentService.Input>();
         var parts = msg.media();
         int limit = Math.min(parts.size(), MAX_INBOUND_FILES);
         for (int i = 0; i < limit; i++) {
-            var part = parts.get(i);
-            var input = downloadOne(session, part, agentName);
-            if (input != null) staged.add(input);
+            tally.add(cobaltPart(session, parts.get(i), agentName));
         }
-        return staged;
     }
 
-    /** Download + stage one media part, or null on miss / oversize / error. */
-    private static AttachmentService.@Nullable Input downloadOne(
+    /** Download and stage one media part. */
+    private static Part cobaltPart(
             WhatsAppCobaltSession session, WhatsAppInboundMessage.PendingMedia part, String agentName) {
         var info = session.recentMessage(part.mediaId());
         if (info == null) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "Inbound media message %s no longer cached; skipping".formatted(part.mediaId()));
-            return null;
+            return FAILED;
         }
         // Read the session once: downloadCobalt checked it, but disconnect() nulls this volatile
         // field, so an unlink racing an inbound media message would NPE here (JCLAW-1161).
@@ -356,26 +385,27 @@ public final class WhatsAppMediaDownloader {
         if (whatsapp == null) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "WhatsApp-Web session closed mid-download for %s; skipping".formatted(part.mediaId()));
-            return null;
+            return FAILED;
         }
         byte[] bytes;
         try {
             bytes = whatsapp.downloadMedia(info).get(DOWNLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-            return null;
+            return FAILED;
         } catch (Exception e) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "WhatsApp-Web media download failed for %s: %s".formatted(part.mediaId(), e.getMessage()));
-            return null;
+            return FAILED;
         }
-        if (bytes == null || bytes.length == 0) return null;
+        if (bytes == null || bytes.length == 0) return FAILED;
         if (bytes.length > MAX_FILE_BYTES) {
             EventLogger.warn(LOG_CATEGORY, agentName, CHANNEL_WHATSAPP,
                     "WhatsApp-Web media %s exceeds %d bytes; skipping".formatted(part.mediaId(), MAX_FILE_BYTES));
-            return null;
+            return TOO_LARGE;
         }
-        return stage(bytes, part, agentName);
+        var input = stage(bytes, part, agentName);
+        return input != null ? new Staged(input) : FAILED;
     }
 
     /** Write the decrypted bytes into the agent's staging dir under a fresh UUID

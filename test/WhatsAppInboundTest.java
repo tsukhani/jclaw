@@ -172,20 +172,20 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void aPictureThatCouldNotBeDownloadedReachesTheAgentAsANote() {
-        assertEquals(new QuotedReply.Turn(MISSED_PICTURE, false), WhatsAppInbound.turnText(BINDING, picture(null), 1));
+        assertEquals(new QuotedReply.Turn(MISSED_PICTURE, false), WhatsAppInbound.turnText(BINDING, picture(null), 1, 0));
     }
 
     @Test
     void theCaptionOfAPictureThatCouldNotBeDownloadedStillReachesTheAgent() {
         assertEquals(new QuotedReply.Turn("what is this plant?\n\n" + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 1));
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 1, 0));
     }
 
     @Test
     void aPictureThatDownloadedCarriesNoNote() {
         assertEquals(new QuotedReply.Turn("what is this plant?", false),
-                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0));
-        assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0));
+                WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0, 0));
+        assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0, 0));
     }
 
     @Test
@@ -221,16 +221,44 @@ class WhatsAppInboundTest extends UnitTest {
         var inGroup = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
                 "look", part("image/jpeg", false));
         assertEquals(new QuotedReply.Turn("[Ada]: look\n\n" + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, inGroup, 1));
+                WhatsAppInbound.turnText(BINDING, inGroup, 1, 0));
         var captionless = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_GROUP,
                 null, part("image/jpeg", false));
         assertEquals(new QuotedReply.Turn("[Ada]: " + MISSED_PICTURE, false),
-                WhatsAppInbound.turnText(BINDING, captionless, 1));
+                WhatsAppInbound.turnText(BINDING, captionless, 1, 0));
     }
 
     @Test
     void aCommandCaptionIsLeftAsTypedWhenItsPictureIsMissed() {
-        assertEquals(new QuotedReply.Turn("/new", false), WhatsAppInbound.turnText(BINDING, picture("/new"), 1));
+        assertEquals(new QuotedReply.Turn("/new", false), WhatsAppInbound.turnText(BINDING, picture("/new"), 1, 0));
+    }
+
+    // JF-1162: a file over the download limit is named as such, so the agent does not ask for it again.
+
+    @Test
+    void aVideoOverTheSizeLimitIsNamedAsTooLargeSoTheAgentDoesNotAskForItAgain() {
+        var video = mediaMessage(WhatsAppInboundMessage.MessageType.VIDEO, WhatsAppInboundMessage.CHAT_DIRECT,
+                "our showroom", part("video/mp4", false));
+        assertEquals(new QuotedReply.Turn("our showroom\n\n[The video attached to this message is larger than the 20 MB"
+                + " JClaw accepts, so it is not included. Sending it again will not help.]", false),
+                WhatsAppInbound.turnText(BINDING, video, 1, 1));
+    }
+
+    @Test
+    void severalPartsOverTheSizeLimitAreCountedInOneNote() {
+        var album = mediaMessage(WhatsAppInboundMessage.MessageType.DOCUMENT, WhatsAppInboundMessage.CHAT_DIRECT, null,
+                part("application/pdf", false), part("application/pdf", false));
+        assertEquals("[2 documents attached to this message are larger than the 20 MB JClaw accepts, so they are not"
+                + " included. Sending them again will not help.]", WhatsAppInbound.tooLargeNote(album, 2));
+    }
+
+    @Test
+    void aMessageWithOnePartTooLargeAndOneFailedCarriesBothNotes() {
+        var album = mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, WhatsAppInboundMessage.CHAT_DIRECT, null,
+                part("image/jpeg", false), part("image/jpeg", false));
+        assertEquals(new QuotedReply.Turn("[The picture attached to this message is larger than the 20 MB JClaw accepts,"
+                + " so it is not included. Sending it again will not help.]\n" + MISSED_PICTURE, false),
+                WhatsAppInbound.turnText(BINDING, album, 2, 1));
     }
 
     @Test

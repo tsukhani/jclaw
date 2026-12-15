@@ -14,6 +14,7 @@ import services.Tx;
 import slash.Commands;
 import utils.AppClock;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -198,16 +199,18 @@ public final class WhatsAppInbound {
      */
     public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, String agentName) {
         var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agentName);
-        return new InboundTurn(turnText(binding.id, msg, downloads.missed()), downloads.staged());
+        return new InboundTurn(turnText(binding.id, msg, downloads.missed(), downloads.tooLarge()), downloads.staged());
     }
 
     public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg) {
-        return turnText(bindingId, msg, 0);
+        return turnText(bindingId, msg, 0, 0);
     }
 
-    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg, int missedMedia) {
+    /** {@code tooLarge} of the {@code missedMedia} parts were refused for their size. */
+    public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg, int missedMedia, int tooLarge) {
         // A caption-less media message carries no text; the pipeline expects "", as Telegram's parser sends (JCLAW-1161).
-        var text = Objects.requireNonNullElse(senderAttributed(msg, withMissedMedia(msg, missedMedia)), "");
+        var text = Objects.requireNonNullElse(
+                senderAttributed(msg, withMissedMedia(msg, missedMedia, tooLarge)), "");
         var quotedId = msg.quotedMessageId();
         if (quotedId == null) return new QuotedReply.Turn(text, false);
         var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, bindingId, null, quotedId));
@@ -234,17 +237,41 @@ public final class WhatsAppInbound {
         return "[%s]: %s".formatted(who, text);
     }
 
-    /** {@code msg}'s caption with the missed-media note after it; a command's text is left as typed. */
-    private static @Nullable String withMissedMedia(WhatsAppInboundMessage msg, int missed) {
+    /** {@code msg}'s caption with the missed-media notes after it; a command's text is left as typed. */
+    private static @Nullable String withMissedMedia(WhatsAppInboundMessage msg, int missed, int tooLarge) {
         var text = msg.text();
         if (missed <= 0 || (text != null && Commands.parse(text).isPresent())) return text;
-        var note = missedMediaNote(msg, missed);
+        var notes = new ArrayList<String>(2);
+        if (tooLarge > 0) notes.add(tooLargeNote(msg, tooLarge));
+        if (missed > tooLarge) notes.add(missedMediaNote(msg, missed - tooLarge));
+        var note = String.join("\n", notes);
         return text == null || text.isBlank() ? note : text + "\n\n" + note;
+    }
+
+    /**
+     * The line the agent reads for {@code count} parts of {@code msg} refused for being over the download limit. It
+     * says a resend cannot help, so the agent states the limit rather than asking the sender for the same file.
+     */
+    public static String tooLargeNote(WhatsAppInboundMessage msg, int count) {
+        var limit = "%d MB".formatted(WhatsAppMediaDownloader.MAX_FILE_BYTES / (1024 * 1024));
+        return count == 1
+                ? "[The %s attached to this message is larger than the %s JClaw accepts, so it is not included. Sending it again will not help.]"
+                        .formatted(kindOf(msg), limit)
+                : "[%d %ss attached to this message are larger than the %s JClaw accepts, so they are not included. Sending them again will not help.]"
+                        .formatted(count, kindOf(msg), limit);
     }
 
     /** The line the agent reads for {@code missed} parts of {@code msg} that JClaw could not download. */
     public static String missedMediaNote(WhatsAppInboundMessage msg, int missed) {
-        var kind = switch (msg.type()) {
+        var kind = kindOf(msg);
+        return missed == 1
+                ? "[The %s attached to this message could not be downloaded, so it is not included.]".formatted(kind)
+                : "[%d %ss attached to this message could not be downloaded, so they are not included.]"
+                        .formatted(missed, kind);
+    }
+
+    private static String kindOf(WhatsAppInboundMessage msg) {
+        return switch (msg.type()) {
             case IMAGE -> "picture";
             case VIDEO -> "video";
             case AUDIO -> msg.media().stream().anyMatch(WhatsAppInboundMessage.PendingMedia::voiceNote)
@@ -253,9 +280,5 @@ public final class WhatsAppInbound {
             case STICKER -> "sticker";
             case TEXT, LOCATION, REACTION -> "file";
         };
-        return missed == 1
-                ? "[The %s attached to this message could not be downloaded, so it is not included.]".formatted(kind)
-                : "[%d %ss attached to this message could not be downloaded, so they are not included.]"
-                        .formatted(missed, kind);
     }
 }
