@@ -338,7 +338,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         var telegramConversation = conversationId(agent, "telegram", "owner-dm");
 
         assertEquals(WEB, ToolContext.withConversation(webConversation, () -> stampedOrigin(agent)));
-        assertEquals("telegram", DangerousActionGate.withOwnerInitiated(true,
+        assertEquals("telegram", OwnerTagFixture.inChat(true, telegramConversation,
                         () -> ToolContext.withConversation(telegramConversation, () -> stampedOrigin(agent))),
                 "the owner's own Telegram turn is stamped telegram, so a task it writes fires with no web trust");
         assertEquals(WEB, DangerousActionGate.withFireOrigin(WEB, () -> stampedOrigin(agent)),
@@ -353,7 +353,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         var taskId = persistTask(agent, "owner-mark-guest-task", "telegram", Boolean.TRUE);
         var guestDm = conversationId(agent, "telegram", "5151");
 
-        var result = DangerousActionGate.withOwnerInitiated(false, () -> ToolContext.withConversation(guestDm,
+        var result = OwnerTagFixture.inChat(false, guestDm, () -> ToolContext.withConversation(guestDm,
                 () -> new TaskTool().execute(repointPatch("owner-mark-guest-task"), managed(agent))));
 
         assertTrue(result.startsWith("Task '"), "the patch must have applied; got: " + result);
@@ -367,7 +367,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         var unmarked = persistTask(agent, "owner-mark-owner-bare", "telegram", null);
         var ownerDm = conversationId(agent, "telegram", "4242");
 
-        var results = DangerousActionGate.withOwnerInitiated(true, () -> ToolContext.withConversation(ownerDm,
+        var results = OwnerTagFixture.inChat(true, ownerDm, () -> ToolContext.withConversation(ownerDm,
                 () -> List.of(new TaskTool().execute(repointPatch("owner-mark-owner-task"), managed(agent)),
                         new TaskTool().execute(repointPatch("owner-mark-owner-bare"), managed(agent)))));
 

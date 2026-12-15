@@ -1,5 +1,4 @@
 import agents.AgentRunner;
-import agents.DangerousActionGate;
 import agents.MessageHydrator;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
@@ -1710,7 +1709,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var parent = Tx.run(() -> (Agent) Agent.findById(parentAgentId));
-                resultRef.set(DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                resultRef.set(OwnerTagFixture.inChat(ownerInitiated, conversationId,
                         () -> agents.ToolContext.withConversation(conversationId,
                                 () -> new SubagentSpawnTool().execute(argsJson, parent))));
             } catch (Exception e) {

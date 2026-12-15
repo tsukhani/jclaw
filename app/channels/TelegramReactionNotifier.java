@@ -213,7 +213,7 @@ public final class TelegramReactionNotifier {
         final boolean ownerInitiated = ownerTelegramUserId.equals(reaction.reactorId());
         Thread.ofVirtual().name("telegram-reaction").start(() -> {
             try {
-                DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                DangerousActionGate.withOwnerInitiated(ownerInitiated, LOG_SOURCE, peerId,
                         () -> DangerousActionGate.withSender(reaction.reactorId(), () -> {
                     AgentRunner.processInboundForAgent(agent, LOG_SOURCE, peerId, eventText,
                             (_, response) -> TelegramChannel.forToken(botToken).sendText(

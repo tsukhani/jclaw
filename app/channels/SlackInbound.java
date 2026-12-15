@@ -87,7 +87,7 @@ public final class SlackInbound {
         final boolean ownerInitiated = binding.ownerUserId != null
                 && binding.ownerUserId.equals(message.userId());
         InboundOrder.shared().submit(CHANNEL_SLACK, chatKey(bindingId, message), "slack-inbound",
-                () -> DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                () -> DangerousActionGate.withOwnerInitiated(ownerInitiated, CHANNEL_SLACK, message.channelId(),
                         () -> DangerousActionGate.withSender(message.userId(),
                                 () -> processMessage(bindingId, botToken, teamId, message, parent))));
     }

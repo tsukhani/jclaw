@@ -783,8 +783,9 @@ public class TaskTool implements ToolRegistry.Tool {
         var chat = ToolContext.conversationId();
         boolean reported = false;
         if (chat != null) {
+            boolean ownerInitiated = DangerousActionGate.ownerInitiatedIn(chat);
             for (var id : scan.ranIds()) {
-                reported |= TaskRunReports.request(id, chat, DangerousActionGate.ownerInitiated());
+                reported |= TaskRunReports.request(id, chat, ownerInitiated);
             }
         }
         for (var id : scan.lostIds()) {

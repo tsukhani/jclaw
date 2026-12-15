@@ -28,7 +28,6 @@ import tools.scrape.ScrapeProxy;
 import tools.scrape.SitemapSeeder;
 import tools.scrape.WebScrapeSettings;
 import utils.AppClock;
-import utils.ChannelOriginTrust;
 import utils.GsonHolder;
 import utils.RobotsCache;
 import utils.SsrfGuard;
@@ -341,14 +340,15 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                     "background needs an agent workspace to write the pages to"));
         }
         var conversationId = ToolContext.conversationId();
+        var ownerInitiated = DangerousActionGate.ownerInitiatedIn(conversationId);
         var plan = request.proxyPlan();
         if (plan != null) {
-            var refusal = planRefusal(plan, conversationId);
+            var refusal = planRefusal(plan, ownerInitiated, conversationId);
             if (refusal != null) {
                 return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(refusal));
             }
         }
-        var job = ScrapeJobService.submit(agent, conversationId, request, DangerousActionGate.ownerInitiated());
+        var job = ScrapeJobService.submit(agent, conversationId, request, ownerInitiated);
         var folder = ScrapeJobService.folder(job.id);
         var text = new StringBuilder("Started background scrape job %d for %s (up to %d pages, depth %d, %d minutes)%s. "
                 .formatted(job.id, request.url(), request.maxPages(), request.maxDepth(), request.maxMinutes(),
@@ -372,11 +372,12 @@ public class WebScrapeTool implements ToolRegistry.Tool {
     /**
      * Why this turn may not send a job through {@code plan}, or null when it may (JCLAW-1335). The
      * trust test is the one standing grants use, read from the gate and never from the arguments.
+     *
+     * @param ownerInitiated {@link DangerousActionGate#ownerInitiatedIn(Long)} on this turn, already read, so the
+     *                       owner's call reads the conversation once
      */
-    private static @Nullable String planRefusal(String plan, @Nullable Long conversationId) {
-        if (!DangerousActionGate.ownerInitiated()
-                && ChannelOriginTrust.classify(DangerousActionGate.effectiveOrigin(conversationId))
-                        != ChannelOriginTrust.Trust.OPERATOR) {
+    private static @Nullable String planRefusal(String plan, boolean ownerInitiated, @Nullable Long conversationId) {
+        if (!ownerInitiated && !DangerousActionGate.operatorTurn(conversationId)) {
             return "only the operator or the binding's owner can choose a proxy plan; leave proxy out";
         }
         if (DataImpulsePlans.hasCredentials(plan)) return null;

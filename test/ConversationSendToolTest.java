@@ -1,4 +1,3 @@
-import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
@@ -480,7 +479,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
                 var tool = new ConversationSendTool();
-                resultRef.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withScope(
+                resultRef.set(OwnerTagFixture.onTurn(ownerInitiated, conversationId, () -> ToolContext.withScope(
                         conversationId, taskRunId, () -> tool.execute(argsJson, caller))));
             } catch (Exception e) {
                 errorRef.set(e);

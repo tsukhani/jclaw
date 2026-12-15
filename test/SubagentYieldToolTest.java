@@ -1132,7 +1132,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
             mock.start();
             TelegramChannel.installForTest(token, mock.telegramUrl());
             try {
-                DangerousActionGate.withOwnerInitiated(false, () -> {
+                DangerousActionGate.withOwnerInitiated(false, telegramConv.channelType, telegramConv.peerId, () -> {
                     SubagentSpawnTool.runAsyncAndAnnounce(run.id, run.childAgent.id, run.childConversation.id,
                             telegramConv.id, parent.name, "session", "fresh", "slow", 1, "wait for the model");
                     return null;
@@ -1162,7 +1162,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
             mock.start();
             TelegramChannel.installForTest(token, mock.telegramUrl());
             try {
-                DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
+                OwnerTagFixture.inChat(ownerInitiated, parentConvId, () -> {
                     SubagentSpawnTool.runAsyncAndAnnounce(runId, -1L, childConvId, parentConvId, parentName,
                             "session", "fresh", "failing", 30, "never starts");
                     return null;

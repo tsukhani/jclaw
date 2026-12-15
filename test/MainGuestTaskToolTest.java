@@ -221,7 +221,7 @@ class MainGuestTaskToolTest extends TransactionalUnitTest {
 
     /** One {@code task_manager} call on a turn in {@code chat}, the owner's own when {@code owner}. */
     private String call(Agent agent, boolean owner, Long chat, String argsJson) {
-        return DangerousActionGate.withOwnerInitiated(owner,
+        return OwnerTagFixture.inChat(owner, chat,
                 () -> ToolContext.withConversation(chat, () -> tool.execute(argsJson, agent)));
     }
 

@@ -166,7 +166,8 @@ public final class TaskRunReports {
                 if (claimed != 1 || run == null || conversation == null) return null;
                 boolean ownerInitiated = Boolean.TRUE.equals(link.getFirst()[1]);
                 // Error text can carry ids, URLs or a key, so only a chat the owner reads alone is shown it.
-                boolean ownerReadsAlone = DangerousActionGate.withOwnerInitiated(ownerInitiated,
+                boolean ownerReadsAlone = DangerousActionGate.withOwnerInitiated(ownerInitiated, conversation.channelType,
+                        conversation.peerId,
                         () -> DangerousActionGate.ownerReadsAlone(conversation.id, conversation.channelType, conversation.peerId));
                 var notice = BackgroundCompletion.post(conversation, resultText(run, ownerReadsAlone),
                         MESSAGE_KIND_RESULT, GsonHolder.GSON.toJson(resultMetadata(run, ownerReadsAlone)));

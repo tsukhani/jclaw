@@ -118,11 +118,10 @@ public final class QueueDrainOrchestrator {
      */
     public static void runOwned(Long conversationId, long generation, List<ConversationQueue.QueuedMessage> messages) {
         var drained = List.copyOf(messages);
-        startDrainThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated(drained),
-                () -> DangerousActionGate.withSender(singleSender(drained), () -> {
-                    runDrained(conversationId, generation, drained);
-                    return null;
-                })));
+        startDrainThread(() -> DangerousActionGate.withSender(singleSender(drained), () -> {
+            runDrained(conversationId, generation, drained);
+            return null;
+        }));
     }
 
     /**
@@ -166,9 +165,11 @@ public final class QueueDrainOrchestrator {
             runStarted = true;
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
-            var result = AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                    attachments, skipUserAppend, notice, generation, pendingIds, kind, ConversationQueue.replyTarget(
-                            conversationId, msg, ConversationQueue.ownerCancel(conversationId, generation)));
+            var result = DangerousActionGate.withOwnerInitiated(ownerInitiated(drained), conversation.channelType,
+                    conversation.peerId, () -> AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
+                            attachments, skipUserAppend, notice, generation, pendingIds, kind,
+                            ConversationQueue.replyTarget(conversationId, msg,
+                                    ConversationQueue.ownerCancel(conversationId, generation))));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
         } catch (Exception e) {

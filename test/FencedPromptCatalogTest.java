@@ -356,6 +356,24 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         assertEquals(Set.of(), intersection(drained.catalog(), OPERATOR_ONLY));
     }
 
+    @Test
+    void anOwnersBackgroundWorkWakesItsChatAsTheOwners() throws Exception {
+        grantJclawApi();
+
+        var woken = wokenTurn(true);
+
+        assertTrue(woken.offered().containsAll(OPERATOR_ONLY), woken.offered().toString());
+    }
+
+    @Test
+    void aGuestsBackgroundWorkWakesItsChatAsTheGuests() throws Exception {
+        grantJclawApi();
+
+        var woken = wokenTurn(false);
+
+        assertEquals(Set.of(), intersection(woken.offered(), OPERATOR_ONLY));
+    }
+
     // ── JF-1058: a skill that needs the shell leaves a guest's turn only when it needs nothing else ──
 
     @Test
@@ -453,7 +471,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
     /** A turn on the streaming path, as a channel's inbound dispatch runs it for its sender. */
     private Turn streamedTurn(String channel, String peerId, boolean ownerInitiated) throws Exception {
         var conversationId = conversation(channel, peerId);
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
+        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> {
             stream(conversationId, channel, peerId, "hello");
             return null;
         }));
@@ -503,7 +521,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         var reply = new AtomicReference<String>();
         onVirtualThread(() -> {
             var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
-            reply.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withConversation(
+            reply.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> ToolContext.withConversation(
                     conversationId, () -> new TaskTool().execute("""
                             {"action":"createTask","name":"%s","description":"Summarize the day.","schedule":"30m"}"""
                             .formatted(name), agent))));
@@ -547,7 +565,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "the running turn holds the conversation");
         try {
             for (var owner : senders) {
-                onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(owner, () -> {
+                onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(owner, "telegram", peerId, () -> {
                     stream(conversationId, "telegram", peerId, owner ? "mine" : "theirs");
                     return null;
                 }));
@@ -562,6 +580,24 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         } finally {
             awaitReleased(conversationId);
         }
+    }
+
+    /**
+     * The turn a finished piece of background work wakes in Telegram chat 4242, recorded as the owner's or not, on a
+     * thread that inherits no tag, as a completion runs.
+     */
+    private Turn wokenTurn(boolean ownerInitiated) throws Exception {
+        var conversationId = conversation("telegram", "4242");
+        var notice = Tx.run(() -> agents.BackgroundCompletion.post(models.Conversation.findById(conversationId),
+                "[subagent result] The check finished.", tools.SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, "{}").id);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        onVirtualThread(() -> agents.BackgroundCompletion.wake(Tx.run(() -> (Agent) Agent.findById(agentId)),
+                Tx.run(() -> (models.Conversation) models.Conversation.findById(conversationId)), notice,
+                ownerInitiated));
+        awaitUntil(() -> requests.get() == 1, "the woken turn called the model");
+        return lastTurn();
     }
 
     private static void awaitUntil(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {

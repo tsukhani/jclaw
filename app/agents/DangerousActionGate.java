@@ -165,13 +165,50 @@ public final class DangerousActionGate {
     private record FireScope(@Nullable String channel, @Nullable Long taskRunId) {}
 
     /**
-     * True while this thread is serving a turn the channel's own access policy proved came
-     * from the binding owner (JCLAW-1061). Inheritable for the same reason as {@link #FIRE},
-     * and that inheritance is also what keeps it a floor: only an inbound dispatch ever sets
-     * it, so a subagent forked from a guest's turn inherits {@code false} and has no way to
-     * reach {@code true}.
+     * Whether this thread is serving a turn the channel's own access policy proved came from the binding owner
+     * (JCLAW-1061), and the chat, by channel and peer, it was proven for. Inheritable for the same reason as
+     * {@link #FIRE}, and that inheritance is also what keeps it a floor: only a turn's own bind sets it, so a
+     * subagent forked from a guest's turn inherits {@code false} and has no way to reach {@code true}.
+     *
+     * <p>It counts only for a chat with the channel and peer it was bound for (JF-1166): a binding copied onto a
+     * thread that runs another chat's turn, by a fork that did not opt out of inheriting it, would otherwise make
+     * that turn the operator's. A subagent's or hand-off callee's chat is created with its parent chat's channel
+     * and peer ({@code SubagentChildBootstrap}), so the owner's helpers still count as the owner's. Two agents'
+     * chats in one group share both, so a binding leaked between them would still count (JF-1169). A tag with no
+     * peer counts for no chat: no channel proves a chat with no peer, and every chat a task fire starts has none.
      */
-    private static final InheritableThreadLocal<Boolean> OWNER_INITIATED = new InheritableThreadLocal<>();
+    private static final InheritableThreadLocal<OwnerTag> OWNER_INITIATED = new InheritableThreadLocal<>();
+
+    private static final class OwnerTag {
+        private final boolean owner;
+        private final String channelType;
+        private final @Nullable String peerId;
+        /** The last conversation found keyed as this tag is; a conversation's channel and peer never change, so it is
+         *  never read again. Volatile: the forks that inherit the tag share it. */
+        private volatile @Nullable Long provenConversationId;
+
+        OwnerTag(boolean owner, String channelType, @Nullable String peerId) {
+            this.owner = owner;
+            this.channelType = channelType;
+            this.peerId = peerId;
+        }
+
+        boolean countsFor(@Nullable String channelType, @Nullable String peerId) {
+            return owner && this.peerId != null && this.channelType.equals(channelType) && this.peerId.equals(peerId);
+        }
+
+        /** {@link #countsFor(String, String)} for {@code conversationId}, keyed by them, remembered when it counts. */
+        boolean countsFor(Long conversationId, @Nullable String channelType, @Nullable String peerId) {
+            if (!countsFor(channelType, peerId)) return false;
+            provenConversationId = conversationId;
+            return true;
+        }
+
+        /** Whether {@code conversationId} was already found keyed as this tag is, which needs no row read. */
+        boolean provenFor(Long conversationId) {
+            return conversationId.equals(provenConversationId);
+        }
+    }
 
     /**
      * The channel's own id of the member whose message this turn answers (JF-237), bound beside
@@ -207,10 +244,14 @@ public final class DangerousActionGate {
      *
      * <p>Unbound means <em>not</em> the owner: a channel that cannot identify its sender
      * (WhatsApp has no owner concept yet) keeps prompting, which is the safe polarity.
+     *
+     * @param channelType the channel of the chat the turn runs in, as its conversation is keyed
+     * @param peerId      that chat's peer, as its conversation is keyed; the answer counts for no other chat
      */
-    public static <T> T withOwnerInitiated(boolean ownerInitiated, Supplier<T> body) {
+    public static <T> T withOwnerInitiated(boolean ownerInitiated, String channelType, @Nullable String peerId,
+                                           Supplier<T> body) {
         var previous = OWNER_INITIATED.get();
-        OWNER_INITIATED.set(ownerInitiated);
+        OWNER_INITIATED.set(new OwnerTag(ownerInitiated, channelType, peerId));
         try {
             return body.get();
         } finally {
@@ -250,15 +291,49 @@ public final class DangerousActionGate {
         return SENDER_ID.get();
     }
 
-    /** Whether this turn was proven to come from the binding owner. Public because the slash
-     *  dispatcher gates its owner-only commands on the same answer (JCLAW-1228). */
-    public static boolean ownerInitiated() {
-        return Boolean.TRUE.equals(OWNER_INITIATED.get());
+    /** Whether this turn, in the chat keyed by {@code channelType} and {@code peerId}, was proven to come from the
+     *  binding owner. Public because the slash dispatcher gates its owner-only commands on the same answer (JCLAW-1228). */
+    public static boolean ownerInitiatedIn(String channelType, @Nullable String peerId) {
+        var tag = OWNER_INITIATED.get();
+        return tag != null && tag.countsFor(channelType, peerId);
+    }
+
+    /** {@link #ownerInitiatedIn(String, String)} for the stored conversation; false with none, or when it is gone. */
+    public static boolean ownerInitiatedIn(@Nullable Long conversationId) {
+        return turnTrust(conversationId, false).ownerInitiated();
     }
 
     /** Whether the current turn on {@code conversationId} speaks for the operator: owner-initiated or of operator origin. */
     public static boolean operatorTurn(@Nullable Long conversationId) {
-        return operatorTurn(ownerInitiated(), effectiveOrigin(conversationId));
+        return turnTrust(conversationId, true).operator();
+    }
+
+    /**
+     * Whether the owner's tag counts on {@code conversationId}'s turn and, when {@code withOrigin}, the turn's
+     * {@link #effectiveOrigin}. Reads the conversation once at most, and only when it needs the row: an unbound or
+     * guest's tag counts for no chat, and a conversation the tag was already proven for is not read again.
+     */
+    private static TurnTrust turnTrust(@Nullable Long conversationId, boolean withOrigin) {
+        var tag = OWNER_INITIATED.get();
+        if (tag == null || !tag.owner || conversationId == null) {
+            return new TurnTrust(false, withOrigin ? effectiveOrigin(conversationId) : null);
+        }
+        var chat = tag.provenFor(conversationId) ? new Chat(tag.channelType, tag.peerId) : chatOf(conversationId);
+        return new TurnTrust(chat != null && tag.countsFor(conversationId, chat.channelType(), chat.peerId()),
+                withOrigin ? effectiveOrigin(conversationId, () -> chat == null ? null : chat.channelType()) : null);
+    }
+
+    /** {@link #operatorTurn(Long)} for a caller holding the conversation's channel and peer: no row read. */
+    private static boolean operatorTurn(Long conversationId, String channelType, @Nullable String peerId) {
+        var tag = OWNER_INITIATED.get();
+        return operatorTurn(tag != null && tag.countsFor(conversationId, channelType, peerId),
+                effectiveOrigin(conversationId, () -> channelType));
+    }
+
+    private record TurnTrust(boolean ownerInitiated, @Nullable String origin) {
+        boolean operator() {
+            return operatorTurn(ownerInitiated, origin);
+        }
     }
 
     /**
@@ -309,20 +384,24 @@ public final class DangerousActionGate {
      * so does the offer of {@code jclaw_api} (JF-148).
      */
     public static boolean ownerReadsAlone(Long conversationId, String channelType, @Nullable String peerId) {
-        return operatorTurn(conversationId)
+        return operatorTurn(conversationId, channelType, peerId)
                 && (peerId == null || !Boolean.TRUE.equals(SystemPromptAssembler.isGroupChat(channelType, peerId)));
     }
 
     /** {@link #ownerReadsAlone(Long, String, String)} read off the stored conversation; false when it is gone. */
     public static boolean ownerReadsAlone(Long conversationId) {
-        var chat = Tx.run(() -> {
-            Conversation c = Conversation.findById(conversationId);
-            return c == null ? null : new Chat(c.channelType, c.peerId);
-        });
+        var chat = chatOf(conversationId);
         return chat != null && ownerReadsAlone(conversationId, chat.channelType(), chat.peerId());
     }
 
     private record Chat(String channelType, @Nullable String peerId) {}
+
+    private static @Nullable Chat chatOf(Long conversationId) {
+        return Tx.run(() -> {
+            Conversation c = Conversation.findById(conversationId);
+            return c == null ? null : new Chat(c.channelType, c.peerId);
+        });
+    }
 
     private static boolean operatorTurn(boolean ownerInitiated, @Nullable String origin) {
         return ownerInitiated || ChannelOriginTrust.classify(origin) == ChannelOriginTrust.Trust.OPERATOR;
@@ -446,8 +525,9 @@ public final class DangerousActionGate {
         // (Telegram or Slack) AND has a usable binding. Route the prompt only there;
         // every other channel (web, or no origin at all) has no surface and must NOT
         // silently route to a bound chat — it falls through to the off-channel policy.
-        var channelType = effectiveOrigin(conversationId);
-        var ownerInitiated = ownerInitiated();
+        var trust = turnTrust(conversationId, true);
+        var channelType = trust.origin();
+        var ownerInitiated = trust.ownerInitiated();
 
         // JF-1067: a guest's turn of main asks the operator nothing. A guest's call reached the operator's DM as an
         // approval prompt for screen control, where one tap of Allow would have handed it the operator's screen.

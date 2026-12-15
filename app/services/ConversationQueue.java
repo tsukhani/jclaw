@@ -90,9 +90,9 @@ public class ConversationQueue {
      *                       onto the drained turn's USER row
      * @param pendingId      JCLAW-1521: the {@link PendingInbound} row that keeps the message across
      *                       a restart, consumed with its USER row; null when it has none
-     * @param ownerInitiated JF-148: {@link DangerousActionGate#ownerInitiated} where the message was
-     *                       enqueued, which its drained turn runs under. A row a restart restores has
-     *                       none recorded, so it drains as a guest's.
+     * @param ownerInitiated JF-148: {@link DangerousActionGate#ownerInitiatedIn(String, String)} for its own channel
+     *                       and peer where it was enqueued, which its drained turn runs under. A row a restart
+     *                       restores has none recorded, so it drains as a guest's.
      * @param senderId       JF-237: the channel's id of the member who sent it, {@link DangerousActionGate#senderId}
      *                       where it was enqueued; null where none was bound, and for a row stored before the column
      *                       existed. In a group chat it is what makes the message one member's.
@@ -136,7 +136,7 @@ public class ConversationQueue {
         /** The wake that starts the turn reading {@code notice}, which is already a saved row. */
         public static QueuedMessage wake(String channelType, String peerId, Agent agent, Long notice) {
             return new QueuedMessage("", channelType, peerId, agent, true, List.of(), null,
-                    DangerousActionGate.ownerInitiated(), DangerousActionGate.senderId(), null, notice);
+                    DangerousActionGate.ownerInitiatedIn(channelType, peerId), DangerousActionGate.senderId(), null, notice);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
@@ -148,7 +148,7 @@ public class ConversationQueue {
                              boolean skipUserAppend, List<AttachmentService.Input> attachments,
                              @Nullable Waiter waiter) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, null,
-                    DangerousActionGate.ownerInitiated(), DangerousActionGate.senderId(), waiter);
+                    DangerousActionGate.ownerInitiatedIn(channelType, peerId), DangerousActionGate.senderId(), waiter);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent) {

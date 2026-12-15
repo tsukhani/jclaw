@@ -1,4 +1,3 @@
-import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import models.Agent;
@@ -329,7 +328,7 @@ class ConversationLinkToolTest extends UnitTest {
 
     private String run(boolean ownerInitiated, Long currentId, long agentId, String args) {
         Agent caller = Tx.run(() -> Agent.<Agent>findById(agentId));
-        return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+        return OwnerTagFixture.onTurn(ownerInitiated, currentId,
                 () -> ToolContext.withConversation(currentId, () -> tool.execute(args, caller)));
     }
 

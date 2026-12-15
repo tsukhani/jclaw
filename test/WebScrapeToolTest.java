@@ -1,4 +1,3 @@
-import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
@@ -32,6 +31,7 @@ import tools.scrape.WebScrapeSettings;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -607,6 +607,40 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aBackgroundJobRecordsWhetherItsChatsTurnWasTheOwners() throws Exception {
+        var held = twoLevelSite();
+        var name = "scrapeowned" + (System.nanoTime() % 1_000_000);
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var jobs = new ArrayList<Long>();
+        try {
+            var ownersDm = SeparateTx.run(() -> ConversationService.create(agent, "telegram", "5151").id);
+            var guestsDm = SeparateTx.run(() -> ConversationService.create(agent, "telegram", "6262").id);
+            var json = "{\"url\": \"https://site.test/\", \"maxDepth\": 2, \"background\": true}";
+            jobs.add(jobId(call(true, ownersDm, json, agent)));
+            jobs.add(jobId(call(false, guestsDm, json, agent)));
+
+            assertEquals(List.of(true, false), SeparateTx.run(() -> jobs.stream()
+                            .map(id -> ((ScrapeJob) ScrapeJob.findById(id)).ownerInitiated).toList()),
+                    "[the owner's job from their DM, a guest's from theirs]: what each completion turn runs as");
+        } finally {
+            // Paused before the held page lets go, so no job ends and wakes a turn in a chat being deleted.
+            for (var id : jobs) SeparateTx.run(() -> ScrapeJobService.pause(id));
+            held.release().countDown();
+            for (var id : jobs) awaitJob(id, ScrapeJob.State.PAUSED);
+            SeparateTx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return null;
+            });
+            deleteTree(AgentService.workspacePath(name));
+        }
+    }
+
+    private static Long jobId(ToolRegistry.ToolResult result) {
+        return JsonParser.parseString(Objects.requireNonNull(result.structuredJson(), result.text())).getAsJsonObject()
+                .getAsJsonObject("scrapeJob").get("id").getAsLong();
+    }
+
     /** A seed linking six pages, each linking one more: thirteen pages over two levels, one of them held. */
     private RouteInterceptor.Hold twoLevelSite() {
         var hrefs = new String[6];
@@ -622,8 +656,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     private static Long startBackground(Agent agent) {
         var result = SeparateTx.run(() -> new WebScrapeTool().executeRich(
                 "{\"url\": \"https://site.test/\", \"maxDepth\": 2, \"background\": true}", agent));
-        return JsonParser.parseString(Objects.requireNonNull(result.structuredJson(), result.text())).getAsJsonObject()
-                .getAsJsonObject("scrapeJob").get("id").getAsLong();
+        return jobId(result);
     }
 
     private static ScrapeJob.State awaitJob(Long id, ScrapeJob.State wanted) throws InterruptedException {
@@ -667,7 +700,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     /** A tool call on its own thread, as a turn makes it, with the turn's sender and conversation bound. */
     private static ToolRegistry.ToolResult call(boolean ownerInitiated, @Nullable Long conversationId, String json,
                                                 @Nullable Agent agent) {
-        return SeparateTx.run(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated,
+        return SeparateTx.run(() -> OwnerTagFixture.onTurn(ownerInitiated, conversationId,
                 () -> ToolContext.withConversation(conversationId, () -> new WebScrapeTool().executeRich(json, agent))));
     }
 

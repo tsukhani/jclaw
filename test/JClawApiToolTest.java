@@ -50,9 +50,12 @@ class JClawApiToolTest extends TransactionalUnitTest {
         tool = new JClawApiTool();
     }
 
-    /** The call on an owner-initiated turn, which every check below assumes. */
+    /**
+     * The call on a turn of the operator's, which every check below assumes: outside a chat, a fire of a task the
+     * operator set up, since the owner's tag counts for no turn without a chat (JF-1166).
+     */
     private static String asOwner(String argsJson, Agent agent) {
-        return DangerousActionGate.withOwnerInitiated(true, () -> tool.execute(argsJson, agent));
+        return DangerousActionGate.withFireOrigin("web", () -> tool.execute(argsJson, agent));
     }
 
     // ==================== argument validation ====================
@@ -595,11 +598,11 @@ class JClawApiToolTest extends TransactionalUnitTest {
                 "{\"method\":\"POST\",\"path\":\"/api/tasks/5/run\"}", "{\"action\":\"discover\"}")) {
             var guests = new LinkedHashMap<String, Supplier<String>>();
             guests.put("WhatsApp", () -> ToolContext.withConversation(whatsapp, () -> tool.execute(call, agent)));
-            guests.put("a non-owner's Telegram DM", () -> DangerousActionGate.withOwnerInitiated(false,
+            guests.put("a non-owner's Telegram DM", () -> OwnerTagFixture.inChat(false, telegram,
                     () -> ToolContext.withConversation(telegram, () -> tool.execute(call, agent))));
-            guests.put("the owner in a Telegram group", () -> DangerousActionGate.withOwnerInitiated(true,
+            guests.put("the owner in a Telegram group", () -> OwnerTagFixture.inChat(true, telegramGroup,
                     () -> ToolContext.withConversation(telegramGroup, () -> tool.execute(call, agent))));
-            guests.put("the owner in a Slack channel", () -> DangerousActionGate.withOwnerInitiated(true,
+            guests.put("the owner in a Slack channel", () -> OwnerTagFixture.inChat(true, slackChannel,
                     () -> ToolContext.withConversation(slackChannel, () -> tool.execute(call, agent))));
             // SlackInbound binds owner-initiated only against a saved owner, so with none it binds nothing.
             guests.put("a Slack DM on a binding with no owner saved",
@@ -630,9 +633,9 @@ class JClawApiToolTest extends TransactionalUnitTest {
         var owners = new LinkedHashMap<String, Supplier<String>>();
         owners.put("web chat", () -> ToolContext.withConversation(web, () -> tool.execute(call, agent)));
         owners.put("voice", () -> ToolContext.withConversation(voice, () -> tool.execute(call, agent)));
-        owners.put("the owner's Telegram DM", () -> DangerousActionGate.withOwnerInitiated(true,
+        owners.put("the owner's Telegram DM", () -> OwnerTagFixture.inChat(true, telegram,
                 () -> ToolContext.withConversation(telegram, () -> tool.execute(call, agent))));
-        owners.put("the owner's Slack DM", () -> DangerousActionGate.withOwnerInitiated(true,
+        owners.put("the owner's Slack DM", () -> OwnerTagFixture.inChat(true, slack,
                 () -> ToolContext.withConversation(slack, () -> tool.execute(call, agent))));
         owners.put("a fire of a task the operator set up", () -> DangerousActionGate.withFireOrigin("web",
                 () -> tool.execute(call, agent)));

@@ -568,7 +568,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
             var conversation = Tx.run(() -> (Conversation) Conversation.findById(guestDm.id));
             var caller = Tx.run(() -> (Agent) Agent.findById(main.id));
             var messages = new ArrayList<ChatMessage>();
-            DangerousActionGate.withOwnerInitiated(false, () -> {
+            OwnerTagFixture.inChat(false, guestDm.id, () -> {
                 ParallelToolExecutor.executeToolsParallel(
                         List.of(new ToolCall("c1", "function", new FunctionCall(AgentSpawnTool.TOOL_NAME,
                                 "{\"agent\":\"researcher\",\"task\":\"x\"}"))),
@@ -761,7 +761,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
             var out = new ArrayList<String>();
             try (var _ = LatencyTrace.bind(LatencyTrace.forTurn("web", null))) {
                 for (var call : calls) {
-                    out.add(DangerousActionGate.withOwnerInitiated(false, () -> ToolContext.withConversation(
+                    out.add(OwnerTagFixture.inChat(false, conversationId, () -> ToolContext.withConversation(
                             conversationId, () -> new AgentSpawnTool().execute(call, caller))));
                 }
             }
@@ -794,7 +794,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
             throws Exception {
         return onVirtualThread(() -> {
             var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
-            return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+            return OwnerTagFixture.inChat(ownerInitiated, conversationId,
                     () -> ToolContext.withConversation(conversationId,
                             () -> new AgentSpawnTool().execute(argsJson, caller)));
         });
@@ -813,7 +813,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         var parsed = handOff.invoke(null, task, null, calleeId, 300);
         return onVirtualThread(() -> {
             var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
-            return DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withConversation(conversationId,
+            return OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> ToolContext.withConversation(conversationId,
                     () -> {
                         try {
                             return (String) spawnOne.invoke(null, new JsonObject(), caller, parsed,

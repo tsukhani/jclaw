@@ -183,7 +183,7 @@ class MemoryToolTest extends TransactionalUnitTest {
         java.util.function.Supplier<String> body =
                 () -> agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE));
         if (ownerInitiated == null) body.get();
-        else agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, body);
+        else agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv.channelType, conv.peerId, body);
         var m = onlyMemory();
         assertEquals(conv.id, m.sourceConversationId);
         return m;
@@ -253,8 +253,8 @@ class MemoryToolTest extends TransactionalUnitTest {
         var conv = services.ConversationService.create(child, "telegram", "u-memtool-child");
         services.ConversationService.appendUserMessage(conv, "Remember the router");
 
-        agents.DangerousActionGate.withOwnerInitiated(true, () -> agents.ToolContext.withConversation(conv.id,
-                () -> tool.execute(ROUTER_STORE, child)));
+        agents.DangerousActionGate.withOwnerInitiated(true, conv.channelType, conv.peerId,
+                () -> agents.ToolContext.withConversation(conv.id, () -> tool.execute(ROUTER_STORE, child)));
 
         var m = onlyMemory();
         assertEquals("process:subagent/" + child.id, m.actor);
@@ -348,7 +348,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void aGuestRestatementDoesNotCorroborateOrQuoteTheOperatorsRow() {
         seed("The user keeps the router upstairs");
         var conv = conversationOn("telegram");
-        var out = agents.DangerousActionGate.withOwnerInitiated(false,
+        var out = agents.DangerousActionGate.withOwnerInitiated(false, conv.channelType, conv.peerId,
                 () -> agents.ToolContext.withConversation(conv.id, () -> call(ROUTER_STORE)));
 
         assertEquals("Already remembered.", out);
@@ -432,10 +432,11 @@ class MemoryToolTest extends TransactionalUnitTest {
     void theOwnersStoreInAGroupIsTheirOwnRowEvenWhereAGuestSaidTheSame() {
         var group = services.ConversationService.create(agent, "telegram", "-100555");
         services.ConversationService.appendUserMessage(group, "Remember that the router is upstairs");
-        agents.DangerousActionGate.withOwnerInitiated(false, () -> in(group, ROUTER_STORE));
+        agents.DangerousActionGate.withOwnerInitiated(false, group.channelType, group.peerId, () -> in(group, ROUTER_STORE));
         var guests = onlyMemory();
 
-        var out = agents.DangerousActionGate.withOwnerInitiated(true, () -> in(group, ROUTER_STORE));
+        var out = agents.DangerousActionGate.withOwnerInitiated(true, group.channelType, group.peerId,
+                () -> in(group, ROUTER_STORE));
 
         assertEquals("Remembered [core]: The user keeps the router upstairs", out);
         var owners = onlyMemory();
@@ -547,7 +548,8 @@ class MemoryToolTest extends TransactionalUnitTest {
     private String onMain(models.Conversation chat, Boolean ownerInitiated, String json) {
         java.util.function.Supplier<String> body =
                 () -> agents.ToolContext.withConversation(chat.id, () -> tool.execute(json, main));
-        return ownerInitiated == null ? body.get() : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, body);
+        return ownerInitiated == null ? body.get()
+                : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, chat.channelType, chat.peerId, body);
     }
 
     /** A recall reply's memories, category tag included; empty for a miss. */

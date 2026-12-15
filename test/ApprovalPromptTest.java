@@ -340,7 +340,7 @@ class ApprovalPromptTest extends UnitTest {
         var convId = conversation(agent, "telegram", TG_USER);
         DangerousActionGate.grantSessionForTest(agent.id, DANGEROUS_TOOL);
 
-        var decision = DangerousActionGate.withOwnerInitiated(true,
+        var decision = DangerousActionGate.withOwnerInitiated(true, "telegram", TG_USER,
                 () -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, numbered(12_001)));
 
         assertEquals(Decision.PROCEED, decision);
@@ -724,7 +724,7 @@ class ApprovalPromptTest extends UnitTest {
         var reply = async(() -> {
             var conversation = Tx.run(() -> (Conversation) Conversation.findById(convId));
             var messages = new ArrayList<ChatMessage>();
-            DangerousActionGate.withOwnerInitiated(false, () -> {
+            DangerousActionGate.withOwnerInitiated(false, conversation.channelType, conversation.peerId, () -> {
                 ParallelToolExecutor.executeToolsParallel(
                         List.of(new ToolCall("c1", "function", new FunctionCall(tool, args))),
                         agent, convId, messages, null, null, null, new AtomicBoolean(false),

@@ -216,7 +216,8 @@ final class SubagentResponses {
             BackgroundCompletion.release(parentConvId, notice);
             return;
         }
-        BackgroundCompletion.wake(parentAgent, conv, notice, DangerousActionGate.ownerInitiated());
+        BackgroundCompletion.wake(parentAgent, conv, notice,
+                DangerousActionGate.ownerInitiatedIn(conv.channelType, conv.peerId));
     }
 
     private static @Nullable Agent agentOf(Long conversationId) {

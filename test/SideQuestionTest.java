@@ -804,7 +804,7 @@ class SideQuestionTest extends UnitTest {
         var turnFailure = new AtomicReference<Throwable>();
         var turn = Thread.ofVirtual().start(() -> {
             try {
-                asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram", convo.peerId,
+                asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram", convo.peerId,
                         "What comes after step one?", _ -> turnSink));
             } catch (Throwable t) {
                 turnFailure.set(t);
@@ -815,7 +815,7 @@ class SideQuestionTest extends UnitTest {
         var sideSink = new ChannelTurnStopTest.RecordingSink();
         var builtFor = new CopyOnWriteArrayList<@Nullable Long>();
         try {
-            onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
+            onFreshThread(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
                     convo.peerId, "/btw " + ASK, id -> {
                         builtFor.add(id);
                         return sideSink;
@@ -860,14 +860,14 @@ class SideQuestionTest extends UnitTest {
             return completion(turnReply);
         };
         var turnSink = new ChannelTurnStopTest.RecordingSink();
-        var turn = Thread.ofVirtual().start(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(
+        var turn = Thread.ofVirtual().start(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(
                 convo.agent, "telegram", convo.peerId, "What comes after step one?", _ -> turnSink)));
         assertTrue(secondCall.await(30, TimeUnit.SECONDS), "the turn never sent its second call");
 
         List<String> saved;
         try {
             saved = wire(nextTurnMessages(convo));
-            onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
+            onFreshThread(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
                     convo.peerId, "/btw " + ASK, _ -> new ChannelTurnStopTest.RecordingSink())));
         } finally {
             release.countDown();
@@ -1461,7 +1461,7 @@ class SideQuestionTest extends UnitTest {
         var turnFailure = new AtomicReference<Throwable>();
         var turn = Thread.ofVirtual().start(() -> {
             try {
-                asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack", convo.peerId,
+                asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack", convo.peerId,
                         "What comes after step one?", thread));
             } catch (Throwable t) {
                 turnFailure.set(t);
@@ -1471,7 +1471,7 @@ class SideQuestionTest extends UnitTest {
 
         List<String> besideTheTurn;
         try {
-            onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack",
+            onFreshThread(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack",
                     convo.peerId, "/btw " + ASK, thread)));
             besideTheTurn = slack.calls();
         } finally {
@@ -1903,7 +1903,7 @@ class SideQuestionTest extends UnitTest {
     /** One message on the conversation's Telegram chat, as its owner sends it, to the end of its reply. */
     private static void onTelegram(Conversation convo, String text) throws InterruptedException {
         var sink = new ChannelTurnStopTest.RecordingSink();
-        onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
+        onFreshThread(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
                 convo.peerId, text, _ -> sink)));
         sink.awaitEnd();
         for (int i = 0; i < 200 && ConversationQueue.isBusy(convo.id); i++) Thread.sleep(25);
@@ -1970,8 +1970,9 @@ class SideQuestionTest extends UnitTest {
         return List.copyOf(heard);
     }
 
-    private static void asOperator(Runnable body) {
-        DangerousActionGate.withOwnerInitiated(true, () -> {
+    /** {@code body} as the owner's own message in {@code convo}'s chat runs. */
+    private static void asOperator(Conversation convo, Runnable body) {
+        DangerousActionGate.withOwnerInitiated(true, convo.channelType, convo.peerId, () -> {
             body.run();
             return null;
         });

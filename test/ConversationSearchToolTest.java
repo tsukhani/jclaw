@@ -1,4 +1,3 @@
-import agents.DangerousActionGate;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import models.Agent;
@@ -66,16 +65,16 @@ class ConversationSearchToolTest extends UnitTest {
         return a;
     }
 
-    /** A search on a turn its owner sends, or with no conversation, a task fire that owner reads alone. */
+    /** A search on a turn its owner sends, or with no conversation, a fire of a task the operator made in web chat. */
     private static String search(ConversationSearchTool tool, Agent caller, String query) {
-        return DangerousActionGate.withOwnerInitiated(true,
+        return OwnerTagFixture.onTurn(true, ToolContext.conversationId(),
                 () -> tool.execute("{\"query\":\"" + query + "\"}", caller));
     }
 
     /** {@code args} searched in conversation {@code conversationId}, or with none as a task fire. */
     private static String searchAs(boolean ownerInitiated, long agentId, Long conversationId, String args) {
         var caller = Tx.run(() -> Agent.<Agent>findById(agentId));
-        return DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> ToolContext.withConversation(
+        return OwnerTagFixture.onTurn(ownerInitiated, conversationId, () -> ToolContext.withConversation(
                 conversationId, () -> new ConversationSearchTool().execute(args, caller)));
     }
 

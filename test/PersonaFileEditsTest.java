@@ -1,4 +1,3 @@
-import agents.DangerousActionGate;
 import agents.ParallelToolExecutor;
 import agents.ToolContext;
 import agents.ToolRegistry;
@@ -102,7 +101,8 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
         var agent = newAgent("edits-owner-dm");
         var conversation = conversation(agent, "telegram", "4242");
 
-        var result = DangerousActionGate.withOwnerInitiated(true, () -> writeUserMd(agent, conversation, "Name: Ada\n"));
+        var result = OwnerTagFixture.inChat(true, conversation,
+                () -> writeUserMd(agent, conversation, "Name: Ada\n"));
 
         assertEquals(APPLIED, noteOf(result));
     }

@@ -68,7 +68,7 @@ public final class TelegramInboundTurn {
             // to the planner on seal; the factory defers construction until AgentRunner has
             // resolved the conversation id. JCLAW-387 B4: the chat.type stamps the new
             // conversation (plain DM vs group history caps).
-            return DangerousActionGate.withOwnerInitiated(ownerInitiated,
+            return DangerousActionGate.withOwnerInitiated(ownerInitiated, CHANNEL_NAME, peerId,
                     () -> DangerousActionGate.withSender(message.fromId(),
                             () -> AgentRunner.processInboundForAgentStreaming(
                                     runAgent, CHANNEL_NAME, peerId, turn.text(),

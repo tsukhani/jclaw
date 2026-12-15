@@ -776,7 +776,7 @@ class JclawEditSpawnTest extends UnitTest {
     @Test
     void inDevModeTheOperatorsTurnElsewhereAndAConversationThatReadOutsideContentAreRefusedForDevMode() throws Exception {
         var telegram = chat("telegram");
-        assertNotAsked(telegram, Play.Mode.DEV, body -> DangerousActionGate.withOwnerInitiated(true,
+        assertNotAsked(telegram, Play.Mode.DEV, body -> OwnerTagFixture.inChat(true, telegram.conversationId(),
                 () -> turn(telegram, new AtomicBoolean()).around(body)), IN_DEV_MODE, "dev_mode", null);
         var app = chat("app");
         assertNotAsked(app, Play.Mode.DEV, turn(app, new AtomicBoolean()), IN_DEV_MODE, "dev_mode", null);
@@ -808,7 +808,7 @@ class JclawEditSpawnTest extends UnitTest {
                 }
             }
             var telegram = chat("telegram");
-            assertNotAsked(telegram, Play.Mode.PROD, body -> DangerousActionGate.withOwnerInitiated(true,
+            assertNotAsked(telegram, Play.Mode.PROD, body -> OwnerTagFixture.inChat(true, telegram.conversationId(),
                     () -> turn(telegram, new AtomicBoolean()).around(body)), ON_LINUX, "linux", null);
             var read = chat("web");
             ConversationService.markReadOutsideContent(read.conversationId());
@@ -1202,7 +1202,7 @@ class JclawEditSpawnTest extends UnitTest {
         for (var channel : List.of("telegram", "slack", "whatsapp")) {
             var chat = chat(channel);
             var name = Map.of("telegram", "Telegram", "slack", "Slack", "whatsapp", "WhatsApp").get(channel);
-            assertNotAsked(chat, body -> DangerousActionGate.withOwnerInitiated(true,
+            assertNotAsked(chat, body -> OwnerTagFixture.inChat(true, chat.conversationId(),
                     () -> turn(chat, new AtomicBoolean()).around(body)), notFromTheWebChat(name), "not_web_chat", channel);
         }
     }

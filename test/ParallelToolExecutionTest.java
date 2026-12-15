@@ -604,7 +604,8 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         try {
             ConfigService.set("shell.allowlist", "echo,sleep");
             ToolRegistry.publish(List.of(new ShellExecTool(), new FileSystemTools()));
-            long[] ids = Tx.run(() -> {
+            // Committed: the gate reads the chat's origin on the serial tool thread.
+            long[] ids = SeparateTx.run(() -> {
                 var created = AgentService.create(WORKSPACE_AGENT, "test", "test");
                 var conv = ConversationService.create(created, "web", "tester");
                 return new long[]{created.id, conv.id};
@@ -617,12 +618,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                     new ToolCall("edit", "function", new FunctionCall("filesystem",
                             "{\"action\":\"appendFile\",\"path\":\"order.txt\",\"content\":\"second\\n\"}")));
 
-            // An owner turn, so exec passes the approval gate as it does in the operator's own chat.
-            DangerousActionGate.withOwnerInitiated(true, () -> {
-                ParallelToolExecutor.executeToolsParallel(calls, agent, ids[1], new ArrayList<>(),
-                        null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
-                return null;
-            });
+            // The operator's web chat, so exec passes the approval gate.
+            ParallelToolExecutor.executeToolsParallel(calls, agent, ids[1], new ArrayList<>(),
+                    null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
 
             assertEquals("first\nsecond\n",
                     Files.readString(AgentService.workspacePath(WORKSPACE_AGENT).resolve("order.txt")));
@@ -739,7 +737,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             var messages = new ArrayList<ChatMessage>();
             var agent = (Agent) Agent.findById(ids[0]);
             var conv = (Conversation) Tx.run(() -> ConversationService.findById(ids[1]));
-            DangerousActionGate.withOwnerInitiated(true, () -> {
+            DangerousActionGate.withOwnerInitiated(true, conv.channelType, conv.peerId, () -> {
                 ParallelToolExecutor.executeToolsParallel(calls, agent, ids[1], messages,
                         null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
                 return null;

@@ -466,8 +466,8 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
         memory.MemoryStoreFactory.setForTest(searched);
         try {
-            var reply = agents.DangerousActionGate.withOwnerInitiated(false, () -> agents.ToolContext.withConversation(
-                    group.id, () -> new tools.MemoryTool().execute(
+            var reply = agents.DangerousActionGate.withOwnerInitiated(false, group.channelType, group.peerId,
+                    () -> agents.ToolContext.withConversation(group.id, () -> new tools.MemoryTool().execute(
                             "{\"action\":\"recall\",\"query\":\"%s\",\"limit\":%d}".formatted(query, FILL), main)));
             var recalled = reply.lines().filter(l -> l.startsWith("- [fact] ")).map(l -> l.substring(9))
                     .collect(java.util.stream.Collectors.toSet());

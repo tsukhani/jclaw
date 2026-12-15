@@ -2136,7 +2136,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static void streamInGroup(Conversation convo, String text, ChannelStreamingSink sink, String senderId,
                                       boolean fromOwner) throws InterruptedException {
-        onFreshThread(() -> DangerousActionGate.withOwnerInitiated(fromOwner,
+        onFreshThread(() -> DangerousActionGate.withOwnerInitiated(fromOwner, convo.channelType, convo.peerId,
                 () -> DangerousActionGate.withSender(senderId, () -> {
                     AgentRunner.processInboundForAgentStreaming(convo.agent, convo.channelType, convo.peerId, text,
                             _ -> sink);

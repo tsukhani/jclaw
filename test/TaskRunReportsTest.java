@@ -37,7 +37,8 @@ class TaskRunReportsTest extends UnitTest {
     private final List<Agent> agents = new ArrayList<>();
     private final List<String> turns = new CopyOnWriteArrayList<>();
     private final TaskRunReports.CompletionTurn recorder = (agent, conversation, notice, ownerInitiated) ->
-            turns.add(agent.id + "/" + conversation.id + "/" + ownerInitiated + "/" + DangerousActionGate.ownerInitiated());
+            turns.add(agent.id + "/" + conversation.id + "/" + ownerInitiated + "/"
+                    + DangerousActionGate.ownerInitiatedIn(conversation.channelType, conversation.peerId));
 
     @AfterEach
     void cleanUp() {
@@ -188,6 +189,7 @@ class TaskRunReportsTest extends UnitTest {
         var web = new TaskRunReports.Link(webChat(agent), true);
         var group = new TaskRunReports.Link(
                 Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "-1001234567890").id), false);
+        var dm = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "5151").id);
         var task = task(agent, "keyed-call", "slack:C0123");
         var error = "HTTP 400 from https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUv";
         Consumer<TaskRun> failed = r -> {
@@ -202,8 +204,12 @@ class TaskRunReportsTest extends UnitTest {
         var failedInWeb = run(task, web, failed);
         var failedInGroup = run(task, group, failed);
         var undeliveredInGroup = run(task, group, undelivered);
+        var theOwnersInTheDm = run(task, new TaskRunReports.Link(dm, true), failed);
+        var notTheOwnersInTheDm = run(task, new TaskRunReports.Link(dm, false), failed);
 
-        for (var run : List.of(failedInWeb, failedInGroup, undeliveredInGroup)) TaskRunReports.report(run, recorder);
+        for (var run : List.of(failedInWeb, failedInGroup, undeliveredInGroup, theOwnersInTheDm, notTheOwnersInTheDm)) {
+            TaskRunReports.report(run, recorder);
+        }
 
         assertEquals(List.of(("[task result] Task 'keyed-call' (run %d) failed. The error was: HTTP 400 from "
                         + "https://generativelanguage.googleapis.com/v1beta/models?key=[redacted].%s").formatted(failedInWeb, DO_NOT_REPEAT)),
@@ -213,6 +219,13 @@ class TaskRunReportsTest extends UnitTest {
                 ("[task result] Task 'keyed-call' (run %d) completed in 1.0 s. Its output was not delivered to slack; "
                         + "the reason is on the Tasks page.%s").formatted(undeliveredInGroup, DO_NOT_REPEAT)),
                 messages(group.conversationId()).stream().map(m -> m.content).toList());
+        assertEquals(List.of(("[task result] Task 'keyed-call' (run %d) failed. The error was: HTTP 400 from "
+                        + "https://generativelanguage.googleapis.com/v1beta/models?key=[redacted].%s").formatted(theOwnersInTheDm,
+                        DO_NOT_REPEAT),
+                "[task result] Task 'keyed-call' (run %d) failed. The reason is on the Tasks page.%s"
+                        .formatted(notTheOwnersInTheDm, DO_NOT_REPEAT)),
+                messages(dm).stream().map(m -> m.content).toList(),
+                "a Telegram DM shows the error only to the run the owner asked for there");
     }
 
     @Test
@@ -397,7 +410,7 @@ class TaskRunReportsTest extends UnitTest {
 
         listener.accept(TaskLifecycleEvents.BUS_STARTED, Map.of("taskId", task, "runId", completedOnly));
         listener.accept(TaskLifecycleEvents.BUS_COMPLETED, Map.of("taskId", task, "runId", completedOnly));
-        DangerousActionGate.withOwnerInitiated(true, () -> {
+        OwnerTagFixture.inChat(true, chat, () -> {
             listener.accept(TaskLifecycleEvents.BUS_DELIVERY_SETTLED, Map.of("taskId", task, "runId", settled));
             listener.accept(TaskLifecycleEvents.BUS_FAILED, Map.of("taskId", task, "runId", failed));
             listener.accept(TaskLifecycleEvents.BUS_RUN_CANCELLED, Map.of("taskId", task, "runId", cancelled));

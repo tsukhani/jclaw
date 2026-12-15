@@ -115,13 +115,13 @@ public final class BackgroundCompletion {
      * conversation, once the messages queued ahead of it have run. Its reply goes out on the conversation's channel.
      * Nothing when the notice was {@link #withdraw withdrawn}.
      *
-     * @param ownerInitiated whether the turn that started the background work was the owner's, which the woken turn
-     *                       runs as
+     * @param ownerInitiated whether the turn that started the background work was the owner's in {@code conversation},
+     *                       which the woken turn runs as
      */
     public static void wake(Agent agent, Conversation conversation, Long noticeId, boolean ownerInitiated) {
         if (!untaken(conversation.id).contains(noticeId)) return;
         try {
-            DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
+            DangerousActionGate.withOwnerInitiated(ownerInitiated, conversation.channelType, conversation.peerId, () -> {
                 AgentRunner.resumeAndDeliver(agent, conversation, noticeId);
                 return null;
             });

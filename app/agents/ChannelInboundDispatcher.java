@@ -88,7 +88,7 @@ final class ChannelInboundDispatcher {
             // JCLAW-1228: the ingress bound this around the whole turn — the dispatcher is
             // handed a peerId and never sees the sender id it would need to re-derive it.
             var result = Commands.execute(cmd, agent, channelType, peerId, current,
-                    Commands.extractArgs(text), DangerousActionGate.ownerInitiated());
+                    Commands.extractArgs(text), DangerousActionGate.ownerInitiatedIn(channelType, peerId));
             sendResponse.accept(peerId, result.responseText());
             return;
         }
@@ -192,7 +192,7 @@ final class ChannelInboundDispatcher {
         if (slashCmd.isPresent()) {
             var cmd = slashCmd.get();
             var args = Commands.extractArgs(text);
-            boolean ownerInitiated = DangerousActionGate.ownerInitiated();
+            boolean ownerInitiated = DangerousActionGate.ownerInitiatedIn(channelType, peerId);
             // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.
             boolean refused = Commands.refuses(cmd, args, channelType, peerId, ownerInitiated);
             var current = slashConversation(cmd, refused, agent, channelType, peerId, chatType);

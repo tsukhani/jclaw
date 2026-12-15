@@ -1,5 +1,4 @@
 import agents.AgentRunner;
-import agents.DangerousActionGate;
 import agents.SkillLoader;
 import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
@@ -434,7 +433,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         skill("jira", "", "setting JIRA_URL=https://jira.example.com   # The Jira address\n");
         var conversationId = conversation("telegram", "4242");
 
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(true, () -> {
+        onVirtualThread(() -> OwnerTagFixture.inChat(true, conversationId, () -> {
             stream(conversationId, "telegram", "4242", "open a ticket");
             return null;
         }));
@@ -448,7 +447,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
         skill("jira", "", "setting JIRA_URL=https://jira.example.com   # The Jira address\n");
         var conversationId = conversation("telegram", "5151");
 
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(false, () -> {
+        onVirtualThread(() -> OwnerTagFixture.inChat(false, conversationId, () -> {
             stream(conversationId, "telegram", "5151", "open a ticket");
             return null;
         }));
@@ -459,12 +458,29 @@ class WithheldSkillsTest extends TransactionalUnitTest {
     @Test
     void aTaskFireTheOperatorStartedCarriesTheLineInItsTrailingMessage() throws Exception {
         skill("gamma-presenter", "", "GAMMA_API_KEY=public-api.gamma.app   # The Gamma API key\n");
+        // A run of a task the operator made in web chat: a fire's trust comes from its task (JF-148).
+        var runId = Tx.run(() -> {
+            var task = new models.Task();
+            task.agent = Agent.findById(agent.id);
+            task.name = "jf327-fire";
+            task.description = "";
+            task.type = models.Task.Type.IMMEDIATE;
+            task.status = models.Task.Status.RUNNING;
+            task.nextRunAt = utils.AppClock.now();
+            task.originChannel = "web";
+            task.save();
+            var run = new models.TaskRun();
+            run.task = task;
+            run.startedAt = utils.AppClock.now();
+            run.save();
+            return run.id;
+        });
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(true, () -> AgentRunner.runForTask(
-                Tx.run(() -> (Agent) Agent.findById(agent.id)), "make me a deck", new AgentExecutionSinkTest.Recorder(),
-                null, "jf327-fire", null, null)));
+        onVirtualThread(() -> AgentRunner.runForTask(Tx.run(() -> (Agent) Agent.findById(agent.id)), "make me a deck",
+                new agents.TaskRunSink(Tx.run(() -> (models.TaskRun) models.TaskRun.findById(runId))), null,
+                "jf327-fire", null, null));
 
         assertEquals(3, sent.get().size(), sent.get().toString());
         assertTurnCarried(LEAD + " gamma-presenter needs GAMMA_API_KEY: add it in the skill's Secrets panel on the"

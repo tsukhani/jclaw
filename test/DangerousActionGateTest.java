@@ -584,7 +584,7 @@ class DangerousActionGateTest extends UnitTest {
 
         var logged = EventLogger.captureForTest(() -> {
             DangerousActionGate.guard(agent, webConv, JCLAW_API, MUTATION_ARGS);
-            DangerousActionGate.withOwnerInitiated(true,
+            OwnerTagFixture.inChat(true, slackConv,
                     () -> DangerousActionGate.guard(agent, slackConv, JCLAW_API, MUTATION_ARGS));
         }).stream()
                 .filter(e -> "tool".equals(e.category()) && e.message().startsWith("Dangerous tool"))
@@ -744,7 +744,7 @@ class DangerousActionGateTest extends UnitTest {
     private Decision guardAsOwnerUnderDeny(Agent agent, Long convId, String tool) {
         ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny");
         try {
-            return DangerousActionGate.withOwnerInitiated(true,
+            return OwnerTagFixture.inChat(true, convId,
                     () -> DangerousActionGate.guard(agent, convId, tool, "{\"command\":\"ls -la\"}"));
         }
         finally {
@@ -805,9 +805,9 @@ class DangerousActionGateTest extends UnitTest {
 
         assertTrue(DangerousActionGate.operatorTurn(web), "web, unbound");
         assertTrue(DangerousActionGate.operatorTurn(voice), "voice, unbound: it needs the operator's session");
-        assertTrue(DangerousActionGate.withOwnerInitiated(true, () -> DangerousActionGate.operatorTurn(telegram)),
+        assertTrue(OwnerTagFixture.inChat(true, telegram, () -> DangerousActionGate.operatorTurn(telegram)),
                 "telegram, owner-initiated");
-        assertFalse(DangerousActionGate.withOwnerInitiated(false, () -> DangerousActionGate.operatorTurn(telegram)),
+        assertFalse(OwnerTagFixture.inChat(false, telegram, () -> DangerousActionGate.operatorTurn(telegram)),
                 "telegram, a guest");
         assertFalse(DangerousActionGate.operatorTurn(whatsapp), "whatsapp, unbound");
     }
@@ -885,7 +885,7 @@ class DangerousActionGateTest extends UnitTest {
         var agent = boundAgent("gate-owner-initiated");
         var convId = telegramConvId(agent);
 
-        var decision = DangerousActionGate.withOwnerInitiated(true,
+        var decision = OwnerTagFixture.inChat(true, convId,
                 () -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL,
                         "{\"command\":\"echo mine\"}"));
 
@@ -932,7 +932,7 @@ class DangerousActionGateTest extends UnitTest {
         var convId = telegramConvId(agent);
         ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny");
         try {
-            var decision = DangerousActionGate.withOwnerInitiated(true,
+            var decision = OwnerTagFixture.inChat(true, convId,
                     () -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL,
                             "{\"command\":\"echo mine\"}"));
             assertEquals(Decision.ABORT, decision);
@@ -953,7 +953,7 @@ class DangerousActionGateTest extends UnitTest {
         var convId = telegramConvId(agent);
         var verdict = new java.util.concurrent.CompletableFuture<Decision>();
 
-        DangerousActionGate.withOwnerInitiated(true, () ->
+        OwnerTagFixture.inChat(true, convId, () ->
                 QueueDrainOrchestrator.startDrainThread(() -> verdict.complete(
                         DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL,
                                 "{\"command\":\"echo queued\"}"))));
@@ -968,10 +968,17 @@ class DangerousActionGateTest extends UnitTest {
     void aDrainedBatchIsTheOwnersOnlyWhenEveryMessageInItIs() {
         // JF-148: each message records the turn it was enqueued on, and the drain rebinds that.
         var agent = unboundAgent("gate-drain-batch");
-        var owners = DangerousActionGate.withOwnerInitiated(true,
-                () -> new ConversationQueue.QueuedMessage("mine", "telegram", TG_USER, agent));
-        var guests = new ConversationQueue.QueuedMessage("theirs", "telegram", "-100", agent);
+        var enqueued = withTheOwnersDmTag(() -> List.of(
+                new ConversationQueue.QueuedMessage("mine", "telegram", TG_USER, agent),
+                new ConversationQueue.QueuedMessage("theirs", "telegram", "-100", agent)));
+        var rulings = withTheOwnersDmTag(() -> List.of(DangerousActionGate.ownerInitiatedIn("telegram", TG_USER),
+                DangerousActionGate.ownerInitiatedIn("telegram", "-100")));
+        var owners = enqueued.get(0);
+        var guests = enqueued.get(1);
 
+        assertEquals(List.of(true, false), List.of(owners.ownerInitiated(), guests.ownerInitiated()),
+                "under the owner's DM tag, [the DM's message, a group's message] each record their own chat's ruling");
+        assertEquals(List.of(true, false), rulings, "[the owner's DM, a group] under the owner's DM tag");
         assertTrue(QueueDrainOrchestrator.ownerInitiated(List.of(owners)));
         assertFalse(QueueDrainOrchestrator.ownerInitiated(List.of(guests)));
         assertFalse(QueueDrainOrchestrator.ownerInitiated(List.of(owners, guests)),
@@ -988,7 +995,7 @@ class DangerousActionGateTest extends UnitTest {
         row.peerId = TG_USER;
         row.text = "sent before the restart";
 
-        var restored = DangerousActionGate.withOwnerInitiated(true, () -> ConversationQueue.restore(row));
+        var restored = DangerousActionGate.withOwnerInitiated(true, "telegram", TG_USER, () -> ConversationQueue.restore(row));
 
         assertEquals("sent before the restart", restored.text());
         assertFalse(restored.ownerInitiated());
@@ -1238,6 +1245,101 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
     }
 
+    // ── JF-1166: the owner's tag counts only for the chat it was bound for, so one leaked onto another raises nothing ──
+
+    @Test
+    void anOwnersTagLeakedOntoAnAppChatOfMainLeavesItAGuestsTurn() throws Exception {
+        shortApprovalTimeout();
+        ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL, true), stubTool(SAFE_TOOL, false),
+                stubTool(FILESYSTEM_TOOL, false), new tools.JClawApiTool(), new tools.ShellExecTool()));
+        var main = boundMain();
+        var ownersDm = telegramConvId(main);
+        var appChat = conversationId(main, "app", null);
+        var watched = Set.of(DANGEROUS_TOOL, SAFE_TOOL, FILESYSTEM_TOOL, JCLAW_API, ToolRegistry.EXEC_TOOL);
+
+        var guest = withTheOwnersDmTag(() -> DangerousActionGate.guestTurnInMainsWorkspace(main, appChat));
+        var offered = withTheOwnersDmTag(() -> offeredOnTurnAsBound(main, appChat));
+        var reply = withTheOwnersDmTag(() -> dispatchAsBound(main, appChat, DANGEROUS_TOOL, SCREENSHOT,
+                Set.of(SAFE_TOOL, DANGEROUS_TOOL))).get(5, TimeUnit.SECONDS);
+        var ownersOwn = withTheOwnersDmTag(() -> offeredOnTurnAsBound(main, ownersDm));
+
+        assertEquals(true, guest, "the owner's tag for their DM leaves a hosted app's chat of main a guest's turn");
+        assertEquals(Set.of(SAFE_TOOL), intersection(offered, watched),
+                "the app chat's turn is offered no tool that asks, no owner-only tool and no file tool");
+        assertEquals(NOT_ON_THIS_TURN, reply);
+        assertEquals(0, server.countRequests("sendMessage"), "the app chat's turn asks the owner nothing");
+        assertEquals(watched, intersection(ownersOwn, watched), "control: the owner's DM, its own chat, is offered all five");
+    }
+
+    @Test
+    void anOwnersTagLeakedOntoAGuestsDmOfACustomAgentOffersNoOwnerTool() {
+        ToolRegistry.publish(List.of(stubTool(SAFE_TOOL, false), new tools.JClawApiTool(), new tools.ShellExecTool()));
+        var agent = boundAgent("gate-custom-dm-leak");
+        Tx.run(() -> {
+            for (var tool : List.of(JCLAW_API, ToolRegistry.EXEC_TOOL)) {
+                var row = new AgentToolConfig();
+                row.agent = Agent.findById(agent.id);
+                row.toolName = tool;
+                row.enabled = true;
+                row.save();
+            }
+        });
+        ToolRegistry.invalidateDisabledToolsCache(agent);
+        var guestsDm = conversationId(agent, "telegram", "777");
+        var ownersDm = telegramConvId(agent);
+        var ownerOnly = Set.of(JCLAW_API, ToolRegistry.EXEC_TOOL);
+
+        var readsAlone = withTheOwnersDmTag(() -> List.of(DangerousActionGate.ownerReadsAlone(guestsDm),
+                DangerousActionGate.ownerReadsAlone(ownersDm)));
+        var offered = withTheOwnersDmTag(() -> offeredOnTurnAsBound(agent, guestsDm));
+        var ownersOwn = withTheOwnersDmTag(() -> offeredOnTurnAsBound(agent, ownersDm));
+
+        assertEquals(List.of(false, true), readsAlone, "[a guest's DM, the owner's DM] under the owner's DM tag");
+        assertEquals(Set.of(), intersection(offered, ownerOnly), "the guest's DM is offered no owner-only tool");
+        assertEquals(ownerOnly, intersection(ownersOwn, ownerOnly), "control: the owner's DM is offered both");
+    }
+
+    @Test
+    void anOwnersTagWithNoPeerCountsForNoChat() {
+        var agent = unboundAgent("gate-no-peer-tag");
+        var fireChild = conversationId(agent, "telegram", null);
+
+        var rulings = DangerousActionGate.withOwnerInitiated(true, "telegram", null, () -> List.of(
+                DangerousActionGate.ownerInitiatedIn("telegram", null), DangerousActionGate.ownerInitiatedIn(fireChild),
+                DangerousActionGate.operatorTurn(fireChild)));
+
+        assertEquals(List.of(false, false, false), rulings,
+                "[keyed, by conversation, operator turn] for a chat keyed (telegram, no peer), as a fire's child is");
+    }
+
+    @Test
+    void anOwnersTagCountsForNoTurnWithoutAChat() {
+        var main = boundMain();
+        var guestsRun = taskRun(main, null);
+
+        // As a run-now from the owner's DM starts a guest's task: the fire runs under the DM's tag.
+        var rulings = withTheOwnersDmTag(() -> DangerousActionGate.withFireOrigin("telegram", guestsRun,
+                () -> List.of(DangerousActionGate.operatorTurn(null), agents.AgentRunner.fireOffersOwnerTools(guestsRun),
+                        DangerousActionGate.guestTurnOfMain(main, null))));
+
+        assertEquals(List.of(false, false, true), rulings,
+                "[operator turn, fire offers owner tools, guest's turn of main] with no chat in hand: a fire's ruling "
+                        + "comes from its task, never from an inherited tag");
+    }
+
+    private static final String FILESYSTEM_TOOL = "filesystem";
+
+    /** {@code body} under the owner's tag, bound as their Telegram DM's inbound turn binds it. */
+    private static <T> T withTheOwnersDmTag(java.util.function.Supplier<T> body) {
+        return DangerousActionGate.withOwnerInitiated(true, "telegram", TG_USER, body);
+    }
+
+    private static Set<String> intersection(Set<String> offered, Set<String> watched) {
+        var kept = new TreeSet<>(offered);
+        kept.retainAll(watched);
+        return kept;
+    }
+
     @Test
     void aGuestsTurnOfMainIsOfferedNoToolThatAlwaysAsksAndEveryOtherTurnStillIs() {
         var main = boundMain();
@@ -1308,7 +1410,12 @@ class DangerousActionGateTest extends UnitTest {
 
     /** The tool names a turn on {@code convId} sends the model, as {@code AgentPromptPreparer.turnTools} builds them. */
     private static Set<String> offeredOnTurn(Agent agent, Long convId, boolean ownerInitiated) {
-        return DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> Tx.run(() -> {
+        return OwnerTagFixture.inChat(ownerInitiated, convId, () -> offeredOnTurnAsBound(agent, convId));
+    }
+
+    /** {@link #offeredOnTurn} under whatever owner's tag the caller has bound, or none. */
+    private static Set<String> offeredOnTurnAsBound(Agent agent, Long convId) {
+        return Tx.run(() -> {
             Conversation conv = Conversation.findById(convId);
             var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
             var names = new TreeSet<String>();
@@ -1316,7 +1423,7 @@ class DangerousActionGateTest extends UnitTest {
                             DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id))
                     .forEach(d -> names.add(d.function().name()));
             return names;
-        }));
+        });
     }
 
     private static Long conversationId(Agent agent, String channel, String peerId) {
@@ -1342,18 +1449,22 @@ class DangerousActionGateTest extends UnitTest {
     /** One {@code tool} call dispatched on a turn the owner did or did not send, offered {@code offered}; the tool message's text. */
     private CompletableFuture<String> dispatch(Agent agent, Long convId, boolean ownerInitiated, String tool, String args,
                                                Set<String> offered) {
+        return OwnerTagFixture.inChat(ownerInitiated, convId,
+                () -> dispatchAsBound(agent, convId, tool, args, offered));
+    }
+
+    /** {@link #dispatch} on a thread that inherits whatever owner's tag the caller has bound, or none. */
+    private CompletableFuture<String> dispatchAsBound(Agent agent, Long convId, String tool, String args,
+                                                      Set<String> offered) {
         var reply = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try {
                 var conversation = Tx.run(() -> (Conversation) Conversation.findById(convId));
                 var messages = new ArrayList<ChatMessage>();
-                DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
-                    ParallelToolExecutor.executeToolsParallel(
-                            List.of(new ToolCall("c1", "function", new FunctionCall(tool, args))),
-                            agent, convId, messages, null, null, null, new AtomicBoolean(false),
-                            new ConversationSink(conversation), offered);
-                    return null;
-                });
+                ParallelToolExecutor.executeToolsParallel(
+                        List.of(new ToolCall("c1", "function", new FunctionCall(tool, args))),
+                        agent, convId, messages, null, null, null, new AtomicBoolean(false),
+                        new ConversationSink(conversation), offered);
                 reply.complete((String) messages.getFirst().content());
             } catch (Throwable t) {
                 reply.completeExceptionally(t);

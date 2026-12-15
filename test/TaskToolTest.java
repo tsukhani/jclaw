@@ -455,6 +455,24 @@ class TaskToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void runNowFromTheOwnersDmAsksForTheReportAsTheOwners() {
+        execute("""
+                {"action":"createTask","name":"dm-run","schedule":"every 1h"}""");
+        var taskId = findTaskByName("dm-run").id;
+        var dm = Tx.run(() -> ConversationService.create(agent, "telegram", "5151").id);
+
+        var reply = OwnerTagFixture.inChat(true, dm, () -> ToolContext.withConversation(dm, () -> execute("""
+                {"action":"runNow","name":"dm-run"}""")));
+        commitAndReopen();
+        JPA.em().clear();
+
+        assertEquals("Task 'dm-run' run-now triggered. " + TaskRunReports.AGENT_NOTE, reply);
+        var task = (Task) Tx.run(() -> Task.findById(taskId));
+        assertEquals(dm, task.reportConversationId);
+        assertEquals(Boolean.TRUE, task.reportOwnerInitiated, "the owner's own DM");
+    }
+
+    @Test
     void runNowOnAPausedTaskRunsNothingAndPromisesNoReport() {
         execute("""
                 {"action":"createTask","name":"held","schedule":"every 1h"}""");
