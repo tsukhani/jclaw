@@ -9,8 +9,10 @@ import services.EventLogger;
 import services.Tx;
 
 /**
- * The batch flush {@link EventLogger#record} trips at its batch size, on a thread holding a transaction: a plain unit
- * test, unlike the transactional {@code EventLoggerTest}, so the caller's transaction is one this test opens and ends.
+ * {@link EventLogger}'s batch on a thread holding a transaction: the flush {@link EventLogger#record} trips at its batch
+ * size waits for one outside it, and a {@link EventLogger#flush} called inside it commits in a transaction of its own,
+ * which the caller's rollback cannot undo nor a failed save doom. A plain unit test, unlike the transactional
+ * {@code EventLoggerTest}, so the caller's transaction is one this test opens and ends.
  */
 class EventLoggerBatchFlushTest extends UnitTest {
 
@@ -35,7 +37,7 @@ class EventLoggerBatchFlushTest extends UnitTest {
             return EventLog.count("category = ?1", category);
         });
 
-        assertEquals(0L, seenInside, "the batch was written in the caller's transaction");
+        assertEquals(0L, seenInside, "the batch was flushed inline on a thread holding a transaction");
         assertEquals("kept", Tx.run(() -> {
             var config = Config.findByKey(callersKey);
             return config == null ? null : config.value;
@@ -43,6 +45,40 @@ class EventLoggerBatchFlushTest extends UnitTest {
         assertEquals(0L, saved(category), "the batch waits for a flush outside a transaction");
         EventLogger.flush();
         assertEquals(25L, saved(category));
+    }
+
+    @Test
+    void eventsFlushedInsideATransactionSurviveThatTransactionRollingBack() {
+        var category = "flush-rollback-" + System.nanoTime();
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            for (var i = 0; i < 3; i++) EventLogger.info(category, "event " + i);
+            EventLogger.flush();
+            throw new IllegalStateException("the caller fails after its flush");
+        }));
+
+        assertEquals("the caller fails after its flush", thrown.getMessage());
+        assertEquals(3L, saved(category));
+    }
+
+    @Test
+    void aFailedSaveInTheBatchLeavesTheCallersWriteCommitted() {
+        var batchmate = "flush-failed-save-" + System.nanoTime();
+        var callersKey = "jf1115.event-flush." + System.nanoTime();
+
+        Tx.run(() -> {
+            ConfigService.set(callersKey, "kept");
+            EventLogger.info(batchmate, "saved before the bad event fails");
+            // event_log.category is 50 characters wide, so this save fails.
+            EventLogger.warn("c".repeat(51), "an event whose save fails");
+            EventLogger.flush();
+        });
+
+        assertEquals("kept", Tx.run(() -> {
+            var config = Config.findByKey(callersKey);
+            return config == null ? null : config.value;
+        }));
+        assertEquals(0L, saved(batchmate), "the batch rolls back as one");
     }
 
     private static long saved(String category) {

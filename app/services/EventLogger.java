@@ -241,9 +241,8 @@ public class EventLogger {
         event.details = details;
         pending.add(event);
 
-        // Never inside a transaction the thread holds: flush's Tx.run would join it, so one failed save would doom the
-        // caller's work and the caller's rollback would lose other threads' events (JF-1084). EventLogFlushJob writes
-        // the batch within 30 s instead.
+        // On a thread holding a transaction, flush would hop to one of its own (a virtual thread, a second connection)
+        // every BATCH_SIZE events, which JF-1084 keeps off that path; EventLogFlushJob writes the batch within 30 s.
         if (pending.size() >= BATCH_SIZE && !JPA.isInsideTransaction()) {
             flush();
         }
@@ -288,9 +287,9 @@ public class EventLogger {
     }
 
     /**
-     * Persist all queued events in a single transaction. Call at natural
-     * boundaries (end of agent turn, end of request) or when the batch
-     * threshold is reached.
+     * Persist all queued events in one transaction of their own: a caller's rollback cannot undo them, and an event
+     * whose save fails rolls back only the batch, never the caller's transaction. Call at natural boundaries (end of
+     * agent turn, end of request) or when the batch threshold is reached.
      */
     public static void flush() {
         if (shuttingDown.get()) return;
@@ -300,7 +299,7 @@ public class EventLogger {
         if (batch.isEmpty()) return;
 
         try {
-            Tx.run(() -> { for (var ev : batch) ev.save(); });
+            Tx.inOwnTransaction(() -> { for (var ev : batch) ev.save(); });
         } catch (Exception ex) {
             Logger.warn("Failed to flush %d event logs: %s", batch.size(), ex.getMessage());
         }

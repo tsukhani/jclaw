@@ -68,7 +68,7 @@ class LatencyMetricsTest extends UnitTest {
             return LatencyMetric.count("channel = ?1", ch);
         });
 
-        assertEquals(0L, seenInside, "the batch was written in the caller's transaction");
+        assertEquals(0L, seenInside, "the batch was flushed inline on a thread holding a transaction");
         assertEquals("kept", Tx.run(() -> {
             var config = Config.findByKey(callersKey);
             return config == null ? null : config.value;
@@ -77,6 +77,41 @@ class LatencyMetricsTest extends UnitTest {
                 "the batch waits for a flush outside a transaction");
         LatencyMetricRecorder.flush();
         assertEquals(105L, (long) Tx.run(() -> LatencyMetric.count("channel = ?1", ch)));
+    }
+
+    @Test
+    void samplesFlushedInsideATransactionSurviveThatTransactionRollingBack() {
+        var ch = "lm-rb-" + System.nanoTime();
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            for (var i = 0; i < 3; i++) LatencyMetricRecorder.enqueue(null, ch, "total", i);
+            LatencyMetricRecorder.flush();
+            throw new IllegalStateException("the caller fails after its flush");
+        }));
+
+        assertEquals("the caller fails after its flush", thrown.getMessage());
+        assertEquals(3L, (long) Tx.run(() -> LatencyMetric.count("channel = ?1", ch)));
+    }
+
+    @Test
+    void aFailedSampleSaveLeavesTheCallersWriteCommitted() {
+        var batchmate = "lm-fs-" + System.nanoTime();
+        var callersKey = "jf1115.latency-flush." + System.nanoTime();
+
+        Tx.run(() -> {
+            ConfigService.set(callersKey, "kept");
+            LatencyMetricRecorder.enqueue(null, batchmate, "total", 1);
+            // latency_metric.channel is 32 characters wide, so this save fails.
+            LatencyMetricRecorder.enqueue(null, "c".repeat(33), "total", 2);
+            LatencyMetricRecorder.flush();
+        });
+
+        assertEquals("kept", Tx.run(() -> {
+            var config = Config.findByKey(callersKey);
+            return config == null ? null : config.value;
+        }));
+        assertEquals(0L, (long) Tx.run(() -> LatencyMetric.count("channel = ?1", batchmate)),
+                "the batch rolls back as one");
     }
 
     @Test

@@ -71,18 +71,20 @@ public final class LatencyMetricRecorder {
         }
     }
 
-    /** Drain and persist the queue in a single transaction. Called inline at the
-     *  batch threshold and periodically by {@code jobs.LatencyMetricFlushJob}. A flush
-     *  attempted while the JPA layer is tearing down (graceful shutdown) just fails the
-     *  Tx and logs a warn below — acceptable for best-effort stats, and decoupled from
-     *  EventLogger's shutdown flag so a test that sets it can't suppress persistence. */
+    /** Drain and persist the queue in one transaction of its own: a caller's rollback
+     *  cannot undo it, and a sample whose save fails rolls back only the batch, never the
+     *  caller's transaction. Called inline at the batch threshold and periodically by
+     *  {@code jobs.LatencyMetricFlushJob}. A flush attempted while the JPA layer is
+     *  tearing down (graceful shutdown) just fails the Tx and logs a warn below —
+     *  acceptable for best-effort stats, and decoupled from EventLogger's shutdown flag
+     *  so a test that sets it can't suppress persistence. */
     public static void flush() {
         var batch = new ArrayList<LatencyMetric>();
         LatencyMetric m;
         while ((m = pending.poll()) != null) batch.add(m);
         if (batch.isEmpty()) return;
         try {
-            Tx.run(() -> { for (var row : batch) row.save(); });
+            Tx.inOwnTransaction(() -> { for (var row : batch) row.save(); });
         } catch (Exception ex) {
             Logger.warn("Failed to flush %d latency metrics: %s", batch.size(), ex.getMessage());
         }

@@ -10,6 +10,7 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 
 import java.time.Instant;
@@ -30,23 +31,7 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
 
     @Test
     void doJobFlipsAgedRunningRowToFailed() {
-        // Seed a RUNNING SubagentRun with startedAt older than the
-        // ORPHAN_AGE_SECONDS cutoff so the recovery sweep picks it up.
-        Long orphanId = Tx.run(() -> {
-            Agent parent = AgentService.create("orphan-parent", "openrouter", "gpt-4.1");
-            Agent child = AgentService.create("orphan-child", "openrouter", "gpt-4.1");
-            Conversation pc = ConversationService.create(parent, "web", "u");
-            Conversation cc = ConversationService.create(child, "subagent", null);
-            SubagentRun run = new SubagentRun();
-            run.parentAgent = parent;
-            run.childAgent = child;
-            run.parentConversation = pc;
-            run.childConversation = cc;
-            run.status = SubagentRun.Status.RUNNING;
-            run.startedAt = Instant.now().minusSeconds(3600); // 1h ago
-            run.save();
-            return run.id;
-        });
+        Long orphanId = seedAgedRunningRun("orphan");
 
         new SubagentOrphanRecoveryJob().doJob();
 
@@ -56,6 +41,23 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
         assertNotNull(fresh.endedAt);
         assertTrue(fresh.outcome.contains("did not survive"),
                 "outcome must annotate the recovery reason: " + fresh.outcome);
+    }
+
+    @Test
+    void anEventWhoseSaveFailsDoesNotUndoTheOrphansFailedMark() {
+        Long orphanId = seedAgedRunningRun("orphan-bad-event");
+        EventLogger.clear();
+        try {
+            // event_log.category is 50 characters wide, so the job's flush meets a save that fails.
+            EventLogger.warn("c".repeat(51), "an event whose save fails");
+            // Play runs a start job's doJob() inside a transaction (JPA.withinFilter), as this Tx.run does.
+            Tx.run(() -> new SubagentOrphanRecoveryJob().doJob());
+        } finally {
+            EventLogger.clear();
+        }
+
+        assertEquals(SubagentRun.Status.FAILED,
+                Tx.run(() -> ((SubagentRun) SubagentRun.findById(orphanId)).status));
     }
 
     @Test
@@ -123,5 +125,24 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
         assertEquals(SubagentRun.Status.FAILED, Tx.run(() -> ((SubagentRun) SubagentRun.findById(ids[1])).status));
         assertEquals(0, Tx.run(() -> AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", ids[0])),
                 "a settled orphan's copy holds no MCP tool rows");
+    }
+
+    /** A RUNNING run started an hour ago, past the {@code ORPHAN_AGE_SECONDS} cutoff, so the sweep picks it up. */
+    private static Long seedAgedRunningRun(String name) {
+        return Tx.run(() -> {
+            Agent parent = AgentService.create(name + "-parent", "openrouter", "gpt-4.1");
+            Agent child = AgentService.create(name + "-child", "openrouter", "gpt-4.1");
+            Conversation pc = ConversationService.create(parent, "web", "u");
+            Conversation cc = ConversationService.create(child, "subagent", null);
+            SubagentRun run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = child;
+            run.parentConversation = pc;
+            run.childConversation = cc;
+            run.status = SubagentRun.Status.RUNNING;
+            run.startedAt = Instant.now().minusSeconds(3600);
+            run.save();
+            return run.id;
+        });
     }
 }
