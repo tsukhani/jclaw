@@ -687,6 +687,7 @@ public final class Commands {
      */
     private static Result executeBtw(Agent agent, String channelType, @Nullable Conversation current,
                                      @Nullable String question) {
+        if (agent.serviceAgent) return new Result(current, SideConversations.SERVICE_AGENT, Command.BTW);
         if (question == null || question.isBlank()) return new Result(current, BTW_USAGE, Command.BTW);
         if (current == null) return new Result(null, BTW_NO_CONVERSATION, Command.BTW);
         var outcome = SideQuestion.ask(agent, current.id, question, channelType);
@@ -706,6 +707,7 @@ public final class Commands {
      */
     private static Result executeSide(Agent agent, String channelType, String peerId, @Nullable Conversation current,
                                       @Nullable String prompt) {
+        if (agent.serviceAgent) return new Result(current, SideConversations.SERVICE_AGENT, Command.SIDE);
         if (!ChannelType.WEB.value.equals(channelType)) return new Result(current, SideConversations.WEB_ONLY, Command.SIDE);
         if (prompt == null || prompt.isBlank()) return new Result(current, SideConversations.USAGE, Command.SIDE);
         if (current == null) return new Result(null, SideConversations.NO_CONVERSATION, Command.SIDE);

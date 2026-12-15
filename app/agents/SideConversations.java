@@ -74,6 +74,13 @@ public final class SideConversations {
             + "the Queue panel opens it.";
     public static final String NOT_STARTED = "The side conversation was saved, but its first turn could not start. "
             + "Open it from the Side list to send the prompt again.";
+    /**
+     * Why a service agent takes no {@code /btw} or {@code /side} (JF-1168), and why the side threads and side
+     * conversations it already has take nothing new. Only the agent's own type counts: a subagent of a service agent
+     * is not one.
+     */
+    public static final String SERVICE_AGENT = "A service agent has no owner, so it takes no side questions or side "
+            + "conversations. Those it already has can be read but not changed.";
 
     /** A side's failure reason when nothing more is known: its last turn saved no reply. */
     public static final String NO_REPLY = "It ended without a reply.";
@@ -241,6 +248,11 @@ public final class SideConversations {
             publish(parent.id);
             return new Continuation.Continued(side.id());
         }
+    }
+
+    /** Whether {@code conversation} is a service agent's side conversation, which takes no new message (JF-1168). */
+    public static boolean readOnly(Conversation conversation) {
+        return conversation.sideOfId != null && conversation.agent.serviceAgent;
     }
 
     /**

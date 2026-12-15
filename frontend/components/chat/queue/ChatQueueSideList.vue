@@ -27,7 +27,9 @@ const props = withDefaults(defineProps<{
   timezone?: string | null
   /** M1-27's line under each side whose last Include or move was not taken. */
   notes?: Record<number, SideNote>
-}>(), { note: null, revealId: null, timezone: null, notes: () => ({}) })
+  /** Why no side here can be included or moved, and no new one started: a service agent's (JF-1168). */
+  readOnlyReason?: string | null
+}>(), { note: null, revealId: null, timezone: null, notes: () => ({}), readOnlyReason: null })
 const emit = defineEmits<{
   revealed: []
   include: [side: SideConversation]
@@ -83,6 +85,8 @@ watch(() => props.sides, () => {
   })
 })
 function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
+  // Alt+arrows reach here without the handle's menu, which a reason already disables.
+  if (props.readOnlyReason) return
   const order = props.sides.map(s => s.id)
   const from = order.indexOf(side.id)
   const to = target(order, from, where)
@@ -327,6 +331,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                   :position="index + 1"
                   :total="sides.length"
                   :still="dragging != null"
+                  :disabled-reason="readOnlyReason ?? undefined"
                   @move="moveSide(side, $event)"
                   @dragstart="onDragStart($event, side)"
                   @update:open="menuFor = $event ? side.id : menuFor === side.id ? null : menuFor"
@@ -387,6 +392,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                       <ChatQueueSideInclude
                         :subject="subject"
                         :waiting="side.state === 'running'"
+                        :unavailable="readOnlyReason"
                         @press="emit('include', side)"
                       />
                     </span>
@@ -395,7 +401,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                     v-if="notes[side.id]"
                     data-testid="queue-side-item-note"
                     class="mt-1"
-                    :note="{ tone: 'danger', text: notes[side.id]!.text, retry: notes[side.id]!.retry }"
+                    :note="{ tone: 'danger', text: notes[side.id]!.text, retry: readOnlyReason ? undefined : notes[side.id]!.retry }"
                     :retry-label="`Retry: ${subject}`"
                     retry-testid="queue-side-retry"
                     then="include"
@@ -424,7 +430,10 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
         data-testid="queue-side-hint"
         class="px-3.5 pt-1.5 text-xs text-fg-muted"
       >
-        <template v-if="sides.length">
+        <template v-if="readOnlyReason">
+          A service agent takes no new side conversation, and these can be read but not changed.
+        </template>
+        <template v-else-if="sides.length">
           <kbd class="font-mono text-fg-primary">/side</kbd> and a prompt starts another. Each runs beside this
           conversation; the order here is only the list’s.
         </template>

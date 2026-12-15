@@ -1,6 +1,7 @@
 package controllers;
 
 import agents.AgentRunner;
+import agents.SideConversations;
 import agents.TurnBroadcast;
 import agents.TurnCancellation;
 import agents.TurnFrames;
@@ -169,7 +170,10 @@ public class ApiChatController extends Controller {
         var turn = parseTurn(body);
         Long conversationId = (body.has(KEY_CONVERSATION_ID) && !body.get(KEY_CONVERSATION_ID).isJsonNull())
                 ? body.get(KEY_CONVERSATION_ID).getAsLong() : null;
-        if (conversationId != null) refuseAnotherAgentsConversation(agent, conversationId);
+        if (conversationId != null) {
+            refuseAnotherAgentsConversation(agent, conversationId);
+            if (agent.serviceAgent) refuseReadOnlySide(conversationId);
+        }
 
         var attachments = parseAttachments(body);
         var overrides = conversationId == null ? parseOverrides(body) : null;
@@ -188,6 +192,18 @@ public class ApiChatController extends Controller {
         if (owner != null && !owner.equals(agent.id)) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
                     "Conversation %d does not belong to agent %d".formatted(conversationId, agent.id));
+            throw ApiResponses.unreachable();
+        }
+    }
+
+    /** Renders a 409 and throws when the conversation is a service agent's side conversation (JF-1168). */
+    private static void refuseReadOnlySide(Long conversationId) {
+        boolean readOnly = Tx.run(() -> {
+            var conversation = ConversationService.findById(conversationId);
+            return conversation != null && SideConversations.readOnly(conversation);
+        });
+        if (readOnly) {
+            ApiResponses.error(409, ApiResponses.SIDES_READ_ONLY, SideConversations.SERVICE_AGENT);
             throw ApiResponses.unreachable();
         }
     }

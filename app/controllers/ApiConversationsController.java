@@ -995,6 +995,10 @@ public class ApiConversationsController extends Controller {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, SideConversations.NOT_HELD);
             throw ApiResponses.unreachable();
         }
+        if (conversation.agent.serviceAgent) {
+            ApiResponses.error(409, ApiResponses.SIDES_READ_ONLY, SideConversations.SERVICE_AGENT);
+            throw ApiResponses.unreachable();
+        }
         switch (SideConversations.continueExchange(conversation.agent, conversation, exchangeId)) {
             case Continuation.Continued(var sideId) -> renderJSON(gson.toJson(new SideContinuationView(sideId,
                     new SideThreadView(SideThreads.limit(), SideThreads.of(id)))));

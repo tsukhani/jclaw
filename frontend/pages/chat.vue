@@ -227,6 +227,10 @@ const {
   messages,
   refreshConversations,
 })
+// JF-1168: a service agent has no owner, so it takes no /btw or /side, and its side threads and side conversations
+// are read-only. The page leaves both commands to the server, which says so.
+const serviceAgent = computed(() => selectedAgent.value?.serviceAgent === true)
+const SERVICE_AGENT_SIDES = 'this is a service agent, so its side conversations are read-only'
 const input = ref('')
 // JCLAW-1299: the message the next send replies to, shown above the composer until sent or dismissed.
 const pendingQuote = ref<ChatQuote | null>(null)
@@ -638,9 +642,10 @@ watch(sides.outcomes, async () => {
 const sidesRunning = computed(() => queueIsOperators.value ? sides.sides.value.filter(s => s.state === 'running').length : 0)
 // By the way's Continue (JF-693): a side starts only from one of Chat's own conversations. Before the queue's read
 // names the channel, the server's refusal says so instead.
-const btwContinueRefusal = computed(() => queueChannel.value != null && !queueIsOperators.value
-  ? 'this conversation began outside Chat'
-  : null)
+const btwContinueRefusal = computed(() => {
+  if (serviceAgent.value) return SERVICE_AGENT_SIDES
+  return queueChannel.value != null && !queueIsOperators.value ? 'this conversation began outside Chat' : null
+})
 async function continueBtw(key: string) {
   if (await btw.continueAsSide(key) != null) void sides.reload()
 }
@@ -713,6 +718,7 @@ const meterCompactAt = computed(() => {
 const meterRowRevision = ref(0)
 const meterConversation = useOpenConversationRow(selectedConvoId, currentConversation, streaming, meterRowRevision)
 const sideOf = computed(() => meterConversation.value?.sideOf ?? null)
+const sideReadOnly = computed(() => serviceAgent.value && sideOf.value != null)
 /** The last row a side conversation copied from its parent, which the "Started from" divider follows; -1 for none shown. */
 const sideStartIdx = computed(() => {
   const through = meterConversation.value?.sideInheritedThrough
@@ -977,7 +983,7 @@ const {
   applyPick,
   quote: pendingQuote,
   liveChecklist,
-  askSide: text => btw.askSide(text) || sides.startSide(text),
+  askSide: text => !serviceAgent.value && (btw.askSide(text) || sides.startSide(text)),
 })
 watch(compactedTick, (tick) => {
   meterRowRevision.value = tick
@@ -1197,7 +1203,8 @@ watch(streamingMessageKey, (key) => {
 const { data: slashCommandsData } = useLazyFetch<SlashCommand[]>('/api/slash-commands', {
   default: () => [],
 })
-const slashCommands = computed(() => slashCommandsData.value ?? [])
+const slashCommands = computed(() => (slashCommandsData.value ?? [])
+  .filter(c => !serviceAgent.value || (c.name !== 'btw' && c.name !== 'side')))
 
 // JCLAW-1072: the /prompt picker's library. immediate:false — most turns never
 // open it, so chat's cold boot shouldn't pay for the fetch; loadPrompts fires
@@ -2103,8 +2110,10 @@ function exportConversation() {
               id="chat-message-input"
               ref="chatInput"
               v-model="input"
-              :placeholder="subagentTranscript ? 'Subagent transcripts are read-only' : 'Send a message...'"
-              :disabled="!!subagentTranscript"
+              :placeholder="subagentTranscript
+                ? 'Subagent transcripts are read-only'
+                : sideReadOnly ? 'A service agent\'s side conversations are read-only' : 'Send a message...'"
+              :disabled="!!subagentTranscript || sideReadOnly"
               rows="1"
               aria-label="Message input"
               class="w-full px-4 pt-4 pb-6 bg-transparent text-sm text-fg-strong
@@ -2365,7 +2374,7 @@ function exportConversation() {
                 </button>
                 <button
                   type="submit"
-                  :disabled="(!input.trim() && !attachedFiles.length) || completer.blocksSend.value"
+                  :disabled="(!input.trim() && !attachedFiles.length) || completer.blocksSend.value || sideReadOnly"
                   class="p-1.5 transition-colors
                          enabled:text-emerald-700 dark:enabled:text-emerald-400 enabled:hover:text-emerald-700 dark:enabled:hover:text-emerald-300
                          disabled:text-neutral-300 dark:disabled:text-neutral-700 disabled:cursor-not-allowed"
@@ -2510,6 +2519,7 @@ function exportConversation() {
                   :reveal-id="sides.revealId.value"
                   :timezone="queueTimezone"
                   :notes="sides.notes.value"
+                  :read-only-reason="serviceAgent ? SERVICE_AGENT_SIDES : null"
                   @revealed="sides.revealed()"
                   @include="sides.include($event)"
                   @move="(side, where) => sides.move(side, where)"
@@ -2534,6 +2544,7 @@ function exportConversation() {
               :reveal-key="btw.revealKey.value"
               :arrivals="btw.arrivals.value"
               :continue-refusal="btwContinueRefusal"
+              :read-only="serviceAgent"
               @dismiss="btw.dismiss()"
               @retry="btw.retry"
               @continue="continueBtw"

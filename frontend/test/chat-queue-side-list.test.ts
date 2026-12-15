@@ -38,6 +38,7 @@ interface ListProps {
   note?: string | null
   revealId?: number | null
   notes?: Record<number, SideNote>
+  readOnlyReason?: string | null
 }
 
 async function mountList(props: ListProps) {
@@ -394,6 +395,15 @@ describe('ChatQueueSideList', () => {
     await item(w, 9306).find('[data-testid="queue-side-retry"]').trigger('click')
 
     expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers no Retry on a read-only list, whose Include and move a second try could not take either (JF-1168)', async () => {
+    const retry = vi.fn()
+    const w = await mountList({ sides: [ANSWERED, FAILED], readOnlyReason: 'this is a service agent, so its side conversations are read-only',
+      notes: { 9306: { text: 'Couldn’t include it: JClaw didn’t answer. Nothing changed.', retry } } })
+
+    expect(words(item(w, 9306).find('[data-testid="queue-side-item-note"]'))).toBe('Couldn’t include it: JClaw didn’t answer. Nothing changed.')
+    expect(item(w, 9306).find('[data-testid="queue-side-retry"]').exists()).toBe(false)
   })
 
   it('puts focus back on the side\'s Include once its Retry leaves with the note', async () => {

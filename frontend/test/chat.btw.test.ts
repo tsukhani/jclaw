@@ -1491,6 +1491,25 @@ describe('Continue as a side conversation (JF-693)', () => {
       .toBe('Continue as a side conversation: this conversation began outside Chat'))
   })
 
+  it('offers Continue unavailable on a service agent\'s conversation, whose thread can be dismissed but takes no new question (JF-1168)', async () => {
+    registerEndpoint('/api/agents', () => [
+      { id: 1, name: 'desk', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+        enabled: true, isMain: false, thinkingMode: null, providerConfigured: true, serviceAgent: true },
+    ])
+    const component = await openChat()
+    const button = continueButton(component, 41)
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(continues).toBe(0)
+    expect(button.attributes('aria-description'))
+      .toBe('Unavailable: this is a service agent, so its side conversations are read-only')
+    expect(text(component, '[data-testid="chat-btw-cap"]'))
+      .toBe('Keeps the last 20, for a day after the last question. A service agent takes no new side question.')
+    expect(component.find('[data-testid="chat-btw-dismiss"]').exists()).toBe(true)
+  })
+
   it('shows an exchange another tab continued as its link once the thread is read again', async () => {
     const component = await openChat()
     thread = { limit: 20, exchanges: [exchange(40, OTHER, 'Fourteen.'), { ...exchange(41, ASKED, ANSWER), sideId: SIDE }] }

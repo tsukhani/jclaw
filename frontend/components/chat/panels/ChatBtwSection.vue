@@ -21,6 +21,8 @@ const props = defineProps<{
   arrivals: number
   /** Why no side conversation starts from the open conversation; null when one can. */
   continueRefusal: string | null
+  /** The agent is a service agent, whose thread can be read and dismissed but takes no new question (JF-1168). */
+  readOnly?: boolean
 }>()
 const emit = defineEmits<{ dismiss: [], retry: [key: string], continue: [key: string], revealed: [] }>()
 
@@ -337,8 +339,13 @@ const now = () => Date.now()
       data-testid="chat-btw-cap"
       class="mx-3 mt-3 pt-2 border-t border-neutral-200 dark:border-neutral-700/70 text-xs text-fg-muted"
     >
-      Keeps the last {{ limit }}, for a day after the last question. Type
-      <kbd class="font-mono text-fg-primary">/btw</kbd> and a question to ask another.
+      Keeps the last {{ limit }}, for a day after the last question.
+      <template v-if="readOnly">
+        A service agent takes no new side question.
+      </template>
+      <template v-else>
+        Type <kbd class="font-mono text-fg-primary">/btw</kbd> and a question to ask another.
+      </template>
     </p>
   </ChatRailSection>
 </template>

@@ -261,6 +261,106 @@ describe('Side conversations in Chat (JF-233)', () => {
     expect(component.find('[data-testid="chat-side-start-divider"]').exists()).toBe(false)
   })
 
+  // ── JF-1168 ──
+
+  describe('on a service agent, which has no owner', () => {
+    const READ_ONLY = 'this is a service agent, so its side conversations are read-only'
+    const SERVICE = 'A service agent has no owner, so it takes no side questions or side conversations. '
+      + 'Those it already has can be read but not changed.'
+    const agent = (serviceAgent: boolean) => [{ id: 1, name: 'desk', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: false, thinkingMode: null, providerConfigured: true, serviceAgent }]
+    beforeEach(() => {
+      registerEndpoint('/api/agents', () => agent(true))
+      registerEndpoint('/api/slash-commands', () => [
+        { literal: '/btw', name: 'btw', description: 'Ask a side question' },
+        { literal: '/help', name: 'help', description: 'List the commands' },
+        { literal: '/side', name: 'side', description: 'Start a side conversation' },
+      ])
+    })
+
+    async function menuFor(component: VueWrapper) {
+      await component.find<HTMLTextAreaElement>('#chat-message-input').setValue('/')
+      await flushPromises()
+      await vi.waitFor(() => expect(component.find('[data-testid="composer-completer"]').exists()).toBe(true))
+      return component.findAll('[data-testid="composer-completer"] [role="option"]').map(r => r.findAll('span')[0]!.text())
+    }
+
+    it('leaves /btw and /side to the server, which says why in the transcript, and starts nothing on the page', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'command', conversationId: PARENT, content: SERVICE, saved: false }))
+      const component = await openChat(PARENT)
+      await vi.waitFor(() => expect(sideReads).toBe(1))
+
+      await send(component, '/btw what changed overnight?')
+      await vi.waitFor(() => expect(transcript(component)).toContain(SERVICE))
+      await send(component, `/side ${PROMPT}`)
+      await vi.waitFor(() => expect(bodies).toHaveLength(2))
+
+      expect(bodies.map(b => b.message)).toEqual(['/btw what changed overnight?', `/side ${PROMPT}`])
+      expect(component.find('[data-testid="chat-btw-question"]').exists()).toBe(false)
+      expect(sideItems(component)).toEqual([])
+    })
+
+    it('offers neither /btw nor /side in the "/" menu, which a personal agent\'s offers', async () => {
+      const service = await openChat(PARENT)
+      const serviceMenu = await menuFor(service)
+      service.unmount()
+      registerEndpoint('/api/agents', () => agent(false))
+      clearNuxtData()
+      const personal = await openChat(PARENT)
+
+      expect([serviceMenu, await menuFor(personal)]).toEqual([['/help'], ['/btw', '/help', '/side']])
+    })
+
+    it('shows the Side list read-only: Include and the handle say why, and neither a click nor Alt+arrows sends anything', async () => {
+      sides = [
+        { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+        { id: 9299, title: 'Price the rooms', state: 'failed', at: '2026-12-05T07:26:40Z', reason: 'It ended without a reply.' },
+      ]
+      const posts: string[] = []
+      for (const verb of ['include', 'move']) {
+        registerEndpoint(`/api/conversations/${PARENT}/sides/9306/${verb}`, {
+          method: 'POST',
+          handler: () => {
+            posts.push(verb)
+            return { result: 'done' }
+          },
+        })
+      }
+      const component = await openChat(PARENT)
+      await vi.waitFor(() => expect(sideItems(component)).toEqual(['9306 answered', '9299 failed']), { timeout: 3000 })
+      const include = component.find('[data-testid="queue-side-9306"] [data-testid="queue-side-include"]')
+      const handle = component.find('[data-testid="queue-side-9306"] [data-testid="queue-item-handle"]')
+
+      await include.trigger('click')
+      await handle.trigger('keydown', { key: 'ArrowDown', altKey: true })
+      await flushPromises()
+
+      expect(posts).toEqual([])
+      expect(sideItems(component)).toEqual(['9306 answered', '9299 failed'])
+      expect([include.attributes('aria-description'), handle.attributes('aria-description')])
+        .toEqual([`Unavailable: ${READ_ONLY}`, `Unavailable: ${READ_ONLY}`])
+      expect(words(component, '[data-testid="queue-side-hint"]'))
+        .toBe('A service agent takes no new side conversation, and these can be read but not changed.')
+    })
+
+    it('keeps its side conversation read-only in the composer, while its own conversation takes messages', async () => {
+      listed = [row(SIDE, PROMPT, { sideOf: { id: PARENT, title: 'Plan the migration', deleted: false }, sideInheritedThrough: 41 }),
+        row(PARENT, 'Plan the migration')]
+      const component = await openChat(SIDE)
+      await vi.waitFor(() => expect(component.find('[data-testid="side-conversation-banner"]').exists()).toBe(true))
+      const composer = () => component.find<HTMLTextAreaElement>('#chat-message-input')
+      const onSide = [composer().attributes('placeholder'), composer().element.disabled]
+
+      await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(PARENT)
+      await flushPromises()
+
+      expect([onSide, [composer().attributes('placeholder'), composer().element.disabled]]).toEqual([
+        ['A service agent\'s side conversations are read-only', true],
+        ['Send a message...', false],
+      ])
+    })
+  })
+
   // ── JF-692 ──
 
   it('includes an answered side\'s answer from the Side list, and moves a side from it, through the server', async () => {

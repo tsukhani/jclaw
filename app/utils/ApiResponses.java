@@ -125,6 +125,8 @@ public final class ApiResponses {
     public static final String SIDE_ALREADY_INCLUDED = "side_already_included";
     /** 409 — sending an included answer again found a reply running in its conversation (JF-692). */
     public static final String REPLY_RUNNING = "reply_running";
+    /** 409 — a service agent's side questions and side conversations take nothing new (JF-1168). */
+    public static final String SIDES_READ_ONLY = "sides_read_only";
 
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";

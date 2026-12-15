@@ -272,6 +272,7 @@ public class ApiConversationQueueController extends Controller {
     @NoTransaction
     public static void requeueInterrupted(Long id, @Nullable Long entryId) {
         requireWebConversation(id, HISTORY_WEB_ONLY);
+        if (SideConversations.readOnly(conversation(id))) readOnlySides();
         var requeued = InterruptedRequests.requeue(id, requireItemId(entryId));
         switch (requeued.result()) {
             case GONE -> interruptedGone();
@@ -324,7 +325,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
     @NoTransaction
     public static void includeSide(Long id, @Nullable Long sideId) {
-        conversationChannel(id);
+        refuseServiceAgents(id);
         switch (SideConversations.include(id, requireSideId(sideId))) {
             case QUEUED -> renderJSON(GSON.toJson(new ResultResponse("queued")));
             case STARTED -> renderJSON(GSON.toJson(new ResultResponse("started")));
@@ -353,7 +354,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Regenerate on the chat page; Include itself is the operator's alone")
     @NoTransaction
     public static void requeueMessage(Long id, @Nullable Long mid) {
-        conversationChannel(id);
+        refuseServiceAgents(id);
         if (mid == null) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The message id is not a number.");
             throw ApiResponses.unreachable();
@@ -384,7 +385,7 @@ public class ApiConversationQueueController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Side list on the chat page; /side itself is the operator's alone")
     @NoTransaction
     public static void moveSide(Long id, @Nullable Long sideId) {
-        conversationChannel(id);
+        refuseServiceAgents(id);
         long side = requireSideId(sideId);
         var move = readMove(JsonBodyReader.readJsonBody(), "side conversation");
         boolean moved;
@@ -454,12 +455,26 @@ public class ApiConversationQueueController extends Controller {
     }
 
     private static String conversationChannel(Long id) {
+        return conversation(id).channelType;
+    }
+
+    private static Conversation conversation(Long id) {
         Conversation conversation = Tx.run(() -> ConversationService.findById(id));
         if (conversation == null) {
             notFound();
             throw ApiResponses.unreachable();
         }
-        return conversation.channelType;
+        return conversation;
+    }
+
+    /** 404s a missing conversation, and 409s a service agent's: its side conversations take nothing new (JF-1168). */
+    private static void refuseServiceAgents(Long id) {
+        if (conversation(id).agent.serviceAgent) readOnlySides();
+    }
+
+    private static void readOnlySides() {
+        ApiResponses.error(409, ApiResponses.SIDES_READ_ONLY, SideConversations.SERVICE_AGENT);
+        throw ApiResponses.unreachable();
     }
 
     private static AssertionError sendersOnly(String channel) {
