@@ -16,6 +16,7 @@ import services.BreakerAlarms;
 import services.ConfigService;
 import services.ConversationService;
 import services.DeliveryDispatcher;
+import services.DependencyHealth;
 import services.EventLogger;
 import services.LoadTestRunner;
 import services.OperatorAlerts;
@@ -913,6 +914,247 @@ class OperatorAlertsTest extends UnitTest {
         assertNull(record(LlmResilience.breakerName(standing)));
     }
 
+    // ── JF-1078: an outage's record commits on its own, whatever becomes of the caller's transaction ──
+
+    @Test
+    void anOutageAnnouncedInACallersTransactionThatRollsBackKeepsItsRecordAndEndsWithTheRestartMessage() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            inACallersTransactionThatRollsBack(() -> failThrice(LlmResilience.breakerFor(provider)));
+            assertEquals(subject, record(name), "the record stays with the alert sent");
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anOutageEndedInACallersTransactionThatRollsBackLeavesNoRecordSoARestartSendsNothingMore() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            failThrice(breaker);
+            inACallersTransactionThatRollsBack(() -> closeThroughProbes(breaker));
+            assertNull(record(name), "the record stays deleted with the recovery sent");
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent("JClaw: " + BreakerAlarms.describe(subject, recover()), false)), sent);
+    }
+
+    @Test
+    void anMcpServerStoppedInACallersTransactionThatRollsBackLeavesNoRecordSoARestartSendsNothing() {
+        var server = mcpServer();
+        var name = McpConnectionManager.BREAKER_PREFIX + server;
+        var subject = "MCP server '" + server + "'";
+
+        var sent = sentNaming(server, () -> {
+            failThrice(McpConnectionManager.breaker(server));
+            inACallersTransactionThatRollsBack(() -> McpConnectionManager.stop(server));
+            assertNull(record(name), "the stop's delete stays");
+            assertFalse(OperatorAlerts.outageAnnounced(name));
+            restart(name);
+            McpConnectionManager.breaker(server).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true)), sent);
+    }
+
+    @Test
+    void aRestoredOutageEndedInACallersTransactionThatRollsBackSendsItsRestartMessageOnceAndLeavesNoRecord() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            inACallersTransactionThatRollsBack(() -> OperatorAlerts.onBreakerSucceeded(name));
+            assertNull(record(name), "the end's delete stays");
+            restart(name);
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+    }
+
+    @Test
+    void anInterruptedCallerInATransactionStillGetsItsAlertAndRecordAndKeepsItsInterrupt() {
+        var name = breaker();
+
+        try {
+            Tx.run(() -> {
+                Thread.currentThread().interrupt();
+                assertEquals("JClaw alert: " + BreakerAlarms.describe(SUBJECT, trip()),
+                        OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
+                assertTrue(Thread.interrupted(), "the caller's interrupt is put back");
+            });
+        } finally {
+            // A failed run must not leave the test thread interrupted for the cleanup and the classes after it.
+            Thread.interrupted();
+        }
+
+        assertEquals(SUBJECT, record(name));
+    }
+
+    @Test
+    void aRestoreWhoseReadFailsInACallersTransactionLetsTheCallersWritesCommitAndTheNextEventRestores() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var callersKey = "alerts-test.callers-write-" + System.nanoTime();
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            Tx.run(() -> {
+                ConfigService.set(callersKey, "kept");
+                OperatorAlerts.failRecordReadsForTest(true);
+                try {
+                    assertFalse(OperatorAlerts.outageAnnounced(name), "control: the read failed, so nothing was restored");
+                } finally {
+                    OperatorAlerts.failRecordReadsForTest(false);
+                }
+                assertTrue(OperatorAlerts.outageAnnounced(name), "the next event restored the records");
+            });
+            assertEquals("kept", stored(callersKey), "the failed read left the caller's transaction to commit");
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aRestoreInACallersTransactionThatRollsBackStillDropsAGoneProvidersRecordAndLeavesALiveOneToItsBreaker() {
+        var gone = provider();
+        var live = provider();
+        var goneName = LlmResilience.breakerName(gone);
+        var liveName = LlmResilience.breakerName(live);
+        var liveCheckState = DependencyHealth.STATE_KEY_PREFIX + "provider-" + live + DependencyHealth.STATE_KEY_SUFFIX;
+        sentNaming("alerts-llm-", () -> {
+            failThrice(LlmResilience.breakerFor(gone));
+            failThrice(LlmResilience.breakerFor(live));
+        });
+        assertEquals("LLM provider '" + gone + "'", record(goneName), "control: the outage was announced");
+        ConfigService.set(liveCheckState, DependencyHealth.DOWN);
+        ConfigService.delete("provider." + gone + ".baseUrl");
+        ConfigService.delete("provider." + gone + ".apiKey");
+        ProviderRegistry.refresh();
+        restart(goneName);
+        restart(liveName);
+
+        inACallersTransactionThatRollsBack(() -> assertTrue(OperatorAlerts.outageAnnounced(liveName)));
+
+        assertNull(record(goneName), "the gone provider's record stays dropped");
+        assertEquals(DependencyHealth.WORKING, stored(liveCheckState), "the live provider's check stays left to its breaker");
+        assertTrue(OperatorAlerts.outageAnnounced(liveName));
+        assertFalse(OperatorAlerts.outageAnnounced(goneName));
+    }
+
+    @Test
+    void anOutageWhoseRecordCannotBeWrittenIsNotAnnouncedAndItsNextOpeningIs() {
+        var name = breaker();
+        var reopened = move(State.HALF_OPEN, State.OPEN, Reason.PROBE_FAILED);
+
+        OperatorAlerts.failRecordWritesForTest(true);
+        List<EventLogger.Captured> events;
+        try {
+            events = EventLogger.captureForTest(() -> {
+                var thrown = assertThrows(IllegalStateException.class,
+                        () -> OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
+                assertEquals("the record was not written (test)", thrown.getMessage());
+            });
+        } finally {
+            OperatorAlerts.failRecordWritesForTest(false);
+        }
+        assertEquals(List.of("WARN OPERATOR_ALERT The alert of " + name + "'s outage was held back because its record"
+                        + " was not written: java.lang.IllegalStateException: the record was not written (test)"),
+                events.stream().filter(e -> e.category().equals(OperatorAlerts.CATEGORY))
+                        .map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+        assertFalse(OperatorAlerts.outageAnnounced(name));
+        assertNull(record(name));
+
+        assertEquals("JClaw alert: " + BreakerAlarms.describe(SUBJECT, reopened),
+                OperatorAlerts.breakerAlert(name, SUBJECT, reopened));
+        assertEquals(SUBJECT, record(name));
+        assertTrue(OperatorAlerts.outageAnnounced(name));
+    }
+
+    @Test
+    void anOutageWhoseRecordCannotBeWrittenSendsNothingWhenItOpensOrWhenItEnds() {
+        ConfigService.set("llm.breaker.wait-seconds", "0");
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+
+        var sent = sentNaming(provider, () -> {
+            var breaker = LlmResilience.breakerFor(provider);
+            OperatorAlerts.failRecordWritesForTest(true);
+            try {
+                failThrice(breaker);
+            } finally {
+                OperatorAlerts.failRecordWritesForTest(false);
+            }
+            assertEquals(State.OPEN, breaker.state(), "control: the breaker opened");
+            closeThroughProbes(breaker);
+        });
+
+        assertEquals(List.of(), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void anOutageAnnouncedAndEndedInACallersOpenTransactionIsSeenAtOnceByAnotherThread() {
+        var name = breaker();
+
+        Tx.run(() -> {
+            assertNotNull(OperatorAlerts.breakerAlert(name, SUBJECT, trip()));
+            assertEquals(SUBJECT, SeparateTx.run(() -> record(name)));
+            assertNotNull(OperatorAlerts.breakerAlert(name, SUBJECT, recover()));
+            assertNull(SeparateTx.run(() -> record(name)));
+        });
+    }
+
+    @Test
+    void anOutageAnnouncedOnAThreadWithNoTransactionIsRecordedOnThatThread() {
+        var plain = breaker();
+        var inATransaction = breaker();
+
+        assertNotNull(at(T0, plain, trip()));
+        Tx.run(() -> assertNotNull(at(T0, inATransaction, trip())));
+
+        assertEquals(T0, updatedAt(plain), "written under the caller's clock binding, so on the caller's thread");
+        assertNotEquals(T0, updatedAt(inATransaction), "control: a write on a thread of its own reads the system clock");
+    }
+
+    /** Run {@code body} in a transaction of the test thread's own that then rolls back, as a request's that throws. */
+    private static void inACallersTransactionThatRollsBack(Runnable body) {
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            assertTrue(JPA.isInsideTransaction(), "control: the body runs in the caller's transaction");
+            body.run();
+            throw new IllegalStateException("the caller's transaction rolls back");
+        }));
+        assertEquals("the caller's transaction rolls back", thrown.getMessage());
+    }
+
+    private static Instant updatedAt(String name) {
+        return ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name).updatedAt();
+    }
+
     @Test
     void aFailedOccurrenceNamesTheTaskTheErrorAndWhenItRunsAgain() {
         var next = ZonedDateTime.of(2026, 9, 23, 9, 0, 0, 0, ZoneId.of("UTC"));
@@ -1285,7 +1527,12 @@ class OperatorAlertsTest extends UnitTest {
 
     /** The stored record of breaker {@code name}'s announced outage, read from the database: its subject, or null. */
     private static String record(String name) {
-        var entry = ConfigService.entry(OperatorAlerts.BREAKER_KEY_PREFIX + name);
+        return stored(OperatorAlerts.BREAKER_KEY_PREFIX + name);
+    }
+
+    /** The value of config key {@code key} read from the database, or null. */
+    private static String stored(String key) {
+        var entry = ConfigService.entry(key);
         return entry == null ? null : entry.value();
     }
 
