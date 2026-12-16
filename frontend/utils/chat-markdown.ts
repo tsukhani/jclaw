@@ -110,6 +110,26 @@ chatRenderer.code = (token: Tokens.Code) => {
   return codeBlock(token)
 }
 
+// Models often write a URL in backticks, and Markdown never links inside code (JF-1200), so a span holding only an
+// http(s) URL becomes a link around its code. Inside a link's own text it stays code: an anchor cannot nest.
+const URL_ONLY = /^https?:\/\/\S+$/i
+let inLinkText = false
+const renderLink = chatRenderer.link.bind(chatRenderer)
+chatRenderer.link = (token: Tokens.Link) => {
+  inLinkText = true
+  try {
+    return renderLink(token)
+  }
+  finally {
+    inLinkText = false
+  }
+}
+const renderCodespan = chatRenderer.codespan.bind(chatRenderer)
+chatRenderer.codespan = (token: Tokens.Codespan) => {
+  const code = renderCodespan(token)
+  return !inLinkText && URL_ONLY.test(token.text) ? `<a href="${attr(token.text)}">${code}</a>` : code
+}
+
 // Its own instance keeps math off the skills page and the guide. Dollar math follows Pandoc's rule — the
 // opening $ is followed by a non-space, the closing one follows a non-space and precedes no digit — so
 // "$5 and $10" stays prose and "(none can be $2$)" still closes. `\(…\)`/`\[…\]` need a rule of their

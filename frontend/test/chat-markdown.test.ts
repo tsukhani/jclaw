@@ -141,3 +141,33 @@ describe('renderMarkdown task lists', () => {
       '<ul>\n<li><p><input disabled="" type="checkbox"> open</p>\n</li>\n<li><p><input checked="" disabled="" type="checkbox"> done</p>\n</li>\n</ul>\n')
   })
 })
+
+describe('renderMarkdown URL code spans (JF-1200)', () => {
+  it('links a code span that holds only a URL, in a new tab as a bare URL opens', () => {
+    expect(renderMarkdown('Go to `https://example.com/a?b=1&c=2` now.', 7)).toBe(
+      '<p>Go to <a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">'
+      + '<code>https://example.com/a?b=1&amp;c=2</code></a> now.</p>\n')
+  })
+
+  it('leaves a code span that only contains a URL as plain code', () => {
+    expect(renderMarkdown('Run `curl https://example.com` first.', 7))
+      .toBe('<p>Run <code>curl https://example.com</code> first.</p>\n')
+  })
+
+  it('leaves a code span with another scheme as plain code', () => {
+    expect(renderMarkdown('`ftp://example.com/f` and `javascript:alert(1)`', 7))
+      .toBe('<p><code>ftp://example.com/f</code> and <code>javascript:alert(1)</code></p>\n')
+  })
+
+  it('keeps a URL code span that is already a link\'s text inside that one link', () => {
+    expect(renderMarkdown('[`https://example.com`](https://example.com/docs)', 7)).toBe(
+      '<p><a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">'
+      + '<code>https://example.com</code></a></p>\n')
+  })
+
+  it('leaves a fenced block that holds only a URL a code block', () => {
+    expect(renderMarkdown('```\nhttps://example.com\n```', 7)).toBe(
+      '<div class="code-block"><button type="button" class="code-copy">Copy</button>'
+      + '<pre tabindex="0"><code>https://example.com\n</code></pre>\n</div>')
+  })
+})
