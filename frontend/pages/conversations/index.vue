@@ -727,9 +727,17 @@ const columns: DataTableColumn<Conversation>[] = [
           }, 'subagent'),
         )
       }
-      if (convo.running) children.push(h(ConversationRunningBadge, { since: convo.runningSince }))
-      if (convo.backgroundGoing) children.push(h(ConversationBackgroundBadge, { count: convo.backgroundGoing }))
-      const nameLine = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
+      const badges = [
+        ...(convo.running ? [h(ConversationRunningBadge, { since: convo.runningSince })] : []),
+        ...(convo.backgroundGoing ? [h(ConversationBackgroundBadge, { count: convo.backgroundGoing })] : []),
+      ]
+      const name = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
+      // The badges wrap under the name rather than widen the column: the table sizes columns to their content, and a
+      // row with both badges pushed Actions past the edge of a 1400 px window.
+      const nameLine = badges.length
+        ? h('span', { class: 'inline-flex flex-wrap items-center gap-x-1.5 gap-y-1' },
+            [name, h('span', { class: 'inline-flex items-center gap-1.5' }, badges)])
+        : name
       const editing = taggingId.value === convo.id
       if (!convo.tags?.length && !editing) return nameLine
       return h('div', { class: 'flex flex-col gap-1' }, [nameLine, h(ConversationTags, {

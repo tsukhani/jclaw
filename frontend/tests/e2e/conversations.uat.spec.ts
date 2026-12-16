@@ -71,6 +71,31 @@ test.describe('UAT-8 conversations', () => {
     expect(listedRows.some(r => pinnedIds.has(r.id))).toBe(false)
   })
 
+  test('a running row with both badges keeps the Actions column in view, wrapping the badges only when it must', async ({ page }) => {
+    // No install can hold a row in this state on demand, so the Running request is answered here; nothing is written.
+    const since = new Date(Date.now() - 65_000).toISOString()
+    await page.route(u => u.pathname === '/api/conversations' && u.searchParams.get('active') === 'true', route =>
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'x-total-count': '1' }, body: JSON.stringify([{
+        id: 990001, agentId: 1, agentName: 'main', channelType: 'web', peerId: 'admin', messageCount: 4,
+        preview: 'A long first message that the name column has to truncate', createdAt: since, updatedAt: since,
+        tags: [], running: true, runningSince: since, backgroundGoing: 2,
+      }]) }))
+    const running = page.getByTestId('running-conversations')
+    const layout = () => running.evaluate((section) => {
+      const box = section.querySelector('[data-slot="table-container"]')!
+      const name = section.querySelector('tbody span.text-fg-primary.truncate')!.getBoundingClientRect()
+      const badge = section.querySelector('[data-testid="running-badge"]')!.getBoundingClientRect()
+      return { overflowPx: box.scrollWidth - box.clientWidth, badgesOnNameLine: badge.top < name.bottom }
+    })
+
+    for (const [width, badgesOnNameLine] of [[1280, false], [1400, false], [1920, true]] as const) {
+      await page.setViewportSize({ width, height: 900 })
+      await gotoPage(page, '/conversations')
+      await expect(running.getByTestId('background-badge')).toHaveText('2 in background')
+      expect(await layout(), `${width} px window`).toEqual({ overflowPx: 0, badgesOnNameLine })
+    }
+  })
+
   test('channel facet is accepted by the filter parser', async ({ page }) => {
     await gotoPage(page, '/conversations')
     await applyFilter(page, 'channel:web')
