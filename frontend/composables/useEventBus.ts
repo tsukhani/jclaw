@@ -7,6 +7,8 @@
  *   on('skill.promoted', (data) => { ... })
  */
 
+import { restartRetryDelay } from '~/utils/restart-retry'
+
 // Handlers receive the event payload plus the concrete event type. The type
 // arg lets a single wildcard subscriber (e.g. `codingrun.*`) branch on which
 // member fired; exact-match subscribers can ignore it.
@@ -53,15 +55,26 @@ function connect() {
     connected = false
     eventSource?.close()
     eventSource = null
-
-    // Stop retrying after 10 consecutive failures
-    if (reconnectAttempts >= 10) return
-
-    // Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
-    const delay = Math.min(5000 * Math.pow(2, reconnectAttempts), 60000)
-    reconnectAttempts++
-    setTimeout(connect, delay)
+    void scheduleReconnect()
   }
+}
+
+async function scheduleReconnect() {
+  // A restart's tries count against nothing: the chat's stream reopens when the bus does, so a backoff grown through
+  // the outage would leave its turn on screen long after JClaw is back.
+  const restarting = await restartRetryDelay()
+  if (restarting != null) {
+    setTimeout(connect, restarting)
+    return
+  }
+
+  // Stop retrying after 10 consecutive failures
+  if (reconnectAttempts >= 10) return
+
+  // Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
+  const delay = Math.min(5000 * Math.pow(2, reconnectAttempts), 60000)
+  reconnectAttempts++
+  setTimeout(connect, delay)
 }
 
 function callHandlers(set: Set<EventHandler> | undefined, data: unknown, type: string) {

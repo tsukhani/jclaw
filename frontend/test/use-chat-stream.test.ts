@@ -1991,6 +1991,63 @@ describe('useChatStream', () => {
     })
   })
 
+  describe('a stream a restart cut off (JF-1187)', () => {
+    it('reconnects as soon as the event bus does, mid-backoff, and drops the turn the restart ended', async () => {
+      vi.useFakeTimers()
+      try {
+        const readQueue = vi.fn(async () => BUSY)
+        const deps = onConversation(42, { readQueue })
+        await mountStream(deps)
+        const first = streamOn(42)
+        first.open()
+        first.send({ type: 'init', conversationId: 42 }, '7')
+        first.send({ type: 'token', content: 'Restart requested and accepted' }, '8')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(deps.streaming.value).toBe(true)
+
+        // The restart narrator's 503: the browser gives up, and the stream waits 5 s before its next try.
+        first.fail()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(openStreamsOn(42)).toEqual([])
+
+        readQueue.mockResolvedValue(IDLE)
+        for (const handler of bus.openHandlers) handler()
+        const back = streamOn(42)
+        expect(back.url).toBe('/api/conversations/42/stream?caughtUp=true&lastEventId=8')
+        back.open()
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(deps.streaming.value).toBe(false)
+        expect(deps.messages.value).toEqual([])
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(FakeEventSource.all.filter(s => s.url.startsWith('/api/conversations/42/'))).toEqual([first, back])
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('stays closed when the event bus reconnects after the page left the conversation', async () => {
+      vi.useFakeTimers()
+      try {
+        const deps = onConversation(42)
+        await mountStream(deps)
+        streamOn(42).fail()
+        deps.selectedConvoId.value = null
+        deps.followedConvoId.value = null
+        await vi.advanceTimersByTimeAsync(0)
+
+        for (const handler of bus.openHandlers) handler()
+        await vi.advanceTimersByTimeAsync(60_000)
+
+        expect(FakeEventSource.all.filter(s => s.url.startsWith('/api/conversations/42/'))).toHaveLength(1)
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   describe('leaving and Stop', () => {
     it('closes the stream on a switch and on unmount, without stopping the turn', async () => {
       const stopped = vi.fn(() => ({ stopped: true }))

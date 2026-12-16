@@ -29,7 +29,7 @@ export interface UseConversationStream {
   open: (conversationId: number) => void
   /** Stop following; the turn on the server keeps running. */
   close: () => void
-  /** Retry a stream that gave up, from the last id it got; anything else is left as it is. */
+  /** Reconnect a stream that gave up or waits on a retry, from the last id it got; an open or closed one is left as it is. */
   reopen: () => void
 }
 
@@ -42,8 +42,8 @@ const MAX_ATTEMPTS = 10
  * frames every turn of the conversation publishes, the tab's own included. A dropped connection the browser retries
  * itself sends `Last-Event-ID`, so the server answers with what was missed or a `resync`; one it gave up on, after an
  * error status, is reopened with the last id as `lastEventId`, backing off as the event bus does (5 s doubling to
- * 60 s, ten tries). One that gave up waits for {@link UseConversationStream.reopen}. Closed on switch, New Chat and
- * unmount; closing never stops a turn.
+ * 60 s, ten tries). {@link UseConversationStream.reopen} cuts a wait short and reconnects one that gave up. Closed on
+ * switch, New Chat and unmount; closing never stops a turn.
  */
 export function useConversationStream(handlers: ConversationStreamHandlers): UseConversationStream {
   const conversationId = ref<number | null>(null)
@@ -120,7 +120,9 @@ export function useConversationStream(handlers: ConversationStreamHandlers): Use
   }
 
   function reopen() {
-    if (conversationId.value == null || source != null || retry != null) return
+    if (conversationId.value == null || source != null) return
+    if (retry != null) clearTimeout(retry)
+    retry = null
     attempts = 0
     up.value = true
     connect()

@@ -382,7 +382,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   watch(stream.replaying, (replaying) => {
     if (deps.streamReplaying) deps.streamReplaying.value = replaying
   }, { flush: 'sync', immediate: true })
-  // A stream that gave up tries again once the event bus is back.
+  // A stream that gave up, or waits on a retry, tries again once the event bus is back: JClaw is answering again.
   useEventBus().onOpen(() => stream.reopen())
 
   /** No merge may give the open bubble a saved row's id: it is still streaming, and its reply is not saved yet. */
