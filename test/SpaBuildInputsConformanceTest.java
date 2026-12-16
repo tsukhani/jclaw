@@ -26,7 +26,16 @@ class SpaBuildInputsConformanceTest extends UnitTest {
 
     /** The pathspecs the gate hands `git ls-files`, i.e. the roots it probes for staleness. */
     private static final Pattern GATE_ROOTS_LINE = Pattern.compile("ls-files -z[^\n]*? -- ([^\n]*)");
-    private static final Pattern PATHSPEC = Pattern.compile("[A-Za-z0-9_./-]+");
+    /** The shell reads a backslash before a newline as one line, and the gate's command spans two. */
+    private static final Pattern CONTINUATION = Pattern.compile("\\\\\n\\s*");
+    private static final String EXCLUDE = ":(exclude)";
+
+    /** What the gate probes: the files under {@code roots}, less those under {@code excluded}. */
+    private record GateScope(List<Path> roots, List<Path> excluded) {
+        boolean sees(Path input) {
+            return roots.stream().anyMatch(input::startsWith) && excluded.stream().noneMatch(input::startsWith);
+        }
+    }
 
     /** A static import whose specifier climbs out of its own directory. */
     private static final Pattern ESCAPING_IMPORT = Pattern.compile("from\\s+'((?:\\.\\./)+[^']+)'");
@@ -43,26 +52,33 @@ class SpaBuildInputsConformanceTest extends UnitTest {
     }
 
     /** The directories the gate probes for staleness, read from the script itself. */
-    private static List<Path> gateRoots() throws IOException {
-        var script = Files.readString(repo().resolve("jclaw.sh"));
+    private static GateScope gateScope() throws IOException {
+        var script = CONTINUATION.matcher(Files.readString(repo().resolve("jclaw.sh"))).replaceAll(" ");
         var line = GATE_ROOTS_LINE.matcher(script);
         assertTrue(line.find(), "the SPA staleness gate no longer lists its roots with git ls-files — update this test with it");
         var roots = new ArrayList<Path>();
-        var m = PATHSPEC.matcher(line.group(1));
-        while (m.find()) {
-            // The pathspecs run until the redirect that closes the command.
-            if (m.group().startsWith("2")) {
+        var excluded = new ArrayList<Path>();
+        for (var word : line.group(1).trim().split("\\s+")) {
+            // The pathspecs run until the redirect or pipe that closes the command.
+            if (word.startsWith("2>") || word.equals("|")) {
                 break;
             }
-            roots.add(repo().resolve(m.group()).normalize());
+            var spec = word.replace("'", "").replace("\"", "");
+            if (spec.startsWith(EXCLUDE)) {
+                excluded.add(repo().resolve(spec.substring(EXCLUDE.length())).normalize());
+            } else {
+                assertFalse(spec.startsWith(":"), () -> "the gate uses a pathspec magic this test does not read: "
+                        + spec + " — teach gateScope() what it selects");
+                roots.add(repo().resolve(spec).normalize());
+            }
         }
         assertFalse(roots.isEmpty(), () -> "no roots parsed from the gate line: " + line.group()
-                + " — update PATHSPEC to the line's new form");
+                + " — update gateScope() to the line's new form");
         for (var root : roots) {
             assertTrue(Files.isDirectory(root), () -> "the gate probes a directory that does not exist: " + root
                     + ". Remove it from the gate's git ls-files pathspecs in jclaw.sh, or restore the directory");
         }
-        return roots;
+        return new GateScope(roots, excluded);
     }
 
     /** Every file the SPA build reads from outside `frontend/`, resolved and de-queried. */
@@ -99,7 +115,7 @@ class SpaBuildInputsConformanceTest extends UnitTest {
 
     @Test
     void everyBuildInputOutsideTheFrontendSitsUnderARootTheStalenessGateProbes() throws IOException {
-        var roots = gateRoots();
+        var gate = gateScope();
         var inputs = escapingImports();
         assertTrue(inputs.size() >= KNOWN_ESCAPING_IMPORTS,
                 () -> "expected at least " + KNOWN_ESCAPING_IMPORTS + " imports reaching outside frontend/, found " + inputs
@@ -108,10 +124,11 @@ class SpaBuildInputsConformanceTest extends UnitTest {
         for (var input : inputs) {
             assertTrue(Files.exists(input), () -> "imported file does not exist: " + input
                     + " — correct the import's specifier, or restore the file");
-            assertTrue(roots.stream().anyMatch(input::startsWith),
+            assertTrue(gate.sees(input),
                     () -> "the SPA staleness gate cannot see " + repo().relativize(input)
                             + ", so editing it would not trigger a rebuild (JCLAW-1178). Add its directory to the "
-                            + "gate's git ls-files pathspecs in jclaw.sh. Gate roots: " + roots);
+                            + "gate's git ls-files pathspecs in jclaw.sh, or take it out of their exclusions. Gate roots: "
+                            + gate.roots() + ", excluded: " + gate.excluded());
         }
     }
 }
