@@ -26,6 +26,7 @@ import utils.JsonArgs;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1268,8 +1269,8 @@ public class ConversationService {
      * the cascade ordering and FK handling stay in one place. Every filter
      * argument may be {@code null}/blank to mean "no constraint on this
      * field"; passing them all as null deletes every conversation the
-     * Conversations page's paged list would show: none pinned, and none a turn is
-     * running in as the delete starts.
+     * Conversations page's paged list would show: none pinned, and none
+     * {@link #activeIds} names as the delete starts.
      *
      * <p>Two-step (resolve ids, then delete) rather than a single
      * filtered-DELETE because the cascade has to delete attachments and
@@ -1311,7 +1312,7 @@ public class ConversationService {
         // Bulk-delete must mirror the listing endpoint's three exclusions, or
         // "Delete all N matching" destroys rows the operator never counted:
         // subagent children (invisible in the list, and their FKs back a
-        // possibly-RUNNING SubagentRun), and pinned rows and running ones (each
+        // possibly-RUNNING SubagentRun), and pinned rows and active ones (each
         // shown in its own section, outside the paginated set the N came from).
         // Per-id deletes still reach all three — those are explicit, scoped
         // operator actions.
@@ -1329,8 +1330,23 @@ public class ConversationService {
         }
         named.forEach(q::setParameter);
         if (conversationIds != null) q.setParameter("ids", conversationIds);
-        var ids = q.getResultList().stream().filter(id -> !ConversationQueue.isBusy(id)).toList();
+        // The delete is the operator's, whose list counts every agent's background work.
+        var active = activeIds(null);
+        var ids = q.getResultList().stream().filter(id -> !active.contains(id)).toList();
         return deleteByIds(ids);
+    }
+
+    /**
+     * The conversations the Conversations page lists as running: a turn or a notice holds it ({@link
+     * ConversationQueue#busyIds}), or background work it started or receives is going ({@link
+     * BackgroundWork#goingByConversation}). Must run inside a JPA transaction.
+     *
+     * @param owner the agent whose background work alone counts, as {@link BackgroundWork#of} takes it
+     */
+    public static Set<Long> activeIds(@Nullable Long owner) {
+        var ids = new HashSet<>(ConversationQueue.busyIds());
+        ids.addAll(BackgroundWork.goingByConversation(owner).keySet());
+        return ids;
     }
 
 }

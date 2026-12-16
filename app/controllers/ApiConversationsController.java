@@ -121,6 +121,10 @@ public class ApiConversationsController extends Controller {
                                    @Schema(description = "When the running turn took the conversation (ISO-8601); "
                                            + "absent while none runs, and while a notice holds it")
                                    String runningSince,
+                                   @Schema(description = "How many items of its background work are going: subagent, "
+                                           + "coding and task runs running, scrape jobs waiting or running; paused and "
+                                           + "interrupted scrape jobs are left out")
+                                   int backgroundGoing,
                                    @Schema(description = "Only on GET /api/conversations/{id}")
                                    List<ConversationLinks.LinkView> links) {}
 
@@ -292,17 +296,17 @@ public class ApiConversationsController extends Controller {
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
     @Operation(summary = "List conversations with optional channel, agent, name, peer, tag (repeat it: a conversation "
-            + "carries every one), starred, pinned, side, linked, running (a turn owns it now) and full-text (q) "
-            + "filters, paginated")
+            + "carries every one), starred, pinned, side, linked, active (a turn owns it now, or background work it "
+            + "started or receives is going) and full-text (q) filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     @SuppressWarnings("java:S107") // Play binds each query parameter of the list to an argument
     public static void listConversations(String channel, Long agentId, String name, String peer,
                                           String q, Boolean starred, Boolean pinned, Boolean side, String[] tag,
-                                          Boolean linked, Boolean running, String sort, String dir, Integer limit,
+                                          Boolean linked, Boolean active, String sort, String dir, Integer limit,
                                           Integer offset) {
         flushAtCommitOnly();
-        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked, running);
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked, active);
         if (scope == null) {
             setPaginationHeaders(0);
             renderJSON("[]");
@@ -382,7 +386,7 @@ public class ApiConversationsController extends Controller {
     private static @Nullable ListScope listScope(String channel, Long agentId, String name, String peer, String q,
                                                  Boolean starred, Boolean pinned, Boolean side,
                                                  ConversationTags.@Nullable Filter tags, @Nullable Boolean linked,
-                                                 @Nullable Boolean running) {
+                                                 @Nullable Boolean active) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
         // starred and pinned are tri-state: absent means "no constraint", which
@@ -431,12 +435,12 @@ public class ApiConversationsController extends Controller {
         if (linked != null) {
             fullWhere = fullWhere + (linked ? " AND " : " AND NOT ") + ConversationLinks.linkedClause(callerReach(), named);
         }
-        if (running != null) {
-            var busy = ConversationQueue.busyIds();
-            if (running && busy.isEmpty()) return null;
-            if (!busy.isEmpty()) {
-                fullWhere = fullWhere + (running ? " AND c.id IN :busy" : " AND c.id NOT IN :busy");
-                named.put("busy", busy);
+        if (active != null) {
+            var activeIds = ConversationService.activeIds(RequestPrincipal.scopedAgentId(null));
+            if (active && activeIds.isEmpty()) return null;
+            if (!activeIds.isEmpty()) {
+                fullWhere = fullWhere + (active ? " AND c.id IN :active" : " AND c.id NOT IN :active");
+                named.put("active", activeIds);
             }
         }
         if (ftsConvIds != null) {
@@ -478,10 +482,11 @@ public class ApiConversationsController extends Controller {
 
     /** List rows for {@code convos}, in their order, with each row's counts, tags and links fetched a chunk at a time. */
     private static List<Map<String, Object>> rowsOf(List<Conversation> convos) {
-        return InListChunks.lookup(convos, ApiConversationsController::rowsOfChunk);
+        var going = BackgroundWork.goingByConversation(RequestPrincipal.scopedAgentId(null));
+        return InListChunks.lookup(convos, chunk -> rowsOfChunk(chunk, going));
     }
 
-    private static List<Map<String, Object>> rowsOfChunk(List<Conversation> convos) {
+    private static List<Map<String, Object>> rowsOfChunk(List<Conversation> convos, Map<Long, Integer> going) {
         // Bulk-fetch SessionCompaction counts for the chunk in one GROUP BY pass
         // so conversationToMap doesn't fire a per-row COUNT (N+1, up to 500/call).
         // Mirrors the lastFiredAt bulk pattern in ApiTasksController.list;
@@ -524,7 +529,8 @@ public class ApiConversationsController extends Controller {
                 .map(c -> {
                     var perRow = rowsByConversation.getOrDefault(c.id, new long[] {0L, 0L});
                     return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1],
-                            parents.get(c.id), tags.getOrDefault(c.id, List.of()), linkCounts.getOrDefault(c.id, 0L));
+                            parents.get(c.id), tags.getOrDefault(c.id, List.of()), linkCounts.getOrDefault(c.id, 0L),
+                            going.getOrDefault(c.id, 0));
                 })
                 .toList();
     }
@@ -1301,8 +1307,8 @@ public class ApiConversationsController extends Controller {
      *       its confirm dialog, so every key it can filter by has to narrow the
      *       delete too. Each field is optional; an empty filter object matches
      *       every conversation the list would show, mirroring the no-filter
-     *       semantic of GET /api/conversations. Pinned conversations, and those a
-     *       turn is running in, are never in scope (see
+     *       semantic of GET /api/conversations. Pinned conversations, and those
+     *       {@link ConversationService#activeIds} names, are never in scope (see
      *       {@link ConversationService#deleteByFilter}).</li>
      * </ul>
      *
@@ -1813,7 +1819,7 @@ public class ApiConversationsController extends Controller {
     private static Map<String, Object> conversationToMap(Conversation c, long compactionCount, long messageRowCount,
                                                          long userPromptCount,
                                                          SideConversations.@Nullable Parent sideOf, List<String> tags,
-                                                         long linkCount) {
+                                                         long linkCount, int backgroundGoing) {
         var map = new HashMap<String, Object>();
         map.put("id", c.id);
         map.put(AGENT_ID, c.agent.id);
@@ -1863,6 +1869,7 @@ public class ApiConversationsController extends Controller {
         map.put("running", ConversationQueue.isBusy(c.id));
         var runningSince = ConversationQueue.runningSince(c.id);
         if (runningSince != null) map.put("runningSince", runningSince.toString());
+        map.put("backgroundGoing", backgroundGoing);
         return map;
     }
 

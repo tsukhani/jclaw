@@ -61,7 +61,7 @@ registerEndpoint('/api/conversations', {
   handler: (event: H3Event) => {
     const query = { ...getQuery(event) }
     capturedQueries.push(query)
-    if (query.pinned === 'true' || query.running === 'true') return []
+    if (query.pinned === 'true' || query.active === 'true') return []
     event.node.res.setHeader('x-total-count', String(listRows.length))
     return listRows
   },
@@ -160,7 +160,7 @@ async function commitFilter(c: Mounted, query: string) {
 }
 
 function listQueries(): Record<string, unknown>[] {
-  return capturedQueries.filter(q => q.pinned !== 'true' && q.running !== 'true')
+  return capturedQueries.filter(q => q.pinned !== 'true' && q.active !== 'true')
 }
 
 describe('Conversations list — tag chips', () => {
@@ -319,7 +319,7 @@ describe('Conversations list — the tag filter', () => {
 
     await commitFilter(c, 'tag:"Q3  Launch"')
 
-    expect(capturedQueries.filter(q => q.tag === 'q3 launch').map(q => `${q.pinned}/${q.running}`).sort())
+    expect(capturedQueries.filter(q => q.tag === 'q3 launch').map(q => `${q.pinned}/${q.active}`).sort())
       .toEqual(['false/false', 'true/false', 'undefined/true'])
     expect(c.find('[aria-label="Filter: tag is Q3  Launch"]').exists()).toBe(true)
 
@@ -423,7 +423,7 @@ describe('Conversations list — several tags, chip clicks and suggestions in th
 
     await commitFilter(c, 'tag:Launch tag:"Q3  Plan" tag:LAUNCH')
 
-    expect(capturedQueries.map(q => [`${q.pinned}/${q.running}`, q.tag]).sort()).toEqual([
+    expect(capturedQueries.map(q => [`${q.pinned}/${q.active}`, q.tag]).sort()).toEqual([
       ['false/false', ['launch', 'q3 plan']],
       ['true/false', ['launch', 'q3 plan']],
       ['undefined/true', ['launch', 'q3 plan']],

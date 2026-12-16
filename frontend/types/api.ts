@@ -275,6 +275,8 @@ export interface Conversation {
   running?: boolean
   /** JF-1189: when the running turn took the conversation (ISO-8601); absent while none runs, and while a restart's notice holds it. */
   runningSince?: string
+  /** How many items of its background work are going: runs running, scrape jobs waiting or running (JF-1193). */
+  backgroundGoing?: number
 }
 
 /** One summary stored for a conversation's older messages (GET /api/conversations/{id}/compactions). */

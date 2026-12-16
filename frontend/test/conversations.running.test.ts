@@ -6,8 +6,10 @@ import Conversations from '~/pages/conversations/index.vue'
 import type { Conversation, ConversationGroup } from '~/types/api'
 
 /**
- * JF-1189: a conversation a turn is running in carries a Running badge, sits in the Running section above Pinned in the
- * List view and nowhere below it, and moves between the sections as its turn starts and ends, on `conversation.busy`.
+ * A conversation a turn is running in carries a Running badge (JF-1189), one whose background work is going an
+ * "N in background" badge (JF-1193); either sits in the Running section above Pinned in the List view and nowhere below
+ * it, and moves between the sections as its work starts and ends, on `conversation.busy` and
+ * `conversation.background_work`.
  */
 
 const bus = vi.hoisted(() => ({
@@ -57,7 +59,7 @@ registerEndpoint('/api/conversations', {
   handler: async (event: H3Event) => {
     const query = { ...getQuery(event) }
     queries.push(query)
-    if (query.running === 'true') return server.running
+    if (query.active === 'true') return server.running
     if (query.pinned === 'true') return server.pinned
     if (holdList) await holdList
     event.node.res.setHeader('x-total-count', String(server.list.length))
@@ -86,7 +88,7 @@ async function mountPage(route = '/conversations') {
 
 type Page = Awaited<ReturnType<typeof mountPage>>
 
-/** Each row's name and, when it has one, its badge, in one section. */
+/** Each row's name and the badges it has, in one section. */
 function rows(page: Page, testid: string): string[] {
   const table = page.find(`[data-testid="${testid}"]`)
   if (!table.exists()) return []
@@ -94,14 +96,14 @@ function rows(page: Page, testid: string): string[] {
   return table.findAll('tbody tr').filter((tr: DOMWrapper<Element>) => tr.find('span.text-fg-primary.truncate').exists())
     .map((tr: DOMWrapper<Element>) => {
       const name = tr.find('span.text-fg-primary.truncate').text()
-      const badge = tr.find('[data-testid="running-badge"]')
-      return badge.exists() ? `${name} | ${badge.text()}` : name
+      const badges = tr.findAll('[data-testid="running-badge"], [data-testid="background-badge"]')
+      return [name, ...badges.map((b: DOMWrapper<Element>) => b.text())].join(' | ')
     })
 }
 
 /** The page's three list reads, as `pinned/running` pairs. */
 function sectionsAsked(): string[] {
-  return queries.map(q => `${q.pinned}/${q.running}`).sort()
+  return queries.map(q => `${q.pinned}/${q.active}`).sort()
 }
 
 describe('Conversations — the Running section', () => {
@@ -129,12 +131,12 @@ describe('Conversations — the Running section', () => {
   it('asks Pinned and the paged list to leave running conversations out, and the Running section for them alone', async () => {
     await mountPage()
 
-    expect(queries.map(q => ({ pinned: q.pinned, running: q.running, limit: q.limit, offset: q.offset }))
-      .sort((a, b) => `${a.pinned}/${a.running}`.localeCompare(`${b.pinned}/${b.running}`)))
+    expect(queries.map(q => ({ pinned: q.pinned, active: q.active, limit: q.limit, offset: q.offset }))
+      .sort((a, b) => `${a.pinned}/${a.active}`.localeCompare(`${b.pinned}/${b.active}`)))
       .toEqual([
-        { pinned: 'false', running: 'false', limit: '20', offset: '0' },
-        { pinned: 'true', running: 'false', limit: '10', offset: undefined },
-        { pinned: undefined, running: 'true', limit: '500', offset: undefined },
+        { pinned: 'false', active: 'false', limit: '20', offset: '0' },
+        { pinned: 'true', active: 'false', limit: '10', offset: undefined },
+        { pinned: undefined, active: 'true', limit: '500', offset: undefined },
       ])
   })
 
@@ -154,6 +156,54 @@ describe('Conversations — the Running section', () => {
     expect(page.text()).not.toContain('No conversations yet')
     expect(rows(page, 'running-conversations')).toEqual(['Migration plan | Running 1:05'])
     expect(rows(page, 'conversation-list')).toEqual([])
+  })
+})
+
+describe('Conversations — background work', () => {
+  it('lists a conversation whose background work is going in Running, with how many items, beside Running when a turn runs too', async () => {
+    server.running = [
+      runningRow(301, 'Migration plan', { backgroundGoing: 2 }),
+      row(302, 'Nightly scrape', { backgroundGoing: 1 }),
+    ]
+
+    const page = await mountPage()
+
+    expect(rows(page, 'running-conversations')).toEqual([
+      'Migration plan | Running 1:05 | 2 in background',
+      'Nightly scrape | 1 in background',
+    ])
+    expect(page.findAll('[data-testid="background-badge"]').map((b: DOMWrapper<Element>) => b.attributes('title'))).toEqual([
+      '2 background jobs are still going. Chat lists them under Background.',
+      '1 background job is still going. Chat lists it under Background.',
+    ])
+    expect(page.find('[data-testid="running-count"]').text()).toBe('2')
+  })
+
+  it('shows no background badge on a row whose count is 0', async () => {
+    server.list = [row(101, 'Invoices', { backgroundGoing: 0 })]
+
+    const page = await mountPage()
+
+    expect(rows(page, 'conversation-list')).toEqual(['Invoices'])
+  })
+
+  it('moves a row into Running when background work starts in it, and out again when the work ends', async () => {
+    server.list = [row(101, 'Invoices'), row(102, 'Roadmap')]
+    const page = await mountPage()
+    server.running = [row(101, 'Invoices', { backgroundGoing: 1 })]
+    server.list = [row(102, 'Roadmap')]
+
+    emitBus('conversation.background_work', { conversationId: 101, kind: 'SCRAPE', id: 9, status: 'RUNNING' })
+
+    await vi.waitFor(() => expect(rows(page, 'running-conversations')).toEqual(['Invoices | 1 in background']))
+    expect(rows(page, 'conversation-list')).toEqual(['Roadmap'])
+
+    server.running = []
+    server.list = [row(101, 'Invoices'), row(102, 'Roadmap')]
+    emitBus('conversation.background_work', { conversationId: 101, kind: 'SCRAPE', id: 9, status: 'COMPLETED' })
+
+    await vi.waitFor(() => expect(rows(page, 'conversation-list')).toEqual(['Invoices', 'Roadmap']))
+    expect(page.find('[data-testid="running-conversations"]').exists()).toBe(false)
   })
 })
 
@@ -267,17 +317,17 @@ describe('Conversations — following turns as they start and end', () => {
 })
 
 describe('Conversations — the Linked groups view', () => {
-  it('keeps a running conversation in its group with its badge, and asks for no Running section', async () => {
+  it('keeps a running conversation, or one with background work, in its group with its badge, and asks for no Running section', async () => {
     server.groups = [{
       label: 'Launch', size: 2, lastActivity: '2026-12-16T04:00:00Z',
-      conversations: [runningRow(7, 'Launch plan'), row(9, 'Launch retro')],
+      conversations: [runningRow(7, 'Launch plan'), row(9, 'Launch retro', { backgroundGoing: 1 })],
     }]
     server.list = [row(12, 'Invoices')]
 
     const page = await mountPage('/conversations?view=groups')
 
     expect(page.find('[data-testid="running-conversations"]').exists()).toBe(false)
-    expect(rows(page, 'conversation-group')).toEqual(['Launch plan | Running 1:05', 'Launch retro'])
-    expect(queries.map(q => `${q.linked}/${q.pinned}/${q.running}`)).toEqual(['false/undefined/undefined'])
+    expect(rows(page, 'conversation-group')).toEqual(['Launch plan | Running 1:05', 'Launch retro | 1 in background'])
+    expect(queries.map(q => `${q.linked}/${q.pinned}/${q.active}`)).toEqual(['false/undefined/undefined'])
   })
 })

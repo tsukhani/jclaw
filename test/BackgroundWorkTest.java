@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -405,6 +406,67 @@ class BackgroundWorkTest extends UnitTest {
 
         assertEquals(List.of(own), ids(listing(chat, agent.id).running()));
         assertEquals(foreign, ids(listing(chat, EVERYONE).running()), "the cap keeps each kind's oldest running items");
+    }
+
+    // ==================== what is going, in every conversation ====================
+
+    @Test
+    void goingCountsEachConversationsRunningAndWaitingWorkAsItsOwnListingShowsIt() {
+        var agent = agent("bw-going");
+        var helper = agent("bw-going-helper");
+        var runs = chat(agent, "web", null);
+        var scrapes = chat(agent, "web", null);
+        var stalled = chat(agent, "web", null);
+        var ranFrom = chat(agent, "web", null);
+        var webTarget = chat(agent, "web", null);
+        var telegram = chat(agent, "telegram", "778");
+        var quiet = chat(agent, "web", null);
+        var mine = List.of(runs, scrapes, stalled, ranFrom, webTarget, telegram, quiet);
+
+        subagentRun(agent, helper, runs, chat(helper, "web", null), r -> {});
+        subagentRun(agent, helper, runs, chat(helper, "web", null), r -> r.runtime = "acp");
+        subagentRun(agent, helper, runs, chat(helper, "web", null), r -> ended(r, SubagentRun.Status.COMPLETED, 5, "done"));
+        // Seeded waiting: the scheduler is inert in test mode, nothing in this test dispatches, and cleanUp deletes it.
+        scrapeJob(agent, scrapes, "https://waiting.test/", j -> j.state = ScrapeJob.State.PENDING);
+        scrapeJob(agent, scrapes, "https://crawling.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.startedAt = NOW.minusSeconds(5);
+        });
+        scrapeJob(agent, stalled, "https://paused.test/", j -> j.state = ScrapeJob.State.PAUSED);
+        scrapeJob(agent, stalled, "https://interrupted.test/", j -> j.state = ScrapeJob.State.INTERRUPTED);
+        scrapeJob(agent, stalled, "https://done.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 5, null, null));
+        taskRun(task(agent, "asked", null, null), r -> r.ranFromConversationId = ranFrom);
+        taskRun(task(agent, "asked-before", null, null), r -> ended(r, ranFrom, TaskRun.Status.COMPLETED, 5, null, "ok"));
+        taskRun(task(agent, "nudge", "web:" + ranFrom, "reminder"), r -> r.ranFromConversationId = ranFrom);
+        taskRun(task(agent, "to-web", "web:" + webTarget, null), r -> {});
+        taskRun(task(agent, "to-telegram", "Telegram:778", null), r -> {});
+
+        var going = going(mine, EVERYONE);
+
+        assertEquals(Map.of(runs, 2, scrapes, 2, ranFrom, 1, webTarget, 1, telegram, 1), going);
+        // One rule: the count is the conversation's own listing of running work, less what is paused.
+        for (var chat : mine) {
+            var listed = listing(chat, EVERYONE).running().stream().filter(i -> i.status() != Status.PAUSED).count();
+            assertEquals(listed, (long) going.getOrDefault(chat, 0), "conversation " + chat);
+        }
+    }
+
+    @Test
+    void goingPinnedToAnAgentCountsOnlyTheWorkThatAgentOwns() {
+        var agent = agent("bw-going-owner");
+        var other = agent("bw-going-other");
+        var chat = chat(agent, "web", null);
+        subagentRun(agent, other, chat, chat(other, "web", null), r -> {});
+        subagentRun(other, agent, chat, chat(agent, "web", null), r -> {});
+        scrapeJob(other, chat, "https://others.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.startedAt = NOW.minusSeconds(5);
+        });
+        taskRun(task(other, "others-task", "web:" + chat, null), r -> {});
+
+        assertEquals(Map.of(chat, 4), going(List.of(chat), EVERYONE));
+        assertEquals(Map.of(chat, 1), going(List.of(chat), agent.id));
+        assertEquals(Map.of(chat, 3), going(List.of(chat), other.id));
     }
 
     // ==================== how ended work is shown ====================
@@ -836,6 +898,16 @@ class BackgroundWorkTest extends UnitTest {
 
     private static Long chat(Agent agent, String channel, String peer) {
         return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), channel, peer).id);
+    }
+
+    /** {@link BackgroundWork#goingByConversation}, kept to {@code chats}: earlier classes' rows stay in the database. */
+    private static Map<Long, Integer> going(List<Long> chats, Long owner) {
+        var all = Tx.run(() -> BackgroundWork.goingByConversation(owner));
+        var mine = new HashMap<Long, Integer>();
+        for (var chat : chats) {
+            if (all.containsKey(chat)) mine.put(chat, all.get(chat));
+        }
+        return mine;
     }
 
     private static BackgroundWork.Listing listing(Long chat, Long owner) {

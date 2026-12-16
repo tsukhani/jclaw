@@ -11,6 +11,7 @@ import { agentIdForFilter } from '~/utils/agent-filter'
 import { normalizeTag } from '~/utils/conversation-tags'
 import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationRunningBadge from '~/components/ConversationRunningBadge.vue'
+import ConversationBackgroundBadge from '~/components/ConversationBackgroundBadge.vue'
 import {
   ChatBubbleLeftRightIcon,
   ChevronRightIcon,
@@ -63,8 +64,8 @@ const listError = ref<ReturnType<typeof apiErrorDetails> | null>(null)
 const MAX_PINNED = 10
 const pinnedConversations = ref<Conversation[]>([])
 
-// Running conversations live above Pinned, and neither Pinned nor the paginated list holds one (JF-1189): every load
-// asks for its own half (running=true / false), so a turn starting or ending moves its row between them.
+// Running conversations live above Pinned, and neither Pinned nor the paginated list holds one: every load asks for its
+// own half (active=true / false), so a turn (JF-1189) or background work (JF-1193) starting or ending moves its row.
 const RUNNING_LIMIT = 500 // the list endpoint's largest page
 const runningConversations = ref<Conversation[]>([])
 
@@ -185,7 +186,7 @@ async function load({ silent = false } = {}) {
     }
     else {
       params.set('pinned', 'false')
-      params.set('running', 'false')
+      params.set('active', 'false')
     }
     const res = await $fetch.raw<Conversation[]>(`/api/conversations?${params.toString()}`)
     if (!listLoads.isCurrent(request)) return
@@ -216,7 +217,7 @@ async function loadPinned() {
   }
   const params = filterParams()
   params.set('pinned', 'true')
-  params.set('running', 'false')
+  params.set('active', 'false')
   params.set('limit', String(MAX_PINNED))
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
@@ -228,7 +229,7 @@ async function loadPinned() {
   }
 }
 
-/** The Running section: every conversation the filters reach that a turn is running in, pinned or not. */
+/** The Running section: every conversation the filters reach that a turn is running in or whose background work is going, pinned or not. */
 const runningLoads = useLatestRequest()
 async function loadRunning() {
   const request = runningLoads.begin()
@@ -237,7 +238,7 @@ async function loadRunning() {
     return
   }
   const params = filterParams()
-  params.set('running', 'true')
+  params.set('active', 'true')
   params.set('limit', String(RUNNING_LIMIT))
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
@@ -294,8 +295,8 @@ async function reload() {
   await Promise.all([load(), loadPinned(), loadRunning(), loadGroups()])
 }
 
-// A turn starting or ending anywhere moves its row between Running and the rest (JF-1189). The event's `busy` is not
-// trusted, since two threads can publish theirs out of order: every section is read again, once for a burst.
+// A turn or background work starting or ending anywhere moves its row between Running and the rest. No event's payload
+// is trusted, since two threads can publish theirs out of order: every section is read again, once for a burst.
 const LIVE_REFRESH_MS = 300
 let liveRefresh: ReturnType<typeof setTimeout> | undefined
 let liveRefreshOwed = false
@@ -327,6 +328,7 @@ watch([renamingId, taggingId], ([renaming, tagging]) => {
 
 const { onEvent, onOpen } = useEventBus()
 onEvent('conversation.busy', scheduleLiveRefresh)
+onEvent('conversation.background_work', scheduleLiveRefresh)
 // The bus replays nothing, so a turn that started or ended while it was down is read here.
 onOpen(scheduleLiveRefresh)
 onUnmounted(() => clearTimeout(liveRefresh))
@@ -726,6 +728,7 @@ const columns: DataTableColumn<Conversation>[] = [
         )
       }
       if (convo.running) children.push(h(ConversationRunningBadge, { since: convo.runningSince }))
+      if (convo.backgroundGoing) children.push(h(ConversationBackgroundBadge, { count: convo.backgroundGoing }))
       const nameLine = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
       const editing = taggingId.value === convo.id
       if (!convo.tags?.length && !editing) return nameLine

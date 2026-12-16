@@ -1,5 +1,6 @@
 package services;
 
+import jakarta.persistence.Query;
 import models.Conversation;
 import models.ScrapeJob;
 import models.SubagentRun;
@@ -17,10 +18,12 @@ import utils.VirtualThreads;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -143,6 +146,43 @@ public final class BackgroundWork {
                 .sorted(Comparator.comparing((Entry e) -> Objects.requireNonNull(e.ended())).reversed().thenComparing(tiebreak))
                 .map(Entry::item).toList();
         return new Listing(now.toString(), running, ended);
+    }
+
+    /**
+     * How many items of background work are going in each conversation that has any, keyed by its id: subagent, coding
+     * and task runs running, and scrape jobs waiting for a slot or running, each linked to a conversation as {@link #of}
+     * links it. A paused or interrupted scrape job is left out: it does nothing until resumed, so it would hold the
+     * conversation among the running ones until someone acts. Must run inside a JPA transaction.
+     *
+     * @param owner as {@link #of} takes it
+     */
+    public static Map<Long, Integer> goingByConversation(@Nullable Long owner) {
+        var going = new HashMap<Long, Integer>();
+        var runs = JPA.em().createQuery("SELECT r.parentConversation.id, COUNT(r) FROM SubagentRun r WHERE "
+                        + ownedBy("r.parentAgent", owner) + "r.status = :running GROUP BY r.parentConversation.id")
+                .setParameter("running", SubagentRun.Status.RUNNING);
+        countInto(going, owner == null ? runs : runs.setParameter(OWNER, owner));
+        var jobs = JPA.em().createQuery("SELECT j.conversation.id, COUNT(j) FROM ScrapeJob j WHERE "
+                        + ownedBy("j.agent", owner) + "j.state IN :going GROUP BY j.conversation.id")
+                .setParameter("going", List.of(ScrapeJob.State.PENDING, ScrapeJob.State.RUNNING));
+        countInto(going, owner == null ? jobs : jobs.setParameter(OWNER, owner));
+        var taskRuns = JPA.em().createQuery("SELECT r FROM TaskRun r JOIN FETCH r.task t LEFT JOIN FETCH t.agent WHERE "
+                        + ownedBy("t.agent", owner) + "r.status = :running", TaskRun.class)
+                .setParameter("running", TaskRun.Status.RUNNING);
+        if (owner != null) taskRuns.setParameter(OWNER, owner);
+        for (var run : taskRuns.getResultList()) {
+            for (var conversationId : conversationsOf(run)) going.merge(conversationId, 1, Integer::sum);
+        }
+        return going;
+    }
+
+    /** Adds each row's count, a {@code (conversation id, count)} pair, to {@code going}; a run of no conversation adds none. */
+    private static void countInto(Map<Long, Integer> going, Query grouped) {
+        @SuppressWarnings("unchecked")
+        var rows = (List<Object[]>) grouped.getResultList();
+        for (var row : rows) {
+            if (row[0] instanceof Long conversationId) going.merge(conversationId, ((Number) row[1]).intValue(), Integer::sum);
+        }
     }
 
     /** An item with the instants it is ordered by; {@code ended} is null while it has not ended. */

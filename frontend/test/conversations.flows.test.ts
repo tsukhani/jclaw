@@ -65,12 +65,12 @@ let deleteBody: Record<string, unknown> | null = null
 
 /**
  * The page fetches the paginated list (pinned=false), the pinned section
- * (pinned=true) and the running section (running=true) from the same path, so
+ * (pinned=true) and the running section (active=true) from the same path, so
  * the capture array interleaves all three. Only the first carries the
  * pagination and sort the assertions read.
  */
 function lastListQuery(): Record<string, unknown> {
-  return capturedQueries.filter(q => q.pinned !== 'true' && q.running !== 'true').at(-1)!
+  return capturedQueries.filter(q => q.pinned !== 'true' && q.active !== 'true').at(-1)!
 }
 
 registerEndpoint('/api/agents', () => [
@@ -83,7 +83,7 @@ registerEndpoint('/api/conversations', {
     const { getQuery } = await import('h3')
     const query = { ...getQuery(event) }
     capturedQueries.push(query)
-    if (query.running === 'true') return []
+    if (query.active === 'true') return []
     if (query.pinned === 'true') return pinnedRows
     event.node.res.setHeader('x-total-count', String(totalCount))
     return listRows
@@ -369,7 +369,7 @@ describe('Conversations — starred filter scope', () => {
     // A starred filter that reached only the paginated list would leave
     // unstarred conversations pinned or running above it, contradicting the chip.
     const starred = capturedQueries.filter(q => q.starred === 'true')
-    expect(starred.map(q => `${q.pinned}/${q.running}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
+    expect(starred.map(q => `${q.pinned}/${q.active}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
 
     // Delete-all quotes the filtered count, so its payload has to carry the
     // same narrowing or it deletes far more than the dialog said it would.
@@ -406,7 +406,7 @@ describe('Conversations — side conversations (JF-233)', () => {
     await commitFilter(component, 'side:true')
 
     const sides = capturedQueries.filter(q => q.side === 'true')
-    expect(sides.map(q => `${q.pinned}/${q.running}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
+    expect(sides.map(q => `${q.pinned}/${q.active}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
 
     await component.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
     await flushPromises()

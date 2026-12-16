@@ -59,8 +59,9 @@ public class NotificationBus {
      *  instead ({@link ConversationTurnStream#queueChanged}). Payload carries {@code conversationId} and
      *  {@code busy}; two threads' transitions can arrive out of order, so a reader asks the queue rather than trust it. */
     public static final String BUS_CONVERSATION_BUSY = "conversation.busy";
-    /** An item of a conversation's background work started, changed or ended (JF-207). Payload carries
-     *  {@code conversationId}, {@code kind}, {@code id} and {@code status}, as {@link BackgroundWork} names them. */
+    /** An item of a conversation's background work started, changed or ended (JF-207), on which a chat's background-work
+     *  panel and the Conversations page (JF-1193) read it again. Payload carries {@code conversationId}, {@code kind},
+     *  {@code id} and {@code status}, as {@link BackgroundWork} names them. */
     public static final String BUS_CONVERSATION_BACKGROUND_WORK = "conversation.background_work";
     /** A compaction running outside any turn stored a summary of a conversation's older rows. Payload carries
      *  {@code conversationId}, {@code rows} (how many it summarized) and {@code ms}. */

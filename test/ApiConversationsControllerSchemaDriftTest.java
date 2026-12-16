@@ -147,8 +147,8 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
 
         Map<String, Object> emitted = invoke("conversationToMap",
                 new Class<?>[]{Conversation.class, long.class, long.class, long.class, SideConversations.Parent.class,
-                        List.class, long.class},
-                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false), List.of("launch"), 3L);
+                        List.class, long.class, int.class},
+                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false), List.of("launch"), 3L, 1);
 
         var allowed = componentNames(ConversationView.class);
         assertTrue(allowed.containsAll(emitted.keySet()),

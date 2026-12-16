@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
+import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,9 +26,9 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * The running state the Conversations page reads (JF-1189): each row says whether a turn owns the conversation now
- * and since when, the list's {@code running} filter splits the running conversations from the paged rest, and the
- * filter delete skips them as the page's count does.
+ * The running state the Conversations page reads: each row says whether a turn owns the conversation now and since
+ * when (JF-1189), and how much of its background work is going (JF-1193); the list's {@code active} filter splits the
+ * conversations with either from the paged rest, and the filter delete skips them as the page's count does.
  */
 class ApiConversationsRunningTest extends FunctionalTest {
 
@@ -78,10 +79,10 @@ class ApiConversationsRunningTest extends FunctionalTest {
     }
 
     @Test
-    void runningTrueListsOnlyTheConversationsATurnIsRunningIn() {
+    void activeTrueListsOnlyTheConversationsATurnIsRunningIn() {
         var gen = takeAt(running, TOOK_AT);
         try {
-            var resp = GET("/api/conversations?running=true");
+            var resp = GET("/api/conversations?active=true");
 
             assertEquals(List.of(running), ids(resp));
             assertEquals("1", resp.getHeader("X-Total-Count"));
@@ -91,10 +92,10 @@ class ApiConversationsRunningTest extends FunctionalTest {
     }
 
     @Test
-    void runningFalseLeavesThemOutOfThePageAndItsTotal() {
+    void activeFalseLeavesThemOutOfThePageAndItsTotal() {
         var gen = takeAt(running, TOOK_AT);
         try {
-            var resp = GET("/api/conversations?running=false");
+            var resp = GET("/api/conversations?active=false");
 
             assertEquals(sorted(idle, other), sorted(ids(resp)));
             assertEquals("2", resp.getHeader("X-Total-Count"));
@@ -104,19 +105,19 @@ class ApiConversationsRunningTest extends FunctionalTest {
     }
 
     @Test
-    void whileNoTurnRunsRunningTrueListsNothingAndRunningFalseEverything() {
-        var none = GET("/api/conversations?running=true");
+    void whileNothingRunsActiveTrueListsNothingAndActiveFalseEverything() {
+        var none = GET("/api/conversations?active=true");
         assertEquals(List.of(), ids(none));
         assertEquals("0", none.getHeader("X-Total-Count"));
 
-        var all = GET("/api/conversations?running=false");
+        var all = GET("/api/conversations?active=false");
         assertEquals(sorted(running, idle, other), sorted(ids(all)));
         assertEquals("3", all.getHeader("X-Total-Count"));
     }
 
-    /** The chat sidebar and command palette send no running param and must keep every conversation. */
+    /** The chat sidebar and command palette send no active param and must keep every conversation. */
     @Test
-    void theListWithoutTheRunningParamKeepsRunningConversations() {
+    void theListWithoutTheActiveParamKeepsRunningConversations() {
         var gen = takeAt(running, TOOK_AT);
         try {
             assertEquals(sorted(running, idle, other), sorted(ids(GET("/api/conversations"))));
@@ -132,9 +133,9 @@ class ApiConversationsRunningTest extends FunctionalTest {
         assertIsOk(PUT("/api/conversations/" + idle + "/pin", "application/json", ""));
         var gen = takeAt(running, TOOK_AT);
         try {
-            assertEquals(List.of(running), ids(GET("/api/conversations?running=true")));
-            assertEquals(List.of(idle), ids(GET("/api/conversations?pinned=true&running=false")));
-            assertEquals(List.of(other), ids(GET("/api/conversations?pinned=false&running=false")));
+            assertEquals(List.of(running), ids(GET("/api/conversations?active=true")));
+            assertEquals(List.of(idle), ids(GET("/api/conversations?pinned=true&active=false")));
+            assertEquals(List.of(other), ids(GET("/api/conversations?pinned=false&active=false")));
         } finally {
             ConversationQueue.releaseOwnership(running, gen);
         }
@@ -145,8 +146,8 @@ class ApiConversationsRunningTest extends FunctionalTest {
         var gen = takeAt(running, TOOK_AT);
         ConversationQueue.releaseOwnership(running, gen);
 
-        assertEquals(List.of(), ids(GET("/api/conversations?running=true")));
-        assertEquals(sorted(running, idle, other), sorted(ids(GET("/api/conversations?running=false"))));
+        assertEquals(List.of(), ids(GET("/api/conversations?active=true")));
+        assertEquals(sorted(running, idle, other), sorted(ids(GET("/api/conversations?active=false"))));
         var row = row(running);
         assertFalse(row.get("running").getAsBoolean());
         assertFalse(row.has("runningSince"), row.toString());
@@ -160,7 +161,7 @@ class ApiConversationsRunningTest extends FunctionalTest {
             var row = row(running);
             assertTrue(row.get("running").getAsBoolean());
             assertFalse(row.has("runningSince"), row.toString());
-            assertEquals(List.of(running), ids(GET("/api/conversations?running=true")));
+            assertEquals(List.of(running), ids(GET("/api/conversations?active=true")));
         } finally {
             ConversationQueue.handOn(running, gen);
         }
@@ -176,7 +177,7 @@ class ApiConversationsRunningTest extends FunctionalTest {
             var row = row(running);
             assertTrue(row.get("running").getAsBoolean());
             assertFalse(row.has("runningSince"), row.toString());
-            assertEquals(List.of(running), ids(GET("/api/conversations?running=true")));
+            assertEquals(List.of(running), ids(GET("/api/conversations?active=true")));
         } finally {
             ConversationQueue.releaseTurnEndHold(running);
         }
@@ -202,6 +203,51 @@ class ApiConversationsRunningTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void aRowCountsItsBackgroundWorkGoingAndActiveTrueListsItWithNoTurnRunning() {
+        runningSubagentIn(idle);
+
+        var row = row(idle);
+        assertFalse(row.get("running").getAsBoolean());
+        assertEquals(1, row.get("backgroundGoing").getAsInt());
+        assertEquals(0, row(other).get("backgroundGoing").getAsInt());
+        var active = GET("/api/conversations?active=true");
+        assertEquals(List.of(idle), ids(active));
+        assertEquals("1", active.getHeader("X-Total-Count"));
+        assertEquals(sorted(running, other), sorted(ids(GET("/api/conversations?active=false"))));
+    }
+
+    @Test
+    void aConversationWithATurnAndBackgroundWorkIsListedOnceWithBoth() {
+        runningSubagentIn(running);
+        runningSubagentIn(running);
+        var gen = takeAt(running, TOOK_AT);
+        try {
+            var active = GET("/api/conversations?active=true");
+            assertEquals(List.of(running), ids(active));
+            var row = JsonParser.parseString(getContent(active)).getAsJsonArray().get(0).getAsJsonObject();
+            assertTrue(row.get("running").getAsBoolean());
+            assertEquals(2, row.get("backgroundGoing").getAsInt());
+        } finally {
+            ConversationQueue.releaseOwnership(running, gen);
+        }
+    }
+
+    @Test
+    void backgroundWorkEndingReturnsTheConversationToThePage() {
+        var run = runningSubagentIn(idle);
+        Tx.run(() -> {
+            SubagentRun row = SubagentRun.findById(run);
+            row.status = SubagentRun.Status.COMPLETED;
+            row.endedAt = AppClock.now();
+            row.save();
+            return null;
+        });
+
+        assertEquals(List.of(), ids(GET("/api/conversations?active=true")));
+        assertEquals(0, row(idle).get("backgroundGoing").getAsInt());
+    }
+
     /** "Delete all N matching" quotes the paged list's total, which leaves running conversations out. */
     @Test
     void deleteByFilterSkipsAConversationATurnIsRunningIn() {
@@ -221,6 +267,20 @@ class ApiConversationsRunningTest extends FunctionalTest {
     }
 
     @Test
+    void deleteByFilterSkipsAConversationWithBackgroundWorkGoing() {
+        runningSubagentIn(idle);
+
+        int deleted = Tx.run(() ->
+                ConversationService.deleteByFilter(null, null, null, null, null, null, null, null));
+
+        assertEquals(2, deleted);
+        assertEquals(List.of(idle), Tx.run(() -> {
+            List<Conversation> left = Conversation.findAll();
+            return left.stream().map(c -> c.id).filter(created::contains).toList();
+        }));
+    }
+
+    @Test
     void deleteByFilterTakesAConversationOnceItsTurnHasEnded() {
         var gen = takeAt(running, TOOK_AT);
         ConversationQueue.releaseOwnership(running, gen);
@@ -232,6 +292,24 @@ class ApiConversationsRunningTest extends FunctionalTest {
     }
 
     // ── helpers ───────────────────────────────────────────────────────
+
+    /** A subagent run the agent started in {@code conversationId}, running; its child conversation is not listed. */
+    private long runningSubagentIn(long conversationId) {
+        return Tx.run(() -> {
+            var helper = newAgent("running-list-helper-" + System.nanoTime());
+            var run = new SubagentRun();
+            run.parentAgent = Agent.findById(agent.id);
+            run.childAgent = helper;
+            run.parentConversation = Conversation.findById(conversationId);
+            Conversation child = Conversation.findById(newConv(helper, "u-child", "child"));
+            child.parentConversation = run.parentConversation;
+            child.save();
+            run.childConversation = child;
+            run.startedAt = AppClock.now();
+            run.save();
+            return run.id;
+        });
+    }
 
     private long takeAt(long conversationId, Instant at) {
         return AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC), () -> ConversationQueue.tryAcquireOwnership(
