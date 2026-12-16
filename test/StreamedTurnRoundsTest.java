@@ -308,6 +308,74 @@ class StreamedTurnRoundsTest extends UnitTest {
                 .formatted(provider, MODEL)), imagePassthroughLines(events));
     }
 
+    // --- JF-1196: the audio passthrough line says whether the model was sent the voice note or its transcript ---
+
+    @Test
+    void aVoiceNoteForAnAgentWithAudioOffGoesToItsModelWithAudioAsItsTranscriptAndIsLoggedSo() {
+        script.add(json(reply("At noon.")));
+        var convo = audioOff(seedConversation(provider));
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
+                outcome);
+        assertEquals(1, bodies.size());
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(0)), "no input_audio is sent");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=not_attempted sent_as=transcript transcript_awaited=true"
+                .formatted(provider, MODEL)), audioPassthroughLines(events));
+    }
+
+    @Test
+    void aVoiceNoteTheModelTakesIsLoggedAsAcceptedAudio() {
+        script.add(json(reply("At noon.")));
+        var convo = seedConversation(provider);
+        seedVoiceNote(convo, TRANSCRIPT);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        captured(events, () -> runOnCallerThread(convo, true));
+
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("provider=%s model=%s outcome=accepted sent_as=audio transcript_awaited=false"
+                .formatted(provider, MODEL)), audioPassthroughLines(events));
+    }
+
+    @Test
+    void aVoiceNoteTheModelRefusesIsResentAsItsTranscriptAndLoggedAsDowngraded() {
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), json(reply("At noon."))));
+        var convo = seedConversation(provider);
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
+                outcome);
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
+        assertEquals(List.of("provider=%s model=%s outcome=downgraded sent_as=transcript transcript_awaited=true"
+                .formatted(provider, MODEL)), audioPassthroughLines(events));
+    }
+
+    @Test
+    void aVoiceNoteCallRefusedForAnotherReasonIsLoggedAsAnErrorWithTheAudioItSent() {
+        var refusal = "The request was malformed";
+        script.add(status(400, refusal));
+        var convo = seedConversation(provider);
+        seedVoiceNote(convo, TRANSCRIPT);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> runOnCallerThread(convo, true));
+
+        assertFailed(outcome, convo.id, refusal);
+        assertEquals(1, bodies.size(), "a refusal that names no audio format is not resent");
+        assertEquals(List.of(("provider=%s model=%s outcome=error sent_as=audio transcript_awaited=false"
+                + " error_tag=ClientError:4xx").formatted(provider, MODEL)), audioPassthroughLines(events));
+    }
+
     @Test
     void aRefusalThatNamesNoMediaFormatIsNotResent() {
         script.addAll(List.of(json(toolCall()), status(400, "bad request from the stub"), json(reply("Never sent."))));
@@ -370,11 +438,11 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertFailed(outcome, convo.id, AUDIO_REFUSAL);
         assertEquals(2, bodies.size(), "with nothing to send in its place, the audio is not sent again");
         assertEquals(List.of(
-                        "provider=%s model=%s outcome=accepted transcript_awaited=false".formatted(provider, MODEL),
-                        "provider=%s model=%s outcome=error transcript_awaited=true error_tag=no_transcript_after_rejection"
-                                .formatted(provider, MODEL)),
-                events.stream().filter(e -> "AUDIO_PASSTHROUGH_OUTCOME".equals(e.category()))
-                        .map(EventLogger.Captured::message).toList(),
+                        "provider=%s model=%s outcome=accepted sent_as=audio transcript_awaited=false"
+                                .formatted(provider, MODEL),
+                        ("provider=%s model=%s outcome=error sent_as=audio transcript_awaited=true"
+                                + " error_tag=no_transcript_after_rejection").formatted(provider, MODEL)),
+                audioPassthroughLines(events),
                 "round 1 logs the audio it sent; round 2 logs why it did not send it again");
     }
 
@@ -888,6 +956,16 @@ class StreamedTurnRoundsTest extends UnitTest {
         return convo;
     }
 
+    private static Conversation audioOff(Conversation convo) {
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.audioEnabled = false;
+            agent.save();
+        });
+        convo.agent.audioEnabled = false;
+        return convo;
+    }
+
     private static Conversation visionOff(Conversation convo) {
         Tx.run(() -> {
             Agent agent = Agent.findById(convo.agent.id);
@@ -981,6 +1059,11 @@ class StreamedTurnRoundsTest extends UnitTest {
 
     private static List<String> imagePassthroughLines(List<EventLogger.Captured> events) {
         return events.stream().filter(e -> "IMAGE_PASSTHROUGH_OUTCOME".equals(e.category()))
+                .map(EventLogger.Captured::message).toList();
+    }
+
+    private static List<String> audioPassthroughLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> "AUDIO_PASSTHROUGH_OUTCOME".equals(e.category()))
                 .map(EventLogger.Captured::message).toList();
     }
 

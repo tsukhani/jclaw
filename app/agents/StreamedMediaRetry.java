@@ -105,8 +105,9 @@ public final class StreamedMediaRetry {
         var errorTag = error == null ? null : AudioRetryStrategy.shortErrorTag(error);
         boolean audioNow = audioDowngraded != audioBefore;
         if (!audioBearers.isEmpty() && !transcriptMissing && (firstRound || audioNow)) {
-            AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, outcome(error, audioNow),
-                    errorTag, audioNow || !audioNative);
+            AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider,
+                    AudioRetryStrategy.passthroughOutcome(error != null, audioNow, audioNative), errorTag,
+                    audioNative && !audioDowngraded, audioNow || !audioNative);
         }
         boolean imagesNow = imagesDowngraded != imagesBefore;
         if (!imageBearers.isEmpty() && (firstRound || imagesNow)) {
@@ -133,7 +134,7 @@ public final class StreamedMediaRetry {
             if (access.switches().transcription() && !AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 transcriptMissing = true;
                 AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
-                        "no_transcript_after_rejection", true);
+                        "no_transcript_after_rejection", true, true);
                 return null;
             }
             EventLogger.warn("llm", agent.name, conversation.channelType,
@@ -158,10 +159,5 @@ public final class StreamedMediaRetry {
                     audioNative && !audioDowngraded, access);
         }
         return null;
-    }
-
-    private static String outcome(@Nullable Exception error, boolean downgraded) {
-        if (error != null) return OUTCOME_ERROR;
-        return downgraded ? "downgraded" : "accepted";
     }
 }

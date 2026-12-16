@@ -133,14 +133,21 @@ public final class ToolCallLoopRunner {
      * Mutable per-turn audio-retry bookkeeping for {@link #callWithToolLoop}.
      * Tracks the single-shot JCLAW-165 retry and whether the request was
      * already shipped as text (so the AUDIO_PASSTHROUGH_OUTCOME log carries
-     * the right {@code transcript_awaited} flag).
+     * the right {@code sent_as} and {@code transcript_awaited}).
      */
     private static final class AudioRetryState {
+        private final boolean supportsAudio;
         boolean retryAttempted;
         boolean transcriptAwaited;
 
-        AudioRetryState(boolean transcriptAwaited) {
-            this.transcriptAwaited = transcriptAwaited;
+        AudioRetryState(boolean supportsAudio, boolean hasAudio) {
+            this.supportsAudio = supportsAudio;
+            this.transcriptAwaited = !supportsAudio && hasAudio;
+        }
+
+        /** True when the turn sends its voice notes as transcripts: the model lacks audio, or refused their format. */
+        boolean sendsTranscripts() {
+            return retryAttempted || !supportsAudio;
         }
     }
 
@@ -235,7 +242,7 @@ public final class ToolCallLoopRunner {
                 ModelResolver.effectiveModelId(agent, conversation), NO_MODEL_CONFIGURED);
         var modelInfoForOutcome = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
         var supportsAudioInitially = modelInfoForOutcome != null && modelInfoForOutcome.supportsAudio();
-        var audioState = new AudioRetryState(!supportsAudioInitially && !audioBearers.isEmpty());
+        var audioState = new AudioRetryState(supportsAudioInitially, !audioBearers.isEmpty());
         var visionState = new VisionRetryState(modelInfoForOutcome != null && modelInfoForOutcome.supportsVision());
         var overflow = new ContextWindowManager.OverflowBudget();
         var toolImages = new ToolImages(MediaAccess.forTurn(agent, tools));
@@ -366,8 +373,8 @@ public final class ToolCallLoopRunner {
         if (round != 0) return;
         if (!audioBearers.isEmpty()) {
             AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary,
-                    audioState.retryAttempted ? "downgraded" : "accepted",
-                    null, audioState.transcriptAwaited);
+                    AudioRetryStrategy.passthroughOutcome(false, audioState.retryAttempted, audioState.supportsAudio),
+                    null, !audioState.sendsTranscripts(), audioState.transcriptAwaited);
         }
         if (!imageBearers.isEmpty()) {
             ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, primary,
@@ -545,7 +552,7 @@ public final class ToolCallLoopRunner {
                 // ship a degraded prompt the user can't tell came
                 // from a transcription failure.
                 AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
-                        "no_transcript_after_rejection", true);
+                        "no_transcript_after_rejection", true, true);
                 EventLogger.warn("llm", agent.name, null,
                         "Audio format rejected and no transcript available — failing turn");
                 return LlmCallExceptionOutcome.terminal(new LoopOutcome(
@@ -584,7 +591,7 @@ public final class ToolCallLoopRunner {
         EventLogger.error("llm", agent.name, null, "LLM call failed: %s".formatted(e.getMessage()));
         if (!audioBearers.isEmpty()) {
             AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
-                    AudioRetryStrategy.shortErrorTag(e), audioState.transcriptAwaited);
+                    AudioRetryStrategy.shortErrorTag(e), !audioState.sendsTranscripts(), audioState.transcriptAwaited);
         }
         if (!imageBearers.isEmpty()) {
             ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,

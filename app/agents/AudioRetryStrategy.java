@@ -28,7 +28,8 @@ import java.util.List;
  *   <li>{@link #anyTranscriptAvailable} decides whether to retry with
  *   the cached transcripts or fail with a user-visible error.</li>
  *   <li>{@link #logAudioPassthroughOutcome} records the result
- *   ({@code accepted} / {@code downgraded} / {@code error}) with a
+ *   ({@code accepted} / {@code downgraded} / {@code error}, or
+ *   {@code not_attempted} when no audio was sent) with a
  *   short {@link #shortErrorTag} on the error path.</li>
  * </ol>
  *
@@ -103,16 +104,29 @@ public final class AudioRetryStrategy {
     }
 
     /**
+     * The {@link #logAudioPassthroughOutcome} outcome of a call that {@code failed} or succeeded, after resending its
+     * voice notes as transcripts when {@code downgraded}. A turn that sent no audio, its model lacking audio input or
+     * the agent's audio switch off, tried no passthrough, so its success is {@code "not_attempted"}, never
+     * {@code "accepted"}, which reads as the model having heard the voice note.
+     */
+    static String passthroughOutcome(boolean failed, boolean downgraded, boolean audioTried) {
+        if (failed) return "error";
+        if (downgraded) return "downgraded";
+        return audioTried ? "accepted" : "not_attempted";
+    }
+
+    /**
      * JCLAW-165 / absorbed JCLAW-169: structured log event emitted on
      * every audio-bearing LLM call so the field-data set grows a
      * provider/format/outcome matrix we can act on later. Only format
      * + timing metadata is logged; no message content, no PII.
      *
-     * @param outcome one of {@code "accepted"} (passthrough success),
-     *                {@code "downgraded"} (success after retry), or
-     *                {@code "error"} (failed even after retry).
+     * @param outcome one of {@link #passthroughOutcome}'s.
      * @param errorTag short tag from {@link #shortErrorTag} when
      *                 {@code outcome="error"}; null otherwise.
+     * @param asAudio whether the call this line judges sent the voice notes as audio, logged as
+     *                {@code sent_as=audio}, rather than as their transcripts or the notes standing in
+     *                for them, {@code sent_as=transcript}.
      * @param transcriptAwaited whether any branch awaited a Whisper
      *                          future during this call — true on the
      *                          text-only branch and on rejection-retry,
@@ -120,13 +134,13 @@ public final class AudioRetryStrategy {
      */
     static void logAudioPassthroughOutcome(Agent agent, Conversation conversation,
                                             LlmProvider provider, String outcome,
-                                            @Nullable String errorTag, boolean transcriptAwaited) {
+                                            @Nullable String errorTag, boolean asAudio, boolean transcriptAwaited) {
         var providerName = provider != null && provider.config() != null
                 ? provider.config().name() : "unknown";
         var modelId = ModelResolver.effectiveModelId(agent, conversation);
         var channel = conversation != null ? conversation.channelType : null;
-        var detail = "provider=%s model=%s outcome=%s transcript_awaited=%s%s".formatted(
-                providerName, modelId, outcome, transcriptAwaited,
+        var detail = "provider=%s model=%s outcome=%s sent_as=%s transcript_awaited=%s%s".formatted(
+                providerName, modelId, outcome, asAudio ? "audio" : "transcript", transcriptAwaited,
                 errorTag != null ? " error_tag=" + errorTag : "");
         EventLogger.info("AUDIO_PASSTHROUGH_OUTCOME",
                 Agent.nameOf(agent), channel, detail);
