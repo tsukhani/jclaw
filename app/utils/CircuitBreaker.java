@@ -28,7 +28,10 @@ import java.util.function.LongSupplier;
  * {@link #recordSuccess()} / {@link #recordSuccess(long)} / {@link #recordFailure()}.
  * A caller that can hold state across the call should use {@link #admit()} and the
  * stamped reports instead, so a probe whose outcome lands after the breaker has
- * re-opened and re-entered HALF_OPEN is not counted against the new window.
+ * re-opened and re-entered HALF_OPEN is not counted against the new window. The stamp
+ * also carries a generation that only a {@link #reconnected()} which closes the breaker
+ * advances, and a report from an older generation is dropped: it is about the client
+ * the reconnect replaced.
  *
  * <p>The window is a fixed-size ring of outcomes (ok / slow / fail). A rate is
  * only evaluated once at least {@code minVolume} samples have accrued, so a
@@ -134,18 +137,18 @@ public final class CircuitBreaker {
     public record Transition(State from, State to, Reason reason, Stats stats) {}
 
     /**
-     * The answer to {@link #admit()}.
+     * The answer to {@link #admit()}, to be carried back whole on the report.
      *
      * @param allowed     whether the call may proceed
-     * @param probeWindow the HALF_OPEN window that admitted it, to be carried back on the
-     *                    report; {@link #NOT_A_PROBE} for a call admitted while CLOSED or refused
+     * @param probeWindow the HALF_OPEN window that admitted it; {@link #NOT_A_PROBE} for a
+     *                    call admitted while CLOSED or refused
+     * @param generation  the closing reconnects the breaker had seen when it admitted the call
      */
-    public record Admission(boolean allowed, int probeWindow) {
+    public record Admission(boolean allowed, int probeWindow, long generation) {
 
         public static final int NOT_A_PROBE = 0;
 
-        static final Admission PLAIN = new Admission(true, NOT_A_PROBE);
-        static final Admission REFUSED = new Admission(false, NOT_A_PROBE);
+        static final Admission REFUSED = new Admission(false, NOT_A_PROBE, 0L);
 
         /** Whether this admission holds a HALF_OPEN permit that an outcome must hand back. */
         public boolean probe() {
@@ -155,6 +158,9 @@ public final class CircuitBreaker {
 
     /** The stamp a token-less report carries: it counts against whatever HALF_OPEN window is current. */
     public static final int ANY_WINDOW = -1;
+
+    /** The generation an {@code int}-stamped or token-less report carries: it counts as the current one. */
+    private static final long ANY_GENERATION = -1L;
 
     private final Config config;
     private final LongSupplier nanoTime;
@@ -173,6 +179,8 @@ public final class CircuitBreaker {
     private int halfOpenInFlight;     // probes admitted and not yet reported
     private int halfOpenSuccesses;    // probes that came back ok this HALF_OPEN window
     private int probeWindow;          // HALF_OPEN entries so far; the stamp on a probe's admission
+    private long generation;          // closing reconnects so far
+    private Admission closedAdmission = new Admission(true, Admission.NOT_A_PROBE, 0L);
 
     private volatile @Nullable Consumer<Transition> listener;
     @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
@@ -224,10 +232,11 @@ public final class CircuitBreaker {
 
     /**
      * {@link #allowRequest()} with the stamp a HALF_OPEN permit needs (JCLAW-1186): report the
-     * outcome through {@link #recordSuccess(long, int)} or {@link #recordFailure(int)} with
-     * {@link Admission#probeWindow()}, and a probe that reports after the breaker has re-opened
-     * and re-entered HALF_OPEN is pushed as an ordinary sample rather than counted as one of
-     * the new window's probes.
+     * outcome through {@link #recordSuccess(long, Admission)} or {@link #recordFailure(Admission)},
+     * and a probe that reports after the breaker has re-opened and re-entered HALF_OPEN is pushed
+     * as an ordinary sample rather than counted as one of the new window's probes, while a call
+     * that reports after a {@link #reconnected()} closed the breaker is not counted at all. Every
+     * call admitted while CLOSED in one generation gets the same instance.
      */
     public Admission admit() {
         Transition transition = null;
@@ -237,8 +246,8 @@ public final class CircuitBreaker {
                 transition = toHalfOpen();
             }
             admission = switch (state) {
-                case CLOSED -> Admission.PLAIN;
-                case HALF_OPEN -> takePermit() ? new Admission(true, probeWindow) : Admission.REFUSED;
+                case CLOSED -> closedAdmission;
+                case HALF_OPEN -> takePermit() ? new Admission(true, probeWindow, generation) : Admission.REFUSED;
                 case OPEN -> Admission.REFUSED;
             };
         }
@@ -255,12 +264,56 @@ public final class CircuitBreaker {
         recordSuccess(durationMillis, ANY_WINDOW);
     }
 
-    /** @param probeWindow the {@link Admission#probeWindow()} the call was admitted with */
+    /**
+     * Records the call's success, or its slow call, ignoring the generation: a caller whose breaker is
+     * reconnected reports through {@link #recordSuccess(long, Admission)} instead.
+     *
+     * @param probeWindow the {@link Admission#probeWindow()} the call was admitted with
+     */
     public void recordSuccess(long durationMillis, int probeWindow) {
+        reportSuccess(durationMillis, probeWindow, ANY_GENERATION);
+    }
+
+    /**
+     * Dropped, with no sample and no success heard, when a {@link #reconnected()} has closed the
+     * breaker since {@code admission} was taken.
+     *
+     * @param durationMillis how long the call took; at or above the threshold it is a slow call, not a failure
+     * @param admission      what {@link #admit()} returned for the call
+     */
+    public void recordSuccess(long durationMillis, Admission admission) {
+        reportSuccess(durationMillis, admission.probeWindow(), admission.generation());
+    }
+
+    public void recordFailure() {
+        recordFailure(ANY_WINDOW);
+    }
+
+    /**
+     * Records the call's failure, ignoring the generation: a caller whose breaker is reconnected reports
+     * through {@link #recordFailure(Admission)} instead.
+     *
+     * @param probeWindow the {@link Admission#probeWindow()} the call was admitted with
+     */
+    public void recordFailure(int probeWindow) {
+        reportFailure(probeWindow, ANY_GENERATION);
+    }
+
+    /**
+     * Dropped when a {@link #reconnected()} has closed the breaker since {@code admission} was taken.
+     *
+     * @param admission what {@link #admit()} returned for the call
+     */
+    public void recordFailure(Admission admission) {
+        reportFailure(admission.probeWindow(), admission.generation());
+    }
+
+    private void reportSuccess(long durationMillis, int probeWindow, long stamp) {
         var slow = config.slowCallsEnabled() && durationMillis >= config.slowCallDurationMillis();
         Transition transition;
         boolean heard;
         synchronized (this) {
+            if (stale(stamp)) return;
             heard = !slow && state == State.CLOSED;
             transition = recordOutcome(slow ? SLOW : OK, probeWindow);
         }
@@ -268,14 +321,10 @@ public final class CircuitBreaker {
         if (heard) dispatchSuccess();
     }
 
-    public void recordFailure() {
-        recordFailure(ANY_WINDOW);
-    }
-
-    /** @param probeWindow the {@link Admission#probeWindow()} the call was admitted with */
-    public void recordFailure(int probeWindow) {
+    private void reportFailure(int probeWindow, long stamp) {
         Transition transition;
         synchronized (this) {
+            if (stale(stamp)) return;
             transition = recordOutcome(FAIL, probeWindow);
         }
         dispatch(transition);
@@ -302,18 +351,21 @@ public final class CircuitBreaker {
     /**
      * Close and clear the outcome window because the guarded client was replaced by a fresh one,
      * whose health the old client's failures say nothing about. Not the operator's restore: it
-     * closes with {@link Reason#RECONNECTED}, so it never reads back as their decision.
+     * closes with {@link Reason#RECONNECTED}, so it never reads back as their decision. Closing
+     * advances the generation, so a call admitted before it that reports afterwards is dropped.
      *
-     * <p>Does nothing, keeping the window, to a breaker that is CLOSED or that the operator isolated
-     * ({@link Reason#MANUAL_TRIP}), the operator's to lift. An isolation lasts its cooldown: once a
-     * call after it has moved the breaker to HALF_OPEN, a reconnect closes it as any probing one.
-     * The guard is judged under the monitor, so a trip or a close landing just before is never
-     * overwritten.
+     * <p>Does nothing, keeping the window and the generation, to a breaker that is CLOSED or that
+     * the operator isolated ({@link Reason#MANUAL_TRIP}), the operator's to lift. An isolation lasts
+     * its cooldown: once a call after it has moved the breaker to HALF_OPEN, a reconnect closes it
+     * as any probing one. The guard is judged under the monitor, so a trip or a close landing just
+     * before is never overwritten.
      */
     public void reconnected() {
         Transition transition = null;
         synchronized (this) {
             if (state != State.CLOSED && lastReason != Reason.MANUAL_TRIP) {
+                generation++;
+                closedAdmission = new Admission(true, Admission.NOT_A_PROBE, generation);
                 transition = toClosed(Reason.RECONNECTED);
             }
         }
@@ -340,6 +392,10 @@ public final class CircuitBreaker {
 
     public Config config() {
         return config;
+    }
+
+    private boolean stale(long stamp) {
+        return stamp != ANY_GENERATION && stamp != generation;
     }
 
     private @Nullable Transition recordOutcome(byte outcome, int window) {

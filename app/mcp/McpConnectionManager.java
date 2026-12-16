@@ -637,22 +637,22 @@ public final class McpConnectionManager {
         var reported = false;
         try {
             var result = call.invoke();
-            breaker.recordSuccess(0L, admission.probeWindow());
+            breaker.recordSuccess(0L, admission);
             reported = true;
             return result;
         } catch (McpException.ResourceNotFound | McpException.InputRequired e) {
-            breaker.recordSuccess(0L, admission.probeWindow());
+            breaker.recordSuccess(0L, admission);
             reported = true;
             throw e;
         } catch (IOException | McpException e) {
-            breaker.recordFailure(admission.probeWindow());
+            breaker.recordFailure(admission);
             reported = true;
             throw e;
         } finally {
             // JCLAW-1185: a HALF_OPEN probe holds a permit until it reports. A throwable this
             // method does not classify — a parse failure on a reply that did arrive — must still
             // hand it back, or the breaker can never gather the successes it needs to close.
-            if (!reported && admission.probe()) breaker.recordSuccess(0L, admission.probeWindow());
+            if (!reported && admission.probe()) breaker.recordSuccess(0L, admission);
         }
     }
 
@@ -682,7 +682,8 @@ public final class McpConnectionManager {
      * What a successful (re)connect does to the server's breaker: the dead client's failures
      * are no evidence about the fresh one, so a breaker that is open on its own or probing is
      * closed through {@link CircuitBreaker#reconnected()}, not {@code reset()}: the operator's
-     * restore ends an announced outage silently, and a reconnect must say so (JF-1077). An
+     * restore ends an announced outage silently, and a reconnect must say so (JF-1077); the close
+     * also drops the reports of calls admitted before it. An
      * operator's trip is the operator's to lift (JCLAW-1187), for its cooldown: once a call
      * after the cooldown has moved the breaker to probing, a reconnect closes it too. Public so
      * a test can drive it without a live server.

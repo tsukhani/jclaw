@@ -9,7 +9,10 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 /**
@@ -277,6 +280,55 @@ class McpCircuitBreakerTest extends UnitTest {
     }
 
     @Test
+    void callsToTheReplacedClientThatFailAfterAReconnectLeaveTheFreshBreakerClosedAndEmpty() throws Exception {
+        var breaker = freshBreaker(new FakeNanos());
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        breaker.setTransitionListener(seen::add);
+        // As many as the streak that would reopen it, were they counted.
+        var inFlight = McpConnectionManager.BREAKER_CONFIG.consecutiveFailures();
+        var calls = new ArrayList<HeldCall>();
+        for (int i = 0; i < inFlight; i++) {
+            calls.add(hold(breaker, () -> { throw new McpException("Request tools/call timed out after PT30S"); }));
+        }
+        driveFailures(breaker, inFlight, () -> { throw new McpException("hung"); });
+        assertEquals(CircuitBreaker.State.OPEN, breaker.state());
+
+        McpConnectionManager.clearUnlessIsolated(breaker);
+        for (var call : calls) {
+            assertInstanceOf(McpException.class, call.finish(), "each late call failed back to its caller");
+        }
+
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, CircuitBreaker.Reason.RECONNECTED),
+                breaker.stats(), "the replaced client's failures say nothing about the fresh one");
+        assertEquals(List.of(CircuitBreaker.Reason.CONSECUTIVE_FAILURES, CircuitBreaker.Reason.RECONNECTED),
+                seen.stream().map(CircuitBreaker.Transition::reason).toList(), "nothing reopened it, so no alert");
+    }
+
+    @Test
+    void callsToTheReplacedClientThatAnswerAfterAReconnectAreNeitherSamplesNorHeard() throws Exception {
+        var nanos = new FakeNanos();
+        var breaker = freshBreaker(nanos);
+        var heard = new AtomicInteger();
+        breaker.setSuccessListener(heard::incrementAndGet);
+        var answers = List.of(hold(breaker, () -> OK), hold(breaker, () -> OK));
+        var notFound = hold(breaker, notFound());
+        driveFailures(breaker, McpConnectionManager.BREAKER_CONFIG.consecutiveFailures(),
+                () -> { throw new McpException("hung"); });
+        nanos.advanceMillis(McpConnectionManager.BREAKER_CONFIG.cooldownMillis());
+        var probe = hold(breaker, () -> { throw new IllegalStateException("unparseable result"); });
+        assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.state());
+
+        McpConnectionManager.clearUnlessIsolated(breaker);
+
+        for (var answer : answers) assertSame(OK, answer.finish());
+        assertNothingCounted(breaker, heard, "a success on the replaced client");
+        assertInstanceOf(McpException.ResourceNotFound.class, notFound.finish());
+        assertNothingCounted(breaker, heard, "a not-found on the replaced client");
+        assertInstanceOf(IllegalStateException.class, probe.finish());
+        assertNothingCounted(breaker, heard, "the permit hand-back of a probe the reconnect ended");
+    }
+
+    @Test
     void aReconnectMovesNoBreakerThatIsAlreadyClosed() {
         var breaker = freshBreaker(new FakeNanos());
         var seen = new ArrayList<CircuitBreaker.Transition>();
@@ -328,6 +380,52 @@ class McpCircuitBreakerTest extends UnitTest {
             assertTrue(CircuitBreakers.remove("mcp:" + name));
         }
         assertTrue(CircuitBreakers.find("mcp:" + name).isEmpty());
+    }
+
+    /** A call through the gate on a thread of its own, held between its admission and its reply. */
+    private record HeldCall(Thread thread, CountDownLatch release, AtomicReference<Object> outcome) {
+
+        /** Lets the call reply and returns what the gate returned or threw. */
+        Object finish() throws InterruptedException {
+            release.countDown();
+            thread.join(10_000);
+            return outcome.get();
+        }
+    }
+
+    private static HeldCall hold(CircuitBreaker breaker, McpConnectionManager.McpCall<CallToolResult> reply)
+            throws InterruptedException {
+        var admitted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var outcome = new AtomicReference<Object>();
+        var thread = Thread.ofPlatform().start(() -> {
+            try {
+                outcome.set(McpConnectionManager.guardedCall(breaker, "srv", () -> {
+                    admitted.countDown();
+                    awaitRelease(release);
+                    return reply.invoke();
+                }));
+            } catch (IOException | RuntimeException e) {
+                outcome.set(e);
+            }
+        });
+        assertTrue(admitted.await(10, TimeUnit.SECONDS), "the breaker admitted the call");
+        return new HeldCall(thread, release, outcome);
+    }
+
+    private static void awaitRelease(CountDownLatch release) throws McpException {
+        try {
+            if (!release.await(10, TimeUnit.SECONDS)) throw new McpException("the test never released the call");
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void assertNothingCounted(CircuitBreaker breaker, AtomicInteger heard, String report) {
+        assertAll(report,
+                () -> assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0,
+                        CircuitBreaker.Reason.RECONNECTED), breaker.stats(), "no sample"),
+                () -> assertEquals(0, heard.get(), "no success heard"));
     }
 
     private static CircuitBreaker freshBreaker(FakeNanos nanos) {

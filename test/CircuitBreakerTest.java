@@ -571,6 +571,126 @@ class CircuitBreakerTest extends UnitTest {
         assertTrue(cb.allowRequest());
     }
 
+    // --- generations (JF-1083) -----------------------------------------------
+
+    @Test
+    void lateFailuresFromCallsAdmittedBeforeAClosingReconnectAreDropped() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 1_000), nanos);
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+        var closed = cb.admit();
+        cb.recordFailure();
+        nanos.advanceMillis(1_000);
+        var probe = cb.admit();
+        assertTrue(probe.probe());
+
+        cb.reconnected();
+        cb.recordFailure(closed);
+        cb.recordFailure(probe);
+
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, CircuitBreaker.Reason.RECONNECTED),
+                cb.stats(), "one failure would open it, so neither was counted");
+        assertEquals(List.of(CircuitBreaker.Reason.FAILURE_RATE, CircuitBreaker.Reason.COOLDOWN_ELAPSED,
+                CircuitBreaker.Reason.RECONNECTED), seen.stream().map(CircuitBreaker.Transition::reason).toList());
+    }
+
+    @Test
+    void aLateSuccessFromACallAdmittedBeforeAClosingReconnectIsDroppedUnheard() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 60_000), new FakeNanos());
+        var successes = new AtomicInteger();
+        cb.setSuccessListener(successes::incrementAndGet);
+        var early = cb.admit();
+        cb.recordFailure();
+        cb.reconnected();
+
+        cb.recordSuccess(0L, early);
+
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 0, 0, 0, CircuitBreaker.Reason.RECONNECTED),
+                cb.stats());
+        assertEquals(0, successes.get());
+        cb.recordSuccess(0L, cb.admit());
+        assertEquals(1, cb.stats().samples(), "control: a call admitted after the reconnect is a sample");
+        assertEquals(1, successes.get(), "control: and its success is heard");
+    }
+
+    @Test
+    void callsAdmittedAfterAClosingReconnectCountAndCanOpenAndCloseTheBreaker() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 1_000), nanos);
+        cb.recordFailure();
+        cb.reconnected();
+
+        cb.recordFailure(cb.admit());
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 1, 1, 0, CircuitBreaker.Reason.FAILURE_RATE),
+                cb.stats());
+
+        nanos.advanceMillis(1_000);
+        var probe = cb.admit();
+        assertTrue(probe.probe());
+        cb.recordSuccess(0L, probe);
+        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
+        assertEquals(CircuitBreaker.Reason.PROBE_SUCCEEDED, cb.stats().reason());
+    }
+
+    @Test
+    void aReconnectOfAClosedBreakerKeepsTheGenerationSoAnEarlierCallStillCounts() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000), new FakeNanos());
+        var early = cb.admit();
+
+        cb.reconnected();
+
+        assertSame(early, cb.admit());
+        cb.recordFailure(early);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 1, 0, null), cb.stats());
+    }
+
+    @Test
+    void aReconnectOfAnIsolatedBreakerKeepsTheGenerationAndMovesNothing() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000), new FakeNanos());
+        var early = cb.admit();
+        cb.trip();
+        var seen = new ArrayList<CircuitBreaker.Transition>();
+        cb.setTransitionListener(seen::add);
+
+        cb.reconnected();
+        cb.recordFailure(early);
+
+        assertEquals(List.of(), seen);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 1, 1, 0, CircuitBreaker.Reason.MANUAL_TRIP),
+                cb.stats(), "the earlier call's failure still counts");
+    }
+
+    @Test
+    void theOperatorsTripAndResetKeepTheGeneration() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000), new FakeNanos());
+        var early = cb.admit();
+
+        cb.trip();
+        cb.reset();
+
+        assertSame(early, cb.admit());
+        cb.recordFailure(early);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 1, 0, CircuitBreaker.Reason.MANUAL_RESET),
+                cb.stats(), "the client was not replaced, so its calls still count");
+    }
+
+    @Test
+    void callsAdmittedWhileClosedShareOneAdmissionPerGeneration() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 60_000), new FakeNanos());
+        var first = cb.admit();
+        assertSame(first, cb.admit());
+
+        cb.recordFailure();
+        cb.reconnected();
+
+        var fresh = cb.admit();
+        assertNotSame(first, fresh);
+        assertSame(fresh, cb.admit());
+        assertTrue(fresh.allowed());
+        assertFalse(fresh.probe());
+    }
+
     // --- registry ------------------------------------------------------------
 
     @Test
