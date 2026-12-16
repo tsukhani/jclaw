@@ -245,6 +245,13 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertEquals(404, resp.status.intValue());
     }
 
+    @Test
+    void updateNonNumericIdReturns404() {
+        login();
+        var resp = PUT("/api/mcp-servers/abc", "application/json", "{\"enabled\":true}");
+        assertEquals(404, resp.status.intValue());
+    }
+
     // ==================== delete ====================
 
     @Test

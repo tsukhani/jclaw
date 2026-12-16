@@ -208,7 +208,7 @@ public class ApiMcpServersController extends Controller {
                     + "a loosened fence starts")
     public static void update(Long id) {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
-        var row = requireServer(id);
+        var row = requireFound(McpServerService.findByIdForUpdate(id));
         var body = JsonBodyReader.readJsonBody();
         if (body == null) {
             badRequest();
@@ -527,9 +527,12 @@ public class ApiMcpServersController extends Controller {
 
     // ==================== helpers ====================
 
-    @SuppressWarnings("java:S2259")
     private static McpServer requireServer(Long id) {
-        var row = McpServerService.findById(id);
+        return requireFound(McpServerService.findById(id));
+    }
+
+    @SuppressWarnings("java:S2259")
+    private static McpServer requireFound(@Nullable McpServer row) {
         if (row != null) return row;
         notFound();
         throw new AssertionError("notFound() did not throw");

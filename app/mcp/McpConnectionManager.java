@@ -18,6 +18,7 @@ import play.db.jpa.JPA;
 import services.BreakerAlarms;
 import services.ConfigService;
 import services.EventLogger;
+import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
 import utils.AppClock;
@@ -27,6 +28,7 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -595,14 +597,11 @@ public final class McpConnectionManager {
 
     private static void saveProtocolSwitch(Long serverId, String reason) {
         var truncated = reason.length() > 500 ? reason.substring(0, 500) : reason;
-        Tx.run(() -> JPA.em().createQuery(
-                        "UPDATE McpServer s SET s.protocol = :protocol, s.protocolSwitchedAt = :now,"
-                                + " s.protocolSwitchReason = :reason, s.updatedAt = :now WHERE s.id = :id")
-                .setParameter("protocol", McpServer.Protocol.HANDSHAKE)
-                .setParameter("now", AppClock.now())
-                .setParameter("reason", truncated)
-                .setParameter("id", serverId)
-                .executeUpdate());
+        updateRow(serverId, row -> {
+            row.protocol = McpServer.Protocol.HANDSHAKE;
+            row.protocolSwitchedAt = AppClock.now();
+            row.protocolSwitchReason = truncated;
+        });
     }
 
     private static void announceProtocolSwitch(Entry entry, McpServer server, String reason) {
@@ -1254,46 +1253,39 @@ public final class McpConnectionManager {
         return map;
     }
 
-    /**
-     * Persist a status field with a partial JPQL UPDATE — never load + save
-     * the entity. The connector's persist calls run in their own VTs, in
-     * separate transactions from the controller that just toggled
-     * {@code enabled}. If we used {@code findById + setField + save()},
-     * Hibernate would write back ALL fields of the loaded entity from the
-     * connector's tx, which would race with the controller's pending
-     * {@code enabled=true} update. The lost-update bug surfaced as
-     * "row stays enabled=false even after toggling on" because
-     * persistStatus would load the pre-controller-commit row state and
-     * re-save it. Targeted UPDATE statements only touch the column we
-     * want, so concurrent enabled/configJson changes can't be clobbered.
-     */
+    /** Change one server's row in the caller's transaction, or one of its own, as {@link McpServer}'s comment says. */
+    private static void updateRow(Long serverId, Consumer<McpServer> change) {
+        Tx.run(() -> {
+            var row = McpServerService.findByIdForUpdate(serverId);
+            if (row == null) return;
+            change.accept(row);
+            row.save();
+        });
+    }
+
     private static void persistStatus(Long serverId, McpServer.Status status, @Nullable String error) {
         if (serverId == null) return;
         var truncated = error != null && error.length() > McpServer.LAST_ERROR_MAX_CHARS
                 ? error.substring(0, McpServer.LAST_ERROR_MAX_CHARS) : error;
         try {
-            Tx.inOwnTransaction(() -> JPA.em().createQuery(
-                        "UPDATE McpServer s SET s.status = :status, s.lastError = :err, s.updatedAt = :now WHERE s.id = :id")
-                        .setParameter("status", status)
-                        .setParameter("err", truncated)
-                        .setParameter("now", AppClock.now())
-                        .setParameter("id", serverId)
-                        .executeUpdate());
+            Tx.inOwnTransaction(() -> updateRow(serverId, row -> {
+                row.status = status;
+                row.lastError = truncated;
+            }));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
     private static void persistTurnedOff(Long serverId, String lastError) {
         if (serverId == null) return;
         try {
-            Tx.inOwnTransaction(() -> JPA.em()
-                    .createQuery("UPDATE McpServer s SET s.enabled = false, s.status = :status,"
-                            + " s.lastError = :err, s.lastDisconnectedAt = :now, s.turnedOffAt = :now, s.updatedAt = :now"
-                            + " WHERE s.id = :id")
-                    .setParameter("status", McpServer.Status.ERROR)
-                    .setParameter("err", lastError)
-                    .setParameter("now", AppClock.now())
-                    .setParameter("id", serverId)
-                    .executeUpdate());
+            Tx.inOwnTransaction(() -> updateRow(serverId, row -> {
+                var now = AppClock.now();
+                row.enabled = false;
+                row.status = McpServer.Status.ERROR;
+                row.lastError = lastError;
+                row.lastDisconnectedAt = now;
+                row.turnedOffAt = now;
+            }));
         } catch (RuntimeException e) {
             // Off in memory but not on disk: the next start connects it again, and its failures count afresh.
             EventLogger.warn(CATEGORY_CONNECT, "Could not save MCP server %d as turned off: %s".formatted(serverId,
@@ -1301,24 +1293,17 @@ public final class McpConnectionManager {
         }
     }
 
-    /** Stamp a timestamp column to now(). {@code column} selects a fully-static JPQL string —
-     *  nothing is concatenated into the query and an unknown column is rejected, so even a
-     *  tainted caller value has no injection surface. Best-effort like its siblings: swallows
+    /** Stamp {@code lastConnectedAt} or {@code lastDisconnectedAt} to now. Best-effort like its siblings: swallows
      *  persistence failures and an unsupported column alike. */
     private static void persistTimestamp(Long serverId, String column) {
         if (serverId == null) return;
         try {
-            String jpql = switch (column) {
-                case "lastConnectedAt" ->
-                        "UPDATE McpServer s SET s.lastConnectedAt = :now, s.updatedAt = :now WHERE s.id = :id";
-                case TIMESTAMP_LAST_DISCONNECTED ->
-                        "UPDATE McpServer s SET s.lastDisconnectedAt = :now, s.updatedAt = :now WHERE s.id = :id";
+            BiConsumer<McpServer, Instant> stamp = switch (column) {
+                case "lastConnectedAt" -> (row, now) -> row.lastConnectedAt = now;
+                case TIMESTAMP_LAST_DISCONNECTED -> (row, now) -> row.lastDisconnectedAt = now;
                 default -> throw new IllegalArgumentException("Unsupported timestamp column: " + column);
             };
-            Tx.inOwnTransaction(() -> JPA.em().createQuery(jpql)
-                        .setParameter("now", AppClock.now())
-                        .setParameter("id", serverId)
-                        .executeUpdate());
+            Tx.inOwnTransaction(() -> updateRow(serverId, row -> stamp.accept(row, AppClock.now())));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
@@ -1330,20 +1315,13 @@ public final class McpConnectionManager {
     }
 
     private static void saveProtocolVersion(Long serverId, @Nullable String version) {
-        Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocolVersion = :v WHERE s.id = :id")
-                    .setParameter("v", version)
-                    .setParameter("id", serverId)
-                    .executeUpdate());
+        updateRow(serverId, row -> row.protocolVersion = version);
     }
 
     private static void persistProbeTimedOut(Long serverId) {
         if (serverId == null) return;
         try {
-            Tx.inOwnTransaction(() -> JPA.em()
-                        .createQuery("UPDATE McpServer s SET s.probeTimedOutAt = :now WHERE s.id = :id")
-                        .setParameter("now", AppClock.now())
-                        .setParameter("id", serverId)
-                        .executeUpdate());
+            Tx.inOwnTransaction(() -> updateRow(serverId, row -> row.probeTimedOutAt = AppClock.now()));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 

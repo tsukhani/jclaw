@@ -575,7 +575,7 @@ class McpProtocolFallbackTest extends UnitTest {
         return Tx.run(() -> McpServer.<McpServer>findById(id));
     }
 
-    /** One column read past the entity cache, which the manager's partial updates do not go through. */
+    /** One column as stored, read with a query rather than through the entity cache. */
     private static Object column(Long id, String field) {
         var value = Tx.run(() -> JPA.em()
                 .createQuery("SELECT s." + field + " FROM McpServer s WHERE s.id = :id")

@@ -11,6 +11,7 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.Cache;
 import org.hibernate.annotations.CacheConcurrencyStrategy;
 import org.hibernate.annotations.ColumnDefault;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -32,28 +33,27 @@ import java.util.List;
  *       optional {@code headers} (object of string→string).</li>
  * </ul>
  *
- * <p>Status fields ({@code status}, {@code lastError},
- * {@code lastConnectedAt}, {@code lastDisconnectedAt}) are mutated by
- * {@code mcp.McpConnectionManager} as connections come up and down.
- * The admin UI (JCLAW-33) reads them to render badges; the connection
- * manager owns all writes to them.
+ * <p>Two writers change a row: {@code mcp.McpConnectionManager}, which records the runtime state as connections come
+ * up and down and turns off a server that keeps failing, and the operator's edit in Settings → MCP Servers
+ * ({@code controllers.ApiMcpServersController}, {@code services.McpServerService#syncRuntime}), which also writes some
+ * of that state. The admin UI (JCLAW-33) reads it to render badges.
  */
 @Entity
 @Table(name = "mcp_server", indexes = {
         @Index(name = "idx_mcp_server_enabled", columnList = "enabled"),
         @Index(name = "idx_mcp_server_status", columnList = "status")
 })
-// JCLAW-205 follow-up: Hibernate L2 cache via Caffeine. The mcp_server
-// table is operator-level config — read on every McpConnectionManager
-// reconcile (startup + after every CRUD), but mutated only via the
-// Settings → MCP Servers UI (low frequency). Every write that matters
-// goes through JPA (.save() / .delete() via McpServerService and
-// ApiMcpServersController), so READ_WRITE auto-invalidation keeps the
-// cache consistent. Status-field writes from the connection manager
-// (status, lastConnectedAt, lastDisconnectedAt, lastError) also flow
-// through .save(), so a CONNECTED → ERROR transition invalidates the
-// row and the next reader sees fresh state.
+// JCLAW-205 follow-up: Hibernate L2 cache via Caffeine, for a row read on every McpConnectionManager reconcile (startup
+// and after every CRUD). After boot every write goes through .save() or .delete(), never a bulk UPDATE: a bulk update
+// clears the region after it commits, so a read that loaded the row before the commit caches the old row afterward
+// (JF-1086), where an entity save leaves a soft lock that refuses that copy. The one raw write, CredentialEncryptionJob
+// resealing config_json over JDBC, runs at boot before anything reads the row.
 @Cache(usage = CacheConcurrencyStrategy.READ_WRITE)
+// An update writes only the columns it changed, so the two writers the class Javadoc names keep each other's columns.
+// Each reads the row it changes through McpServerService.findByIdForUpdate, under a write lock: from an unlocked copy,
+// a value it sets back to what the copy held is not written. Hibernate caches neither writer's copy: an unversioned
+// dynamic-update entity is invalidated on update, and the next reader loads the stored row.
+@DynamicUpdate
 public class McpServer extends TimestampedModel {
 
     /** Starts every name {@link #toolName} returns; no native tool's name starts with it. */

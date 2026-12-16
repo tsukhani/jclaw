@@ -4,6 +4,7 @@ import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import jakarta.persistence.LockModeType;
 import mcp.McpClient;
 import mcp.McpConnectionManager;
 import mcp.McpEraDetection;
@@ -17,6 +18,7 @@ import models.McpServer;
 import okhttp3.HttpUrl;
 import org.jspecify.annotations.Nullable;
 import play.Play;
+import play.db.jpa.JPA;
 import utils.AppClock;
 import utils.SsrfGuard;
 
@@ -231,6 +233,16 @@ public final class McpServerService {
         return McpServer.findById(id);
     }
 
+    /**
+     * {@link #findById} under a write lock held until the transaction ends, for a caller about to change the row; why
+     * every change reads it this way is on {@link McpServer}. It reads the stored row only when this is the transaction's
+     * first load of it: with the row already loaded, it takes the lock and keeps the in-memory copy. Null for a null id,
+     * which a path segment that is not a number binds.
+     */
+    public static @Nullable McpServer findByIdForUpdate(@Nullable Long id) {
+        return id == null ? null : JPA.em().find(McpServer.class, id, LockModeType.PESSIMISTIC_WRITE);
+    }
+
     // ==================== translation ====================
 
     /**
@@ -417,10 +429,9 @@ public final class McpServerService {
      * <p><b>The enable path is fire-and-forget.</b> We kick the connect off on
      * its own virtual thread and return at once — we must <em>not</em> block
      * the caller on the handshake. The caller is an admin HTTP action whose
-     * request runs inside a single JPA transaction; the {@code row.save()}
-     * that preceded this call flushed an {@code UPDATE} and holds a write lock
-     * on the {@code mcp_server} row until that transaction commits (on action
-     * return). Blocking on the connect (a Docker spawn / HTTP {@code
+     * request runs inside a single JPA transaction, which holds a write lock
+     * on the {@code mcp_server} row until it commits (on action return).
+     * Blocking on the connect (a Docker spawn / HTTP {@code
      * initialize}, up to tens of seconds) would pin that row lock — and a
      * pooled DB connection — for the whole handshake, so the connector's own
      * {@link McpConnectionManager#status status} writes (and any concurrent

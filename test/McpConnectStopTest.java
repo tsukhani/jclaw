@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -81,7 +82,7 @@ class McpConnectStopTest extends UnitTest {
         var server = seed(FAILS);
         var alerts = new ArrayList<String>();
 
-        var lines = connectLines(server.name, () -> alerts.addAll(alertsNaming(server.name, () -> {
+        var lines = connectLines(server.name, _ -> alerts.addAll(alertsNaming(server.name, () -> {
             McpConnectionManager.connect(server);
             await(() -> !enabled(server), "the server is turned off");
             pause(500);  // ten backoffs: a fourth attempt would have been logged by now
@@ -149,6 +150,7 @@ class McpConnectStopTest extends UnitTest {
                     assertTrue(enabled(server), "an alert no one received turns nothing off");
                     ConfigService.set(OperatorAlerts.KEY, "web:" + conversation.id);
                     await(() -> !enabled(server), "the server is turned off");
+                    awaitTurnOffsLogged(live, 1);
                 })));
 
         var turnedOff = "JClaw alert: MCP server '" + server.name + "' failed 3 connects in a row (last error: "
@@ -235,9 +237,10 @@ class McpConnectStopTest extends UnitTest {
         var server = seed(FAILS);
         var alerts = new ArrayList<String>();
 
-        var lines = connectLines(server.name, () -> alerts.addAll(alertsNaming(server.name, () -> {
+        var lines = connectLines(server.name, live -> alerts.addAll(alertsNaming(server.name, () -> {
             McpConnectionManager.connect(server);
             await(() -> !enabled(server), "the server is turned off");
+            awaitTurnOffsLogged(live, 1);
             var row = Tx.run(() -> {
                 McpServer found = McpServer.findById(server.id);
                 found.enabled = true;
@@ -246,6 +249,7 @@ class McpConnectStopTest extends UnitTest {
             });
             McpServerService.syncRuntime(row);
             await(() -> !enabled(server), "the server is turned off again");
+            awaitTurnOffsLogged(live, 2);
         })));
 
         var off = "MCP server '" + server.name + "' failed 2 connects in a row, so JClaw turned it off";
@@ -419,12 +423,18 @@ class McpConnectStopTest extends UnitTest {
         return reload(server).enabled;
     }
 
-    /** The MCP_CONNECT lines naming {@code name} that any thread logs while {@code body} runs. */
-    private static List<String> connectLines(String name, Runnable body) {
+    /** The MCP_CONNECT lines naming {@code name} that any thread logs while {@code body} runs, given those so far. */
+    private static List<String> connectLines(String name, Consumer<List<EventLogger.Captured>> body) {
         return EventLogger.captureMatchingForTest(
                         e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
-                        _ -> body.run())
+                        body)
                 .stream().map(EventLogger.Captured::message).toList();
+    }
+
+    /** The turn-off logs its line after its row write commits, so a server reading off may not have logged it yet. */
+    private void awaitTurnOffsLogged(List<EventLogger.Captured> live, long count) {
+        await(() -> live.stream().filter(e -> e.message().endsWith(", so JClaw turned it off")).count() >= count,
+                count + " turn-off line(s) are logged");
     }
 
     /** The MCP alerts naming {@code name} that any thread decides while {@code body} runs. */
