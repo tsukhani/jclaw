@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.EventLogger;
 import services.McpServerService;
@@ -199,7 +200,7 @@ class McpServerServiceTest extends TransactionalUnitTest {
         var args = new JsonArray();
         args.add(fixturePath.toString());
         cfg.add("args", args);
-        return Tx.run(() -> {
+        var row = Tx.run(() -> {
             var srv = new McpServer();
             srv.name = name;
             srv.enabled = enabled;
@@ -208,6 +209,10 @@ class McpServerServiceTest extends TransactionalUnitTest {
             srv.save();
             return srv;
         });
+        // The connect's thread sees only committed rows, and a row write that finds none ends the connect (JF-1203).
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        return row;
     }
 
     private static boolean nodeAvailable() {
