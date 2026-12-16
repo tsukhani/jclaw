@@ -430,6 +430,7 @@ class DependencyHealthTest extends UnitTest {
         customAgent("dep-health-user", provider, false);
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, provider);
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "embedder");
         register(provider);
         ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), REMOTE_CHAT_LIST);
         ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, provider);
@@ -486,6 +487,7 @@ class DependencyHealthTest extends UnitTest {
         var autocapture = localProvider();
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "false");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, embeddings);
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "embedder");
         register(embeddings);
         var disabled = customAgent("dep-health-disabled", ofADisabledAgent, false);
         Tx.run(() -> {
@@ -888,6 +890,8 @@ class DependencyHealthTest extends UnitTest {
 
         assertFalse(ids().contains("provider-" + primary), "vector search is off");
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        assertFalse(ids().contains("provider-" + primary), "switched on with no model, nothing embeds");
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "embedder");
         assertEquals(DependencyHealth.EMBEDDINGS_FEATURE, feature("provider-" + primary), "no provider set for them");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, "dep-health-unconfigured");
         assertEquals(DependencyHealth.EMBEDDINGS_FEATURE, feature("provider-" + primary), "one that is not configured");
@@ -919,6 +923,7 @@ class DependencyHealthTest extends UnitTest {
     void theRerankersProviderIsUsedOnlyWhileRerankingAndVectorSearchAreOnWithAModel() {
         var provider = localProvider();
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "embedder");
         ConfigService.set(MemoryReranker.KEY_ENABLED, "true");
         ConfigService.set(MemoryReranker.KEY_PROVIDER, provider);
 
@@ -976,6 +981,7 @@ class DependencyHealthTest extends UnitTest {
         ConfigService.set(MemoryReranker.KEY_MODEL, "reranker");
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, provider);
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "embedder");
         register(provider);
         ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT), "[{\"provider\":\"" + provider + "\",\"model\":\"m\"}]");
         ConfigService.set("video.provider", provider);

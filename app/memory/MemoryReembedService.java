@@ -73,8 +73,11 @@ public final class MemoryReembedService {
      * wipe each other's work.
      */
     public static @Nullable String start() {
-        if (!MemoryVectorSettings.enabled()) {
+        if (!MemoryVectorSettings.switchedOn()) {
             return "Vector memory is disabled — there is nothing to embed.";
+        }
+        if (!MemoryVectorSettings.enabled()) {
+            return "No embedding model is selected, so there is nothing to embed.";
         }
         int dims = MemoryVectorSettings.dimensions();
         boolean pg = JpaMemoryStore.isPostgresDialect();

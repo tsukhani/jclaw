@@ -17,8 +17,8 @@ export const MemoryVectorKeys = {
 } as const
 
 /**
- * Substrings that appear in embedding-model ids across the providers seen so far:
- * OpenAI (text-embedding-3-*), Nomic, BAAI BGE, MixedBread, Google GTE,
+ * Substrings that appear in the embedding-model ids seen so far: text-embedding-*
+ * (LM Studio's prefix), Nomic, BAAI BGE, MixedBread, Google GTE,
  * sentence-transformers MiniLM, Cohere embed-*, Voyage.
  */
 const EMBEDDING_HINTS = [

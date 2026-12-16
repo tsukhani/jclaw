@@ -223,12 +223,19 @@ async function saveSelection() {
         <div class="min-w-0">
           <span class="text-sm font-medium text-fg-strong">Vector memory</span>
           <span
-            v-if="enabled"
+            v-if="enabled && savedModel"
             class="ml-2 text-xs text-green-700 dark:text-green-400 border border-green-400/30 px-1"
+            data-testid="memory-vector-state"
           >on</span>
+          <span
+            v-else-if="enabled"
+            class="ml-2 text-xs text-amber-700 dark:text-amber-400 border border-amber-400/40 px-1"
+            data-testid="memory-vector-state"
+          >no model</span>
           <span
             v-else
             class="ml-2 text-xs text-fg-muted border border-input px-1"
+            data-testid="memory-vector-state"
           >off</span>
         </div>
         <button
@@ -241,6 +248,14 @@ async function saveSelection() {
           {{ enabled ? 'Disable' : 'Enable' }}
         </button>
       </div>
+      <p
+        v-if="enabled && !savedModel"
+        class="px-4 pb-2.5 text-xs text-fg-muted"
+        data-testid="memory-vector-needs-model"
+      >
+        Vector search starts once a model is saved below. Until then, recall and duplicate
+        detection match keywords.
+      </p>
     </div>
 
     <!-- Provider + model selection -->
@@ -401,7 +416,7 @@ async function saveSelection() {
 
     <!-- Re-embed: the action that resolves a model switch -->
     <div
-      v-if="enabled"
+      v-if="enabled && savedModel"
       class="bg-surface-elevated border border-border"
     >
       <div class="px-4 py-3 space-y-2">

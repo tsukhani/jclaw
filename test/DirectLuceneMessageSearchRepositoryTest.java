@@ -663,15 +663,20 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         repo.init();
         Tx.run(() -> seedMemory(seedAgent("backfill-marker-" + System.nanoTime()), "markerfacttoken"));
 
-        services.ConfigService.set("memory.jpa.vector.backfilledForModel",
-                memory.MemoryVectorSettings.model());
-        assertTrue(memory.MemoryReembedService.upToDate(), "precondition: marker says up to date");
+        services.ConfigService.set(memory.MemoryVectorSettings.KEY_MODEL, "nomic-embed-text");
+        try {
+            services.ConfigService.set("memory.jpa.vector.backfilledForModel", "nomic-embed-text");
+            assertTrue(memory.MemoryReembedService.upToDate(), "precondition: marker says up to date");
 
-        LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
-        repo.init();
+            LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
+            repo.init();
 
-        assertFalse(memory.MemoryReembedService.upToDate(),
-                "a rebuilt MEMORY index must retire the marker so the operator is prompted");
+            assertFalse(memory.MemoryReembedService.upToDate(),
+                    "a rebuilt MEMORY index must retire the marker so the operator is prompted");
+        } finally {
+            services.ConfigService.delete(memory.MemoryVectorSettings.KEY_MODEL);
+            services.ConfigService.delete("memory.jpa.vector.backfilledForModel");
+        }
     }
 
     // ─── JF-899: a rebuild reads its table a page at a time, by id ───

@@ -63,12 +63,16 @@ public final class PgVectorProvisioner {
             // keyword-only LOUDLY is strictly better than that.
             int observed = observedDimension(conn);
             if (!dimensionUsable(dimensions, observed)) {
-                EventLogger.error(EVENT_CATEGORY_MEMORY,
-                        ("pgvector dimension mismatch: memory.embedding is vector(%d) but the "
-                         + "configured embedding model needs %d. Vector memory is DISABLED and "
-                         + "recall has degraded to full-text search — the stored vectors were "
-                         + "written by a different model and cannot be compared with the new "
-                         + "one. Migrate the column and re-embed, or restore the previous model.")
+                EventLogger.error(EVENT_CATEGORY_MEMORY, dimensions <= 0
+                        ? ("pgvector not provisioned: no dimension is recorded for the embedding "
+                           + "model, so the memory.embedding column has no width. Vector memory is "
+                           + "DISABLED and recall uses full-text search until the model is checked "
+                           + "and saved in Settings › Memory › Embeddings, which records it.")
+                        : ("pgvector dimension mismatch: memory.embedding is vector(%d) but the "
+                           + "configured embedding model needs %d. Vector memory is DISABLED and "
+                           + "recall has degraded to full-text search — the stored vectors were "
+                           + "written by a different model and cannot be compared with the new "
+                           + "one. Migrate the column and re-embed, or restore the previous model.")
                                 .formatted(observed, dimensions));
                 return false;
             }
@@ -120,8 +124,9 @@ public final class PgVectorProvisioner {
     public static final int COLUMN_ABSENT = -1;
 
     /**
-     * Whether the vector leg may be enabled, given the configured dimension and the one the
-     * existing column actually has (JCLAW-1005).
+     * Whether the vector leg may be enabled, given the configured dimension ({@code 0} when no
+     * probe recorded one, which no column can take) and the one the existing column actually
+     * has (JCLAW-1005).
      *
      * <p>Test-visible and deliberately pure. pgvector's own rejection of a wrong-width vector
      * can only be observed against live Postgres, and nothing in CI will raise it — but this
@@ -129,7 +134,7 @@ public final class PgVectorProvisioner {
      * and that is the part that must never be wrong.
      */
     public static boolean dimensionUsable(int configured, int observed) {
-        return observed == COLUMN_ABSENT || observed == configured;
+        return configured > 0 && (observed == COLUMN_ABSENT || observed == configured);
     }
 
     /**

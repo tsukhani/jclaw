@@ -20,9 +20,9 @@ import java.nio.file.Files;
 
 /**
  * Shared implementation for transcription backends that speak OpenAI's
- * {@code POST /audio/transcriptions} multipart shape — both OpenAI itself
- * and OpenRouter (which proxies the same wire format on its base URL).
- * Subclasses are name-only; the wire protocol is identical.
+ * {@code POST /audio/transcriptions} multipart shape, such as OpenRouter, which
+ * proxies that wire format on its base URL. Subclasses are name-only; the wire
+ * protocol is identical.
  *
  * <p>Credential resolution and HTTP-error → typed-exception mapping live in
  * {@link OpenAiCompatibleClientBase} (JCLAW-721); this class owns only the

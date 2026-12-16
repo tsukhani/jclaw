@@ -846,7 +846,24 @@ class ApiMemoryControllerTest extends FunctionalTest {
         login();
         var resp = POST("/api/memories/reembed", "application/json", "{}");
         assertEquals(409, resp.status.intValue());
-        assertFalse(getContent(resp).isBlank(), "a refusal has to say why");
+        assertEquals("Vector memory is disabled — there is nothing to embed.", refusal(resp));
+    }
+
+    @Test
+    void reembedRefusesWhileNoEmbeddingModelIsPicked() {
+        login();
+        services.ConfigService.set(memory.MemoryVectorSettings.KEY_ENABLED, "true");
+        try {
+            var resp = POST("/api/memories/reembed", "application/json", "{}");
+            assertEquals(409, resp.status.intValue());
+            assertEquals("No embedding model is selected, so there is nothing to embed.", refusal(resp));
+        } finally {
+            services.ConfigService.delete(memory.MemoryVectorSettings.KEY_ENABLED);
+        }
+    }
+
+    private static String refusal(play.mvc.Http.Response resp) {
+        return com.google.gson.JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString();
     }
 
     /** Stands in for a Lucene backend that is present but erroring — the only way to reach

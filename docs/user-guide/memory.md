@@ -111,7 +111,7 @@ The remaining knobs have no Settings section. They live in the config store (`PO
 | `memory.decay.importanceBoost` | `2.0` | Half-life stretch per unit of importance: `halfLife × (1 + boost × importance)`. |
 | `memory.decay.floor` | `0.25` | Lowest multiplier decay can reach. |
 
-Vector search is opt-in, from **Settings › Memory › Embeddings**: the Vector memory toggle, then a provider and model. It is not a `conf/application.conf` edit and needs no restart. The keys (`memory.jpa.vector.enabled`, `.provider`, `.model`, `.dimensions`) live in the config store like any other setting.
+Vector search is opt-in, from **Settings › Memory › Embeddings**: the Vector memory toggle, then a provider and model. No model is picked for you, and vector search starts only once one is saved. It is not a `conf/application.conf` edit and needs no restart. The keys (`memory.jpa.vector.enabled`, `.provider`, `.model`, `.dimensions`) live in the config store like any other setting.
 
 **The provider must be one you marked local**. The **local** flag sits on a provider's LLM Providers card (`provider.<name>.local`), and it is pre-set for Ollama Local, LM Studio, vLLM, and llama.cpp. The base URL is not consulted. Embedding a memory sends its full text to the provider. Reranking renders the whole candidate shortlist into a prompt. For both reasons, these features are restricted to a model running on this machine, and memory text never leaves it. The picker lists only local providers. The backend rejects a non-local value even if the key is set directly. Models are discovered live from the provider, because embedding models are usually absent from the stored catalog.
 

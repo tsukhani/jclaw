@@ -39,8 +39,8 @@ class RemovedOpenAiProviderTest extends UnitTest {
             "caption.provider", "caption.model", "transcription.provider", "transcription.model",
             "imagegen.provider", "subagent.modelProvider", "subagent.modelId",
             "skillsPromotion.provider", "skillsPromotion.model", RouterPolicy.CLASSIFIER_PROVIDER,
-            RouterPolicy.CLASSIFIER_MODEL, MemoryVectorSettings.KEY_PROVIDER, MemoryVectorSettings.KEY_MODEL,
-            ProviderRegistry.PRIMARY_PROVIDER_KEY, MARKER),
+            RouterPolicy.CLASSIFIER_MODEL, MemoryVectorSettings.KEY_ENABLED, MemoryVectorSettings.KEY_PROVIDER,
+            MemoryVectorSettings.KEY_MODEL, ProviderRegistry.PRIMARY_PROVIDER_KEY, MARKER),
             Stream.of(TaskClass.values()).map(RouterPolicy::modelsKey)).toList();
 
     @BeforeEach
@@ -140,6 +140,7 @@ class RemovedOpenAiProviderTest extends UnitTest {
         ConfigService.set("skillsPromotion.model", "alt-model");
         ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, "openai");
         ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "gpt-x");
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
         ConfigService.set(MemoryVectorSettings.KEY_PROVIDER, "openai");
         ConfigService.set(MemoryVectorSettings.KEY_MODEL, "text-embedding-3-small");
         ConfigService.set(ProviderRegistry.PRIMARY_PROVIDER_KEY, "openai");
@@ -153,6 +154,7 @@ class RemovedOpenAiProviderTest extends UnitTest {
             assertNull(ConfigService.get(key), key);
         }
         assertEquals("", MemoryVectorSettings.provider(), "the memory store reads the cleared embedding provider");
+        assertFalse(MemoryVectorSettings.enabled(), "with its model cleared, vector memory waits for the operator's pick");
         assertEquals(ALT, ConfigService.get("skillsPromotion.provider"));
         assertEquals("alt-model", ConfigService.get("skillsPromotion.model"));
         assertEquals(List.of(

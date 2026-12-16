@@ -52,6 +52,15 @@ class PgVectorProvisionerTest extends UnitTest {
     }
 
     @Test
+    void aModelWithNoRecordedDimensionIsNeverProvisioned() {
+        assertFalse(PgVectorProvisioner.dimensionUsable(0, PgVectorProvisioner.COLUMN_ABSENT),
+                "0 means no probe recorded the model's dimension, so no column width is known");
+        assertFalse(PgVectorProvisioner.dimensionUsable(0, 768),
+                "an existing column does not make an unknown dimension match it");
+        assertTrue(PgVectorProvisioner.dimensionUsable(1, PgVectorProvisioner.COLUMN_ABSENT));
+    }
+
+    @Test
     void aMatchingExistingColumnIsUsable() {
         assertTrue(PgVectorProvisioner.dimensionUsable(768, 768));
     }

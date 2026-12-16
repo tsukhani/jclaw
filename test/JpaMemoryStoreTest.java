@@ -110,40 +110,40 @@ class JpaMemoryStoreTest extends UnitTest {
 
     @Test
     void sameModelAndTextProduceEqualKeys() throws Exception {
-        var k1 = key("text-embedding-3-small", "shared memory text");
-        var k2 = key("text-embedding-3-small", "shared memory text");
+        var k1 = key("nomic-embed-text", "shared memory text");
+        var k2 = key("nomic-embed-text", "shared memory text");
         assertEquals(k1, k2);
         assertEquals(k1.hashCode(), k2.hashCode());
     }
 
     @Test
     void differentModelSameTextProduceDistinctKeys() throws Exception {
-        var k1 = key("text-embedding-3-small", "shared memory text");
-        var k2 = key("text-embedding-3-large", "shared memory text");
+        var k1 = key("nomic-embed-text", "shared memory text");
+        var k2 = key("mxbai-embed-large", "shared memory text");
         assertNotEquals(k1, k2);
     }
 
     @Test
     void differentProviderSameModelProduceDistinctKeys() throws Exception {
-        // JCLAW-922: the same model name is served by more than one provider
-        // (an OpenAI-compatible local server and OpenAI itself), so a
-        // provider-blind key would hand one provider's vectors to the other.
-        var k1 = key("custom-compat", "text-embedding-3-small", "shared memory text");
-        var k2 = key("lm-studio", "text-embedding-3-small", "shared memory text");
+        // JCLAW-922: the same model name can be served by more than one provider,
+        // such as two OpenAI-compatible servers, so a provider-blind key would
+        // hand one provider's vectors to the other.
+        var k1 = key("custom-compat", "nomic-embed-text", "shared memory text");
+        var k2 = key("lm-studio", "nomic-embed-text", "shared memory text");
         assertNotEquals(k1, k2);
     }
 
     @Test
     void differentTextSameModelProduceDistinctKeys() throws Exception {
-        var k1 = key("text-embedding-3-small", "memory one");
-        var k2 = key("text-embedding-3-small", "memory two");
+        var k1 = key("nomic-embed-text", "memory one");
+        var k2 = key("nomic-embed-text", "memory two");
         assertNotEquals(k1, k2);
     }
 
     @Test
     void keyDoesNotRetainRawText() throws Exception {
         var longText = "secret-pinned-text-" + "y".repeat(100_000);
-        var k = key("text-embedding-3-small", longText);
+        var k = key("nomic-embed-text", longText);
         // The key's string form carries the 64-char hash, never the 100 KB text.
         var rendered = k.toString();
         assertFalse(rendered.contains(longText));

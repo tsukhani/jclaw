@@ -37,6 +37,25 @@ class MemoryVectorSettingsTest extends UnitTest {
                 "a fresh install has no embedding provider — vector memory must default off");
         assertEquals("", MemoryVectorSettings.provider(),
                 "blank provider means fall back to the registry primary");
+        assertEquals("", MemoryVectorSettings.model(), "no embedding model is assumed");
+        assertEquals(0, MemoryVectorSettings.dimensions(), "no dimension is assumed before a probe records one");
+    }
+
+    @Test
+    void vectorMemoryStaysOffUntilAModelIsPicked() {
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
+        assertTrue(MemoryVectorSettings.switchedOn());
+        assertFalse(MemoryVectorSettings.enabled(), "switched on with no model, there is nothing to embed with");
+
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, " ");
+        assertFalse(MemoryVectorSettings.enabled(), "a blank model is no model");
+
+        ConfigService.set(MemoryVectorSettings.KEY_MODEL, "nomic-embed-text");
+        assertTrue(MemoryVectorSettings.enabled());
+
+        ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "false");
+        assertFalse(MemoryVectorSettings.switchedOn());
+        assertFalse(MemoryVectorSettings.enabled(), "a model alone does not switch it on");
     }
 
     @Test
@@ -83,9 +102,8 @@ class MemoryVectorSettingsTest extends UnitTest {
         assertTrue(MemoryVectorSettings.dimensionsSupported(max, false),
                 "a model exactly at the limit must remain usable");
         assertFalse(MemoryVectorSettings.dimensionsSupported(max + 1, false));
-        // text-embedding-3-small is this class's own default model and is 1536-dim,
-        // so on lucene-core 10.6.0 (limit 1024) the default is unusable on the default
-        // backend — the case that makes this guard worth having.
+        // Common embedding models exceed lucene-core 10.6.0's 1024, so an ordinary pick is
+        // unusable on the default backend — the case that makes this guard worth having.
         assertFalse(MemoryVectorSettings.dimensionsSupported(1536, false),
                 "1536 exceeds the Lucene limit; accepting it would silently drop documents");
         assertTrue(MemoryVectorSettings.dimensionsSupported(768, false),

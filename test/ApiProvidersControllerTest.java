@@ -1289,8 +1289,8 @@ class ApiProvidersControllerTest extends FunctionalTest {
 
     @Test
     void embeddingProbeRequiresAuth() {
-        var response = POST("/api/providers/openai/embedding-probe",
-                "application/json", "{\"model\":\"text-embedding-3-small\"}");
+        var response = POST("/api/providers/test-provider/embedding-probe",
+                "application/json", "{\"model\":\"nomic-embed-text\"}");
         assertEquals(401, response.status.intValue());
     }
 
@@ -1330,7 +1330,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         login();
         configureProvider();   // https://example.invalid/v1
         var response = POST("/api/providers/test-provider/embedding-probe",
-                "application/json", "{\"model\":\"text-embedding-3-small\"}");
+                "application/json", "{\"model\":\"nomic-embed-text\"}");
         assertEquals(403, response.status.intValue());
         assertTrue(getContent(response).toLowerCase().contains("local"),
                 "the refusal should say why: " + getContent(response));
@@ -1370,8 +1370,8 @@ class ApiProvidersControllerTest extends FunctionalTest {
 
     @Test
     void probeAcceptsTheModelItAskedFor() throws Exception {
-        assertFalse(substituted("text-embedding-3-small", "text-embedding-3-small"));
-        assertFalse(substituted("Text-Embedding-3-Small", "text-embedding-3-small"),
+        assertFalse(substituted("nomic-embed-text", "nomic-embed-text"));
+        assertFalse(substituted("Nomic-Embed-Text", "nomic-embed-text"),
                 "case alone is not a substitution");
     }
 
@@ -1379,8 +1379,8 @@ class ApiProvidersControllerTest extends FunctionalTest {
     void probeToleratesProviderSideIdNormalization() throws Exception {
         // A provider that drops or adds a vendor prefix is still serving what was asked
         // for; rejecting that would make legitimate models unselectable.
-        assertFalse(substituted("openai/text-embedding-3-small", "text-embedding-3-small"));
-        assertFalse(substituted("text-embedding-3-small", "openai/text-embedding-3-small"));
+        assertFalse(substituted("nomic-ai/nomic-embed-text", "nomic-embed-text"));
+        assertFalse(substituted("nomic-embed-text", "nomic-ai/nomic-embed-text"));
     }
 
     @Test

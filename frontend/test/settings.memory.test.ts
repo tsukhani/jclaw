@@ -82,6 +82,7 @@ describe('Settings page — Memory Embeddings', () => {
 
     expect(component.text()).toContain('Embeddings')
     expect(component.find('[data-testid="memory-vector-toggle"]').text()).toBe('Enable')
+    expect(component.find('[data-testid="memory-vector-state"]').text()).toBe('off')
     expect(component.find('[data-testid="memory-embedding-provider"]').exists()).toBe(false)
   })
 
@@ -221,6 +222,35 @@ describe('Settings page — Memory Embeddings', () => {
     expect(component.find('[data-testid="memory-core-max-count"]').exists()).toBe(false)
   })
 
+  it('says vector search waits for a model while none is saved', async () => {
+    baseEndpoints(vectorEnabledConfig())
+    registerEndpoint('/api/memories/reembed', () => ({
+      running: false, processed: 0, total: 0, model: null, error: null, upToDate: true,
+    }))
+    const component = await mountSettingsSection('memory')
+    await flushPromises()
+
+    expect(component.find('[data-testid="memory-vector-state"]').text()).toBe('no model')
+    expect(component.find('[data-testid="memory-vector-needs-model"]').text()).toBe(
+      'Vector search starts once a model is saved below. Until then, recall and duplicate detection match keywords.')
+    expect(component.find('[data-testid="memory-reembed-start"]').exists()).toBe(false)
+  })
+
+  it('reports vector search on, with its stored memories, once a model is saved', async () => {
+    baseEndpoints([...vectorEnabledConfig(),
+      { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
+      { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
+    registerEndpoint('/api/memories/reembed', () => ({
+      running: false, processed: 0, total: 0, model: EMBED_MODEL, error: null, upToDate: true,
+    }))
+    const component = await mountSettingsSection('memory')
+    await flushPromises()
+
+    expect(component.find('[data-testid="memory-vector-state"]').text()).toBe('on')
+    expect(component.find('[data-testid="memory-vector-needs-model"]').exists()).toBe(false)
+    expect(component.find('[data-testid="memory-reembed-start"]').text()).toBe('Re-embed now')
+  })
+
   it('offers provider and model pickers once vector memory is enabled', async () => {
     baseEndpoints(vectorEnabledConfig())
     const component = await mountSettingsSection('memory')
@@ -332,7 +362,8 @@ describe('Settings page — Memory Embeddings', () => {
   })
 
   it('offers a re-embed and reports progress while one runs', async () => {
-    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' }])
+    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
+      { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
     registerEndpoint('/api/memories/reembed', () => ({
       running: true, processed: 312, total: 616, model: EMBED_MODEL, error: null, upToDate: false,
     }))
@@ -348,7 +379,8 @@ describe('Settings page — Memory Embeddings', () => {
   })
 
   it('surfaces a refusal rather than leaving the button looking inert', async () => {
-    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' }])
+    baseEndpoints([...vectorEnabledConfig(), { key: 'memory.jpa.vector.provider', value: 'lm-studio' },
+      { key: 'memory.jpa.vector.model', value: EMBED_MODEL }])
     let started = false
     registerEndpoint('/api/memories/reembed', (event) => {
       if (event.method === 'POST') {

@@ -43,8 +43,16 @@ public final class MemoryVectorSettings {
      */
     private static volatile @Nullable Boolean transientOverride;
 
-    /** Off unless an operator turns it on: a fresh install has no embedding provider. */
+    /**
+     * Whether the vector leg runs: switched on, with a model to embed with. A fresh install
+     * has neither, and no model is assumed, so recall stays on keywords until one is picked.
+     */
     public static boolean enabled() {
+        return switchedOn() && !model().isBlank();
+    }
+
+    /** The operator's switch alone, which {@link #enabled} also needs a model for. */
+    public static boolean switchedOn() {
         var override = transientOverride;
         return override != null ? override : ConfigService.getBoolean(KEY_ENABLED, false);
     }
@@ -64,17 +72,19 @@ public final class MemoryVectorSettings {
         return ConfigService.get(KEY_PROVIDER, "").trim();
     }
 
+    /** The embedding model, blank until an operator picks one. */
     public static String model() {
-        return ConfigService.get(KEY_MODEL, "text-embedding-3-small");
+        return ConfigService.get(KEY_MODEL, "");
     }
 
     /**
-     * Dimensions of {@link #model}. Sizes the pgvector column DDL; on the Lucene
-     * backend the true dimension comes from the embedding array itself. Authoritative
-     * values come from probing the model (JCLAW-931), not from operator typing.
+     * Dimensions of {@link #model}, or {@code 0} until a probe records them. Sizes the
+     * pgvector column DDL; on the Lucene backend the true dimension comes from the
+     * embedding array itself. Authoritative values come from probing the model
+     * (JCLAW-931), not from operator typing.
      */
     public static int dimensions() {
-        return ConfigService.getInt(KEY_DIMENSIONS, 1536);
+        return ConfigService.getInt(KEY_DIMENSIONS, 0);
     }
 
     /**
@@ -83,8 +93,7 @@ public final class MemoryVectorSettings {
      *
      * <p>Only the Lucene backend has a cap low enough to hit by accident: it rejects
      * anything above {@link LuceneIndexer#maxVectorDimensions()} (1024 on
-     * lucene-core 10.6.0), while text-embedding-3-small — this class's own default
-     * model — is 1536. pgvector's ceiling is far higher and is not asserted here,
+     * lucene-core 10.6.0). pgvector's ceiling is far higher and is not asserted here,
      * since it has not been verified against a live Postgres.
      */
     public static int maxDimensions(boolean isPostgres) {
