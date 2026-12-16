@@ -156,6 +156,7 @@ public final class BackgroundWork {
      *
      * @param owner as {@link #of} takes it
      */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     public static Map<Long, Integer> goingByConversation(@Nullable Long owner) {
         var going = new HashMap<Long, Integer>();
         var runs = JPA.em().createQuery("SELECT r.parentConversation.id, COUNT(r) FROM SubagentRun r WHERE "
@@ -178,7 +179,7 @@ public final class BackgroundWork {
 
     /** Adds each row's count, a {@code (conversation id, count)} pair, to {@code going}; a run of no conversation adds none. */
     private static void countInto(Map<Long, Integer> going, Query grouped) {
-        @SuppressWarnings("unchecked")
+        @SuppressWarnings({"unchecked", "java:S1905"}) // getResultList() is raw: the cast gives var its element type
         var rows = (List<Object[]>) grouped.getResultList();
         for (var row : rows) {
             if (row[0] instanceof Long conversationId) going.merge(conversationId, ((Number) row[1]).intValue(), Integer::sum);

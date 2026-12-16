@@ -537,7 +537,7 @@ class McpConnectionManagerTest extends UnitTest {
             onUpdate.set(null);
             try {
                 Thread.ofPlatform().start(() -> McpConnectionManager.stop(name)).join();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         });
@@ -595,7 +595,10 @@ class McpConnectionManagerTest extends UnitTest {
     void aConnectThatFindsNoRowForItsServerStillConnects() throws Exception {
         var name = "no-row-" + System.nanoTime();
         var server = seedStdioServer(name, FIXTURE_SCRIPT);
-        Tx.run(() -> ((McpServer) McpServer.findById(server.id)).delete());
+        Tx.run(() -> {
+            McpServer row = McpServer.findById(server.id);
+            row.delete();
+        });
         assertNull(Tx.run(() -> McpServer.findById(server.id)), "control: the row is gone");
         var args = new JsonObject();
         args.addProperty("text", "hi");

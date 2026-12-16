@@ -356,7 +356,10 @@ class McpServerStateWriteTest extends FunctionalTest {
         var id = seed();
         var server = reload(id);
         var decided = connection(server);
-        Tx.run(() -> ((McpServer) McpServer.findById(id)).delete());
+        Tx.run(() -> {
+            McpServer row = McpServer.findById(id);
+            row.delete();
+        });
 
         write("persistStatus", decided, server, McpServer.Status.ERROR, EOF);
         var lines = EventLogger.captureForTest(() -> write("persistTurnedOff", server, TURNED_OFF));
@@ -393,7 +396,7 @@ class McpServerStateWriteTest extends FunctionalTest {
      * before it replaces the connection.
      */
     @Test
-    void aTurnOffWaitingBehindAnOperatorsUpdateFindsTheUpdatesConnectionAndIsNotSaved() throws Exception {
+    void aTurnOffWaitingBehindAnOperatorsUpdateFindsTheUpdatesConnectionAndIsNotSaved() {
         var id = seedHttp(true);
         var server = reload(id);
         var decided = connection(server);
@@ -977,7 +980,7 @@ class McpServerStateWriteTest extends FunctionalTest {
     private static void join(Thread thread) {
         try {
             thread.join(TimeUnit.SECONDS.toMillis(10));
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
         assertFalse(thread.isAlive(), thread.getName() + " finished");

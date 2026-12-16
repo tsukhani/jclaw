@@ -540,7 +540,10 @@ class McpProtocolFallbackTest extends UnitTest {
     void aConnectThatFindsNoRowStillAnnouncesItsMoveToHandshakeAndConnects() throws Exception {
         var name = "no-row";
         var server = seed(name, "modern-tools-fail", McpServer.Protocol.AUTOMATIC);
-        Tx.run(() -> ((McpServer) McpServer.findById(server.id)).delete());
+        Tx.run(() -> {
+            McpServer row = McpServer.findById(server.id);
+            row.delete();
+        });
 
         var lines = serverLines(name, () -> {
             McpConnectionManager.connect(server);

@@ -603,7 +603,8 @@ public final class McpConnectionManager {
     private static boolean recordProtocolSwitch(Entry entry, McpServer server, String reason) {
         if (server.id != null) {
             try {
-                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason)) && retired(entry, server)) {
+                if (Boolean.TRUE.equals(Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason)))
+                        && retired(entry, server)) {
                     return true;
                 }
             } catch (RuntimeException _) { /* best effort persistence */ }

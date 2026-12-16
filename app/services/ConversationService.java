@@ -185,6 +185,7 @@ public class ConversationService {
         return clearModelOverridesWhere("c.modelProviderOverride = :provider", Map.of("provider", provider));
     }
 
+    @SuppressWarnings("java:S2077") // both callers pass a constant predicate; every value is bound
     private static List<Long> clearModelOverridesWhere(String where, Map<String, String> params) {
         var em = JPA.em();
         var select = em.createQuery("SELECT c.id FROM Conversation c WHERE " + where + " ORDER BY c.id", Long.class);

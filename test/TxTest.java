@@ -399,7 +399,7 @@ class TxTest extends UnitTest {
         var fixed = Clock.fixed(Instant.parse("2001-02-03T04:05:06Z"), ZoneOffset.UTC);
 
         var clocks = AppClock.callWith(fixed,
-                () -> Tx.run(() -> new Clocks(AppClock.clock(), Tx.inOwnTransaction(() -> AppClock.clock()))));
+                () -> Tx.run(() -> new Clocks(AppClock.clock(), Tx.inOwnTransaction(AppClock::clock))));
 
         assertEquals(new Clocks(fixed, unbound), clocks);
     }

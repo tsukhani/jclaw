@@ -1070,6 +1070,15 @@ public class ConversationQueue {
         if (listed) takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
         TurnCancellation.cancel(stopped);
         dropWaiters(conversationId, release.dropped());
+        handOnAfterStop(conversationId, release, notice, markerOwed);
+        // Last: the recheck can wait on an Include of any side, which a stop must not keep the next request waiting for.
+        SideConversations.takenOut(conversationId, takenOut);
+        return OperatorStop.STOPPED;
+    }
+
+    /** After {@link #stopWhen} let the conversation go, outside its lock: sends what is owed, or runs what it handed on. */
+    private static void handOnAfterStop(Long conversationId, StopRelease release, @Nullable Consumer<String> notice,
+                                        boolean markerOwed) {
         if (notice != null) {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
@@ -1084,9 +1093,6 @@ public class ConversationQueue {
             announceBusy(conversationId, true);
             QueueDrainOrchestrator.runOwned(conversationId, release.handedGeneration(), release.handed());
         }
-        // Last: the recheck can wait on an Include of any side, which a stop must not keep the next request waiting for.
-        SideConversations.takenOut(conversationId, takenOut);
-        return OperatorStop.STOPPED;
     }
 
     /** @param held whether a restart holds the conversation now (JF-1188), so it stays busy */
