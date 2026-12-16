@@ -1,3 +1,5 @@
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.ContextKey;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.FlushModeType;
 import jakarta.persistence.NoResultException;
@@ -6,6 +8,7 @@ import jakarta.persistence.RollbackException;
 import models.EventLog;
 import org.hibernate.Session;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
@@ -16,11 +19,16 @@ import services.DoomedTransaction;
 import services.EventLogger;
 import services.Tx;
 import services.WriteMark;
+import utils.AppClock;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -217,6 +225,254 @@ class TxTest extends UnitTest {
         var context = Tx.run(() -> JPA.currentEntityManager.get().get(JPA.DEFAULT));
 
         assertFalse(context.materialized, "the check opened an entity manager the block never asked for");
+    }
+
+    // --- JF-1092: inOwnTransaction's contract ---
+
+    private record Ran(Thread thread, boolean inTransaction) {}
+
+    @Test
+    void ownTransactionWorkOnAThreadWithNoTransactionRunsThereAndCommits() {
+        var ran = Tx.inOwnTransaction(() -> {
+            eventRow("tx-test.own-inline").save();
+            return new Ran(Thread.currentThread(), JPA.isInsideTransaction());
+        });
+
+        assertEquals(new Ran(Thread.currentThread(), true), ran);
+        assertEquals(1L, rows("tx-test.own-inline"));
+    }
+
+    private record Hop(boolean otherThread, boolean inTransaction, boolean otherEntityManager) {}
+
+    @Test
+    void ownTransactionWorkUnderACallersTransactionRunsOnAnotherThreadInATransactionOfItsOwn() {
+        var caller = Thread.currentThread();
+        var hop = Tx.run(() -> {
+            var callers = JPA.em();
+            return Tx.inOwnTransaction(() -> new Hop(Thread.currentThread() != caller, JPA.isInsideTransaction(),
+                    JPA.em() != callers));
+        });
+
+        assertEquals(new Hop(true, true, true), hop);
+    }
+
+    /** An after-commit callback still holds the finished transaction, which a write joining it would never commit. */
+    @Test
+    void anAfterCommitCallbacksOwnTransactionWorkCommits() {
+        var heldTheFinishedTransaction = new AtomicBoolean();
+        Tx.run(() -> {
+            eventRow("tx-test.before-commit").save();
+            Tx.afterCommit(() -> {
+                heldTheFinishedTransaction.set(JPA.isInsideTransaction());
+                Tx.inOwnTransaction(() -> eventRow("tx-test.after-commit").save());
+            });
+        });
+
+        assertTrue(heldTheFinishedTransaction.get(), "control: the callback still holds the finished transaction");
+        assertEquals(1L, rows("tx-test.after-commit"));
+    }
+
+    @Test
+    void aCallerInterruptedWhileItWaitsKeepsWaitingForTheWorkAndKeepsItsInterrupt() throws Exception {
+        var caller = Thread.currentThread();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var interrupter = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                started.await();
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (caller.getState() != Thread.State.WAITING && System.nanoTime() < deadline) Thread.onSpinWait();
+                caller.interrupt();
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            } finally {
+                release.countDown();
+            }
+        });
+        var keptInterrupt = new AtomicBoolean();
+
+        var result = Tx.run(() -> {
+            try {
+                return Tx.inOwnTransaction(() -> {
+                    started.countDown();
+                    try {
+                        return release.await(30, TimeUnit.SECONDS) ? "ended after the interrupt" : "never released";
+                    } catch (InterruptedException _) {
+                        return "interrupted itself";
+                    }
+                });
+            } finally {
+                // Cleared here, so the interrupt reaches nothing past the wait.
+                keptInterrupt.set(Thread.interrupted());
+            }
+        });
+        interrupter.join();
+
+        assertEquals("ended after the interrupt", result);
+        assertTrue(keptInterrupt.get(), "the caller keeps its interrupt");
+    }
+
+    @Test
+    void aRuntimeExceptionTheWorkThrowsReachesTheCallerAsItself() {
+        var failure = new IllegalStateException("the work failed");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> Tx.inOwnTransaction(() -> {
+            throw failure;
+        })));
+
+        assertSame(failure, thrown);
+    }
+
+    /** {@code Tx.run} wraps it on the work's thread, before the helper's own rethrow sees it. */
+    @Test
+    void anErrorTheWorkThrowsReachesTheCallerAsTheCauseOfARuntimeException() {
+        var failure = new Error("the work failed");
+
+        var thrown = assertThrows(RuntimeException.class, () -> Tx.run(() -> Tx.inOwnTransaction(() -> {
+            throw failure;
+        })));
+
+        assertEquals(RuntimeException.class, thrown.getClass());
+        assertSame(failure, thrown.getCause());
+    }
+
+    private static final ContextKey<String> CARRIED = ContextKey.named("tx-test.carried");
+    private static final InheritableThreadLocal<String> INHERITED = new InheritableThreadLocal<>();
+
+    private record Seen(@Nullable String otelValue, @Nullable String inheritedValue) {}
+
+    @Test
+    void theWorkGetsTheCallersOtelContextAndNoInheritableThreadLocalValue() {
+        INHERITED.set("the caller's");
+        try (var _ = Context.current().with(CARRIED, "the caller's").makeCurrent()) {
+            var seen = Tx.run(() -> Tx.inOwnTransaction(() -> new Seen(Context.current().get(CARRIED), INHERITED.get())));
+
+            assertEquals(new Seen("the caller's", null), seen);
+        } finally {
+            INHERITED.remove();
+        }
+    }
+
+    @Test
+    void theWorkStaysCommittedWhenItsCallerRollsBack() {
+        assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            eventRow("tx-test.rolled-back-caller").save();
+            Tx.inOwnTransaction(() -> eventRow("tx-test.own-survives").save());
+            throw new IllegalStateException("roll the caller back");
+        }));
+
+        assertEquals(0L, rows("tx-test.rolled-back-caller"));
+        assertEquals(1L, rows("tx-test.own-survives"));
+    }
+
+    @Test
+    void workThatSavesAndThenThrowsOnAThreadWithNoTransactionRollsItsOwnTransactionBack() {
+        var failure = new IllegalStateException("the work failed after saving");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.inOwnTransaction(() -> {
+            eventRow("tx-test.own-inline-failed").save();
+            throw failure;
+        }));
+
+        assertSame(failure, thrown);
+        assertEquals(0L, rows("tx-test.own-inline-failed"));
+    }
+
+    @Test
+    void workThatSavesAndThenThrowsUnderACallersTransactionRollsItsOwnTransactionBack() {
+        var failure = new IllegalStateException("the work failed after saving");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> Tx.inOwnTransaction(() -> {
+            eventRow("tx-test.own-hop-failed").save();
+            throw failure;
+        })));
+
+        assertSame(failure, thrown);
+        assertEquals(0L, rows("tx-test.own-hop-failed"));
+    }
+
+    private record Clocks(Clock callers, Clock works) {}
+
+    @Test
+    void theWorkDoesNotSeeTheCallersScopedValueBinding() {
+        var unbound = AppClock.clock();
+        var fixed = Clock.fixed(Instant.parse("2001-02-03T04:05:06Z"), ZoneOffset.UTC);
+
+        var clocks = AppClock.callWith(fixed,
+                () -> Tx.run(() -> new Clocks(AppClock.clock(), Tx.inOwnTransaction(() -> AppClock.clock()))));
+
+        assertEquals(new Clocks(fixed, unbound), clocks);
+    }
+
+    /** The same read caught in the caller's own transaction dooms it (JF-1084). */
+    @Test
+    void aReadThatFailsInTheWorkLeavesTheCallersTransactionAbleToCommit() {
+        var result = Tx.run(() -> {
+            eventRow("tx-test.caller-after-failed-read").save();
+            assertThrows(PersistenceException.class, () -> Tx.inOwnTransaction(
+                    () -> JPA.em().createNativeQuery("SELECT * FROM tx_test_no_such_table").getResultList()));
+            return "committed";
+        });
+
+        assertEquals("committed", result);
+        assertEquals(1L, rows("tx-test.caller-after-failed-read"));
+    }
+
+    private record Flags(@Nullable Boolean duringTheAction, boolean keptAfterwards) {}
+
+    @Test
+    void anAfterCommitActionRunsWithTheInterruptFlagClearAndTheCommittingThreadHasItAgainAfterwards() {
+        var during = new AtomicReference<Boolean>();
+        var kept = new AtomicBoolean();
+        try {
+            Tx.run(() -> {
+                eventRow("tx-test.interrupted-commit").save();
+                Tx.afterCommit(() -> Thread.currentThread().interrupt());
+                Tx.afterCommit(() -> during.set(Thread.currentThread().isInterrupted()));
+            });
+        } finally {
+            kept.set(Thread.interrupted());
+        }
+
+        assertEquals(new Flags(false, true), new Flags(during.get(), kept.get()));
+    }
+
+    private record Completion(boolean committed, boolean interruptedDuring) {}
+
+    @Test
+    void anAfterCompletionActionOfARolledBackTransactionRunsWithTheInterruptFlagClearAndTheThreadHasItAgainAfterwards() {
+        var completions = new ArrayList<Completion>();
+        var kept = new AtomicBoolean();
+        try {
+            assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+                Tx.afterCompletion(_ -> Thread.currentThread().interrupt());
+                Tx.afterCompletion(committed -> completions.add(
+                        new Completion(committed, Thread.currentThread().isInterrupted())));
+                throw new IllegalStateException("roll the transaction back");
+            }));
+        } finally {
+            kept.set(Thread.interrupted());
+        }
+
+        assertEquals(List.of(new Completion(false, false)), completions);
+        assertTrue(kept.get(), "the thread has its interrupt again");
+    }
+
+    @Test
+    void actionsThatRunAtOnceForWantOfATransactionRunWithTheInterruptFlagClearAndTheThreadHasItAgainAfterwards() {
+        assertFalse(JPA.isInsideTransaction(), "control: the test thread holds no transaction");
+        var during = new ArrayList<Boolean>();
+        var kept = new AtomicBoolean();
+        Thread.currentThread().interrupt();
+        try {
+            Tx.afterCommit(() -> during.add(Thread.currentThread().isInterrupted()));
+            Tx.afterCompletion(_ -> during.add(Thread.currentThread().isInterrupted()));
+        } finally {
+            kept.set(Thread.interrupted());
+        }
+
+        assertEquals(List.of(false, false), during);
+        assertTrue(kept.get(), "the thread has its interrupt again");
     }
 
     private static void doomWithACaughtDatabaseError() {

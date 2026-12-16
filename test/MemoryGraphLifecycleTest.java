@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
+import services.EventLogger;
 import services.Tx;
 
 import java.nio.file.Files;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The graph follows its memories only once their change commits. Every mutation runs in a
@@ -147,6 +149,109 @@ class MemoryGraphLifecycleTest extends UnitTest {
         assertEquals(supersededAt(f.first()), eA.retiredAt());
         assertEquals(GraphStore.memorySource(f.second()), eA.retiredBy());
         assertNull(evidence(f.agentId(), "eB").retiredAt());
+    }
+
+    /** The graph hook failures a commit logged, and whether its thread still had an interrupt afterwards. */
+    private record Committed(List<String> hookFailures, boolean interruptKept) {}
+
+    /** Captures the agent's lines from any thread, the retirement read's own included. */
+    private static Committed commit(long agentId, Runnable change) {
+        var kept = new AtomicBoolean();
+        var agent = String.valueOf(agentId);
+        List<EventLogger.Captured> events;
+        try (var _ = LuceneTestIndex.closedLease()) {
+            events = EventLogger.captureMatchingForTest(e -> agent.equals(e.agentId()), _ -> {
+                try {
+                    Tx.run(change);
+                } finally {
+                    kept.set(Thread.interrupted());
+                }
+            });
+        }
+        var failures = events.stream().filter(e -> e.message().startsWith("Memory graph "))
+                .map(e -> e.level() + " " + e.message()).toList();
+        return new Committed(failures, kept.get());
+    }
+
+    /** {@link #commit} with the retirement read interrupting the committing thread while it waits for the read. */
+    private static Committed commitWithAnInterruptDuringTheRetirementRead(long agentId, Runnable change) {
+        var committer = Thread.currentThread();
+        return GraphLifecycle.callWithRetirementReadHookForTest(committer::interrupt, () -> commit(agentId, change));
+    }
+
+    /** Interrupts the committing thread ahead of the hooks registered after it, Hibernate keeping their order. */
+    private static void interruptOnceCommitted() {
+        Tx.afterCommit(() -> Thread.currentThread().interrupt());
+    }
+
+    @Test
+    void anInterruptDuringTheRetirementReadStillStampsTheEvidenceAndIsKept() throws Exception {
+        var f = seed();
+
+        var committed = commitWithAnInterruptDuringTheRetirementRead(f.agentId(),
+                () -> Memory.<Memory>findById(f.first()).supersede(f.second()));
+
+        assertEquals(new Committed(List.of(), true), committed);
+        var eA = evidence(f.agentId(), "eA");
+        assertEquals(rowRetirement(f.first()), new Retirement(eA.retiredAt(), eA.retiredBy()));
+    }
+
+    @Test
+    void aRetirementReadThatFailsLogsItsOwnCauseOnceAndStampsNothing() throws Exception {
+        var f = seed();
+        var before = files(f.agentId());
+
+        var committed = GraphLifecycle.callWithRetirementReadHookForTest(() -> {
+            throw new IllegalStateException("the database cannot answer");
+        }, () -> commit(f.agentId(), () -> Memory.<Memory>findById(f.first()).supersede(f.second())));
+
+        assertEquals(List.of("WARN Memory graph retire memory " + f.first() + " failed: the database cannot answer"),
+                committed.hookFailures());
+        assertEquals(before, files(f.agentId()));
+        assertNotNull(supersededAt(f.first()), "the supersession still committed");
+    }
+
+    /** The withdrawal's hook runs after the retirement's, on the thread the retirement read kept interrupted. */
+    @Test
+    void anInterruptDuringTheRetirementReadOfAMemoryAlsoDeletedStillWithdrawsItAndIsKept() throws Exception {
+        var f = seed();
+
+        var committed = commitWithAnInterruptDuringTheRetirementRead(f.agentId(), () -> {
+            Memory m = Memory.findById(f.first());
+            m.supersede(f.second());
+            m.deleteWithLineage();
+        });
+
+        assertEquals(new Committed(List.of(), true), committed);
+        assertFirstWithdrawn(f);
+    }
+
+    @Test
+    void deleteAllOnAnInterruptedCommittingThreadStillWithdrawsEveryMemorySourceAndKeepsTheInterrupt()
+            throws Exception {
+        var f = seed();
+
+        var committed = commit(f.agentId(), () -> {
+            interruptOnceCommitted();
+            new JpaMemoryStore(false, false).deleteAll(String.valueOf(f.agentId()));
+        });
+
+        assertEquals(new Committed(List.of(), true), committed);
+        assertEquals(Set.of(), ids(f.agentId()));
+    }
+
+    @Test
+    void deletingTheAgentOnAnInterruptedCommittingThreadStillRemovesItsGraphAndKeepsTheInterrupt() throws Exception {
+        var f = seed();
+
+        var committed = commit(f.agentId(), () -> {
+            interruptOnceCommitted();
+            AgentService.delete(Agent.findById(f.agentId()));
+        });
+
+        assertEquals(new Committed(List.of(), true), committed);
+        assertFalse(Files.exists(GraphStore.get().agentDir(f.agentId())));
+        assertNull(GraphStore.get().index(f.agentId()));
     }
 
     @Test

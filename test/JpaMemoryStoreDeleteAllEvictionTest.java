@@ -92,6 +92,37 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
     }
 
     @Test
+    void deleteAllEvictsTheAgentsMemoryDocsWhenAnEarlierAfterCommitActionInterruptedTheThread() {
+        var suffix = String.valueOf(System.nanoTime());
+        var ids = Tx.run(() -> {
+            var m = agentId("evict-interrupted-mine-" + suffix);
+            var o = agentId("evict-interrupted-other-" + suffix);
+            store.store(m, BERLIN, "fact", 0.6);
+            store.store(o, FINANCE, "fact", 0.6);
+            return new String[] {m, o};
+        });
+        var mine = ids[0];
+        var other = ids[1];
+        assertFalse(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
+                "precondition: the target agent's memory is recallable");
+
+        try {
+            Tx.run(() -> {
+                // Fires ahead of the eviction, Hibernate keeping the order they were registered in.
+                Tx.afterCommit(() -> Thread.currentThread().interrupt());
+                store.deleteAll(mine);
+            });
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertTrue(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
+                "the eviction's commit must not fail on the interrupt an earlier action kept");
+        assertFalse(Tx.run(() -> store.search(other, NONSENSE_QUERY, 5)).isEmpty(),
+                "another agent's memory must be untouched");
+    }
+
+    @Test
     void aRolledBackDeleteLeavesTheDocumentsIntact() {
         // JCLAW-1014: removeByAgent used to delete AND fsync inline, so an agent-delete that
         // threw after this point left the rows alive in the DB with their documents gone for

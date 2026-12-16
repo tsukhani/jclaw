@@ -1,8 +1,6 @@
 package memory;
 
 import jakarta.persistence.Query;
-import jakarta.transaction.Status;
-import jakarta.transaction.Synchronization;
 import llm.LlmProvider;
 import llm.ProviderRegistry;
 import memory.graph.GraphLifecycle;
@@ -11,7 +9,6 @@ import models.Conversation;
 import models.Memory;
 import models.MemoryDerivation;
 import models.MemoryScope;
-import org.hibernate.Session;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import play.cache.Cache;
@@ -537,8 +534,7 @@ public class JpaMemoryStore implements MemoryStore {
         // has to delete config rows, evict four other scopes and cascade the Agent row —
         // so a throw anywhere after this point used to leave the rows alive in the DB with
         // their documents gone, until a restart's backfill noticed
-        // docCount() < rowCount. Same afterCompletion shape as
-        // ConfigService.scheduleRollbackEviction.
+        // docCount() < rowCount.
         evictAfterCommit(pk);
         GraphLifecycle.withdrawAllAfterCommit(pk);
         return deleted;
@@ -550,19 +546,7 @@ public class JpaMemoryStore implements MemoryStore {
      * transaction boundary and cannot know what the caller still has left to do.
      */
     private static void evictAfterCommit(Long pk) {
-        JPA.em().unwrap(Session.class).getTransaction().registerSynchronization(new Synchronization() {
-            @Override
-            public void beforeCompletion() {
-                // no-op: the evict/skip decision is made after completion
-            }
-
-            @Override
-            public void afterCompletion(int status) {
-                if (status == Status.STATUS_COMMITTED) {
-                    LuceneIndexer.removeByAgent(LuceneIndexer.Scope.MEMORY, String.valueOf(pk));
-                }
-            }
-        });
+        Tx.afterCommit(() -> LuceneIndexer.removeByAgent(LuceneIndexer.Scope.MEMORY, String.valueOf(pk)));
     }
 
     // --- Search strategies ---

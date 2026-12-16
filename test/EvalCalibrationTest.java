@@ -2,6 +2,7 @@ import agents.ToolRegistry;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Task;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import services.evals.EvalSuite;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Per-suite calibration of the eval agent (JCLAW-883): a suite declares the tools
@@ -210,6 +212,39 @@ class EvalCalibrationTest extends UnitTest {
         } finally {
             drop(agent.id);
         }
+    }
+
+    @Test
+    void provisioningAndCalibrationStayCommittedWhenTheCallersTransactionRollsBack() {
+        var id = new AtomicReference<Long>();
+        try {
+            var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+                var agent = EvalCapture.provision("openrouter", "gpt-4.1");
+                id.set(agent.id);
+                EvalCapture.calibrate(suiteNeeding("datetime"), agent);
+                throw new IllegalStateException("roll the caller back");
+            }));
+
+            assertEquals("roll the caller back", thrown.getMessage());
+            assertEquals(Agent.EVALTEST_AGENT_NAME, Tx.run(() -> ((Agent) Agent.findById(id.get())).name));
+            assertEquals(List.of("datetime"), grantedTo(id.get()));
+        } finally {
+            if (id.get() != null) drop(id.get());
+        }
+    }
+
+    @Test
+    void aCalibrationThatFailsNamesTheStepAndCarriesItsCause() {
+        // Never stored, so the grant's insert finds no agent row: the JCLAW-906 failure.
+        var unstored = new Agent();
+        unstored.id = Long.MAX_VALUE - 1092;
+        unstored.name = Agent.EVALTEST_AGENT_NAME;
+
+        var thrown = assertThrows(IllegalStateException.class,
+                () -> Tx.run(() -> EvalCapture.calibrate(suiteNeeding("datetime"), unstored)));
+
+        assertEquals("Could not calibrate the eval agent", thrown.getMessage());
+        assertEquals(ConstraintViolationException.class, thrown.getCause().getClass(), () -> "cause: " + thrown.getCause());
     }
 
     @Test

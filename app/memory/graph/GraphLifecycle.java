@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Keeps each agent's graph from outliving the memories and the agent it rests on. The hooks
@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GraphLifecycle {
 
     private static final String CATEGORY = "memory";
+
+    private static final ScopedValue<Runnable> BEFORE_RETIREMENT_READ_FOR_TEST = ScopedValue.newInstance();
 
     /**
      * @param agents          agent directories examined
@@ -49,34 +51,41 @@ public final class GraphLifecycle {
                 () -> GraphStore.get().withdraw(agentId, Set.of(memoryId))));
     }
 
+    /**
+     * Run {@code body} with {@code beforeRead} run by each retirement read it commits, in the read's
+     * own transaction ahead of its query, on whichever thread {@link Tx#inOwnTransaction} gives it.
+     */
+    public static <T> T callWithRetirementReadHookForTest(Runnable beforeRead, Supplier<T> body) {
+        return ScopedValue.where(BEFORE_RETIREMENT_READ_FOR_TEST, beforeRead).call(body::get);
+    }
+
     /** Once the supersession commits, stamp the memory's Evidence with the committed row's values. */
     public static void retireAfterCommit(long agentId, long memoryId) {
         Tx.afterCommit(() -> guarded(agentId, "retire memory " + memoryId, () -> {
             var retirement = committedRetirement(agentId, memoryId);
             if (retirement == null || retirement.at() == null) return;
-            GraphStore.get().retire(agentId, Map.of(memoryId, retirement));
+            // Tx clears the flag only around the whole action, and the read keeps an interrupt that arrived while it
+            // waited, which the write's force() would close its channel on: stamp with the flag clear, then set it again.
+            var interrupted = Thread.interrupted();
+            try {
+                GraphStore.get().retire(agentId, Map.of(memoryId, retirement));
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
         }));
     }
 
     /**
-     * The row as committed, read on a fresh thread: the committing thread still has its JPA
-     * context bound, so a {@code Tx.run} there would read the completed session's entity.
+     * The row as committed, read in a transaction of its own: the committing thread still has its
+     * JPA context bound, so a {@code Tx.run} there would read the completed session's entity.
      */
-    private static @Nullable Retirement committedRetirement(long agentId, long memoryId) throws Exception {
-        var ref = new AtomicReference<@Nullable Retirement>();
-        var err = new AtomicReference<@Nullable Throwable>();
-        var reader = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(rowBatch(agentId, List.of(memoryId)).get(memoryId));
-            } catch (Throwable t) {
-                err.set(t);
-            }
+    private static @Nullable Retirement committedRetirement(long agentId, long memoryId) {
+        // Read before the hop: a ScopedValue binding does not cross to the read's thread.
+        var beforeRead = BEFORE_RETIREMENT_READ_FOR_TEST.orElse(() -> {});
+        return Tx.inOwnTransaction(() -> {
+            beforeRead.run();
+            return rowBatch(agentId, List.of(memoryId)).get(memoryId);
         });
-        reader.join();
-        var failure = err.get();
-        if (failure instanceof Exception e) throw e;
-        if (failure != null) throw new IllegalStateException(failure);
-        return ref.get();
     }
 
     public static void withdrawAllAfterCommit(long agentId) {

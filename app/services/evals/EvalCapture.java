@@ -325,30 +325,15 @@ public final class EvalCapture {
      * from another transaction. The first calibrated sweep did exactly this: the
      * grants were written and logged, and every tool still read as disabled, so the
      * model was offered nothing and fell back to guessing names.
-     *
-     * <p>A fresh thread has no ambient transaction, so {@code Tx.run} takes its
-     * {@code JPA.withTransaction} branch and commits.
      */
     private static void commitInFreshTx(String what, Runnable block) {
-        var error = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().name("eval-" + what).start(() -> {
-            try {
-                Tx.run(block);
-            } catch (Throwable t) {
-                error.set(t);
-            }
-        });
         try {
-            thread.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while trying to %s the eval agent".formatted(what), e);
-        }
-        if (error.get() != null) {
+            Tx.inOwnTransaction(block);
+        } catch (RuntimeException e) {
             // Name which step failed: provisioning and calibration fail on the same
             // seam for related reasons, and "could not calibrate" sent the first
             // diagnosis of JCLAW-906 to the wrong half of the code.
-            throw new IllegalStateException("Could not %s the eval agent".formatted(what), error.get());
+            throw new IllegalStateException("Could not %s the eval agent".formatted(what), e);
         }
     }
 

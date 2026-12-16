@@ -705,6 +705,7 @@ class CapabilityRulesTest extends UnitTest {
                     "observeUnsavedRequestsForTest")),
             Map.entry("controllers.ApiChatController", Set.of("heartbeatChatStreamsEveryForTest")),
             Map.entry("services.SessionCompactor", Set.of("callWithPlanHookForTest")),
+            Map.entry("memory.graph.GraphLifecycle", Set.of("callWithRetirementReadHookForTest")),
             Map.entry("services.KeptSkillFiles", Set.of("callWithOpenHookForTest")),
             Map.entry("services.AtomicDirSwap", Set.of("callWithMoveHookForTest")),
             Map.entry("services.voice.SpeechEngines", Set.of("callWithStubsForTest")),

@@ -120,7 +120,8 @@ public class Tx {
      * runs on a virtual thread that gets the caller's OTel context and nothing else of the caller's: no transaction, no
      * {@code InheritableThreadLocal} value, no {@code ScopedValue} binding such as {@link utils.AppClock}'s. The caller
      * waits for it untimed, even when interrupted, so writes keep the order the caller's lock gives them; {@code work}
-     * must take no lock, and need no row, that a caller waiting here could be holding. What it throws is thrown here.
+     * must take no lock, and need no row, that a caller waiting here could be holding. What it throws is thrown here, an
+     * {@link Error} as the cause of a {@link RuntimeException}, since {@code run} wraps one.
      */
     public static <T extends @Nullable Object> T inOwnTransaction(Supplier<T> work) {
         if (!JPA.isInsideTransaction()) return run(work::get);
@@ -178,10 +179,14 @@ public class Tx {
      * releases it inside the JDBC commit, before it calls the synchronization (JF-397, pinned in
      * {@code TxTest}). So an action that waits on a lock holds no connection the lock's holder
      * may need.
+     *
+     * <p>It runs with the thread's interrupt flag clear, which is set again once it ends: an
+     * interrupt an earlier action kept would otherwise close the channel of every file write
+     * this one makes.
      */
     public static void afterCommit(Runnable action) {
         if (!JPA.isInsideTransaction()) {
-            action.run();
+            withInterruptClear(action);
             return;
         }
         afterCommit(JPA.em().unwrap(Session.class), action);
@@ -204,12 +209,12 @@ public class Tx {
      * Run {@code action} once the ambient transaction ends, with whether it committed, or at once, as committed, when
      * there is no transaction to wait for. Unlike {@link #afterCommit}, a rollback runs it too, for state that must not
      * outlive the transaction whichever way it ends. It runs as {@link #afterCommit}'s action does, with the
-     * transaction's connection back in the pool, but still inside its completion: a write it makes needs a thread of
-     * its own.
+     * transaction's connection back in the pool and the interrupt flag clear, but still inside its completion: a write
+     * it makes needs a thread of its own.
      */
     public static void afterCompletion(Consumer<Boolean> action) {
         if (!JPA.isInsideTransaction()) {
-            action.accept(true);
+            withInterruptClear(() -> action.accept(true));
             return;
         }
         afterCompletion(JPA.em().unwrap(Session.class), action);
@@ -225,8 +230,17 @@ public class Tx {
 
             @Override
             public void afterCompletion(int status) {
-                action.accept(status == Status.STATUS_COMMITTED);
+                withInterruptClear(() -> action.accept(status == Status.STATUS_COMMITTED));
             }
         });
+    }
+
+    private static void withInterruptClear(Runnable action) {
+        var interrupted = Thread.interrupted();
+        try {
+            action.run();
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 }
