@@ -243,6 +243,53 @@ class SkillLoaderTest extends UnitTest {
         }
     }
 
+    /** The skill page and promotion open a PHP script or a .NET, Maven or macOS config file, so the sanitizer reviews it. */
+    @Test
+    void phpConfigPomAndPlistFilesCountAsTextForThePageAndPromotion() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var file = Files.writeString(dir.resolve("any"), "<?php echo 1;\n");
+
+            assertTrue(SkillLoader.isTextFile("tools/run.php", file));
+            assertTrue(SkillLoader.isTextFile("tools/app.config", file));
+            assertTrue(SkillLoader.isTextFile("tools/model.pom", file));
+            assertTrue(SkillLoader.isTextFile("tools/settings.plist", file));
+            assertTrue(SkillLoader.isTextFile("tools/SCRIPT.PHP", file), "case-insensitive extension");
+            assertTrue(SkillLoader.isTextFile("run.php", file), "no folder in the path");
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    /** A backup suffix is read through as a stand-in's is: the name underneath decides, whatever the file holds. */
+    @Test
+    void aBackupSuffixIsReadThroughSoTheNameUnderneathDecides() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var file = Files.writeString(dir.resolve("any"), "plain words\n");
+
+            assertTrue(SkillLoader.isTextFile("tools/config.yml.bak", file));
+            assertTrue(SkillLoader.isTextFile("tools/settings.json.orig", file));
+            assertTrue(SkillLoader.isTextFile("tools/Makefile.bak", file));
+            assertFalse(SkillLoader.isTextFile("tools/payload.exe.bak", file));
+            assertFalse(SkillLoader.isTextFile("tools/image.png.orig", file));
+            assertFalse(SkillLoader.isTextFile("tools/archive.tar.gz.bak", file));
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    /** The name-only check feeds the malware scan and conformance, which keep treating these files as they do today. */
+    @Test
+    void theNameOnlyCheckStillAnswersFalseForTheTypesOnlyThePageAndPromotionRead() {
+        assertFalse(SkillLoader.isTextFile("tools/run.php"));
+        assertFalse(SkillLoader.isTextFile("tools/app.config"));
+        assertFalse(SkillLoader.isTextFile("tools/model.pom"));
+        assertFalse(SkillLoader.isTextFile("tools/settings.plist"));
+        assertFalse(SkillLoader.isTextFile("tools/config.yml.bak"));
+        assertFalse(SkillLoader.isTextFile("tools/settings.json.orig"));
+    }
+
     // ─── formatSkillsXml ─────────────────────────────────────────────────────
 
     @Test

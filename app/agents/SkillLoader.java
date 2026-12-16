@@ -813,6 +813,12 @@ public class SkillLoader {
     /** Suffixes marking a file as a stand-in to be copied, not a type of its own. */
     private static final Set<String> STANDIN_SUFFIXES = Set.of(".example", ".sample", ".template", ".dist");
 
+    /** Extensions the skill page and promotion read as text, which the name-only check leaves to the malware scan. */
+    private static final Set<String> PAGE_TEXT_EXTENSIONS = Set.of(".php", ".config", ".pom", ".plist");
+
+    /** Suffixes of a backup copy, read through by the skill page and promotion as a stand-in's is. */
+    private static final Set<String> BACKUP_SUFFIXES = Set.of(".bak", ".orig");
+
     /** Extensionless filenames that are conventionally plain text. */
     private static final Set<String> KNOWN_TEXT_FILES = Set.of(
             "readme", "makefile", "dockerfile", "license", "changelog",
@@ -836,14 +842,20 @@ public class SkillLoader {
     }
 
     /**
-     * True when {@code name} is text by {@link #isTextFile(String)}, or when it has no extension and {@code file} holds
-     * UTF-8 with no NUL in it, as an Ansible inventory named {@code hosts} does. The file list and promotion ask this.
-     * The malware scan and conformance go by the name alone, so no file leaves the scan, or stops being a command, by
-     * what it holds.
+     * True when {@code name} is text by {@link #isTextFile(String)}, or ends in .php, .config, .pom or .plist, with or
+     * without a .bak or .orig suffix after it, or when it has no extension and {@code file} holds UTF-8 with no NUL in
+     * it, as an Ansible inventory named {@code hosts} does. A backup suffix is read through, so "config.yml.bak" is text
+     * and "payload.exe.bak" stays binary. The file list and promotion ask this. The malware scan and conformance go by
+     * the name alone, so no file leaves the scan, or stops being a command, by what it holds or by these types.
      */
     public static boolean isTextFile(String name, Path file) {
         if (isTextFile(name)) return true;
         var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
+        var underBackup = withoutBackup(lower);
+        if (!underBackup.equals(lower) && isTextFile(underBackup)) return true;
+        for (var ext : PAGE_TEXT_EXTENSIONS) {
+            if (underBackup.endsWith(ext)) return true;
+        }
         // No extension: the last dot, if any, is in a folder name or opens the base name, as in .env.
         return lower.lastIndexOf('.') <= lower.lastIndexOf('/') + 1 && holdsText(file);
     }
@@ -863,6 +875,14 @@ public class SkillLoader {
      */
     private static String withoutStandIn(String lower) {
         for (var marker : STANDIN_SUFFIXES) {
+            if (lower.endsWith(marker)) return lower.substring(0, lower.length() - marker.length());
+        }
+        return lower;
+    }
+
+    /** {@code lower} without a backup copy's suffix, so "config.yml.bak" reads as "config.yml". */
+    private static String withoutBackup(String lower) {
+        for (var marker : BACKUP_SUFFIXES) {
             if (lower.endsWith(marker)) return lower.substring(0, lower.length() - marker.length());
         }
         return lower;
