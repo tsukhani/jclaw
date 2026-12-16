@@ -442,7 +442,13 @@ final class SkillValueFiles {
      * Which {@code NAME: value} lines are assignments: any in a credentials file, only those with a value in a YAML or
      * properties file, and none in another file, where "Run:" is a label in prose.
      */
-    private enum Colons { ANY, VALUED, NONE }
+    private enum Colons {
+        ANY, VALUED, NONE;
+
+        boolean refuses(String value) {
+            return this == NONE || this == VALUED && value.isEmpty();
+        }
+    }
 
     private record Assignment(@Nullable String section, String key, String value) {}
 
@@ -465,16 +471,13 @@ final class SkillValueFiles {
         String section = ini && sections && ansibleInventory(text) ? UNGROUPED : null;
         for (var line : text.split("\\R")) {
             var trimmed = line.strip();
-            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")
-                    || ini && trimmed.startsWith(";")) {
-                continue;
-            }
+            if (blankOrComment(trimmed, ini)) continue;
             var header = SECTION.matcher(trimmed);
             if (sections && header.matches() && !header.group(1).isBlank()) {
                 section = header.group(1).strip();
                 continue;
             }
-            if (ini && section != null && BARE_OPTION.matcher(indentedFlags ? trimmed : line.stripTrailing()).matches()) {
+            if (ini && section != null && bareOption(line, trimmed, indentedFlags)) {
                 flags = true;
                 continue;
             }
@@ -484,12 +487,20 @@ final class SkillValueFiles {
                 flags = true;
                 continue;
             }
-            boolean colon = m.group(2).equals(":");
-            if (colon && (colons == Colons.NONE || colons == Colons.VALUED && m.group(3).isEmpty())) return null;
+            if (m.group(2).equals(":") && colons.refuses(m.group(3))) return null;
             found.add(new Assignment(section, m.group(1), unquote(m.group(3))));
         }
         if (found.isEmpty()) return null;
         return new Parsed(named(found), flags);
+    }
+
+    private static boolean blankOrComment(String trimmed, boolean ini) {
+        return trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")
+                || ini && trimmed.startsWith(";");
+    }
+
+    private static boolean bareOption(String line, String trimmed, boolean indentedFlags) {
+        return BARE_OPTION.matcher(indentedFlags ? trimmed : line.stripTrailing()).matches();
     }
 
     /**

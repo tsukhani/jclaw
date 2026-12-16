@@ -153,37 +153,8 @@ public final class WireGuardReconnect {
             return;
         }
         var services = services(list.stdout());
-        var tunnels = services.stream().filter(Service::wireGuard).toList();
-        if (tunnels.isEmpty()) {
-            explain("this computer has no WireGuard app tunnel");
-            return;
-        }
-        var urlHost = hostOf(url);
-        var urlAddresses = urlHost == null ? Set.<String>of() : resolver().addresses(urlHost);
-        if (urlHost == null || urlAddresses.isEmpty()) {
-            explain((urlHost == null ? url : urlHost) + " does not resolve");
-            return;
-        }
-        var matches = new ArrayList<Endpoint>();
-        for (var tunnel : tunnels) {
-            var show = runner.run(List.of(SCUTIL, NC, "show", tunnel.name()), COMMAND_TIMEOUT);
-            if (!show.ok()) {
-                explain(failure("show", tunnel.name(), show));
-                return;
-            }
-            var host = endpointHost(show.stdout());
-            if (host == null) continue;
-            var addresses = resolver().addresses(host);
-            if (!Collections.disjoint(addresses, urlAddresses)) matches.add(new Endpoint(tunnel, host, addresses));
-        }
-        if (matches.size() != 1) {
-            explain(matches.isEmpty()
-                    ? "no WireGuard tunnel's endpoint resolves to an address of " + urlHost
-                    : matches.size() + " WireGuard tunnels' endpoints resolve to an address of " + urlHost + ": "
-                            + matches.stream().map(m -> quoted(m.service().name())).collect(Collectors.joining(", ")));
-            return;
-        }
-        var match = matches.getFirst();
+        var match = tunnelFor(runner, services, url);
+        if (match == null) return;
         var previous = reconnectedAt;
         String reason;
         if (previous == null) {
@@ -214,6 +185,42 @@ public final class WireGuardReconnect {
         } else {
             EventLogger.warn(CATEGORY, "Could not reconnect " + debt.what() + ": " + failed);
         }
+    }
+
+    /** The one WireGuard tunnel whose endpoint resolves to an address of {@code url}'s host; null once
+     *  {@link #explain} has said why there is none. */
+    private static @Nullable Endpoint tunnelFor(Runner runner, List<Service> services, String url) {
+        var tunnels = services.stream().filter(Service::wireGuard).toList();
+        if (tunnels.isEmpty()) {
+            explain("this computer has no WireGuard app tunnel");
+            return null;
+        }
+        var urlHost = hostOf(url);
+        var urlAddresses = urlHost == null ? Set.<String>of() : resolver().addresses(urlHost);
+        if (urlHost == null || urlAddresses.isEmpty()) {
+            explain((urlHost == null ? url : urlHost) + " does not resolve");
+            return null;
+        }
+        var matches = new ArrayList<Endpoint>();
+        for (var tunnel : tunnels) {
+            var show = runner.run(List.of(SCUTIL, NC, "show", tunnel.name()), COMMAND_TIMEOUT);
+            if (!show.ok()) {
+                explain(failure("show", tunnel.name(), show));
+                return null;
+            }
+            var host = endpointHost(show.stdout());
+            if (host == null) continue;
+            var addresses = resolver().addresses(host);
+            if (!Collections.disjoint(addresses, urlAddresses)) matches.add(new Endpoint(tunnel, host, addresses));
+        }
+        if (matches.size() != 1) {
+            explain(matches.isEmpty()
+                    ? "no WireGuard tunnel's endpoint resolves to an address of " + urlHost
+                    : matches.size() + " WireGuard tunnels' endpoints resolve to an address of " + urlHost + ": "
+                            + matches.stream().map(m -> quoted(m.service().name())).collect(Collectors.joining(", ")));
+            return null;
+        }
+        return matches.getFirst();
     }
 
     /** Null once the tunnel reported Disconnected after the stop and Connected after the start, else what went wrong. A

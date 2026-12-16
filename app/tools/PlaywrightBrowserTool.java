@@ -601,10 +601,10 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         } catch (RuntimeException e) {
             // Best-effort teardown of whatever was constructed, newest first,
             // each guarded independently (mirrors destroySession).
-            if (page != null) { try { page.close(); } catch (Exception _) { /* best-effort */ } }
-            if (browser != null) { try { browser.close(); } catch (Exception _) { /* best-effort */ } }
-            if (playwright != null) { try { playwright.close(); } catch (Exception _) { /* best-effort */ } }
-            if (proxy != null) { try { proxy.close(); } catch (Exception _) { /* best-effort */ } }
+            closeQuietly(page);
+            closeQuietly(browser);
+            closeQuietly(playwright);
+            closeQuietly(proxy);
             var message = e.getMessage();
             OperatorAlerts.onStartFailed(CHROMIUM, CHROMIUM_FEATURE, message != null ? message : e.toString());
             throw e;
@@ -612,6 +612,11 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         // Outside the guard: a failure to send must not tear down a browser that started.
         OperatorAlerts.onStarted(CHROMIUM, CHROMIUM_FEATURE);
         return session;
+    }
+
+    private static void closeQuietly(@Nullable AutoCloseable resource) {
+        if (resource == null) return;
+        try { resource.close(); } catch (Exception _) { /* best-effort */ }
     }
 
     /**

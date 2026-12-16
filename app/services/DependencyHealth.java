@@ -339,6 +339,17 @@ public final class DependencyHealth {
             use(uses, pairProvider(ConfigService.get(RouterPolicy.CLASSIFIER_PROVIDER),
                     ConfigService.get(RouterPolicy.CLASSIFIER_MODEL)), CLASSIFIER_FEATURE);
         }
+        useSettingPairs(uses);
+        var video = ConfigService.get("video.provider");
+        if (video != null && VideoInterpretationRouter.wireModeFor(video).isPresent()) {
+            use(uses, pairProvider(video, ConfigService.get("video.model")), VIDEO_FEATURE);
+        }
+        var checks = new ArrayList<Check>();
+        uses.forEach((name, parts) -> addLocalProviderCheck(checks, name, parts));
+        return checks;
+    }
+
+    private static void useSettingPairs(Map<String, List<String>> uses) {
         for (var pair : ProviderModelReferences.SETTINGS) {
             var feature = SETTING_FEATURES.get(pair.getKey());
             // DependencyHealthTest fails a pair with no text; leaving it unchecked keeps the rest of the round running.
@@ -351,37 +362,32 @@ public final class DependencyHealth {
             use(uses, SKILLS_PROMOTION_PROVIDER.equals(pair.getKey()) ? nonBlank(provider)
                     : pairProvider(provider, ConfigService.get(pair.getValue())), feature);
         }
-        var video = ConfigService.get("video.provider");
-        if (video != null && VideoInterpretationRouter.wireModeFor(video).isPresent()) {
-            use(uses, pairProvider(video, ConfigService.get("video.model")), VIDEO_FEATURE);
+    }
+
+    private static void addLocalProviderCheck(List<Check> checks, String name, List<String> parts) {
+        if (!ProviderLocality.isLocal(name)) return;
+        // ModelRouter skips a provider switched off, so nothing fails on it.
+        if ("false".equalsIgnoreCase(ConfigService.get(PROVIDER_KEY_PREFIX + name + ".enabled"))) return;
+        var baseUrl = ConfigService.get(PROVIDER_KEY_PREFIX + name + ".baseUrl");
+        if (baseUrl == null || baseUrl.isBlank()) return;
+        var id = PROVIDER_CHECK_PREFIX + name;
+        var breakerName = LlmResilience.breakerName(name);
+        var breaker = CircuitBreakers.find(breakerName);
+        if (breaker.isPresent() && breaker.get().state() != CircuitBreaker.State.CLOSED) {
+            leaveToBreaker(id);
+            return;
         }
-        var checks = new ArrayList<Check>();
-        uses.forEach((name, parts) -> {
-            if (!ProviderLocality.isLocal(name)) return;
-            // ModelRouter skips a provider switched off, so nothing fails on it.
-            if ("false".equalsIgnoreCase(ConfigService.get(PROVIDER_KEY_PREFIX + name + ".enabled"))) return;
-            var baseUrl = ConfigService.get(PROVIDER_KEY_PREFIX + name + ".baseUrl");
-            if (baseUrl == null || baseUrl.isBlank()) return;
-            var id = PROVIDER_CHECK_PREFIX + name;
-            var breakerName = LlmResilience.breakerName(name);
-            var breaker = CircuitBreakers.find(breakerName);
-            if (breaker.isPresent() && breaker.get().state() != CircuitBreaker.State.CLOSED) {
-                leaveToBreaker(id);
-                return;
+        var url = Strings.trimTrailingSlash(baseUrl.strip());
+        // The same decrypted key the LLM clients send; local servers started with --api-key answer 401 without it.
+        var apiKey = ConfigService.get(PROVIDER_KEY_PREFIX + name + ".apiKey");
+        checks.add(new Check(id, "local provider '" + name + "'", joined(parts), () -> {
+            try {
+                var r = LocalProviderProbeSupport.probeModels(url, name, apiKey);
+                return r.available() ? null : Objects.requireNonNullElse(r.reason(), url + " is not available");
+            } catch (RuntimeException e) {
+                return "%s probe failed: %s".formatted(url, e.getMessage());
             }
-            var url = Strings.trimTrailingSlash(baseUrl.strip());
-            // The same decrypted key the LLM clients send; local servers started with --api-key answer 401 without it.
-            var apiKey = ConfigService.get(PROVIDER_KEY_PREFIX + name + ".apiKey");
-            checks.add(new Check(id, "local provider '" + name + "'", joined(parts), () -> {
-                try {
-                    var r = LocalProviderProbeSupport.probeModels(url, name, apiKey);
-                    return r.available() ? null : Objects.requireNonNullElse(r.reason(), url + " is not available");
-                } catch (RuntimeException e) {
-                    return "%s probe failed: %s".formatted(url, e.getMessage());
-                }
-            }, breakerName));
-        });
-        return checks;
+        }, breakerName));
     }
 
     /** The providers enabled agents name in a model slot of their own; a conversation's pick is not one. */
