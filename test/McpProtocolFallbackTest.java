@@ -14,7 +14,10 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
@@ -24,6 +27,7 @@ import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
 import utils.AppClock;
+import utils.CircuitBreakers;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -36,12 +40,14 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-1443 through {@link McpConnectionManager}: the per-server protocol setting, the automatic
@@ -71,6 +77,7 @@ class McpProtocolFallbackTest extends UnitTest {
               const modern = !!(m.params && m.params._meta
                   && m.params._meta['io.modelcontextprotocol/protocolVersion'] === '2026-07-28');
               if (m.method === 'server/discover') {
+                if (SCENARIO.includes('silent-probe')) return;
                 era = era || 'modern';
                 return ok(m, { supportedVersions: ['2026-07-28'], capabilities: { tools: {} },
                                serverInfo: { name: 'dual', version: '1' } });
@@ -472,6 +479,60 @@ class McpProtocolFallbackTest extends UnitTest {
             await(() -> ProcessHandle.of(Long.parseLong(p.pid())).filter(ProcessHandle::isAlive).isEmpty(),
                     "process " + p.pid() + " " + p.methods() + " was left running");
         }
+    }
+
+    /**
+     * A connect's write an edit retiring the connection makes it skip: the server that leads to it, the request after
+     * which the edit takes the row, and the change.
+     */
+    record Retired(String scenario, McpServer.Protocol protocol, Duration firstAttemptTimeout, String lockedAfter,
+                   String change) {}
+
+    static Stream<Named<Retired>> retiredWrites() {
+        var ample = Duration.ofSeconds(10);
+        return Stream.of(
+                Named.of("move to Handshake", new Retired("modern-tools-fail,handshake-held",
+                        McpServer.Protocol.AUTOMATIC, ample, "initialize", "the move to Handshake")),
+                // The handshake after the probe's timeout has the same 1 s, too short to hold it for the edit.
+                Named.of("probe timeout", new Retired("silent-probe", McpServer.Protocol.AUTOMATIC,
+                        Duration.ofSeconds(1), "server/discover", "the probe timeout")),
+                Named.of("CONNECTED status", new Retired("handshake-held", McpServer.Protocol.HANDSHAKE, ample,
+                        "initialize", "status CONNECTED")));
+    }
+
+    /** The operator turns the server off while the connect's write waits on the row their edit holds. */
+    @ParameterizedTest(name = "a connect whose {0} write an edit retired ends there")
+    @MethodSource("retiredWrites")
+    void aConnectWhoseWriteAnEditRetiredEndsThereWithItsProcessGoneAndNothingPublished(Retired write)
+            throws Exception {
+        var name = "retired";
+        var server = seed(name, write.scenario(), write.protocol());
+        McpConnectionManager.setFirstAttemptRequestTimeout(write.firstAttemptTimeout());
+
+        var lines = serverLines(name, () -> {
+            McpConnectionManager.connect(server);
+            await(() -> processes().stream().anyMatch(p -> p.methods().contains(write.lockedAfter())),
+                    "the connect sent " + write.lockedAfter());
+            Tx.run(() -> {
+                var row = Objects.requireNonNull(McpServerService.findByIdForUpdate(server.id));
+                Files.createFile(released);
+                RaceFixture.awaitASessionWaitingOnThisTransaction();
+                row.enabled = false;
+                McpServerService.syncRuntime(row);
+                return null;
+            });
+            for (var p : processes()) {
+                await(() -> ProcessHandle.of(Long.parseLong(p.pid())).filter(ProcessHandle::isAlive).isEmpty(),
+                        "process " + p.pid() + " " + p.methods() + " was left running");
+            }
+        });
+
+        assertEquals(List.of("INFO Did not save " + write.change() + " for MCP server 'retired': its connection was"
+                + " replaced or stopped after JClaw decided it"), lines, "no other write and no connected line");
+        assertNull(ToolRegistry.lookupTool(McpServer.toolName(name, "")), "no tools published");
+        assertEquals(Optional.empty(), CircuitBreakers.find(McpConnectionManager.BREAKER_PREFIX + name),
+                "the connect cleared no breaker");
+        assertEquals("DISCONNECTED", column(server.id, "status"), "the operator's turn-off");
     }
 
     @Test

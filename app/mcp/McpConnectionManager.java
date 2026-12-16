@@ -596,14 +596,17 @@ public final class McpConnectionManager {
     /**
      * Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. A move
      * skipped because the server changed is not told; one whose save failed is, as it holds in memory until a restart.
+     *
+     * @return whether the move was skipped
      */
-    private static void recordProtocolSwitch(Entry entry, McpServer server, String reason) {
+    private static boolean recordProtocolSwitch(Entry entry, McpServer server, String reason) {
         if (server.id != null) {
             try {
-                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason))) return;
+                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason))) return true;
             } catch (RuntimeException _) { /* best effort persistence */ }
         }
         announceProtocolSwitch(entry, server, reason);
+        return false;
     }
 
     /** @return whether the move was skipped, the server having changed or gone since {@code entry} decided it */
@@ -865,7 +868,7 @@ public final class McpConnectionManager {
 
     private static void doConnect(Entry entry, McpServer server, int attempt) {
         entry.status = McpServer.Status.CONNECTING;
-        persistStatus(entry, server, McpServer.Status.CONNECTING, null);
+        if (persistStatus(entry, server, McpServer.Status.CONNECTING, null)) return;
 
         // JCLAW-288: the first attempt's handshake gets cold-cache install headroom (see
         // firstAttemptRequestTimeout); by the second the cache is warm or there's a real
@@ -893,10 +896,17 @@ public final class McpConnectionManager {
                 bestEffortClose(client);
                 return;
             }
-            if (opened.switchReason() != null) recordProtocolSwitch(entry, server, opened.switchReason());
-            if (client.probeTimedOut() && !entry.skipProbe) {
+            // A write skipped as stale means an edit retired this entry since the check above: end as it does.
+            var stale = opened.switchReason() != null && recordProtocolSwitch(entry, server, opened.switchReason());
+            if (!stale && client.probeTimedOut() && !entry.skipProbe) {
                 entry.skipProbe = true;
-                persistProbeTimedOut(entry, server);
+                stale = persistProbeTimedOut(entry, server);
+            }
+            if (stale || persistStatus(entry, server, McpServer.Status.CONNECTED, null)
+                    || persistTimestamp(entry, server, "lastConnectedAt")
+                    || persistProtocolVersion(entry, server, client.protocolVersion())) {
+                bestEffortClose(client);
+                return;
             }
             // A prior client may still be attached (watchdog reconnect after onTransportError);
             // close it before overwriting so a path that reaches scheduleConnect without a
@@ -904,20 +914,22 @@ public final class McpConnectionManager {
             var prior = entry.client;
             if (prior != null && prior != client) bestEffortClose(prior);
             entry.client = client;
-            // republishTools publishes the in-memory tool adapters AND syncs
-            // the DB-authoritative allowlist (JCLAW-32). Both must complete
-            // before status flips to CONNECTED so observers polling state
-            // (tests, admin UI) only see CONNECTED after grants are durable.
+            // A write that failed rather than skipped, or an edit after the last one, retires this entry unseen: with
+            // the client attached, either this check sees the retire or the retire closes the client.
+            if (connections.get(server.name) != entry) {
+                bestEffortClose(client);
+                return;
+            }
+            // Also syncs the DB-authoritative allowlist (JCLAW-32): a turn that reads CONNECTED finds its grants.
             republishTools(server.name, client.tools());
+            // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
+            if (client.state() == McpClient.State.READY) onConnectedLoggingFailure(server.name);
             entry.status = McpServer.Status.CONNECTED;
             entry.lastError = null;
             entry.attempts = 0;
             entry.failedConnects = 0;
             entry.listenAttempts.set(0);
             entry.listenAckedAtNanos = null;
-            persistStatus(entry, server, McpServer.Status.CONNECTED, null);
-            persistTimestamp(entry, server, "lastConnectedAt");
-            persistProtocolVersion(entry, server, client.protocolVersion());
             EventLogger.info(CATEGORY_CONNECT,
                     "MCP server '%s' connected over %s (%d tools)".formatted(
                             server.name, client.protocolVersion(), client.tools().size()));
@@ -926,10 +938,8 @@ public final class McpConnectionManager {
             // connection marked CONNECTED.
             if (client.state() != McpClient.State.READY) {
                 handleDisconnect(entry, server);
-            } else {
-                // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
-                onConnectedLoggingFailure(server.name);
-                if (client.isModern() && client.toolsListChangedOffered()) openListen(entry, server, client);
+            } else if (client.isModern() && client.toolsListChangedOffered()) {
+                openListen(entry, server, client);
             }
             signalFirstAttemptResolved(entry, attempt);
         } catch (Exception e) {
@@ -1310,16 +1320,23 @@ public final class McpConnectionManager {
         });
     }
 
-    private static void persistStatus(Entry entry, McpServer server, McpServer.Status status, @Nullable String error) {
-        if (server.id == null) return;
+    /**
+     * @return whether the write was skipped: {@code entry} was replaced or stopped since it decided the write, or the
+     *         server's row was deleted. A write that failed was not skipped, nor one for a server never saved (no id).
+     */
+    private static boolean persistStatus(Entry entry, McpServer server, McpServer.Status status,
+                                         @Nullable String error) {
+        if (server.id == null) return false;
         var truncated = error != null && error.length() > McpServer.LAST_ERROR_MAX_CHARS
                 ? error.substring(0, McpServer.LAST_ERROR_MAX_CHARS) : error;
         try {
-            Tx.inOwnTransaction(() -> updateRow(entry, server, "status " + status, row -> {
+            return !Tx.inOwnTransaction(() -> updateRow(entry, server, "status " + status, row -> {
                 row.status = status;
                 row.lastError = truncated;
             }));
-        } catch (RuntimeException _) { /* best effort persistence */ }
+        } catch (RuntimeException _) {
+            return false;  // best effort persistence
+        }
     }
 
     /**
@@ -1354,9 +1371,9 @@ public final class McpConnectionManager {
     }
 
     /** Stamp {@code lastConnectedAt} or {@code lastDisconnectedAt} to now. Best-effort like its siblings: swallows
-     *  persistence failures and an unsupported column alike. */
-    private static void persistTimestamp(Entry entry, McpServer server, String column) {
-        if (server.id == null) return;
+     *  persistence failures and an unsupported column alike, and reports a skip as {@link #persistStatus} does. */
+    private static boolean persistTimestamp(Entry entry, McpServer server, String column) {
+        if (server.id == null) return false;
         try {
             BiConsumer<McpServer, Instant> stamp;
             String change;
@@ -1371,27 +1388,37 @@ public final class McpConnectionManager {
                 }
                 default -> throw new IllegalArgumentException("Unsupported timestamp column: " + column);
             }
-            Tx.inOwnTransaction(() -> updateRow(entry, server, change, row -> stamp.accept(row, AppClock.now())));
-        } catch (RuntimeException _) { /* best effort persistence */ }
+            return !Tx.inOwnTransaction(
+                    () -> updateRow(entry, server, change, row -> stamp.accept(row, AppClock.now())));
+        } catch (RuntimeException _) {
+            return false;  // best effort persistence
+        }
     }
 
-    private static void persistProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
-        if (server.id == null) return;
+    /** Reports a skip as {@link #persistStatus} does. */
+    private static boolean persistProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
+        if (server.id == null) return false;
         try {
-            Tx.inOwnTransaction(() -> saveProtocolVersion(entry, server, version));
-        } catch (RuntimeException _) { /* best effort persistence */ }
+            return Tx.inOwnTransaction(() -> saveProtocolVersion(entry, server, version));
+        } catch (RuntimeException _) {
+            return false;  // best effort persistence
+        }
     }
 
-    private static void saveProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
-        updateRow(entry, server, "the protocol version", row -> row.protocolVersion = version);
+    /** @return whether the write was skipped, the server having changed or gone since {@code entry} decided it */
+    private static boolean saveProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
+        return !updateRow(entry, server, "the protocol version", row -> row.protocolVersion = version);
     }
 
-    private static void persistProbeTimedOut(Entry entry, McpServer server) {
-        if (server.id == null) return;
+    /** Reports a skip as {@link #persistStatus} does. */
+    private static boolean persistProbeTimedOut(Entry entry, McpServer server) {
+        if (server.id == null) return false;
         try {
-            Tx.inOwnTransaction(() -> updateRow(entry, server, "the probe timeout",
+            return !Tx.inOwnTransaction(() -> updateRow(entry, server, "the probe timeout",
                     row -> row.probeTimedOutAt = AppClock.now()));
-        } catch (RuntimeException _) { /* best effort persistence */ }
+        } catch (RuntimeException _) {
+            return false;  // best effort persistence
+        }
     }
 
     private static synchronized void ensureScheduler() {

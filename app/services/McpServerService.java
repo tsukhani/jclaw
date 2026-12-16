@@ -109,12 +109,10 @@ public final class McpServerService {
                        boolean mayOpenApps) {
 
         public static View of(McpServer row) {
-            // Live status preferred over the persisted column. The in-memory
-            // state is updated synchronously by connect()/stop() and the
-            // watchdog; the DB column lags behind by however long the
-            // background persistStatus call takes to commit. For rows with
-            // no in-memory entry (disabled or never connected), the manager
-            // returns DISCONNECTED naturally, except a server JClaw turned off, which stays red until turned back on.
+            // Live status preferred over the persisted column, which a connect writes CONNECTED before the
+            // in-memory status flips and every other status after it. For rows with no in-memory entry
+            // (disabled or never connected), the manager returns DISCONNECTED naturally, except a server
+            // JClaw turned off, which stays red until turned back on.
             return of(row, !row.enabled && row.turnedOffAt != null
                     ? McpServer.Status.ERROR
                     : McpConnectionManager.status(row.name));

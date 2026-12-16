@@ -146,11 +146,13 @@ class McpServerStateWriteTest extends FunctionalTest {
     void aReadThatLoadedTheRowBeforeAWriteCommittedLeavesEveryLaterReadSeeingTheWrite(Write write) {
         var id = seed();
         var args = write.args().apply(reload(id));
+        var skipped = new AtomicReference<@Nullable Object>();
 
         var loaded = readHeldAcross(id, () -> AppClock.runWith(Clock.fixed(NOW, ZoneOffset.UTC),
-                () -> write(write.method(), args)));
+                () -> skipped.set(write(write.method(), args))));
 
         assertEquals(write.before(), loaded.get(write.field()), "control: the held read loaded the row the write replaced");
+        assertEquals(Boolean.FALSE, skipped.get(), "no edit retired the write's connection, so it reports no skip");
         write.check().accept(reload(id));
         write.check().accept(stored(id));
     }
@@ -635,11 +637,13 @@ class McpServerStateWriteTest extends FunctionalTest {
         var id = seedHttp(true);
         var server = reload(id);
         var args = write.args().apply(connection(server), server);
+        var skipped = new AtomicReference<@Nullable Object>();
 
         var lines = serverLines(server, () -> writeWaitingBehindAnEdit(id,
-                () -> AppClock.runWith(Clock.fixed(NOW, ZoneOffset.UTC), () -> write(write.method(), args)),
+                () -> AppClock.runWith(Clock.fixed(NOW, ZoneOffset.UTC), () -> skipped.set(write(write.method(), args))),
                 _ -> connection(server)));
 
+        assertEquals(Boolean.TRUE, skipped.get(), "the skip a connect ends on");
         write.unchanged().accept(reload(id));
         write.unchanged().accept(stored(id));
         assertEquals(List.of(notSaved(write.change(), server)), lines);
@@ -895,13 +899,13 @@ class McpServerStateWriteTest extends FunctionalTest {
         }
     }
 
-    private static void write(String method, Object... args) {
+    private static @Nullable Object write(String method, Object... args) {
         var target = Arrays.stream(McpConnectionManager.class.getDeclaredMethods())
                 .filter(m -> m.getName().equals(method) && m.getParameterCount() == args.length)
                 .findFirst().orElseThrow(() -> new AssertionError("no " + method + " taking " + args.length));
         target.setAccessible(true);
         try {
-            target.invoke(null, args);
+            return target.invoke(null, args);
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof RuntimeException re) throw re;
             throw new AssertionError(e.getCause());

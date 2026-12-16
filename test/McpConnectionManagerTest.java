@@ -4,6 +4,7 @@ import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import mcp.McpAllowlist;
+import mcp.McpClient;
 import mcp.McpConnectionManager;
 import mcp.McpServerTool;
 import mcp.jsonrpc.JsonRpc;
@@ -15,17 +16,23 @@ import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.EventLog;
 import models.McpServer;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.event.service.spi.EventListenerGroup;
+import org.hibernate.event.spi.PostInsertEventListener;
+import org.hibernate.event.spi.PostUpdateEventListener;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
 import services.BreakerAlarms;
 import services.ConfigService;
 import services.EventLogger;
+import services.McpServerService;
 import services.OperatorAlerts;
 import services.Tx;
 import utils.AppClock;
@@ -34,6 +41,7 @@ import utils.CircuitBreakers;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -47,16 +55,16 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
+import java.util.function.Supplier;
 
 /**
  * End-to-end test for {@link McpConnectionManager} with a real Node-based
@@ -253,13 +261,32 @@ class McpConnectionManagerTest extends UnitTest {
         var name = "dies-at-publish-" + System.nanoTime();
         var breaker = "mcp:" + name;
         var subject = "MCP server '" + name + "'";
-        var pids = Files.createTempFile("mcp-cm-pids-", ".txt");
-        pids.toFile().deleteOnExit();
-        // \n, not %n (S3457): the format string is a node script, whose lines end in LF on any platform.
-        var server = seedStdioServer(name, "require('fs').appendFileSync(%s, process.pid + '\\n');\n"
-                .formatted(new JsonPrimitive(pids.toString())) + FIXTURE_SCRIPT);
+        var held = seedHeldServer(name);
+        Files.createFile(held.release());
+        // Its grant is the one write between attaching the client and the READY check: the server dies there.
+        Tx.run(() -> seedAgent("grantee"));
+        var seen = new AtomicReference<McpClient.State>();
+        var failure = new AtomicReference<Throwable>();
         // No reconnect within the test: one that worked would end the outage.
         McpConnectionManager.setBackoff(60_000, 60_000);
+        hookInserts();
+        onInsert.set(event -> {
+            if (!(event.getEntity() instanceof AgentSkillAllowedTool grant)
+                    || !grant.skillName.equals(McpAllowlist.SKILL_PREFIX + name)) return;
+            onInsert.set(null);
+            // Nothing is thrown into the connect: a failure here is thrown once the connect is done.
+            try {
+                kill(held.started().getFirst());
+                awaitTrue("the client to see its server die", 5_000,
+                        () -> clientState(name) != McpClient.State.READY);
+                seen.set(clientState(name));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failure.set(e);
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
 
         try {
             var sent = alertsNaming(name, () -> {
@@ -267,7 +294,11 @@ class McpConnectionManagerTest extends UnitTest {
                 CircuitBreakers.remove(breaker);
                 OperatorAlerts.restartForTest();
                 assertEquals(subject, outageRecord(breaker), "control: the outage outlived the restart");
-                assertTrue(connectKillingTheServerAtPublish(server, pids), "control: the server died at publish");
+                awaitFirstConnect(held.server());
+                if (failure.get() != null) {
+                    throw new AssertionError("killing the server at its grant failed", failure.get());
+                }
+                assertEquals(McpClient.State.DISCONNECTED, seen.get(), "control: the server died at its grant");
                 assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status(name));
                 assertEquals(subject, outageRecord(breaker));
                 assertTrue(OperatorAlerts.outageAnnounced(breaker));
@@ -276,44 +307,44 @@ class McpConnectionManagerTest extends UnitTest {
             assertEquals(List.of(new OperatorAlerts.Sent(
                     "JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true)), sent);
         } finally {
+            onInsert.set(null);
             McpConnectionManager.stop(name);
         }
     }
 
+    /** What {@link #hookInserts}'s listener runs for each insert, while a test sets it. */
+    private static final AtomicReference<@Nullable PostInsertEventListener> onInsert = new AtomicReference<>();
+    private static final AtomicReference<@Nullable EventListenerGroup<PostInsertEventListener>> hookedInserts =
+            new AtomicReference<>();
+
     /**
-     * Connects {@code server}, killing each process it started, as listed in {@code pids}, when the connect logs that
-     * the server is up. The listener runs on the connect's own thread, so the kill lands after the tools are published
-     * and before the connect checks that its client is still READY. Returns once the connect is done, and whether the
-     * disconnect had torn the connection down before that check. Only this JVM's own child processes are killed, and
-     * the listener throws nothing into the connect: a failure of its own is thrown here, once the connect is done.
+     * Appends, once per session factory, the listener that runs {@link #onInsert}, and never takes it out: a group is put
+     * back only by clearing it and appending its listeners again, and an insert made in between runs none of them.
      */
-    private static boolean connectKillingTheServerAtPublish(McpServer server, Path pids) {
-        var connected = "MCP server '" + server.name + "' connected over ";
-        var tornDown = new AtomicBoolean();
-        var failure = new AtomicReference<Throwable>();
-        EventLogger.captureMatchingForTest(e -> {
-            if (!e.message().startsWith(connected)) return false;
-            try {
-                var listed = Files.readAllLines(pids).stream().map(Long::parseLong).collect(Collectors.toSet());
-                var children = ProcessHandle.current().descendants().filter(p -> listed.contains(p.pid())).toList();
-                if (children.isEmpty()) throw new IllegalStateException("none of " + listed + " is this JVM's child");
-                children.forEach(ProcessHandle::destroyForcibly);
-                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (McpConnectionManager.status(server.name) != McpServer.Status.DISCONNECTED
-                        && System.nanoTime() < deadline) {
-                    Thread.sleep(10);
-                }
-                tornDown.set(McpConnectionManager.status(server.name) == McpServer.Status.DISCONNECTED);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                failure.set(ex);
-            } catch (Throwable ex) {
-                failure.set(ex);
-            }
-            return true;
-        }, _ -> awaitFirstConnect(server));
-        if (failure.get() != null) throw new AssertionError("killing the server at publish failed", failure.get());
-        return tornDown.get();
+    private static void hookInserts() {
+        var inserts = Tx.run(() -> JPA.em().getEntityManagerFactory().unwrap(SessionFactoryImplementor.class))
+                .getEventListenerGroups().eventListenerGroup_POST_INSERT;
+        if (hookedInserts.getAndSet(inserts) == inserts) return;
+        inserts.appendListener(event -> {
+            var hook = onInsert.get();
+            if (hook != null) hook.onPostInsert(event);
+        });
+    }
+
+    /** What {@link #hookUpdates}'s listener runs for each update, while a test sets it. */
+    private static final AtomicReference<@Nullable PostUpdateEventListener> onUpdate = new AtomicReference<>();
+    private static final AtomicReference<@Nullable EventListenerGroup<PostUpdateEventListener>> hookedUpdates =
+            new AtomicReference<>();
+
+    /** {@link #hookInserts} for updates. */
+    private static void hookUpdates() {
+        var updates = Tx.run(() -> JPA.em().getEntityManagerFactory().unwrap(SessionFactoryImplementor.class))
+                .getEventListenerGroups().eventListenerGroup_POST_UPDATE;
+        if (hookedUpdates.getAndSet(updates) == updates) return;
+        updates.appendListener(event -> {
+            var hook = onUpdate.get();
+            if (hook != null) hook.onPostUpdate(event);
+        });
     }
 
     private static void awaitFirstConnect(McpServer server) {
@@ -394,6 +425,282 @@ class McpConnectionManagerTest extends UnitTest {
                 true)), sent);
     }
 
+    // ==================== JF-1203: CONNECTED once the connect is done ====================
+
+    private record BreakerSeen(McpServer.Status status, CircuitBreaker.State breaker) {}
+
+    @Test
+    void aReconnectReadsConnectedOnlyOnceItsRowSaysSoAndItsBreakerIsClosed() throws Exception {
+        var name = "held-" + System.nanoTime();
+        var held = seedHeldServer(name);
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+
+        var whileHeld = new AtomicReference<BreakerSeen>();
+
+        try {
+            var atConnected = readAsEachConnectLogs(name, 2, () -> McpConnectionManager.breaker(name).state(),
+                    () -> whileHeld.set(reconnectWithTheBreakerOpen(held, () -> new BreakerSeen(
+                            McpConnectionManager.status(name), McpConnectionManager.breaker(name).state()))));
+
+            assertEquals(new BreakerSeen(McpServer.Status.CONNECTING, CircuitBreaker.State.OPEN), whileHeld.get(),
+                    "while the reconnect's CONNECTED write waits on the row");
+            assertEquals(CircuitBreaker.State.CLOSED, atConnected.getLast(), "as the reconnect logs it connected");
+            assertEquals(McpServer.Status.CONNECTED,
+                    Tx.run(() -> ((McpServer) McpServer.findById(held.server().id)).status));
+            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    private record OutageSeen(McpServer.Status status, boolean announced, @Nullable String stored) {}
+
+    @Test
+    void anOutageOpenBeforeAReconnectHasEndedByTheTimeItReadsConnected() throws Exception {
+        var name = "held-outage-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var held = seedHeldServer(name);
+        var whileHeld = new AtomicReference<OutageSeen>();
+        var announcedAtConnected = new AtomicReference<List<Boolean>>();
+
+        try {
+            var sent = alertsNaming(name, () -> announcedAtConnected.set(readAsEachConnectLogs(name, 2,
+                    () -> OperatorAlerts.outageAnnounced(breaker),
+                    () -> whileHeld.set(reconnectWithTheBreakerOpen(held, () -> new OutageSeen(
+                            McpConnectionManager.status(name), OperatorAlerts.outageAnnounced(breaker),
+                            outageRecord(breaker)))))));
+
+            assertEquals(new OutageSeen(McpServer.Status.CONNECTING, true, subject), whileHeld.get(),
+                    "while the reconnect's CONNECTED write waits on the row");
+            assertFalse(announcedAtConnected.get().getLast(), "as the reconnect logs it connected");
+            assertNull(outageRecord(breaker));
+            assertEquals(List.of(
+                    new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true),
+                    new OperatorAlerts.Sent("JClaw: " + subject + " reconnected: calls to it are allowed again", true)),
+                    sent);
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    @Test
+    void aConnectWhoseConnectingWriteAnEditRetiredStartsNoProcess() throws Exception {
+        var name = "retired-first-" + System.nanoTime();
+        var held = seedHeldServer(name);
+        Files.createFile(held.release());
+        var notSaved = "Did not save status CONNECTING for MCP server '" + name + "': its connection was replaced or"
+                + " stopped after JClaw decided it";
+        var connecting = new AtomicReference<@Nullable Thread>();
+
+        try {
+            EventLogger.captureMatchingForTest(e -> {
+                if (!e.message().equals(notSaved)) return false;
+                connecting.set(Thread.currentThread());
+                return true;
+            }, logged -> {
+                Tx.run(() -> {
+                    var row = Objects.requireNonNull(McpServerService.findByIdForUpdate(held.server().id));
+                    McpConnectionManager.connect(held.server());
+                    RaceFixture.awaitASessionWaitingOnThisTransaction();
+                    row.enabled = false;
+                    McpServerService.syncRuntime(row);
+                    return null;
+                });
+                try {
+                    awaitTrue("the connect's CONNECTING write to be skipped", 10_000, () -> !logged.isEmpty());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            });
+
+            assertTrue(Objects.requireNonNull(connecting.get()).join(Duration.ofSeconds(20)), "the connect ended");
+            assertEquals(List.of(), held.started(), "no process started");
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    @Test
+    void aConnectAnEditRetiresAfterItsLastWriteClosesItsProcessAndPublishesNothing() throws Exception {
+        var name = "retired-last-" + System.nanoTime();
+        var held = seedHeldServer(name);
+        Files.createFile(held.release());
+        hookUpdates();
+        // The protocol version is the connect's last write of a new row, and the only one that sets it.
+        onUpdate.set(event -> {
+            if (!(event.getEntity() instanceof McpServer row) || !name.equals(row.name) || row.protocolVersion == null) {
+                return;
+            }
+            onUpdate.set(null);
+            try {
+                Thread.ofPlatform().start(() -> McpConnectionManager.stop(name)).join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try {
+            var connected = readAsEachConnectLogs(name, 0, () -> name, () -> {
+                McpConnectionManager.connect(held.server());
+                awaitStarted(held, 1);
+                var pid = held.started().getFirst();
+                awaitTrue("the connect to close process " + pid, 20_000,
+                        () -> ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isEmpty());
+            });
+
+            assertEquals(List.of(), connected, "no connected line");
+            assertFalse(toolRegistered(McpServer.toolName(name, "echo")), "no tool published");
+            assertEquals(Optional.empty(), CircuitBreakers.find(McpConnectionManager.BREAKER_PREFIX + name),
+                    "the connect cleared no breaker");
+            assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status(name));
+        } finally {
+            onUpdate.set(null);
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    @Test
+    void aConnectWriteThatGivesUpOnARowHeldPastH2sLockWaitDoesNotEndTheConnect() throws Exception {
+        var name = "held-long-" + System.nanoTime();
+        var held = seedHeldServer(name);
+        // Skips the probe, so the first write after the handshake is status CONNECTED.
+        held.server().protocol = McpServer.Protocol.HANDSHAKE;
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+
+        try {
+            McpConnectionManager.connect(held.server());
+            awaitStarted(held, 1);
+            answerTheHandshakeWithTheRowHeld(held, () -> {
+                // H2 gives a lock wait up after 2 s; the connect's next write then waits out the rest.
+                Thread.sleep(3_000);
+                return null;
+            });
+
+            awaitState(name, McpServer.Status.CONNECTED, 10);
+            assertEquals(McpServer.Status.CONNECTING,
+                    Tx.run(() -> ((McpServer) McpServer.findById(held.server().id)).status),
+                    "control: the CONNECTED write gave up on the held row");
+            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    /**
+     * What {@code read} returns on the connect's own thread as each connect of server {@code name} logs it connected,
+     * just after its status flips to CONNECTED, while {@code body} runs and until {@code connects} have logged.
+     */
+    private static <T> List<T> readAsEachConnectLogs(String name, int connects, Supplier<T> read, ThrowingAction body) {
+        var line = "MCP server '" + name + "' connected over ";
+        var seen = new CopyOnWriteArrayList<T>();
+        EventLogger.captureMatchingForTest(e -> {
+            if (!e.message().startsWith(line)) return false;
+            seen.add(read.get());
+            return true;
+        }, logged -> {
+            try {
+                body.run();
+                awaitTrue(connects + " connected line(s)", 10_000, () -> logged.size() >= connects);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        return List.copyOf(seen);
+    }
+
+    /**
+     * A server whose processes list their pids in {@code pids} and answer initialize only once {@code release} exists,
+     * so a test can take the server's row before the connect writes it.
+     */
+    private record HeldServer(McpServer server, Path pids, Path release) {
+        List<Long> started() throws IOException {
+            return Files.readAllLines(pids).stream().map(Long::parseLong).toList();
+        }
+    }
+
+    private HeldServer seedHeldServer(String name) throws IOException {
+        var pids = Files.createTempFile("mcp-cm-pids-", ".txt");
+        pids.toFile().deleteOnExit();
+        var release = pids.resolveSibling(pids.getFileName() + ".released");
+        release.toFile().deleteOnExit();
+        var holding = FIXTURE_SCRIPT.replace("if (m.method === 'initialize') {",
+                "if (m.method === 'initialize' && !fs.existsSync(" + new JsonPrimitive(release.toString())
+                        + ")) {\n                setTimeout(() => rl.emit('line', line), 20);\n"
+                        + "              } else if (m.method === 'initialize') {");
+        assertNotEquals(FIXTURE_SCRIPT, holding, "the fixture's initialize branch, which the hold goes in front of");
+        var script = "const fs = require('fs');\n"
+                + "fs.appendFileSync(" + new JsonPrimitive(pids.toString()) + ", process.pid + '\\n');\n" + holding;
+        return new HeldServer(seedStdioServer(name, script), pids, release);
+    }
+
+    /**
+     * Connects {@code held}, opens its breaker with three failures and kills its process, so the watchdog reconnects it
+     * with the breaker still open, and returns, once the reconnect reads CONNECTED, what {@code whileHeld} saw while the
+     * reconnect's CONNECTED write waited on the row.
+     */
+    private <T> T reconnectWithTheBreakerOpen(HeldServer held, Callable<T> whileHeld) throws Exception {
+        var name = held.server().name;
+        Files.createFile(held.release());
+        McpConnectionManager.connect(held.server());
+        awaitState(name, McpServer.Status.CONNECTED, 10);
+        Files.delete(held.release());
+        for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+        kill(held.started().getFirst());
+        awaitStarted(held, 2);
+        var seen = answerTheHandshakeWithTheRowHeld(held, whileHeld);
+        awaitState(name, McpServer.Status.CONNECTED, 10);
+        return seen;
+    }
+
+    /**
+     * Locks {@code held}'s row, as an operator's update holds it, and lets its handshake be answered; once the connect's
+     * next write of the row waits on the lock, returns what {@code whileHeld} sees, and the write goes on. H2 gives that
+     * write up after 2 s, so {@code whileHeld} returns well within that.
+     */
+    private static <T> T answerTheHandshakeWithTheRowHeld(HeldServer held, Callable<T> whileHeld) {
+        return Tx.run(() -> {
+            Objects.requireNonNull(McpServerService.findByIdForUpdate(held.server().id));
+            Files.createFile(held.release());
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return whileHeld.call();
+        });
+    }
+
+    private static void awaitStarted(HeldServer held, int processes) throws InterruptedException {
+        awaitTrue(processes + " process(es) to start", 10_000, () -> {
+            try {
+                return held.started().size() >= processes;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    /** Kills process {@code pid}, which must be this JVM's own child, as a fixture server's process is. */
+    private static void kill(long pid) {
+        ProcessHandle.current().descendants().filter(p -> p.pid() == pid).findFirst()
+                .orElseThrow(() -> new IllegalStateException(pid + " is not this JVM's child"))
+                .destroyForcibly();
+    }
+
+    /** The state of the client server {@code name}'s connection holds; no public read shows it before CONNECTED. */
+    private static McpClient.State clientState(String name) {
+        try {
+            var connections = McpConnectionManager.class.getDeclaredField("connections");
+            connections.setAccessible(true);
+            var entry = Objects.requireNonNull(((Map<?, ?>) connections.get(null)).get(name));
+            var client = entry.getClass().getDeclaredField("client");
+            client.setAccessible(true);
+            return ((McpClient) Objects.requireNonNull(client.get(entry))).state();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /** The alerts naming {@code marker} that {@code body} sends with a destination no conversation has. */
     private static List<OperatorAlerts.Sent> alertsNaming(String marker, ThrowingAction body) {
         ConfigService.set(OperatorAlerts.KEY, "web:" + Long.MAX_VALUE);
@@ -457,11 +764,10 @@ class McpConnectionManagerTest extends UnitTest {
     void connectEmitsMcpConnectEventLog() throws Exception {
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
 
-        // Polled, not read once: the connect path flips status to CONNECTED
-        // (McpConnectionManager L385) and only then writes the event (L390), two DB
-        // writes later. awaitState returning therefore does not mean the event is
-        // queued, so a single read races that window and fails on a loaded
-        // machine. The guarantee the flip does carry is tools + allowlist, not this.
+        // Polled, not read once: the connect path flips status to CONNECTED and only
+        // then writes the event, so awaitState returning does not mean the event is
+        // queued, and a single read races that window. The guarantee the flip does
+        // carry is the row, tools + allowlist and the breaker, not this.
         var connectEvents = captureServerEvents("MCP_CONNECT", "fixture", 10, () -> {
             McpConnectionManager.connect(server);
             awaitState("fixture", McpServer.Status.CONNECTED, 10);
