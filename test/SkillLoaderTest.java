@@ -26,6 +26,16 @@ class SkillLoaderTest extends UnitTest {
 
     private static final Path LOC = Path.of("SKILL.md");
 
+    /** {"a": "b"} as macOS writes a .plist by default; {@code plutil -p} reads it, and its 0xD1 is not UTF-8. */
+    private static final byte[] BINARY_PLIST = {'b', 'p', 'l', 'i', 's', 't', '0', '0', (byte) 0xd1, 1, 2, 'Q', 'a',
+            'Q', 'b', 8, 11, 13, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 15};
+
+    /** A copy of a binary property list, for the skill page and promotion tests. */
+    public static byte[] binaryPlist() {
+        return BINARY_PLIST.clone();
+    }
+
     // ─── parseSkillContent ───────────────────────────────────────────────────
 
     @Test
@@ -288,6 +298,40 @@ class SkillLoaderTest extends UnitTest {
         assertFalse(SkillLoader.isTextFile("tools/settings.plist"));
         assertFalse(SkillLoader.isTextFile("tools/config.yml.bak"));
         assertFalse(SkillLoader.isTextFile("tools/settings.json.orig"));
+    }
+
+    /** A .plist is often binary, which the skill page cannot open, so these types count as text only holding text. */
+    @Test
+    void aPhpConfigPomOrPlistFileThatHoldsBytesStaysBinary() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var bytes = Files.write(dir.resolve("any"), binaryPlist());
+
+            assertFalse(SkillLoader.isTextFile("tools/Info.plist", bytes));
+            assertFalse(SkillLoader.isTextFile("tools/Info.plist.bak", bytes));
+            assertFalse(SkillLoader.isTextFile("tools/run.php", bytes));
+            assertFalse(SkillLoader.isTextFile("tools/app.config", bytes));
+            assertFalse(SkillLoader.isTextFile("tools/model.pom", bytes));
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
+    }
+
+    /** A file with no extension behind a backup suffix is text by what it holds, as the file underneath is. */
+    @Test
+    void aFileWithNoExtensionBehindABackupSuffixIsTextByWhatItHolds() throws Exception {
+        var dir = Files.createTempDirectory("skill-text-");
+        try {
+            var inventory = Files.writeString(dir.resolve("inventory"), "[web]\nweb1.example.com\n");
+            var elf = Files.write(dir.resolve("elf"), new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0});
+
+            assertTrue(SkillLoader.isTextFile("tools/hosts.bak", inventory));
+            assertTrue(SkillLoader.isTextFile("tools/hosts.orig", inventory));
+            assertFalse(SkillLoader.isTextFile("tools/probe.bak", elf));
+            assertFalse(SkillLoader.isTextFile("tools/hosts.bak"), "the name-only check is unchanged");
+        } finally {
+            SkillPromotionService.deleteRecursive(dir);
+        }
     }
 
     // ─── formatSkillsXml ─────────────────────────────────────────────────────

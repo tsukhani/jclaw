@@ -813,7 +813,11 @@ public class SkillLoader {
     /** Suffixes marking a file as a stand-in to be copied, not a type of its own. */
     private static final Set<String> STANDIN_SUFFIXES = Set.of(".example", ".sample", ".template", ".dist");
 
-    /** Extensions the skill page and promotion read as text, which the name-only check leaves to the malware scan. */
+    /**
+     * Extensions the skill page and promotion read as text when the file holds text, which the name-only check leaves
+     * to the malware scan. The content check is for .plist, which macOS writes as binary by default and the skill page
+     * cannot open.
+     */
     private static final Set<String> PAGE_TEXT_EXTENSIONS = Set.of(".php", ".config", ".pom", ".plist");
 
     /** Suffixes of a backup copy, read through by the skill page and promotion as a stand-in's is. */
@@ -842,11 +846,12 @@ public class SkillLoader {
     }
 
     /**
-     * True when {@code name} is text by {@link #isTextFile(String)}, or ends in .php, .config, .pom or .plist, with or
-     * without a .bak or .orig suffix after it, or when it has no extension and {@code file} holds UTF-8 with no NUL in
-     * it, as an Ansible inventory named {@code hosts} does. A backup suffix is read through, so "config.yml.bak" is text
-     * and "payload.exe.bak" stays binary. The file list and promotion ask this. The malware scan and conformance go by
-     * the name alone, so no file leaves the scan, or stops being a command, by what it holds or by these types.
+     * True when {@code name} is text by {@link #isTextFile(String)}, or when {@code file} holds UTF-8 with no NUL in it
+     * and {@code name} ends in .php, .config, .pom or .plist or has no extension, as an Ansible inventory named
+     * {@code hosts} does. A .bak or .orig suffix is read through, so "config.yml.bak" is text, "hosts.bak" is text by
+     * what it holds, and "payload.exe.bak" stays binary. The file list and promotion ask this. The malware scan and
+     * conformance go by the name alone, so no file leaves the scan, or stops being a command, by what it holds or by
+     * these types.
      */
     public static boolean isTextFile(String name, Path file) {
         if (isTextFile(name)) return true;
@@ -854,10 +859,10 @@ public class SkillLoader {
         var underBackup = withoutBackup(lower);
         if (!underBackup.equals(lower) && isTextFile(underBackup)) return true;
         for (var ext : PAGE_TEXT_EXTENSIONS) {
-            if (underBackup.endsWith(ext)) return true;
+            if (underBackup.endsWith(ext)) return holdsText(file);
         }
         // No extension: the last dot, if any, is in a folder name or opens the base name, as in .env.
-        return lower.lastIndexOf('.') <= lower.lastIndexOf('/') + 1 && holdsText(file);
+        return underBackup.lastIndexOf('.') <= underBackup.lastIndexOf('/') + 1 && holdsText(file);
     }
 
     private static boolean holdsText(Path file) {

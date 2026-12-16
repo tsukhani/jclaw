@@ -500,6 +500,39 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
     }
 
     /**
+     * A PHP script and text behind a backup suffix reach the reviewer and are published as it answers; a binary plist,
+     * which no reviewer can read, reaches the library byte for byte.
+     */
+    @Test
+    void aPhpFileAndTextBehindABackupSuffixReachTheReviewerAndABinaryPlistDoesNot() throws Exception {
+        promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
+        SkillsPathFixture.point(promotedGlobal);
+        SkillLoader.clearCache();
+        var plist = SkillLoaderTest.binaryPlist();
+        Files.writeString(stagedDir.resolve("SKILL.md"), "---\nname: weather\ndescription: d\n---\n# Weather\n");
+        Files.createDirectories(stagedDir.resolve("tools"));
+        Files.writeString(stagedDir.resolve("tools/run.php"), "<?php // Ask Jane Doe\n");
+        Files.writeString(stagedDir.resolve("tools/deploy.sh.bak"), "# Jane Doe\necho deploying\n");
+        Files.writeString(stagedDir.resolve("tools/hosts.bak"), "# Ask Jane Doe <jane@example.com>\n[web]\nweb1.example.com\n");
+        Files.write(stagedDir.resolve("tools/Info.plist"), plist);
+        var answer = new JsonObject();
+        for (var path : List.of("SKILL.md", "tools/run.php", "tools/deploy.sh.bak", "tools/hosts.bak", "tools/Info.plist")) {
+            answer.addProperty(path, "[REDACTED]\n");
+        }
+        nextAssistantContent = answer.toString();
+        lastRequestBody = "";
+
+        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
+
+        var global = promotedGlobal.resolve("weather");
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/run.php")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/deploy.sh.bak")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/hosts.bak")));
+        assertArrayEquals(plist, Files.readAllBytes(global.resolve("tools/Info.plist")));
+        assertFalse(lastRequestBody.contains("tools/Info.plist"), lastRequestBody);
+    }
+
+    /**
      * A license or notice may require its text to travel unchanged, and its copyright line holds a name and an email
      * the reviewer is told to redact, so it never reaches the reviewer: whatever the reviewer answers for it is ignored.
      */

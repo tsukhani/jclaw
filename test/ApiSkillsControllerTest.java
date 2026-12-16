@@ -336,6 +336,33 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     /**
+     * A PHP script, an XML plist and text behind a backup suffix open on the skill page as text; a binary plist, which
+     * the page could not open, and a backed-up executable stay BIN.
+     */
+    @Test
+    void listGlobalSkillFilesMarksPhpPlistAndBackupCopiesTextByWhatTheyHold() throws Exception {
+        login();
+        var dir = seedGlobalSkill("alpha-skill", "alpha", "First test skill");
+        Files.createDirectories(dir.resolve("tools"));
+        Files.writeString(dir.resolve("tools/run.php"), "<?php echo 1;\n");
+        Files.writeString(dir.resolve("tools/settings.plist"), "<?xml version=\"1.0\"?>\n<plist><dict/></plist>\n");
+        Files.write(dir.resolve("tools/Info.plist"), SkillLoaderTest.binaryPlist());
+        Files.writeString(dir.resolve("tools/config.yml.bak"), "retries: 3\n");
+        Files.writeString(dir.resolve("tools/hosts.bak"), "[web]\nweb1.example.com\n");
+        Files.write(dir.resolve("tools/payload.exe.bak"), new byte[] {'M', 'Z', (byte) 0x90, 0});
+
+        var files = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills/alpha-skill/files")))
+                .getAsJsonObject().getAsJsonArray("files");
+        var isText = new java.util.TreeMap<String, Boolean>();
+        files.forEach(f -> isText.put(f.getAsJsonObject().get("path").getAsString(),
+                f.getAsJsonObject().get("isText").getAsBoolean()));
+
+        assertEquals(java.util.Map.of("SKILL.md", true, "tools/run.php", true, "tools/settings.plist", true,
+                "tools/Info.plist", false, "tools/config.yml.bak", true, "tools/hosts.bak", true,
+                "tools/payload.exe.bak", false), isText);
+    }
+
+    /**
      * {@code SkillLoader.parseSkillFile} swallows the IOException from an unreadable
      * file and answers null, so the detail endpoint has to check before handing the
      * result to {@code skillToMap} — otherwise the NPE pre-empts the 500 its own
