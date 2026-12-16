@@ -278,6 +278,15 @@ class ServiceAgentSidesTest extends FunctionalTest {
         assertEquals(List.of("409", "sides_read_only", SideConversations.SERVICE_AGENT),
                 List.of(String.valueOf(response.status), body.get("code").getAsString(),
                         body.get("message").getAsString()));
+        var template = body.getAsJsonObject("template");
+        assertEquals(List.of(
+                        "Nothing was changed: a service agent's side questions and side conversations are read-only.",
+                        "A service agent has no owner to ask them, so it takes no new ones, and those it has can be "
+                                + "read but not changed.",
+                        "true"),
+                List.of(template.get("whatBroke").getAsString(), template.get("whatToCheck").getAsString(),
+                        String.valueOf(template.get("howToRetry").isJsonNull())),
+                "a refusal that nothing can lift offers no retry");
     }
 
     private static List<String> transcript(long conversationId) {
