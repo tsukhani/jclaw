@@ -24,8 +24,19 @@ test.describe('UAT-12 dashboard', () => {
   })
 
   test('cost table renders its column headers', async ({ page }) => {
+    // The sortable table shows only while the window holds per-token spend, which a reset or a
+    // subscription-only window leaves empty, so this request is answered here; nothing is written.
+    const usage = {
+      prompt: 1000, completion: 200, reasoning: 50, cached: 400, total: 1200, durationMs: 900,
+      promptPrice: 1, completionPrice: 2, modelProvider: 'e2e-per-token', modelId: 'e2e-model',
+    }
+    await page.route(u => u.pathname === '/api/metrics/cost', route => route.fulfill({ json: {
+      since: new Date(Date.now() - 86_400_000).toISOString(), resetAt: null,
+      rows: [{ timestamp: new Date(Date.now() - 3_600_000).toISOString(), agentId: 1, channelType: 'web',
+        usageJson: JSON.stringify(usage), modelProvider: 'e2e-per-token' }],
+    } }))
     await gotoPage(page, '/')
-    for (const col of ['Model', 'Turns', 'Prompt', 'Completion', 'Cached', 'Cost']) {
+    for (const col of ['Model', 'Turns', 'Prompt', 'Completion', 'Reasoning', 'Cached', 'Cost']) {
       await expect(page.getByRole('button', { name: col, exact: true }).first(), `column ${col}`).toBeVisible()
     }
   })
