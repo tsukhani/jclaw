@@ -3,11 +3,16 @@ package mcp.transport;
 import mcp.McpException;
 import mcp.jsonrpc.JsonRpc;
 import org.jspecify.annotations.Nullable;
+import utils.SecretRedactor;
+import utils.Strings;
 
 import java.io.IOException;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Bidirectional MCP transport channel (JCLAW-31).
@@ -45,12 +50,29 @@ public interface McpTransport extends AutoCloseable {
         return "MCP server '%s' sent a message over the %d MiB limit".formatted(server, MAX_MESSAGE_BYTES / (1024 * 1024));
     }
 
+    /** What {@link #oneLine} escapes: any of {@link Strings#LINE_BREAK_CHARS} but a tab, which breaks no line. */
+    Pattern ONE_LINE_ESCAPED = Pattern.compile("[" + Strings.LINE_BREAK_CHARS + "&&[^\\t]]");
+
     /**
      * {@code text} a server supplied, such as a method name or an error ending in a STDIO server's stderr, with its
-     * line breaks escaped: a line of it starting a line of its own in the log file could pass for an entry JClaw wrote.
+     * credentials masked by {@link SecretRedactor#redact} and then every character that breaks a line escaped, so none
+     * of it can start a log line of its own, or rewrite an earlier one in a terminal, and pass for an entry JClaw
+     * wrote: {@code \r} and {@code \n} as those escapes, any other control or line or paragraph separator as
+     * <code>&#92;u</code> and four lowercase hex digits. A tab stays a tab. Masking comes first because an escape ends
+     * in a word character, which hides a key written right after it from the redactor. A backslash the server sent is
+     * left as it is, so {@code \n} or <code>&#92;u001b</code> in the log may be the server's own text.
      */
     static @Nullable String oneLine(@Nullable String text) {
-        return text == null ? null : text.replace("\r", "\\r").replace("\n", "\\n");
+        return text == null ? null : ONE_LINE_ESCAPED.matcher(SecretRedactor.redact(text))
+                .replaceAll(m -> Matcher.quoteReplacement(escaped(m.group().charAt(0))));
+    }
+
+    private static String escaped(char c) {
+        return switch (c) {
+            case '\r' -> "\\r";
+            case '\n' -> "\\n";
+            default -> "\\u" + HexFormat.of().toHexDigits(c);
+        };
     }
 
     void start(Consumer<JsonRpc.Message> onMessage, Consumer<Throwable> onError) throws IOException;

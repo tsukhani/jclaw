@@ -16,6 +16,7 @@ import services.EventLogger;
 import services.Tx;
 import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
+import utils.Strings;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -894,7 +895,7 @@ public final class DangerousActionGate {
     private static final int WHY_MAX_CHARS = 300;
 
     /** Whatever would break a line: controls, Unicode's line and paragraph separators, and the spaces around them. */
-    private static final Pattern LINE_BREAKS = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}\\s]+");
+    private static final Pattern LINE_BREAKS = Pattern.compile("[" + Strings.LINE_BREAK_CHARS + "\\s]+");
 
     /** What a prompt cannot show whole: a call's arguments, or the prompt's own lines, at {@code length} over {@code limit}. */
     private record Unshown(boolean arguments, int length, int limit) {

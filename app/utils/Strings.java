@@ -26,6 +26,12 @@ public final class Strings {
     public static final int ERROR_SNIPPET_MAX_CHARS = 500;
 
     /**
+     * A regex character class's body, for use inside {@code [...]}: every control, tab included, and Unicode's line
+     * and paragraph separators.
+     */
+    public static final String LINE_BREAK_CHARS = "\\p{Cc}\\p{Zl}\\p{Zp}";
+
+    /**
      * Return {@code s} unchanged if it fits in {@code maxLen} characters, or a
      * truncated version suffixed with {@code "…"} otherwise. Returns {@code ""}
      * for null input. Does not validate {@code maxLen} — a non-positive value
