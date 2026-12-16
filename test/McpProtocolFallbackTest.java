@@ -535,6 +535,24 @@ class McpProtocolFallbackTest extends UnitTest {
         assertEquals("DISCONNECTED", column(server.id, "status"), "the operator's turn-off");
     }
 
+    /** A row the connect cannot see, as one not yet committed, is no edit: its move to Handshake is still told. */
+    @Test
+    void aConnectThatFindsNoRowStillAnnouncesItsMoveToHandshakeAndConnects() throws Exception {
+        var name = "no-row";
+        var server = seed(name, "modern-tools-fail", McpServer.Protocol.AUTOMATIC);
+        Tx.run(() -> ((McpServer) McpServer.findById(server.id)).delete());
+
+        var lines = serverLines(name, () -> {
+            McpConnectionManager.connect(server);
+            awaitState(name, McpServer.Status.CONNECTED);
+        });
+
+        assertEquals(List.of("WARN MCP server 'no-row' moved to the Handshake protocol: the first tools/list over MCP v2"
+                        + " failed: [code=-32603] tools/list failed: tools broke. It stays there until its Protocol is"
+                        + " set back to Automatic.",
+                "INFO MCP server 'no-row' connected over 2025-06-18 (1 tools)"), lines);
+    }
+
     @Test
     void aCallRefusedForAMissingCapabilityFailsAlone() throws Exception {
         var server = seed("needs", "", McpServer.Protocol.AUTOMATIC);

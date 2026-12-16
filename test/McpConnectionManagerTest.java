@@ -590,6 +590,26 @@ class McpConnectionManagerTest extends UnitTest {
         }
     }
 
+    /** A row the connect's thread cannot see, as one not yet committed, is no edit retiring the connect. */
+    @Test
+    void aConnectThatFindsNoRowForItsServerStillConnects() throws Exception {
+        var name = "no-row-" + System.nanoTime();
+        var server = seedStdioServer(name, FIXTURE_SCRIPT);
+        Tx.run(() -> ((McpServer) McpServer.findById(server.id)).delete());
+        assertNull(Tx.run(() -> McpServer.findById(server.id)), "control: the row is gone");
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+
+        try {
+            McpConnectionManager.connect(server);
+
+            awaitState(name, McpServer.Status.CONNECTED, 10);
+            assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
     /**
      * What {@code read} returns on the connect's own thread as each connect of server {@code name} logs it connected,
      * just after its status flips to CONNECTED, while {@code body} runs and until {@code connects} have logged.

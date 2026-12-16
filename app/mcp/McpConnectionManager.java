@@ -595,14 +595,17 @@ public final class McpConnectionManager {
 
     /**
      * Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. A move
-     * skipped because the server changed is not told; one whose save failed is, as it holds in memory until a restart.
+     * skipped because an edit retired {@code entry} is not told; one whose save failed or found no row is, as it holds
+     * in memory until a restart.
      *
-     * @return whether the move was skipped
+     * @return whether the move was skipped because an edit retired {@code entry}
      */
     private static boolean recordProtocolSwitch(Entry entry, McpServer server, String reason) {
         if (server.id != null) {
             try {
-                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason))) return true;
+                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason)) && retired(entry, server)) {
+                    return true;
+                }
             } catch (RuntimeException _) { /* best effort persistence */ }
         }
         announceProtocolSwitch(entry, server, reason);
@@ -866,9 +869,18 @@ public final class McpConnectionManager {
         }
     }
 
+    /**
+     * Whether an edit retired {@code entry}, so that a write it skipped ends its connect. A replaced entry never returns,
+     * so a skip while it is still the server's means a row the connect cannot see, as one not yet committed, and the
+     * connect goes on as it does after a write that failed.
+     */
+    private static boolean retired(Entry entry, McpServer server) {
+        return connections.get(server.name) != entry;
+    }
+
     private static void doConnect(Entry entry, McpServer server, int attempt) {
         entry.status = McpServer.Status.CONNECTING;
-        if (persistStatus(entry, server, McpServer.Status.CONNECTING, null)) return;
+        if (persistStatus(entry, server, McpServer.Status.CONNECTING, null) && retired(entry, server)) return;
 
         // JCLAW-288: the first attempt's handshake gets cold-cache install headroom (see
         // firstAttemptRequestTimeout); by the second the cache is warm or there's a real
@@ -896,15 +908,15 @@ public final class McpConnectionManager {
                 bestEffortClose(client);
                 return;
             }
-            // A write skipped as stale means an edit retired this entry since the check above: end as it does.
+            // A skipped write whose entry an edit retired since the check above ends the connect as that check does.
             var stale = opened.switchReason() != null && recordProtocolSwitch(entry, server, opened.switchReason());
             if (!stale && client.probeTimedOut() && !entry.skipProbe) {
                 entry.skipProbe = true;
                 stale = persistProbeTimedOut(entry, server);
             }
-            if (stale || persistStatus(entry, server, McpServer.Status.CONNECTED, null)
+            if ((stale && retired(entry, server)) || ((persistStatus(entry, server, McpServer.Status.CONNECTED, null)
                     || persistTimestamp(entry, server, "lastConnectedAt")
-                    || persistProtocolVersion(entry, server, client.protocolVersion())) {
+                    || persistProtocolVersion(entry, server, client.protocolVersion())) && retired(entry, server))) {
                 bestEffortClose(client);
                 return;
             }

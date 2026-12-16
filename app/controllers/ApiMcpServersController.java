@@ -296,7 +296,9 @@ public class ApiMcpServersController extends Controller {
             reason = "the operator and main only, as create (JF-285); DangerousActionGate bounds it")
     public static void delete(Long id) {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
-        var row = requireServer(id);
+        // Locked as update's read is, so an update in flight finishes first and this stop() ends the connection it
+        // started; read unlocked, a connection could outlive the row.
+        var row = requireFound(McpServerService.findByIdForUpdate(id));
         // stop() handles every teardown concern: closes the McpClient,
         // unpublishes the tools from ToolRegistry, deletes allowlist rows,
         // and emits MCP_TOOL_UNREGISTER. Doing it here means even a failed

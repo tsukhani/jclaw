@@ -450,6 +450,35 @@ class McpServerStateWriteTest extends FunctionalTest {
         assertEquals(List.of(notSaved("the turn-off", server)), lines);
     }
 
+    /**
+     * A delete that arrives while an operator's update holds the row waits for that update, then stops the connection
+     * the update started, so none outlives the server's row.
+     */
+    @Test
+    void aDeleteArrivingDuringAnUpdateStopsTheConnectionTheUpdateStarted() throws Exception {
+        var id = seedHttp(true);
+        var server = reload(id);
+        connection(server);
+        loginAsOperator();
+        var locked = new CountDownLatch(1);
+        // An update as PUT makes it; functional-test requests run one at a time, so the two cannot both be requests.
+        var updated = RaceFixture.fork(() -> Tx.run(() -> {
+            var row = McpServerService.findByIdForUpdate(id);
+            row.configJson = "{\"url\":\"http://127.0.0.1:2/mcp\"}";
+            row.save();
+            locked.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            McpServerService.syncRuntime(row);
+            return row.id;
+        }));
+        RaceFixture.awaitLatch(locked);
+
+        assertIsOk(DELETE("/api/mcp-servers/" + id));
+        assertEquals(id, updated.get(10, TimeUnit.SECONDS));
+        assertNull(stored(id), "the delete's");
+        assertFalse(connections().containsKey(server.name), "no connection outlives the deleted server");
+    }
+
     @Test
     void aTurnOffThatWaitedBehindADisableLeavesTheOperatorsDisconnectedWithNoError() {
         var id = seedHttp(true);
