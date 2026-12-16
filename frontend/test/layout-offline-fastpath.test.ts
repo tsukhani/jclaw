@@ -4,6 +4,21 @@ import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import DefaultLayout from '~/layouts/default.vue'
 
+// The SSE bus is mocked so a test can reopen the stream, as each reconnect after a restart does.
+const bus = vi.hoisted(() => ({ openHandlers: [] as Array<() => void> }))
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => ({
+    on: () => {},
+    off: () => {},
+    onEvent: () => {},
+    onOpen: (handler: () => void) => bus.openHandlers.push(handler),
+  }),
+}))
+
+function reconnect() {
+  for (const handler of bus.openHandlers) handler()
+}
+
 const OFFLINE_BANNER = 'The JClaw server isn\'t responding'
 // Mirrors POLL_BASE_MS in layouts/default.vue.
 const BASE_MS = 10_000
@@ -30,6 +45,7 @@ let layout: Awaited<ReturnType<typeof mountSuspended>> | null = null
 
 beforeEach(() => {
   clearNuxtData()
+  bus.openHandlers.length = 0
   statusCalls = 0
   statusUp = true
   setLinkState(true)
@@ -127,6 +143,44 @@ describe('default layout — API status poll backoff', () => {
     layout = null
 
     await vi.advanceTimersByTimeAsync(BASE_MS * 4)
+    expect(statusCalls).toBe(afterMount)
+  })
+})
+
+describe('default layout — the event stream reopening (JF-1191)', () => {
+  it('clears the offline banner as soon as the event stream is back, without waiting for the backed-off poll', async () => {
+    statusUp = false
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    layout = await mountSuspended(DefaultLayout)
+    await flushPromises()
+    // Three failed probes, as a restart that rebuilds leaves: the next one is 4x base away.
+    await vi.advanceTimersByTimeAsync(BASE_MS)
+    await vi.advanceTimersByTimeAsync(BASE_MS * 2)
+    expect(statusCalls).toBe(3)
+    expect(layout!.text()).toContain(OFFLINE_BANNER)
+
+    statusUp = true
+    reconnect()
+    await flushPromises()
+
+    expect(statusCalls).toBe(4)
+    // As on link recovery: the first flush dispatches the probe, the second renders its answer.
+    await flushPromises()
+    expect(layout!.text()).not.toContain(OFFLINE_BANNER)
+    // The probe's success resets the backoff: the next one is at the base delay, not 8x.
+    await vi.advanceTimersByTimeAsync(BASE_MS)
+    expect(statusCalls).toBe(5)
+  })
+
+  it('sends no probe when the event stream opens while JClaw already shows online', async () => {
+    layout = await mountSuspended(DefaultLayout)
+    await flushPromises()
+    const afterMount = statusCalls
+    expect(layout!.text()).not.toContain(OFFLINE_BANNER)
+
+    reconnect()
+    await flushPromises()
+
     expect(statusCalls).toBe(afterMount)
   })
 })

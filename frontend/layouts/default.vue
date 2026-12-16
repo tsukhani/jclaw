@@ -219,6 +219,12 @@ watch(online, (up) => {
   else apiOnline.value = false
 })
 
+// The event stream answering is proof JClaw is back, while the poll may have backed off to a minute or more over a
+// restart that rebuilds.
+useEventBus().onOpen(() => {
+  if (statusProbed.value && !apiOnline.value) retryStatus()
+})
+
 function handleKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
     e.preventDefault()
