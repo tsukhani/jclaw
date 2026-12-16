@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.PendingInbound;
@@ -11,6 +12,7 @@ import services.EventLogger;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -2267,8 +2269,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theBusyChangeReachesTheOutlinesListenerAndNoEventClient() {
-        // No tab reads it: a chat page reads its queue on the conversation stream's cue (JF-208).
+    void theBusyChangeReachesTheOutlinesListenerAndEveryEventClientInOrder() {
+        // The Conversations page reads which conversations are running again on it (JF-1189).
         long convId = 16010L;
         var lines = new CopyOnWriteArrayList<String>();
         var unsubscribe = services.NotificationBus.subscribe(line -> {
@@ -2289,7 +2291,36 @@ class ConversationQueueTest extends TransactionalUnitTest {
         }
 
         assertEquals(List.of(BusyAnnouncements.busy(convId, true), BusyAnnouncements.busy(convId, false)), heard);
-        assertEquals(List.of(), lines);
+        var events = lines.stream().map(line -> {
+            assertTrue(line.startsWith("data: ") && line.endsWith("\n\n"), line);
+            var event = JsonParser.parseString(line.substring(6).strip()).getAsJsonObject();
+            var data = event.getAsJsonObject("data");
+            return event.get("type").getAsString() + " " + data.get("conversationId").getAsLong() + " "
+                    + data.get("busy").getAsBoolean();
+        }).toList();
+        assertEquals(List.of("conversation.busy " + convId + " true", "conversation.busy " + convId + " false"),
+                events);
+    }
+
+    @Test
+    void busyIdsHoldsTheConversationsATurnOrANoticeHoldOwnsAndNoneReleased() {
+        long turn = 16012L;
+        long hold = 16013L;
+        long released = 16014L;
+        var mine = Set.of(turn, hold, released);
+        var turnGen = ConversationQueue.tryAcquireOwnership(turn, new QueuedMessage("A", "web", "admin", agent), null);
+        var holdGen = ConversationQueue.holdForNotice(hold);
+        ConversationQueue.releaseOwnership(released,
+                ConversationQueue.tryAcquireOwnership(released, new QueuedMessage("B", "web", "admin", agent), null));
+        try {
+            var busy = ConversationQueue.busyIds().stream().filter(mine::contains).sorted().toList();
+
+            assertEquals(List.of(turn, hold), busy);
+        } finally {
+            ConversationQueue.releaseOwnership(turn, turnGen);
+            ConversationQueue.handOn(hold, holdGen);
+        }
+        assertEquals(List.of(), ConversationQueue.busyIds().stream().filter(mine::contains).toList());
     }
 
     @Test

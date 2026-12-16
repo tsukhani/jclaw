@@ -34,7 +34,7 @@ Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversation
 
 | Column                | Meaning                                                                              |
 |-----------------------|--------------------------------------------------------------------------------------|
-| **Name**              | The conversation's name: its first user message (truncated) until you rename it. A side conversation also says "Side of" and the conversation it started from, with "(deleted)" once that one is deleted. The conversation's tags show under the name. |
+| **Name**              | The conversation's name: its first user message (truncated) until you rename it. A side conversation also says "Side of" and the conversation it started from, with "(deleted)" once that one is deleted. A conversation an agent is working in right now shows a blue **Running** badge (see [Running conversations](/guide#conversations-and-channels-running-conversations) below). The conversation's tags show under the name. |
 | **Channel**           | Where it came in from.                                                               |
 | **Agent**             | Which agent answered.                                                                |
 | **Peer**              | The chat the thread belongs to. See `peer:` above.                                   |
@@ -47,6 +47,14 @@ Click any row to open the conversation in [Chat](/chat). It is read-only if it c
 **View details** opens a read-only page for the thread: its channel, agent, peer, message count and dates, its links (see [Links](/guide#conversations-and-channels-links) below), token totals (input, cached, output, average speed, cost, and cache savings), then every message. The totals include the conversation's `/btw` side answers, and **Side answers** says how many there were. Assistant replies render as Markdown, math included, the same as in Chat, and name the model that answered. A routed reply adds `(auto: <class>)`. User and tool messages show as raw text. **Open in Chat** and **Export conversation as Markdown** sit in the page header. The thread's tags show under its name, and you can add and remove them there as on the list.
 
 Every summary JClaw stored for the thread shows as a dashed marker after the last message it covers, for example **Summary 2 · 24 earlier messages summarized**, numbered in the order they were written. Its label says whether the agent still reads it: **In use**, **Merged into summary 3** when a later summary took its place, or **Set aside by /reset**. Click a marker to read the summary itself, which model wrote it and when, the messages it covers, and the summaries it merged. A summary divider in [Chat](/guide#chat) opens this page at its marker, already open. The Markdown export includes each summary as a quoted block in the same place.
+
+### Running conversations
+
+A conversation is running while an agent works on a reply in it, from any channel. Its name carries a blue **Running** badge with the time the reply has taken so far, such as **Running 1:05**, counting up each second. Hold the pointer on the badge to read "A turn has been running for 1:05". When you ask the Main Agent to restart JClaw, the badge shows **Running** with no time in that conversation from the end of the agent's reply until JClaw stops, and again once JClaw is back, while it sends the message that begins "JClaw is back after the restart you asked for."
+
+Running conversations sit in their own **Running** section at the top of the page, above **Pinned**, with how many there are beside the heading. They are left out of **Pinned** and of the list below while they run, so each one shows once, and a pinned conversation that is running shows under **Running**. The section follows the filter bar, as **Pinned** does.
+
+The page keeps up on its own. When a reply starts, its conversation moves up into **Running**, and when the reply ends it goes back to where it was. You do not need to reload. A rename or a tag edit you have open is not interrupted: the page waits until you finish, then moves the rows. If you had selected a row that moves into **Running**, it is no longer selected, so **Delete N** counts only the rows you can see.
 
 ### Naming, starring, and pinning
 
@@ -86,19 +94,19 @@ A side conversation started with `/side`, or with **Continue as a side conversat
 
 **Linked groups** shows each group of linked conversations as its own section, the group with the newest activity first. The section's header shows the name of the group's oldest conversation and how many conversations the group holds. Click the header to fold the group away, and click it again to open it. Its rows have the same columns and actions as the list.
 
-Below the groups, **Not linked** lists every other conversation, a page at a time, pinned ones included. This view has no **Pinned** section and no **Delete all**: the groups would be left out of what it deletes. Switch to **List** to use either.
+Below the groups, **Not linked** lists every other conversation, a page at a time, pinned and running ones included. This view has no **Pinned** section, no **Running** section and no **Delete all**: the groups would be left out of what it deletes. A running conversation keeps its place and shows its **Running** badge. Switch to **List** to use any of them.
 
 The filter bar works in both parts. A group shows whole when any one of its conversations matches the filters, so you can see what a match is linked to. With several `tag:` filters, one conversation in the group must carry all of the tags.
 
 ### Exporting
 
-The **Export** button in the filter bar downloads `conversations.csv`: the pinned conversations plus the rows on the current page of results. In **Linked groups**, it holds the groups' conversations plus the **Not linked** rows on the current page. It is useful for audit, sharing, or feeding into another tool.
+The **Export** button in the filter bar downloads `conversations.csv`: the running and pinned conversations plus the rows on the current page of results. In **Linked groups**, it holds the groups' conversations plus the **Not linked** rows on the current page. It is useful for audit, sharing, or feeding into another tool.
 
 ### Deleting
 
 Select one or more rows and click **Delete N** to delete them. Deletion removes the thread and all its messages permanently. There is no undo.
 
-**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of, a `tag:` filter included. It is only in **List**. To delete a pinned conversation, unpin it first.
+**Delete all** (it reads **Delete all matching** while a filter is on) skips pinned conversations and running ones, the same way it skips subagent transcripts. It deletes exactly the rows the list shows you a count of, a `tag:` filter included. It is only in **List**. To delete a pinned conversation, unpin it first. To delete a running one, wait for its reply to end, or stop it in [Chat](/chat).
 
 :::gotcha Cascade
 Deleting a conversation cascade-deletes every subagent run spawned from it. That removes both the child transcripts and their audit rows on the [Subagents](/subagents) page. If you want to keep a child transcript, open it from [Subagents](/subagents) and use [Chat](/chat) → **Export as Markdown** *before* you delete the parent. The file holds only the messages' text, and only the messages the page has loaded. Click **Load earlier messages** first to include older ones.

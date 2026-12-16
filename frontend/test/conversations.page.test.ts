@@ -28,12 +28,17 @@ const { navigateToMock } = vi.hoisted(() => ({
 }))
 
 /**
- * The page asks /api/conversations twice — pinned=false for the paginated list,
- * pinned=true for the section above it. registerEndpoint matches on path alone,
- * so a handler that ignores the query serves both and every row renders twice.
+ * The page asks /api/conversations three times — pinned=false for the paginated
+ * list, pinned=true and running=true for the sections above it. registerEndpoint
+ * matches on path alone, so a handler that ignores the query serves every one and
+ * every row renders more than once.
  */
-function listHandler(rows: unknown[], pinned: unknown[] = []) {
-  return (event: H3Event) => (getQuery(event).pinned === 'true' ? pinned : rows)
+function listHandler(rows: unknown[], pinned: unknown[] = [], running: unknown[] = []) {
+  return (event: H3Event) => {
+    const query = getQuery(event)
+    if (query.running === 'true') return running
+    return query.pinned === 'true' ? pinned : rows
+  }
 }
 
 function conversationRow(overrides: Record<string, unknown> = {}) {
@@ -188,7 +193,7 @@ describe('Conversations page — list/pagination/filter init', () => {
     // absence in subsequent tests. Here we just sanity-check the mount
     // doesn't crash on a header-bearing response shape.
     registerEndpoint('/api/conversations', (event) => {
-      if (getQuery(event).pinned === 'true') return []
+      if (getQuery(event).pinned === 'true' || getQuery(event).running === 'true') return []
       event.node.res.setHeader('x-total-count', '42')
       return [
         {

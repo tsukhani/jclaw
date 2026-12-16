@@ -1267,8 +1267,9 @@ public class ConversationService {
      * the listing endpoint accepts), then delegate to {@link #deleteByIds} so
      * the cascade ordering and FK handling stay in one place. Every filter
      * argument may be {@code null}/blank to mean "no constraint on this
-     * field"; passing them all as null deletes every conversation the list
-     * endpoint would show.
+     * field"; passing them all as null deletes every conversation the
+     * Conversations page's paged list would show: none pinned, and none a turn is
+     * running in as the delete starts.
      *
      * <p>Two-step (resolve ids, then delete) rather than a single
      * filtered-DELETE because the cascade has to delete attachments and
@@ -1307,12 +1308,13 @@ public class ConversationService {
                 .like("LOWER(peerId)", peer != null && !peer.isBlank() ? "%" + peer.toLowerCase() + "%" : null)
                 .eq("starred", starred);
 
-        // Bulk-delete must mirror the listing endpoint's two exclusions, or
+        // Bulk-delete must mirror the listing endpoint's three exclusions, or
         // "Delete all N matching" destroys rows the operator never counted:
         // subagent children (invisible in the list, and their FKs back a
-        // possibly-RUNNING SubagentRun) and pinned rows (shown in their own
-        // section, outside the paginated set the N came from). Per-id deletes
-        // still reach both — those are explicit, scoped operator actions.
+        // possibly-RUNNING SubagentRun), and pinned rows and running ones (each
+        // shown in its own section, outside the paginated set the N came from).
+        // Per-id deletes still reach all three — those are explicit, scoped
+        // operator actions.
         var dynamicWhere = filter.toWhereClause();
         var baseWhere = TOP_LEVEL + " AND c.pinned = false" + sideClause(side);
         var fullWhere = dynamicWhere.isEmpty() ? baseWhere : baseWhere + " AND " + dynamicWhere;
@@ -1327,7 +1329,7 @@ public class ConversationService {
         }
         named.forEach(q::setParameter);
         if (conversationIds != null) q.setParameter("ids", conversationIds);
-        List<Long> ids = q.getResultList();
+        var ids = q.getResultList().stream().filter(id -> !ConversationQueue.isBusy(id)).toList();
         return deleteByIds(ids);
     }
 

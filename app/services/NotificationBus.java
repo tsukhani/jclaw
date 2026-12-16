@@ -53,10 +53,11 @@ public class NotificationBus {
      *  {@code childConversationId}. */
     public static final String BUS_SUBAGENT_RUN_ROWS = "subagentrun.rows";
     /** A conversation's queue went from idle to busy or back, or a message joined, left or moved in its queue
-     *  (JF-202), which {@link ConversationTopics} reads a turn's end from. Published to the {@link #subscribeEvents}
-     *  listeners alone ({@link #publishToListeners}): a chat page reads its queue on the conversation stream's cue
+     *  (JF-202), which {@link ConversationTopics} reads a turn's end from, and on which the Conversations page reads
+     *  which conversations are running (JF-1189), and a chat's Side list its sides (JF-233), again. A chat page reads its
+     *  queue on the conversation stream's cue
      *  instead ({@link ConversationTurnStream#queueChanged}). Payload carries {@code conversationId} and
-     *  {@code busy}; two threads' transitions can arrive out of order. */
+     *  {@code busy}; two threads' transitions can arrive out of order, so a reader asks the queue rather than trust it. */
     public static final String BUS_CONVERSATION_BUSY = "conversation.busy";
     /** An item of a conversation's background work started, changed or ended (JF-207). Payload carries
      *  {@code conversationId}, {@code kind}, {@code id} and {@code status}, as {@link BackgroundWork} names them. */

@@ -55,7 +55,7 @@ registerEndpoint('/api/conversations', {
     // The details page's picker searches by name; the list pages through the rest.
     if (query.name && !query.offset) return searchResults
     listQueries.push(query)
-    if (query.pinned === 'true') return []
+    if (query.pinned === 'true' || query.running === 'true') return []
     const rows = query.linked === 'false' ? notLinked : [...notLinked, ...groups.flatMap(g => (g as { conversations: unknown[] }).conversations)]
     event.node.res.setHeader('x-total-count', String(rows.length))
     return rows
@@ -226,7 +226,7 @@ describe('Conversations — the List / Linked groups toggle', () => {
     await mountList()
 
     expect(groupQueries).toEqual([])
-    expect(listQueries.map(q => q.pinned).sort()).toEqual(['false', 'true'])
+    expect(listQueries.map(q => `${q.pinned}/${q.running}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
   })
 })
 

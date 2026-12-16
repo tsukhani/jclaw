@@ -271,6 +271,10 @@ export interface Conversation {
   userPromptCount?: number
   /** JCLAW-1569: the agent's current list from its `checklist` tool; absent when it has set none. */
   checklist?: ChecklistItem[]
+  /** JF-1189: a turn owns the conversation as the row was read, as the chat's Stop shows. Absent → false. */
+  running?: boolean
+  /** JF-1189: when the running turn took the conversation (ISO-8601); absent while none runs, and while a restart's notice holds it. */
+  runningSince?: string
 }
 
 /** One summary stored for a conversation's older messages (GET /api/conversations/{id}/compactions). */

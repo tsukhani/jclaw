@@ -115,6 +115,12 @@ public class ApiConversationsController extends Controller {
                                    Long sideInheritedThrough,
                                    List<String> tags,
                                    long linkCount,
+                                   @Schema(description = "Whether a turn owns the conversation now, as the chat's Stop "
+                                           + "shows")
+                                   boolean running,
+                                   @Schema(description = "When the running turn took the conversation (ISO-8601); "
+                                           + "absent while none runs, and while a notice holds it")
+                                   String runningSince,
                                    @Schema(description = "Only on GET /api/conversations/{id}")
                                    List<ConversationLinks.LinkView> links) {}
 
@@ -286,15 +292,17 @@ public class ApiConversationsController extends Controller {
      */
     @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = ConversationView.class))))
     @Operation(summary = "List conversations with optional channel, agent, name, peer, tag (repeat it: a conversation "
-            + "carries every one), starred, pinned, side, linked, and full-text (q) filters, paginated")
+            + "carries every one), starred, pinned, side, linked, running (a turn owns it now) and full-text (q) "
+            + "filters, paginated")
     @AgentAccess(value = OWN_ONLY,
             reason = "the agent filter is pinned to the caller before the query runs (JCLAW-1270)")
     @SuppressWarnings("java:S107") // Play binds each query parameter of the list to an argument
     public static void listConversations(String channel, Long agentId, String name, String peer,
                                           String q, Boolean starred, Boolean pinned, Boolean side, String[] tag,
-                                          Boolean linked, String sort, String dir, Integer limit, Integer offset) {
+                                          Boolean linked, Boolean running, String sort, String dir, Integer limit,
+                                          Integer offset) {
         flushAtCommitOnly();
-        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked);
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), linked, running);
         if (scope == null) {
             setPaginationHeaders(0);
             renderJSON("[]");
@@ -335,7 +343,7 @@ public class ApiConversationsController extends Controller {
                                               Boolean starred, Boolean pinned, Boolean side, String[] tag) {
         flushAtCommitOnly();
         var clusters = ConversationLinks.clusters(callerReach());
-        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), null);
+        var scope = listScope(channel, agentId, name, peer, q, starred, pinned, side, tagFilter(tag), null, null);
         if (clusters.isEmpty() || scope == null) {
             renderJSON("[]");
             return;
@@ -373,7 +381,8 @@ public class ApiConversationsController extends Controller {
     @SuppressWarnings("java:S107") // one argument per filter the list's query string carries
     private static @Nullable ListScope listScope(String channel, Long agentId, String name, String peer, String q,
                                                  Boolean starred, Boolean pinned, Boolean side,
-                                                 ConversationTags.@Nullable Filter tags, @Nullable Boolean linked) {
+                                                 ConversationTags.@Nullable Filter tags, @Nullable Boolean linked,
+                                                 @Nullable Boolean running) {
         boolean hasNameFilter = name != null && !name.isBlank();
 
         // starred and pinned are tri-state: absent means "no constraint", which
@@ -421,6 +430,14 @@ public class ApiConversationsController extends Controller {
         }
         if (linked != null) {
             fullWhere = fullWhere + (linked ? " AND " : " AND NOT ") + ConversationLinks.linkedClause(callerReach(), named);
+        }
+        if (running != null) {
+            var busy = ConversationQueue.busyIds();
+            if (running && busy.isEmpty()) return null;
+            if (!busy.isEmpty()) {
+                fullWhere = fullWhere + (running ? " AND c.id IN :busy" : " AND c.id NOT IN :busy");
+                named.put("busy", busy);
+            }
         }
         if (ftsConvIds != null) {
             // Empty result set from FTS short-circuits to "no rows" — the JPQL
@@ -1284,8 +1301,9 @@ public class ApiConversationsController extends Controller {
      *       its confirm dialog, so every key it can filter by has to narrow the
      *       delete too. Each field is optional; an empty filter object matches
      *       every conversation the list would show, mirroring the no-filter
-     *       semantic of GET /api/conversations. Pinned conversations are never
-     *       in scope (see {@link ConversationService#deleteByFilter}).</li>
+     *       semantic of GET /api/conversations. Pinned conversations, and those a
+     *       turn is running in, are never in scope (see
+     *       {@link ConversationService#deleteByFilter}).</li>
      * </ul>
      *
      * <p>Rejects with 400 when neither shape is present — guards against an
@@ -1842,6 +1860,9 @@ public class ApiConversationsController extends Controller {
         }
         map.put("tags", tags);
         map.put("linkCount", linkCount);
+        map.put("running", ConversationQueue.isBusy(c.id));
+        var runningSince = ConversationQueue.runningSince(c.id);
+        if (runningSince != null) map.put("runningSince", runningSince.toString());
         return map;
     }
 

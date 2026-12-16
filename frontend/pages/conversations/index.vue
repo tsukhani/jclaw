@@ -10,6 +10,7 @@ import { includedLabel, includedOf } from '~/utils/included-answer'
 import { agentIdForFilter } from '~/utils/agent-filter'
 import { normalizeTag } from '~/utils/conversation-tags'
 import ConversationTags from '~/components/ConversationTags.vue'
+import ConversationRunningBadge from '~/components/ConversationRunningBadge.vue'
 import {
   ChatBubbleLeftRightIcon,
   ChevronRightIcon,
@@ -62,6 +63,11 @@ const listError = ref<ReturnType<typeof apiErrorDetails> | null>(null)
 const MAX_PINNED = 10
 const pinnedConversations = ref<Conversation[]>([])
 
+// Running conversations live above Pinned, and neither Pinned nor the paginated list holds one (JF-1189): every load
+// asks for its own half (running=true / false), so a turn starting or ending moves its row between them.
+const RUNNING_LIMIT = 500 // the list endpoint's largest page
+const runningConversations = ref<Conversation[]>([])
+
 // Surfaces the pin cap's 409 (and any other failed row action) as a dismissible
 // line rather than a silent no-op.
 const actionNotice = ref<string | null>(null)
@@ -97,6 +103,7 @@ const rangeEnd = computed(() => Math.min(page.value * pageSize, total.value))
 // conversations at all".
 const hasNoData = computed(() =>
   !loading.value && !listError.value && total.value === 0 && !pinnedConversations.value.length
+  && !runningConversations.value.length
   && !groupsLoading.value && !groups.value.length && activeFilters.value.length === 0,
 )
 
@@ -156,7 +163,8 @@ function filterParams(): URLSearchParams {
 }
 
 const listLoads = useLatestRequest()
-async function load() {
+/** `silent` keeps the rows on screen while they are read again, rather than the loading skeleton. */
+async function load({ silent = false } = {}) {
   const request = listLoads.begin()
   if (filterAgentId.value === null) {
     conversations.value = []
@@ -165,14 +173,20 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     const params = filterParams()
     params.set('limit', String(pageSize))
     params.set('offset', String((page.value - 1) * pageSize))
-    // The groups view lists every conversation once: a linked one in its group, any other here, pinned or not.
-    if (view.value === 'groups') params.set('linked', 'false')
-    else params.set('pinned', 'false')
+    // The groups view lists every conversation once: a linked one in its group, any other here, pinned, running or
+    // not.
+    if (view.value === 'groups') {
+      params.set('linked', 'false')
+    }
+    else {
+      params.set('pinned', 'false')
+      params.set('running', 'false')
+    }
     const res = await $fetch.raw<Conversation[]>(`/api/conversations?${params.toString()}`)
     if (!listLoads.isCurrent(request)) return
     conversations.value = res._data ?? []
@@ -202,6 +216,7 @@ async function loadPinned() {
   }
   const params = filterParams()
   params.set('pinned', 'true')
+  params.set('running', 'false')
   params.set('limit', String(MAX_PINNED))
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
@@ -213,9 +228,30 @@ async function loadPinned() {
   }
 }
 
+/** The Running section: every conversation the filters reach that a turn is running in, pinned or not. */
+const runningLoads = useLatestRequest()
+async function loadRunning() {
+  const request = runningLoads.begin()
+  if (filterAgentId.value === null || view.value === 'groups') {
+    runningConversations.value = []
+    return
+  }
+  const params = filterParams()
+  params.set('running', 'true')
+  params.set('limit', String(RUNNING_LIMIT))
+  try {
+    const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
+    if (runningLoads.isCurrent(request)) runningConversations.value = rows
+  }
+  catch {
+    // The rows last read stay: the other sections leave running conversations out, so clearing them would hide them
+    // from the page.
+  }
+}
+
 /** The linked groups the filters reach; a group is answered whole when any member matches. */
 const groupLoads = useLatestRequest()
-async function loadGroups() {
+async function loadGroups({ silent = false } = {}) {
   const request = groupLoads.begin()
   if (view.value !== 'groups' || filterAgentId.value === null) {
     groups.value = []
@@ -223,7 +259,7 @@ async function loadGroups() {
     groupsLoading.value = false
     return
   }
-  groupsLoading.value = true
+  if (!silent) groupsLoading.value = true
   try {
     const rows = await $fetch<ConversationGroup[]>(`/api/conversations/groups?${filterParams().toString()}`)
     if (!groupLoads.isCurrent(request)) return
@@ -255,8 +291,45 @@ function toggleGroup(group: ConversationGroup) {
 
 /** Refetch every section — every mutation can move a row between them. */
 async function reload() {
-  await Promise.all([load(), loadPinned(), loadGroups()])
+  await Promise.all([load(), loadPinned(), loadRunning(), loadGroups()])
 }
+
+// A turn starting or ending anywhere moves its row between Running and the rest (JF-1189). The event's `busy` is not
+// trusted, since two threads can publish theirs out of order: every section is read again, once for a burst.
+const LIVE_REFRESH_MS = 300
+let liveRefresh: ReturnType<typeof setTimeout> | undefined
+let liveRefreshOwed = false
+function scheduleLiveRefresh() {
+  clearTimeout(liveRefresh)
+  liveRefresh = setTimeout(() => void refreshLive(), LIVE_REFRESH_MS)
+}
+
+async function refreshLive() {
+  liveRefresh = undefined
+  // A read re-renders the rows, which would drop a rename's draft (and its blur would save it half typed) or the tag
+  // editor's focus: it waits for the edit to end.
+  if (renamingId.value != null || taggingId.value != null) {
+    liveRefreshOwed = true
+    return
+  }
+  liveRefreshOwed = false
+  await Promise.all([load({ silent: true }), loadPinned(), loadRunning(), loadGroups({ silent: true })])
+  // A selected row that moved to Running is out of sight, so Delete must not take it.
+  const shown = new Set(conversations.value.map(c => c.id))
+  if ([...selectedIds.value].some(id => !shown.has(id))) {
+    selectedIds.value = new Set([...selectedIds.value].filter(id => shown.has(id)))
+  }
+}
+
+watch([renamingId, taggingId], ([renaming, tagging]) => {
+  if (renaming == null && tagging == null && liveRefreshOwed) scheduleLiveRefresh()
+})
+
+const { onEvent, onOpen } = useEventBus()
+onEvent('conversation.busy', scheduleLiveRefresh)
+// The bus replays nothing, so a turn that started or ended while it was down is read here.
+onOpen(scheduleLiveRefresh)
+onUnmounted(() => clearTimeout(liveRefresh))
 
 watch(view, () => {
   page.value = 1
@@ -286,7 +359,8 @@ function onSortChange(s: SortingState) {
 function exportAllConversations() {
   const csv = [
     ['ID', 'Name', 'Channel', 'Agent', 'Peer', 'Messages', 'Created', 'Updated'].join(','),
-    ...[...groups.value.flatMap(g => g.conversations), ...pinnedConversations.value, ...conversations.value].map(c =>
+    ...[...groups.value.flatMap(g => g.conversations), ...runningConversations.value, ...pinnedConversations.value,
+      ...conversations.value].map(c =>
       [c.id, `"${(c.preview || '').replaceAll('"', '""')}"`, c.channelType, c.agentName, c.peerId || '', c.messageCount, c.createdAt, c.updatedAt].join(','),
     ),
   ].join('\n')
@@ -651,6 +725,7 @@ const columns: DataTableColumn<Conversation>[] = [
           }, 'subagent'),
         )
       }
+      if (convo.running) children.push(h(ConversationRunningBadge, { since: convo.runningSince }))
       const nameLine = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
       const editing = taggingId.value === convo.id
       if (!convo.tags?.length && !editing) return nameLine
@@ -808,9 +883,10 @@ const columns: DataTableColumn<Conversation>[] = [
   },
 ]
 
-// The pinned section is a second table, so it drops the select column: bulk
-// delete operates on the paginated list, and "Delete all matching" skips pinned
-// rows server-side. Unpinning a conversation returns it to the selectable list.
+// The pinned and running sections are tables of their own, so they drop the
+// select column: bulk delete operates on the paginated list, and "Delete all
+// matching" skips pinned and running rows server-side. Unpinning a
+// conversation, or its turn ending, returns it to the selectable list.
 const pinnedColumns = columns.filter(c => c.id !== 'select')
 </script>
 
@@ -950,6 +1026,32 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         </button>
       </div>
 
+      <!-- Running section, as the Pinned one below: its own request, outside the paginated set. -->
+      <section
+        v-if="runningConversations.length"
+        class="mb-4 bg-surface-elevated border border-border"
+      >
+        <div class="flex items-center justify-between px-4 py-2 border-b border-border">
+          <h2 class="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-fg-muted">
+            <span
+              class="h-1.5 w-1.5 rounded-full bg-blue-500 motion-safe:animate-pulse"
+              aria-hidden="true"
+            />
+            Running
+          </h2>
+          <span
+            class="text-xs text-fg-muted"
+            data-testid="running-count"
+          >{{ runningConversations.length }}</span>
+        </div>
+        <DataTable
+          data-testid="running-conversations"
+          :columns="pinnedColumns"
+          :data="runningConversations"
+          @row-click="(c: Conversation) => navigateTo(`/chat?conversation=${c.id}`)"
+        />
+      </section>
+
       <!-- Pinned section. Its own table rather than a leading group inside the
            main one: the rows come from a separate request, so they're outside
            the paginated set and must not affect its "Showing X-Y of N". -->
@@ -1027,7 +1129,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
       <!-- List view, or the groups view's Not linked rows -->
       <div class="bg-surface-elevated border border-border">
         <div
-          v-if="view === 'groups' || pinnedConversations.length"
+          v-if="view === 'groups' || pinnedConversations.length || runningConversations.length"
           class="px-4 py-2 border-b border-border"
         >
           <h2 class="text-xs font-medium uppercase tracking-wide text-fg-muted">

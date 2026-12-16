@@ -64,12 +64,13 @@ let capturedQueries: Record<string, unknown>[] = []
 let deleteBody: Record<string, unknown> | null = null
 
 /**
- * The page fetches the paginated list (pinned=false) and the pinned section
- * (pinned=true) from the same path, so the capture array interleaves both.
- * Only the former carries the pagination and sort the assertions read.
+ * The page fetches the paginated list (pinned=false), the pinned section
+ * (pinned=true) and the running section (running=true) from the same path, so
+ * the capture array interleaves all three. Only the first carries the
+ * pagination and sort the assertions read.
  */
 function lastListQuery(): Record<string, unknown> {
-  return capturedQueries.filter(q => q.pinned !== 'true').at(-1)!
+  return capturedQueries.filter(q => q.pinned !== 'true' && q.running !== 'true').at(-1)!
 }
 
 registerEndpoint('/api/agents', () => [
@@ -82,6 +83,7 @@ registerEndpoint('/api/conversations', {
     const { getQuery } = await import('h3')
     const query = { ...getQuery(event) }
     capturedQueries.push(query)
+    if (query.running === 'true') return []
     if (query.pinned === 'true') return pinnedRows
     event.node.res.setHeader('x-total-count', String(totalCount))
     return listRows
@@ -357,7 +359,7 @@ describe('Conversations — delete all with filter scope', () => {
 })
 
 describe('Conversations — starred filter scope', () => {
-  it('narrows both lists and carries into the delete-all payload', async () => {
+  it('narrows every list and carries into the delete-all payload', async () => {
     const component = await mountSuspended(Harness)
     await flushPromises()
     capturedQueries = []
@@ -365,10 +367,9 @@ describe('Conversations — starred filter scope', () => {
     await commitFilter(component, 'starred:true')
 
     // A starred filter that reached only the paginated list would leave
-    // unstarred conversations pinned above it, contradicting the chip.
+    // unstarred conversations pinned or running above it, contradicting the chip.
     const starred = capturedQueries.filter(q => q.starred === 'true')
-    expect(starred.some(q => q.pinned === 'false')).toBe(true)
-    expect(starred.some(q => q.pinned === 'true')).toBe(true)
+    expect(starred.map(q => `${q.pinned}/${q.running}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
 
     // Delete-all quotes the filtered count, so its payload has to carry the
     // same narrowing or it deletes far more than the dialog said it would.
@@ -397,7 +398,7 @@ describe('Conversations — starred filter scope', () => {
 })
 
 describe('Conversations — side conversations (JF-233)', () => {
-  it('narrows both lists to side conversations with side:true and carries it into the delete-all payload', async () => {
+  it('narrows every list to side conversations with side:true and carries it into the delete-all payload', async () => {
     const component = await mountSuspended(Harness)
     await flushPromises()
     capturedQueries = []
@@ -405,7 +406,7 @@ describe('Conversations — side conversations (JF-233)', () => {
     await commitFilter(component, 'side:true')
 
     const sides = capturedQueries.filter(q => q.side === 'true')
-    expect(sides.map(q => q.pinned).sort()).toEqual(['false', 'true'])
+    expect(sides.map(q => `${q.pinned}/${q.running}`).sort()).toEqual(['false/false', 'true/false', 'undefined/true'])
 
     await component.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
     await flushPromises()

@@ -61,7 +61,7 @@ registerEndpoint('/api/conversations', {
   handler: (event: H3Event) => {
     const query = { ...getQuery(event) }
     capturedQueries.push(query)
-    if (query.pinned === 'true') return []
+    if (query.pinned === 'true' || query.running === 'true') return []
     event.node.res.setHeader('x-total-count', String(listRows.length))
     return listRows
   },
@@ -160,7 +160,7 @@ async function commitFilter(c: Mounted, query: string) {
 }
 
 function listQueries(): Record<string, unknown>[] {
-  return capturedQueries.filter(q => q.pinned !== 'true')
+  return capturedQueries.filter(q => q.pinned !== 'true' && q.running !== 'true')
 }
 
 describe('Conversations list — tag chips', () => {
@@ -312,14 +312,15 @@ describe('Conversations list — suggestions from tags in use', () => {
 })
 
 describe('Conversations list — the tag filter', () => {
-  it('narrows both lists by the tag, shows it as a chip, and carries it into the delete-all payload', async () => {
+  it('narrows every list by the tag, shows it as a chip, and carries it into the delete-all payload', async () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     capturedQueries = []
 
     await commitFilter(c, 'tag:"Q3  Launch"')
 
-    expect(capturedQueries.filter(q => q.tag === 'q3 launch').map(q => q.pinned).sort()).toEqual(['false', 'true'])
+    expect(capturedQueries.filter(q => q.tag === 'q3 launch').map(q => `${q.pinned}/${q.running}`).sort())
+      .toEqual(['false/false', 'true/false', 'undefined/true'])
     expect(c.find('[aria-label="Filter: tag is Q3  Launch"]').exists()).toBe(true)
 
     await c.findAll('button').find(b => b.text().startsWith('Delete all'))!.trigger('click')
@@ -422,9 +423,10 @@ describe('Conversations list — several tags, chip clicks and suggestions in th
 
     await commitFilter(c, 'tag:Launch tag:"Q3  Plan" tag:LAUNCH')
 
-    expect(capturedQueries.map(q => [q.pinned, q.tag]).sort()).toEqual([
-      ['false', ['launch', 'q3 plan']],
-      ['true', ['launch', 'q3 plan']],
+    expect(capturedQueries.map(q => [`${q.pinned}/${q.running}`, q.tag]).sort()).toEqual([
+      ['false/false', ['launch', 'q3 plan']],
+      ['true/false', ['launch', 'q3 plan']],
+      ['undefined/true', ['launch', 'q3 plan']],
     ])
     expect(c.findAll('[aria-label^="Filter: tag is"]').map(chip => chip.attributes('aria-label')))
       .toEqual(['Filter: tag is Launch', 'Filter: tag is Q3  Plan'])
