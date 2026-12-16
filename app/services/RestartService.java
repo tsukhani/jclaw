@@ -6,7 +6,9 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.AppClock;
 import utils.HandoffShell;
+import utils.JvmShutdown;
 import utils.RestartNarrator;
+import utils.RetryScheduler;
 import utils.TestJvm;
 
 import java.io.File;
@@ -17,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -72,7 +75,25 @@ public final class RestartService {
      */
     static final Duration HAND_OFF_HOLD = Duration.ofMinutes(2);
 
+    /**
+     * How long an agent's restart waits for the turn that asked for it to end, so that turn's closing reply and its
+     * usage are saved before JClaw stops (JF-1188). A turn still running then is cut off by the stop.
+     */
+    static final Duration TURN_WAIT = Duration.ofSeconds(60);
+
+    /** How often a waiting restart looks again: the hand-off starts within this of the asking turn's end. */
+    private static final long TURN_POLL_MS = 200;
+
+    private static final ScopedValue<Duration> TURN_WAIT_OVERRIDE = ScopedValue.newInstance();
+
     private static @Nullable Instant handedOffAt;
+
+    /** The agent's restart waiting for its turn to end, or null; it holds the hand-off meanwhile. */
+    private static @Nullable TurnWait waiting;
+
+    /** @param deadline the {@link System#nanoTime} past which the restart stops waiting */
+    private record TurnWait(Plan plan, String warning, @Nullable String agent, Long conversationId, long turn,
+                            long deadline) {}
 
     /**
      * A restart that has been resolved but not yet launched.
@@ -93,13 +114,17 @@ public final class RestartService {
     public record Plan(List<String> command, String mode, boolean backendOnly, boolean rebuildExpected) {
 
         /**
-         * What the restart's caller is told, so an agent reports a request, not a finished restart: its own
-         * turn ends with this JVM. {@code jclaw.sh}'s dev-mode restart records no phases, so progress answers
-         * {@code none} after it.
+         * What the restart's caller is told, so an agent reports a request, not a finished restart. {@code jclaw.sh}'s
+         * dev-mode restart records no phases, so progress answers {@code none} after it.
+         *
+         * @param afterTurn true for an agent's restart, which waits for the turn that asked to end
          */
-        public String restartNote() {
-            var back = "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                    + "JClaw is back, the conversation that asked gets a notice that begins \""
+        public String restartNote(boolean afterTurn) {
+            var stop = afterTurn
+                    ? "JClaw stops when the turn that asked for the restart ends, or " + TURN_WAIT.toSeconds()
+                      + " s from now if it is still running, so that turn's closing reply is saved"
+                    : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
+            var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \""
                     + InboundRecoverySweep.RESTART_BACK_NOTE + "\" and says when JClaw went down and came back";
             return "DEV".equals(mode)
                     ? back + ". A dev-mode restart records no progress."
@@ -200,14 +225,15 @@ public final class RestartService {
     }
 
     /**
-     * Launch the restart. Returns as soon as the helper is spawned — this JVM
-     * keeps serving until the helper's {@code play stop} arrives a couple of
-     * seconds later.
+     * Launch the restart. The operator's spawns the helper before returning — this JVM keeps serving until the
+     * helper's {@code play stop} arrives a couple of seconds later. An agent's, while the turn that asked still runs
+     * in {@code askingConversationId}, returns at once and spawns it when that turn ends, or after
+     * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused.
      *
      * @param agent the agent whose turn asked, by name, or null for the operator; the WARN line the old JVM writes
      *              last names who asked
      * @param askingConversationId the conversation whose turn asked, told once JClaw is back; null for the operator
-     * @return the plan that was launched
+     * @return the plan that was launched, or that will be once the asking turn ends
      * @throws IllegalStateException if {@code jclaw.sh} is missing or not
      *         executable, checked <em>before</em> anything is spawned so a
      *         broken install fails loudly with the app still up; if another
@@ -224,8 +250,74 @@ public final class RestartService {
         // WARN, not INFO: this is the last line the old JVM writes before it is
         // taken down, and it is the anchor an operator looks for when working
         // out why the instance went away.
-        return handOff(plan(), "Restarting at the request of " + requestedBy + " — handing off to jclaw.sh",
-                SystemEvents.Kind.RESTART, agent, askingConversationId, null);
+        var warning = "Restarting at the request of " + requestedBy + " — handing off to jclaw.sh";
+        var plan = plan();
+        var turn = askingConversationId == null ? null : runningTurn(askingConversationId);
+        if (askingConversationId != null && turn != null) {
+            if (spawnerForTest == null && Play.runningInTestMode()) throw new IllegalStateException(TEST_MODE_REFUSAL);
+            var wait = new TurnWait(plan, warning, agent, askingConversationId, turn,
+                    System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos());
+            claimHandOff(wait);
+            EventLogger.info(CATEGORY, "A restart asked for by " + requestedBy + " starts once the turn that asked for "
+                    + "it ends, or in " + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toSeconds() + " s");
+            scheduleCheck(wait);
+            return plan;
+        }
+        return handOff(plan, warning, SystemEvents.Kind.RESTART, agent, askingConversationId, null);
+    }
+
+    /**
+     * Test seam: an agent's restart asked inside {@code body} on this thread waits at most {@code wait} for its turn
+     * to end, in place of {@link #TURN_WAIT}. {@code CapabilityRulesTest} fails the build if anything in {@code app/}
+     * calls it.
+     */
+    public static <R, X extends Throwable> R callWithTurnWaitForTest(Duration wait, ScopedValue.CallableOp<R, X> body)
+            throws X {
+        if (wait.isZero() || wait.isNegative()) throw new IllegalArgumentException("wait must be positive: " + wait);
+        return ScopedValue.where(TURN_WAIT_OVERRIDE, wait).call(body);
+    }
+
+    /**
+     * The id of the turn running in {@code conversationId}, or null when none is. A turn's end releases the
+     * conversation, or hands it to the next queued message under a new id, only once its reply is saved.
+     */
+    private static @Nullable Long runningTurn(Long conversationId) {
+        return ConversationQueue.ownerTurn(conversationId, ConversationQueue.currentGeneration(conversationId));
+    }
+
+    // The scheduler's one platform thread times each look, so the wait parks no virtual thread (JDK-8373224).
+    private static void scheduleCheck(TurnWait wait) {
+        RetryScheduler.schedule(() -> {
+            checkTurn(wait);
+            return null;
+        }, TURN_POLL_MS);
+    }
+
+    private static void checkTurn(TurnWait wait) {
+        // A stop ends the asking turn too, and a helper spawned then would start JClaw again against it.
+        if (JvmShutdown.inProgress()) {
+            if (stopWaiting(wait)) {
+                EventLogger.info(CATEGORY, "JClaw is stopping, so the restart that waited for its turn is dropped");
+            }
+            return;
+        }
+        boolean running = Objects.equals(runningTurn(wait.conversationId()), wait.turn())
+                && System.nanoTime() - wait.deadline() < 0;
+        if (running) {
+            if (isWaiting(wait)) scheduleCheck(wait);
+            return;
+        }
+        if (!stopWaiting(wait)) return;
+        // Off the scheduler's thread: the hand-off writes the event file and starts a process.
+        Thread.ofVirtual().inheritInheritableThreadLocals(false).name("restart-after-turn").start(() -> {
+            try {
+                launch(wait.plan(), wait.warning(), SystemEvents.Kind.RESTART, wait.agent(), wait.conversationId(),
+                        null);
+            } catch (IOException | RuntimeException e) {
+                EventLogger.error(CATEGORY, "The restart could not start after the turn that asked for it ended, so "
+                        + "JClaw stays up", e.toString());
+            }
+        });
     }
 
     /**
@@ -250,7 +342,14 @@ public final class RestartService {
      */
     private static Plan handOff(Plan plan, String warning, SystemEvents.@Nullable Kind kind, @Nullable String agent,
                                 @Nullable Long askingConversationId, @Nullable String detail) throws IOException {
-        claimHandOff();
+        claimHandOff(null);
+        launch(plan, warning, kind, agent, askingConversationId, detail);
+        return plan;
+    }
+
+    /** Records the event and spawns the helper under a claimed hold; a failure releases the hold and the event. */
+    private static void launch(Plan plan, String warning, SystemEvents.@Nullable Kind kind, @Nullable String agent,
+                               @Nullable Long askingConversationId, @Nullable String detail) throws IOException {
         SystemEvents.@Nullable SystemEvent event = null;
         try {
             var spawner = spawnerForTest;
@@ -266,7 +365,6 @@ public final class RestartService {
             } else {
                 spawn(plan);
             }
-            return plan;
         } catch (RuntimeException | IOException e) {
             releaseHandOff();
             if (event != null) SystemEvents.forget(event.id());
@@ -274,16 +372,31 @@ public final class RestartService {
         }
     }
 
-    private static synchronized void claimHandOff() {
+    /** @param wait the agent's restart that waits for its turn under this hold, or null for one launched now */
+    private static synchronized void claimHandOff(@Nullable TurnWait wait) {
         var now = AppClock.now();
         if (handedOffAt != null && now.isBefore(handedOffAt.plus(HAND_OFF_HOLD))) {
             throw new IllegalStateException(HAND_OFF_UNDER_WAY);
         }
         handedOffAt = now;
+        waiting = wait;
+    }
+
+    private static synchronized boolean isWaiting(TurnWait wait) {
+        return waiting == wait;
+    }
+
+    /** Ends {@code wait}'s wait, false once a release already ended it; the hold then runs from its hand-off. */
+    private static synchronized boolean stopWaiting(TurnWait wait) {
+        if (waiting != wait) return false;
+        waiting = null;
+        handedOffAt = AppClock.now();
+        return true;
     }
 
     private static synchronized void releaseHandOff() {
         handedOffAt = null;
+        waiting = null;
     }
 
     /**
@@ -297,7 +410,10 @@ public final class RestartService {
                 : root.resolve("logs").resolve(name);
     }
 
-    /** Ends the hold a stubbed hand-off left, so the next test's restart is not refused as under way. */
+    /**
+     * Ends the hold a stubbed hand-off left, so the next test's restart is not refused as under way, and drops a
+     * restart still waiting for its turn, so it never hands off into a later test.
+     */
     public static void resetHandOffForTest() {
         releaseHandOff();
     }

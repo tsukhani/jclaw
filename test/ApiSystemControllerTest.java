@@ -155,7 +155,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals(202, response.status.intValue());
         var body = json(response);
         assertEquals("ok", body.get("status").getAsString());
-        assertEquals(expectedNote(body.get("mode").getAsString()), body.get("note").getAsString());
+        assertEquals(expectedNote(body.get("mode").getAsString(), false), body.get("note").getAsString());
         assertEquals(1, spawned.size());
         assertTrue(spawned.getFirst().command().contains("restart"));
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
@@ -334,7 +334,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     // --- JF-350: the Main Agent restarts the instance through the API, and no other agent does ---
 
     @Test
-    void mainRestartsTheInstanceFromAConversationAndIsToldItsTurnEndsWithIt() {
+    void mainRestartsTheInstanceFromAConversationAndIsToldJclawStopsOnceItsTurnEnds() {
         var main = mainWithAConversation();
 
         var resp = asAgent(() -> POST(agentRequest(main.agentId(), main.conversationId()), "/api/system/restart",
@@ -343,7 +343,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals(202, resp.status.intValue());
         assertEquals(1, spawned.size(), "main's request hands the plan to the restart helper once");
         var body = json(resp);
-        assertEquals(expectedNote(body.get("mode").getAsString()), body.get("note").getAsString());
+        assertEquals(expectedNote(body.get("mode").getAsString(), true), body.get("note").getAsString());
         assertEquals(List.of("restart by agent main in conversation " + main.conversationId()),
                 described(SystemEvents.allForTest()), "the next boot tells the conversation that asked");
     }
@@ -1104,11 +1104,18 @@ class ApiSystemControllerTest extends FunctionalTest {
         }
     }
 
-    /** The 202's note for the plan's mode: this test JVM's own mode decides which one a run reaches. */
-    private static String expectedNote(String mode) {
-        var back = "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after the "
-                + "restart you asked for.\" and says when JClaw went down and came back";
+    /**
+     * The 202's note for the plan's mode: this test JVM's own mode decides which one a run reaches.
+     *
+     * @param afterTurn true for main's restart, which waits for its turn to end
+     */
+    private static String expectedNote(String mode, boolean afterTurn) {
+        var stop = afterTurn
+                ? "JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still running, "
+                  + "so that turn's closing reply is saved"
+                : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
+        var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back "
+                + "after the restart you asked for.\" and says when JClaw went down and came back";
         return "DEV".equals(mode)
                 ? back + ". A dev-mode restart records no progress."
                 : back + " and how the restart went, which GET /api/system/restart/progress also reports.";

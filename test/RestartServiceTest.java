@@ -1,8 +1,10 @@
+import models.Agent;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
+import services.ConversationQueue;
 import services.EventLogger;
 import services.RestartService;
 import services.SystemEvents;
@@ -18,6 +20,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Covers what a restart WOULD run. The spawn itself is never exercised — this
@@ -206,7 +210,17 @@ class RestartServiceTest extends UnitTest {
                         + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after "
                         + "the restart you asked for.\" and says when JClaw went down and came back and how the "
                         + "restart went, which GET /api/system/restart/progress also reports.",
-                RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9000).restartNote());
+                RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9000).restartNote(false));
+    }
+
+    @Test
+    void anAgentsRestartTellsItJclawStopsOnceItsTurnEnds() {
+        assertEquals("JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still "
+                        + "running, so that turn's closing reply is saved. Once JClaw is back, the conversation that "
+                        + "asked gets a notice that begins \"JClaw is back after the restart you asked for.\" and "
+                        + "says when JClaw went down and came back and how the restart went, which GET "
+                        + "/api/system/restart/progress also reports.",
+                RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9000).restartNote(true));
     }
 
     @Test
@@ -215,7 +229,7 @@ class RestartServiceTest extends UnitTest {
                         + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after "
                         + "the restart you asked for.\" and says when JClaw went down and came back. A dev-mode "
                         + "restart records no progress.",
-                RestartService.planFor("/opt/jclaw/jclaw.sh", true, true, 9000).restartNote());
+                RestartService.planFor("/opt/jclaw/jclaw.sh", true, true, 9000).restartNote(false));
     }
 
     /** An event as {@link #HANDED_OFF}'s hand-off records it, its random id aside. */
@@ -240,6 +254,38 @@ class RestartServiceTest extends UnitTest {
 
     private static <R> R at(Instant instant, ScopedValue.CallableOp<R, Exception> op) throws Exception {
         return AppClock.callWith(Clock.fixed(instant, ZoneOffset.UTC), op);
+    }
+
+    /** Far from any conversation id a test's database hands out, one per test so no queue state carries over. */
+    private static final long ASKING = 9_118_800_000L;
+
+    /** Starts a turn in {@code conversationId}, as a send to main does, and returns the generation that ends it. */
+    private static long holdTurn(long conversationId) {
+        var generation = ConversationQueue.tryAcquireOwnership(conversationId,
+                new ConversationQueue.QueuedMessage("restart JClaw", "web", "admin", main()), null);
+        assertTrue(generation >= 0, "the turn owns the conversation");
+        return generation;
+    }
+
+    /** Main unsaved: the queue then keeps its messages in memory only, as no test transaction is open. */
+    private static Agent main() {
+        var main = new Agent();
+        main.name = "main";
+        return main;
+    }
+
+    /** The recorded hand-offs as kind, agent and conversation: a deferred one is stamped by the real clock. */
+    private static List<String> events() {
+        return SystemEvents.allForTest().stream().map(e -> e.kind() + " " + e.agent() + " " + e.conversationId())
+                .toList();
+    }
+
+    private static void awaitSize(List<?> list, int size) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (list.size() < size) {
+            assertTrue(System.nanoTime() < deadline, "timed out waiting for " + size + " hand-off(s)");
+            Thread.sleep(20);
+        }
     }
 
     @Test
@@ -347,6 +393,139 @@ class RestartServiceTest extends UnitTest {
 
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
                 captured.getFirst().command().subList(1, 3));
+    }
+
+    // --- JF-1188: an agent's restart waits for the turn that asked, so that turn's closing reply is saved ---
+
+    @Test
+    void anAgentsRestartHandsOffOnlyOnceTheTurnThatAskedEnds() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 1;
+        var generation = holdTurn(conversation);
+        try {
+            RestartService.requestRestart("main", conversation);
+            Thread.sleep(600);
+
+            assertEquals(List.of(), spawned, "JClaw keeps serving while the turn that asked writes its reply");
+        } finally {
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+
+        awaitSize(spawned, 1);
+        Thread.sleep(400);
+        assertEquals(1, spawned.size(), "the turn's end hands off once");
+        assertEquals(List.of("RESTART main " + conversation), events());
+    }
+
+    @Test
+    void aTurnThatHandsItsConversationToTheNextMessageEndsTheWait() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 2;
+        var generation = holdTurn(conversation);
+        assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(conversation,
+                new ConversationQueue.QueuedMessage("queued behind", "web", "admin", main()), null));
+        try {
+            RestartService.requestRestart("main", conversation);
+            Thread.sleep(400);
+            assertEquals(List.of(), spawned, "the turn that asked still runs");
+
+            var next = ConversationQueue.drain(conversation, generation);
+
+            assertEquals(List.of("queued behind"), next.stream().map(ConversationQueue.QueuedMessage::text).toList());
+            awaitSize(spawned, 1);
+            assertTrue(ConversationQueue.isBusy(conversation), "the next message's turn is the one the stop cuts off");
+        } finally {
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+    }
+
+    @Test
+    void aRestartWhoseTurnNeverEndsHandsOffWhenTheWaitRunsOut() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 3;
+        var generation = holdTurn(conversation);
+        try {
+            RestartService.callWithTurnWaitForTest(Duration.ofMillis(800),
+                    () -> RestartService.requestRestart("main", conversation));
+            assertEquals(List.of(), spawned, "the wait has only begun");
+
+            awaitSize(spawned, 1);
+
+            assertTrue(ConversationQueue.isBusy(conversation), "the turn still runs, and the stop cuts it off");
+            assertEquals(List.of("RESTART main " + conversation), events());
+        } finally {
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+    }
+
+    @Test
+    void aSecondRestartIsRefusedWhileOneWaitsForItsTurn() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 4;
+        var generation = holdTurn(conversation);
+        try {
+            RestartService.requestRestart("main", conversation);
+
+            var refused = assertThrows(IllegalStateException.class, () -> RestartService.requestRestart(null, null));
+            assertEquals("A restart is already under way: JClaw is about to stop.", refused.getMessage());
+        } finally {
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+        awaitSize(spawned, 1);
+        Thread.sleep(400);
+        assertEquals(1, spawned.size(), "only the waiting restart hands off");
+        assertEquals(List.of("RESTART main " + conversation), events());
+    }
+
+    @Test
+    void theOperatorsRestartHandsOffAtOnceWhileAnAgentsTurnRuns() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 5;
+        var generation = holdTurn(conversation);
+        try {
+            RestartService.requestRestart(null, null);
+
+            assertEquals(1, spawned.size(), "the operator's restart waits for no turn");
+        } finally {
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+    }
+
+    @Test
+    void aHandOffThatFailsOnceTheTurnEndsLeavesNoEventAndFreesTheNextRestart() throws Exception {
+        var attempts = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = plan -> {
+            attempts.add(plan);
+            throw new IllegalStateException("the helper did not start");
+        };
+        long conversation = ASKING + 6;
+        var generation = holdTurn(conversation);
+
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "restart".equals(e.category()) && "ERROR".equals(e.level()), seen -> {
+                    try {
+                        RestartService.requestRestart("main", conversation);
+                        ConversationQueue.releaseOwnership(conversation, generation);
+                        awaitSize(seen, 1);
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+        assertEquals(List.of("The restart could not start after the turn that asked for it ended, so JClaw stays up"),
+                errors.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(1, attempts.size());
+        assertEquals(List.of(), events(),
+                "JClaw stays up, so no later boot tells anyone about a restart that never ran");
+        var spawned = new ArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        RestartService.requestRestart(null, null);
+        assertEquals(1, spawned.size(), "the failed hand-off no longer holds the next restart back");
     }
 
     @Test

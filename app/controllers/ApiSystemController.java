@@ -128,7 +128,8 @@ public class ApiSystemController extends Controller {
      *
      * <p>Returns 202, not 200: the reboot has been accepted, not completed.
      * This JVM keeps serving for a couple more seconds so this very response
-     * can reach the browser, then the helper stops it.
+     * can reach the browser, then the helper stops it. Main's restart waits
+     * for the turn that asked for it to end first, so that turn's reply is saved.
      */
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-350): stops and relaunches the instance")
     public static void restart() {
@@ -161,7 +162,7 @@ public class ApiSystemController extends Controller {
         ApiResponses.ok("mode", plan.mode(),
                 "backendOnly", plan.backendOnly(),
                 "rebuildExpected", plan.rebuildExpected(),
-                "note", plan.restartNote());
+                "note", plan.restartNote(caller != null));
     }
 
     /**
