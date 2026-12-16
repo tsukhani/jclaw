@@ -74,6 +74,7 @@ public final class ConfigKeyCatalog {
             chromeBridge.find.provider
             compression.metrics.retentionDays
             conversation.queue.idleEvictionMs
+            cost.metrics.resetAt
             db.backup.dir
             db.backup.retention
             db.backup.schedule

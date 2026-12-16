@@ -175,26 +175,6 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(text).toContain('kimi-k2.5')
   })
 
-  it('does not render a reset button (cost is durable)', async () => {
-    // Regression guard for the AC: Chat Performance has a reset; Chat Cost
-    // explicitly does not, since durable persisted data shouldn't carry the
-    // ephemeral-reset affordance.
-    registerEndpoint('/api/metrics/cost', () => ({
-      since: '2026-04-10T00:00:00Z',
-      rows: [{ timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-        usageJson: makeUsage() }],
-    }))
-    const wrapper = await mountSuspended(ChatCostSection, {
-      props: { agents: STUB_AGENTS },
-    })
-    await flushPromises()
-    const buttons = wrapper.findAll('button')
-    for (const btn of buttons) {
-      const title = btn.attributes('title') ?? ''
-      expect(title.toLowerCase()).not.toContain('reset')
-    }
-  })
-
   it('disables the CSV button when there is no data', async () => {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',

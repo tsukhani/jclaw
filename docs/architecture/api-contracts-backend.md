@@ -293,7 +293,7 @@ Behind `LoadtestAuthCheck` where they spend money or mutate data.
 |---|---|---|
 | GET · DELETE | `/api/metrics/latency` | `ApiMetrics.latency` / `.resetLatency` |
 | GET · DELETE | `/api/metrics/latency/rows` | `.latencyRows` / `.clearLatencyRows` |
-| GET | `/api/metrics/cost` | `.cost` |
+| GET · DELETE | `/api/metrics/cost` | `.cost` / `.resetCost` |
 | GET · DELETE | `/api/metrics/compression` | `.compression` / `.resetCompression` |
 | POST · DELETE | `/api/metrics/loadtest` | `.loadtest` / `.stopLoadtest` |
 | DELETE | `/api/metrics/loadtest/data` | `.cleanLoadtest` |

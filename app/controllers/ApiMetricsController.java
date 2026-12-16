@@ -90,7 +90,7 @@ public class ApiMetricsController extends Controller {
 
     // NB: `only` is an allowlist, so an action omitted here is served UNAUTHENTICATED.
     @Before(only = {"latency", "resetLatency", "latencyRows", "clearLatencyRows", "webVitals",
-            "cost", "compression", "compressionRows", "resetCompression", "dbPool", "jvm", "logs", "purgeLogs"})
+            "cost", "resetCost", "compression", "compressionRows", "resetCompression", "dbPool", "jvm", "logs", "purgeLogs"})
     static void requireAdminSession() {
         AuthCheck.checkAuthentication();
     }
@@ -105,7 +105,8 @@ public class ApiMetricsController extends Controller {
     public record CostRow(String timestamp, Long agentId, String channelType, String usageJson,
                           String modelProvider) {}
 
-    public record CostResponse(String since, List<CostRow> rows) {}
+    /** {@code resetAt} is the Chat Cost reset point, absent until the first reset; {@code since} never precedes it. */
+    public record CostResponse(String since, @Nullable String resetAt, List<CostRow> rows) {}
 
     public record CompressionTypeTotal(@Nullable String contentType, long tokensBefore, long tokensAfter) {}
 
@@ -719,7 +720,9 @@ public class ApiMetricsController extends Controller {
             + "an agent other than main reads only its own turns")
     @AgentAccess(OWN_ONLY)
     public static void cost() {
-        Instant since = parseSinceParam(params.get(KEY_SINCE));
+        var resetAt = costResetAt();
+        var asked = parseSinceParam(params.get(KEY_SINCE));
+        Instant since = resetAt != null && resetAt.isAfter(asked) ? resetAt : asked;
         Long agentId = RequestPrincipal.scopedAgentId(parseAgentIdParam(params.get("agentId")));
         var channelTypeParam = params.get("channelType");
         String channelType = (channelTypeParam != null && !channelTypeParam.isBlank())
@@ -735,8 +738,33 @@ public class ApiMetricsController extends Controller {
         timed.sort(Comparator.comparing(TimedCostRow::at));
         var rows = timed.stream().map(TimedCostRow::row).toList();
 
-        renderJSON(GSON.toJson(new CostResponse(since.toString(), rows)));
+        renderJSON(GSON.toJson(new CostResponse(since.toString(), resetAt != null ? resetAt.toString() : null, rows)));
     }
+
+    /**
+     * DELETE /api/metrics/cost — start Chat Cost over from now. Its rows are the usage records on the replies themselves,
+     * which compaction and routing read too, so the reset moves the point it counts from and deletes nothing.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = StatusResponse.class)))
+    @Operation(summary = "Reset Chat Cost: count only usage recorded from now on; no usage record is deleted")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "moves the point the operator's cost figures count from")
+    public static void resetCost() {
+        ConfigService.set(COST_RESET_KEY, AppClock.now().toString());
+        renderJSON(GSON.toJson(new StatusResponse(STATUS_RESET)));
+    }
+
+    /** The Chat Cost reset point; an unparsable value, which only a hand-written config row can hold, counts as none. */
+    private static @Nullable Instant costResetAt() {
+        var stored = ConfigService.get(COST_RESET_KEY);
+        if (stored == null || stored.isBlank()) return null;
+        try {
+            return Instant.parse(stored);
+        } catch (DateTimeParseException _) {
+            return null;
+        }
+    }
+
+    private static final String COST_RESET_KEY = "cost.metrics.resetAt";
 
     /** JF-150: the {@code channelType} a scheduled task run's cost rows carry. */
     private static final String TASK_CHANNEL = "task";

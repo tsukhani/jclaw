@@ -517,6 +517,7 @@ DELETE  /api/metrics/latency/rows               ApiMetricsController.clearLatenc
 POST    /api/metrics/web-vitals                 ApiMetricsController.webVitals
 # Cost is durable — aggregates persisted Message.usageJson across conversations
 GET     /api/metrics/cost                       ApiMetricsController.cost
+DELETE  /api/metrics/cost                       ApiMetricsController.resetCost
 GET     /api/metrics/db-pool                    ApiMetricsController.dbPool
 GET     /api/metrics/jvm                        ApiMetricsController.jvm
 GET     /api/metrics/logs                       ApiMetricsController.logs

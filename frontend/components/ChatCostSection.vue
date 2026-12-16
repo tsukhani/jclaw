@@ -5,13 +5,9 @@
  * usage and cost across all conversations matching the operator's filter
  * combination of agent + channel + time window.
  *
- * <p>Two visual contrasts with Chat Performance kept deliberately:
- * <ul>
- *   <li>No reset button. Cost is durable persisted data; mixing the
- *       reset affordance from the latency section would mislead.</li>
- *   <li>Time window selector (7d/30d/all-time). Latency is in-memory
- *       and trivially "current"; cost spans whatever history exists.</li>
- * </ul>
+ * <p>Its reset (JF-1204) deletes nothing, unlike Chat Performance's and Chat Compression's: the usage records are the
+ * replies' own, which compaction and routing read too, so the server only moves the point it counts from, and the
+ * panel says when that is. The time window (7d/30d/all-time) spans whatever history exists after it.
  *
  * <p>Single fetch per window change; agent + channel filter changes are
  * client-side over the loaded rows. Keeps filter switches instant and
@@ -19,9 +15,10 @@
  */
 import {
   ArrowDownTrayIcon, ChartBarIcon, ChevronDownIcon, ChevronUpIcon,
-  InformationCircleIcon, TableCellsIcon,
+  InformationCircleIcon, TableCellsIcon, TrashIcon,
 } from '@heroicons/vue/24/outline'
 import type { Agent } from '~/types/api'
+import { formatDateTime } from '~/utils/schedule'
 import {
   computeFleetCost,
   formatCostUsd,
@@ -36,6 +33,8 @@ import {
 
 interface CostResponse {
   since: string
+  /** When the operator last reset the panel (JF-1204); the server counts no usage before it. */
+  resetAt?: string | null
   rows: FleetCostRow[]
 }
 
@@ -195,6 +194,17 @@ watch(pending, (p) => {
 // bottom keeps refresh() callable from outside.
 
 const rows = computed<FleetCostRow[]>(() => costData.value?.rows ?? [])
+
+const resetAt = computed(() => costData.value?.resetAt ?? null)
+const resetting = ref(false)
+const { saveError: resetError, attempt } = useSaveAttempt()
+
+async function resetCost() {
+  if (resetting.value) return
+  resetting.value = true
+  if (await attempt(() => $fetch('/api/metrics/cost', { method: 'DELETE' }))) await refresh()
+  resetting.value = false
+}
 
 // JCLAW-280: provider modality + monthly subscription price. Drives the
 // per-token vs subscription partition of the Chat Cost dashboard. Defaults
@@ -1126,8 +1136,32 @@ defineExpose({ refresh })
           />
           <span>CSV</span>
         </button>
+        <button
+          type="button"
+          title="Reset chat cost"
+          aria-label="Reset chat cost"
+          class="p-1.5 text-fg-muted hover:text-red-600 dark:hover:text-red-400 disabled:opacity-40"
+          :disabled="resetting"
+          @click="resetCost"
+        >
+          <TrashIcon
+            class="w-4 h-4"
+            aria-hidden="true"
+          />
+        </button>
       </div>
     </div>
+    <ApiErrorAlert
+      :error="resetError"
+      class="px-4 py-2.5"
+    />
+    <p
+      v-if="resetAt"
+      class="px-4 pt-3 text-xs text-fg-muted"
+      data-testid="cost-reset-at"
+    >
+      Counting from {{ formatDateTime(resetAt) }}, when these figures were last reset.
+    </p>
 
     <!-- Body reserves its last-known height: this panel grew 137px -> 1349px on
          load, shoving every panel below it down the page. See useStableHeight. -->
