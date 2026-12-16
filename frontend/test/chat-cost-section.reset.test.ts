@@ -100,3 +100,52 @@ describe('ChatCostSection — reset (JF-1204)', () => {
     expect(wrapper.find('[data-testid="cost-reset-at"]').exists()).toBe(false)
   })
 })
+
+describe('ChatCostSection — the subscription fee after a reset (JF-1204)', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000
+
+  /** A $100/month subscription with no usage since a reset `daysAgo` days back, or no reset at all. */
+  async function mountWithReset(daysAgo: number | null) {
+    const resetAt = daysAgo === null ? null : new Date(Date.now() - daysAgo * DAY_MS).toISOString()
+    disposers.push(registerEndpoint('/api/providers', () => [
+      { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100,
+        supportedModalities: ['SUBSCRIPTION'] },
+    ]))
+    disposers.push(registerEndpoint('/api/metrics/cost', () => ({ since: resetAt ?? '2026-11-16T00:00:00Z', resetAt, rows: [] })))
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: AGENTS } })
+    await flushPromises()
+    return wrapper
+  }
+
+  async function feeIn(wrapper: Awaited<ReturnType<typeof mountWithReset>>, window: '7d' | '30d' | 'All') {
+    await wrapper.findAll('button').find(b => b.text() === window)!.trigger('click')
+    await flushPromises()
+    return wrapper.find('[data-testid="subscription-no-usage-row"]').findAll('td').at(-1)!.text()
+  }
+
+  it('charges each window its full length without a reset', async () => {
+    const wrapper = await mountWithReset(null)
+    expect(await feeIn(wrapper, '7d')).toBe('$23.33')
+    expect(await feeIn(wrapper, '30d')).toBe('$100')
+    expect(await feeIn(wrapper, 'All')).toBe('$100')
+  })
+
+  it('charges a window that reaches back past the reset only from the reset', async () => {
+    const wrapper = await mountWithReset(3)
+    expect(await feeIn(wrapper, '7d')).toBe('$10')
+    expect(await feeIn(wrapper, '30d')).toBe('$10')
+    expect(await feeIn(wrapper, 'All')).toBe('$10')
+  })
+
+  it('charges a window that starts after the reset its full length', async () => {
+    const wrapper = await mountWithReset(10)
+    expect(await feeIn(wrapper, '7d')).toBe('$23.33')
+    expect(await feeIn(wrapper, '30d')).toBe('$33.33')
+  })
+
+  it('charges nothing right after a reset', async () => {
+    const wrapper = await mountWithReset(0)
+    expect(await feeIn(wrapper, '30d')).toBe('$0')
+    expect(await feeIn(wrapper, 'All')).toBe('$0')
+  })
+})

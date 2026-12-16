@@ -436,6 +436,8 @@ watchEffect(() => {
   if (!subscriptionFilterable.value) selectedSubscriptionProvider.value = null
 })
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
 // Window length in days — used to pro-rate the subscription monthly fee.
 // For the "all time" window we fall back to the full row set's earliest
 // timestamp (not just subscription rows): the operator is asking "how
@@ -443,9 +445,16 @@ watchEffect(() => {
 // in terms of subscription-only data would understate the window when
 // the operator has months of per-token activity but only recently
 // started a subscription.
+//
+// After a reset (JF-1204) the fee, like the usage, counts only from the reset point, so a window
+// reaching back past it is cut there and All starts there. costData is read here rather than
+// through resetAt so that each refetch recomputes the days since the reset.
 const windowDays = computed(() => {
-  if (selectedWindow.value === '7d') return 7
-  if (selectedWindow.value === '30d') return 30
+  const resetMs = Date.parse(costData.value?.resetAt ?? '')
+  const sinceReset = Number.isFinite(resetMs) ? Math.max(0, Date.now() - resetMs) / DAY_MS : Infinity
+  if (selectedWindow.value === '7d') return Math.min(7, sinceReset)
+  if (selectedWindow.value === '30d') return Math.min(30, sinceReset)
+  if (sinceReset !== Infinity) return sinceReset
   const allRows = rows.value
   if (allRows.length === 0) return 30
   let earliest = Date.now()
@@ -454,7 +463,7 @@ const windowDays = computed(() => {
     if (!Number.isNaN(t) && t < earliest) earliest = t
   }
   const spanMs = Math.max(0, Date.now() - earliest)
-  return Math.max(1, spanMs / (24 * 60 * 60 * 1000))
+  return Math.max(1, spanMs / DAY_MS)
 })
 
 // Pro-rated subscription accrual = sum of monthly fees across every
