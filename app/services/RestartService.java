@@ -228,7 +228,8 @@ public final class RestartService {
      * Launch the restart. The operator's spawns the helper before returning — this JVM keeps serving until the
      * helper's {@code play stop} arrives a couple of seconds later. An agent's, while the turn that asked still runs
      * in {@code askingConversationId}, returns at once and spawns it when that turn ends, or after
-     * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused.
+     * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused. That turn's end holds its
+     * conversation, so what waits there stays in line for the next boot.
      *
      * @param agent the agent whose turn asked, by name, or null for the operator; the WARN line the old JVM writes
      *              last names who asked
@@ -252,18 +253,24 @@ public final class RestartService {
         // out why the instance went away.
         var warning = "Restarting at the request of " + requestedBy + " — handing off to jclaw.sh";
         var plan = plan();
-        var turn = askingConversationId == null ? null : runningTurn(askingConversationId);
-        if (askingConversationId != null && turn != null) {
-            if (spawnerForTest == null && Play.runningInTestMode()) throw new IllegalStateException(TEST_MODE_REFUSAL);
-            var wait = new TurnWait(plan, warning, agent, askingConversationId, turn,
-                    System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos());
-            claimHandOff(wait);
-            EventLogger.info(CATEGORY, "A restart asked for by " + requestedBy + " starts once the turn that asked for "
-                    + "it ends, or in " + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toSeconds() + " s");
-            scheduleCheck(wait);
+        if (askingConversationId == null || runningTurn(askingConversationId) == null) {
+            return handOff(plan, warning, SystemEvents.Kind.RESTART, agent, askingConversationId, null);
+        }
+        if (spawnerForTest == null && Play.runningInTestMode()) throw new IllegalStateException(TEST_MODE_REFUSAL);
+        claimHandOff();
+        var turn = ConversationQueue.holdAtTurnEnd(askingConversationId);
+        if (turn == null) {
+            // The turn ended since it was read: hand off now, under the hold just claimed.
+            launch(plan, warning, SystemEvents.Kind.RESTART, agent, askingConversationId, null);
             return plan;
         }
-        return handOff(plan, warning, SystemEvents.Kind.RESTART, agent, askingConversationId, null);
+        var wait = new TurnWait(plan, warning, agent, askingConversationId, turn,
+                System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos());
+        startWaiting(wait);
+        EventLogger.info(CATEGORY, "A restart asked for by " + requestedBy + " starts once the turn that asked for "
+                + "it ends, or in " + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toSeconds() + " s");
+        scheduleCheck(wait);
+        return plan;
     }
 
     /**
@@ -278,8 +285,8 @@ public final class RestartService {
     }
 
     /**
-     * The id of the turn running in {@code conversationId}, or null when none is. A turn's end releases the
-     * conversation, or hands it to the next queued message under a new id, only once its reply is saved.
+     * The id of the turn running in {@code conversationId}, or null when none is. The marked turn's end, which comes
+     * only once its reply is saved, leaves the conversation held by no turn ({@link ConversationQueue#holdAtTurnEnd}).
      */
     private static @Nullable Long runningTurn(Long conversationId) {
         return ConversationQueue.ownerTurn(conversationId, ConversationQueue.currentGeneration(conversationId));
@@ -314,6 +321,7 @@ public final class RestartService {
                 launch(wait.plan(), wait.warning(), SystemEvents.Kind.RESTART, wait.agent(), wait.conversationId(),
                         null);
             } catch (IOException | RuntimeException e) {
+                ConversationQueue.releaseTurnEndHold(wait.conversationId());
                 EventLogger.error(CATEGORY, "The restart could not start after the turn that asked for it ended, so "
                         + "JClaw stays up", e.toString());
             }
@@ -342,7 +350,7 @@ public final class RestartService {
      */
     private static Plan handOff(Plan plan, String warning, SystemEvents.@Nullable Kind kind, @Nullable String agent,
                                 @Nullable Long askingConversationId, @Nullable String detail) throws IOException {
-        claimHandOff(null);
+        claimHandOff();
         launch(plan, warning, kind, agent, askingConversationId, detail);
         return plan;
     }
@@ -372,13 +380,15 @@ public final class RestartService {
         }
     }
 
-    /** @param wait the agent's restart that waits for its turn under this hold, or null for one launched now */
-    private static synchronized void claimHandOff(@Nullable TurnWait wait) {
+    private static synchronized void claimHandOff() {
         var now = AppClock.now();
         if (handedOffAt != null && now.isBefore(handedOffAt.plus(HAND_OFF_HOLD))) {
             throw new IllegalStateException(HAND_OFF_UNDER_WAY);
         }
         handedOffAt = now;
+    }
+
+    private static synchronized void startWaiting(TurnWait wait) {
         waiting = wait;
     }
 
@@ -412,10 +422,15 @@ public final class RestartService {
 
     /**
      * Ends the hold a stubbed hand-off left, so the next test's restart is not refused as under way, and drops a
-     * restart still waiting for its turn, so it never hands off into a later test.
+     * restart still waiting for its turn, so it never hands off into a later test, and lets its conversation go.
      */
     public static void resetHandOffForTest() {
+        @Nullable TurnWait dropped;
+        synchronized (RestartService.class) {
+            dropped = waiting;
+        }
         releaseHandOff();
+        if (dropped != null) ConversationQueue.releaseTurnEndHold(dropped.conversationId());
     }
 
     /**

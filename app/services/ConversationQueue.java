@@ -339,6 +339,10 @@ public class ConversationQueue {
         long markerOwedTo;
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
         int holds;
+        /** Whether a restart waits for the running turn: its end holds the conversation ({@link #holdAtTurnEnd}). */
+        boolean holdAtTurnEnd;
+        /** The generation of the hold the marked turn's end left; 0 when none. */
+        long turnEndHold;
         /**
          * How many {@link #clearWaiting}, {@link #dropWaiting}, {@link #cancel(Long, long)}, {@link #cancelFromChat}
          * and {@link #takeSteered} calls took a message out of the line. A read after one lists fewer messages while
@@ -1073,7 +1077,7 @@ public class ConversationQueue {
         } else if (markerOwed) {
             // Announces nothing: still busy, until the request's transaction ends, which may already have handed it on.
         } else if (release.handed().isEmpty()) {
-            announceBusy(conversationId, false);
+            if (!release.held()) announceBusy(conversationId, false);
         } else {
             // The message left the queue: every tab open on the conversation reads it again. Ahead of the run, as
             // afterChange does, so the run's own release, announced on its thread, comes last.
@@ -1085,7 +1089,9 @@ public class ConversationQueue {
         return OperatorStop.STOPPED;
     }
 
-    private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
+    /** @param held whether a restart holds the conversation now (JF-1188), so it stays busy */
+    private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped,
+                               boolean held) {}
 
     /** @param listed whether the owner's request was listed */
     private record StopListing(boolean listed, @Nullable RuntimeException failure) {
@@ -1151,17 +1157,22 @@ public class ConversationQueue {
             state.ownerMessage = null;
             state.ownerStartedAt = null;
             var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<Waiting>of();
-            return new StopRelease(List.of(), handedGeneration, dropped);
+            return new StopRelease(List.of(), handedGeneration, dropped, false);
+        }
+        if (state.holdAtTurnEnd) {
+            var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<Waiting>of();
+            holdAfterTurn(state);
+            return new StopRelease(List.of(), state.generation, dropped, true);
         }
         if (!stopDropsQueue(channelType) && state.hasRunnable()) {
             // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
             var handed = handOver(state);
-            return new StopRelease(handed, state.generation, List.of());
+            return new StopRelease(handed, state.generation, List.of(), false);
         }
         // Paused requests stay: a stop runs only what the operator has not held back (JF-228).
         var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<Waiting>of();
         state.finishProcessing();
-        return new StopRelease(List.of(), 0, dropped);
+        return new StopRelease(List.of(), 0, dropped, false);
     }
 
     /**
@@ -1198,23 +1209,72 @@ public class ConversationQueue {
         long held;
         synchronized (state) {
             if (state.processing) return NOT_ACQUIRED;
-            noteBusy(state);
-            // Unstamped: evictIdle never takes a processing state, and the drain that ends the hold stamps it.
-            state.processing = true;
-            state.holds = 1;
-            state.ownerCancel = null;
-            state.ownerTurn = 0;
-            state.ownerNotice = null;
-            state.ownerSender = null;
-            state.ownerRequestPending = false;
-            state.ownerRequestWriting = false;
-            state.ownerMessage = null;
-            state.ownerStartedAt = null;
-            state.generation = GENERATIONS.incrementAndGet();
-            held = state.generation;
+            held = becomeHeld(state);
         }
         announceBusy(conversationId, true);
         return held;
+    }
+
+    /** Under the state lock: processing, owned by no turn but by one hold, at a fresh generation, which it returns. */
+    private static long becomeHeld(QueueState state) {
+        noteBusy(state);
+        // Unstamped: evictIdle never takes a processing state, and the drain that ends the hold stamps it.
+        state.processing = true;
+        state.holds = 1;
+        state.ownerCancel = null;
+        state.ownerTurn = 0;
+        state.ownerNotice = null;
+        state.ownerSender = null;
+        state.ownerRequestPending = false;
+        state.ownerRequestWriting = false;
+        state.ownerReplySaved = false;
+        state.ownerMessage = null;
+        state.ownerStartedAt = null;
+        state.generation = GENERATIONS.incrementAndGet();
+        return state.generation;
+    }
+
+    /**
+     * Marks the turn running in {@code conversationId} as the one a restart waits for (JF-1188). However that turn ends,
+     * finished, failed or stopped, its end holds the conversation rather than handing it to what waits: the stored
+     * requests stay in line for the next boot to run after its "back" notice, and one sent before JClaw stops queues
+     * behind them.
+     *
+     * @return the id of the turn marked, or null when no turn runs there and nothing was marked
+     */
+    public static @Nullable Long holdAtTurnEnd(Long conversationId) {
+        var state = queues.get(conversationId);
+        if (state == null) return null;
+        synchronized (state) {
+            if (stoppableFlag(state) == null) return null;
+            state.holdAtTurnEnd = true;
+            return state.ownerTurn;
+        }
+    }
+
+    /**
+     * Undoes {@link #holdAtTurnEnd} for a restart that did not happen: a turn still running ends as any does, and the
+     * hold its end left hands the conversation to what waits, or releases it.
+     */
+    public static void releaseTurnEndHold(Long conversationId) {
+        var state = queues.get(conversationId);
+        if (state == null) return;
+        long held;
+        synchronized (state) {
+            state.holdAtTurnEnd = false;
+            held = state.turnEndHold;
+            state.turnEndHold = 0;
+        }
+        if (held != 0) releaseHold(conversationId, held);
+    }
+
+    /**
+     * Under the state lock, at the end of the turn {@link #holdAtTurnEnd} marked: held at a fresh generation, which the
+     * ended turn's own late release cannot match.
+     */
+    private static void holdAfterTurn(QueueState state) {
+        state.holdAtTurnEnd = false;
+        state.turnEndHold = becomeHeld(state);
     }
 
     /** End a hold at {@code generation}: what queued behind it runs, or the conversation is released. */
@@ -1524,7 +1584,9 @@ public class ConversationQueue {
             if (state.ownerReplySaved) recordAnswered(state);
             unrun = takeUnrunKind(state);
 
-            if (state.hasRunnable()) {
+            if (state.holdAtTurnEnd) {
+                holdAfterTurn(state);
+            } else if (state.hasRunnable()) {
                 handed = handOver(state);
             } else {
                 // Nothing to do, or only paused requests — release ownership. The next inbound message will re-acquire via tryAcquire.
@@ -1653,7 +1715,12 @@ public class ConversationQueue {
             }
             state.lastActivityMs = System.currentTimeMillis();
             unrun = takeUnrunKind(state);
-            released = state.finishProcessing();
+            if (state.holdAtTurnEnd) {
+                holdAfterTurn(state);
+                released = false;
+            } else {
+                released = state.finishProcessing();
+            }
         }
         if (released) announceBusy(conversationId, false);
         if (unrun != null) SideConversations.takenOut(conversationId, List.of(unrun));

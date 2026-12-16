@@ -274,6 +274,17 @@ class RestartServiceTest extends UnitTest {
         return main;
     }
 
+    /** Sends {@code text} to {@code conversationId} while a turn or a hold owns it, so it waits in line. */
+    private static void queue(long conversationId, String text) {
+        assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(conversationId,
+                new ConversationQueue.QueuedMessage(text, "web", "admin", main()), null));
+    }
+
+    private static List<String> waiting(long conversationId) {
+        return ConversationQueue.waitingLine(conversationId, null, null, null).stream()
+                .map(w -> w.message().text()).toList();
+    }
+
     /** The recorded hand-offs as kind, agent and conversation: a deferred one is stamped by the real clock. */
     private static List<String> events() {
         return SystemEvents.allForTest().stream().map(e -> e.kind() + " " + e.agent() + " " + e.conversationId())
@@ -419,26 +430,39 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aTurnThatHandsItsConversationToTheNextMessageEndsTheWait() throws Exception {
+    void whatWaitsBehindTheAskingTurnStaysInLineForTheNextBoot() throws Exception {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         long conversation = ASKING + 2;
         var generation = holdTurn(conversation);
-        assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(conversation,
-                new ConversationQueue.QueuedMessage("queued behind", "web", "admin", main()), null));
-        try {
-            RestartService.requestRestart("main", conversation);
-            Thread.sleep(400);
-            assertEquals(List.of(), spawned, "the turn that asked still runs");
+        queue(conversation, "queued behind");
+        RestartService.requestRestart("main", conversation);
+        Thread.sleep(400);
+        assertEquals(List.of(), spawned, "the turn that asked still runs");
 
-            var next = ConversationQueue.drain(conversation, generation);
+        var next = ConversationQueue.drain(conversation, generation);
 
-            assertEquals(List.of("queued behind"), next.stream().map(ConversationQueue.QueuedMessage::text).toList());
-            awaitSize(spawned, 1);
-            assertTrue(ConversationQueue.isBusy(conversation), "the next message's turn is the one the stop cuts off");
-        } finally {
-            ConversationQueue.releaseOwnership(conversation, generation);
-        }
+        assertEquals(List.of(), next, "the asking turn's end starts nothing the stop would cut off");
+        awaitSize(spawned, 1);
+        queue(conversation, "sent before the stop");
+        assertEquals(List.of("queued behind", "sent before the stop"), waiting(conversation));
+        assertTrue(ConversationQueue.isBusy(conversation), "held, so a send queues rather than starts a turn");
+    }
+
+    @Test
+    void theAskingTurnStoppedWhileTheRestartWaitsLeavesWhatWaitsInLine() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 7;
+        holdTurn(conversation);
+        queue(conversation, "queued behind");
+        RestartService.requestRestart("main", conversation);
+
+        assertTrue(ConversationQueue.stop(conversation));
+
+        awaitSize(spawned, 1);
+        assertEquals(List.of("queued behind"), waiting(conversation), "the stop handed the conversation to nothing");
+        assertTrue(ConversationQueue.isBusy(conversation));
     }
 
     @Test
@@ -459,6 +483,9 @@ class RestartServiceTest extends UnitTest {
         } finally {
             ConversationQueue.releaseOwnership(conversation, generation);
         }
+        queue(conversation, "sent as the turn ended");
+        assertEquals(List.of("sent as the turn ended"), waiting(conversation),
+                "a turn ending after the wait ran out still holds what waits");
     }
 
     @Test
@@ -522,6 +549,7 @@ class RestartServiceTest extends UnitTest {
         assertEquals(1, attempts.size());
         assertEquals(List.of(), events(),
                 "JClaw stays up, so no later boot tells anyone about a restart that never ran");
+        assertFalse(ConversationQueue.isBusy(conversation), "JClaw stays up, so the held conversation is let go");
         var spawned = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         RestartService.requestRestart(null, null);
