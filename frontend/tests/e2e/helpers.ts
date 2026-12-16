@@ -102,15 +102,17 @@ export async function gotoPage(page: Page, path: string) {
  * Type a query into a FilterBar and commit it.
  *
  * Addressed by aria-label, not placeholder: FilterBar swaps its placeholder to
- * "Add filter..." once any chip is committed (FilterBar.vue:211), so a
- * placeholder locator silently stops matching after the first filter.
+ * "Add filter..." once any chip is committed, so a placeholder locator silently
+ * stops matching after the first filter. Nor by role: the input is a combobox
+ * on a page that offers value suggestions (Conversations' tags) and a textbox
+ * elsewhere.
  *
  * The Enter press is load-bearing too — FilterBar parses its facet grammar on
  * submit, not on input, so a fill() alone leaves every row on screen and an
  * assertion on the filtered count passes or fails by accident.
  */
 export function filterInput(page: Page) {
-  return page.getByRole('textbox', { name: 'Filter query' })
+  return page.getByRole('search').getByLabel('Filter query', { exact: true })
 }
 
 export async function applyFilter(page: Page, query: string) {
