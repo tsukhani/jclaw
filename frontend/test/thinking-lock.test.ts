@@ -66,7 +66,7 @@ describe('resolveThinkingLock', () => {
     })
 
     it('does not lock openai/gpt-5 on any provider', () => {
-      expect(resolveThinkingLock('openai', 'gpt-5').locked).toBe(false)
+      expect(resolveThinkingLock('together', 'openai/gpt-5').locked).toBe(false)
       expect(resolveThinkingLock('openrouter', 'openai/gpt-5').locked).toBe(false)
     })
   })
@@ -78,7 +78,7 @@ describe('resolveThinkingLock', () => {
 
     it('locks any model with alwaysThinks=true regardless of provider', () => {
       const model = { id: 'o1', alwaysThinks: true, supportsThinking: true }
-      const r = resolveThinkingLock('openai', 'o1', model)
+      const r = resolveThinkingLock('openrouter', 'openai/o1', model)
       expect(r.locked).toBe(true)
       expect(r.reason).toMatch(/always thinks/i)
     })
@@ -111,7 +111,7 @@ describe('resolveThinkingLock', () => {
     it('does not lock when model arg is omitted', () => {
       // Backwards-compat: callers that don't pass a model fall through to
       // the provider-integration check only.
-      expect(resolveThinkingLock('openai', 'o1').locked).toBe(false)
+      expect(resolveThinkingLock('openrouter', 'openai/o1').locked).toBe(false)
     })
   })
 

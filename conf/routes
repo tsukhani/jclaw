@@ -429,7 +429,7 @@ POST    /api/telemetry/test                     ApiTelemetryController.test
 # Circuit breakers (JCLAW-1170). GET is every registered breaker's state — the panel that
 # makes an open breaker visible, since turning calls away improves the latency graphs. The
 # two POSTs are the operator's handle: isolate a subsystem, or restore one. Both take
-# {"name": "llm:openai"} rather than a path segment, so a registry name's colon never has
+# {"name": "llm:openrouter"} rather than a path segment, so a registry name's colon never has
 # to survive URL encoding.
 GET     /api/breakers                           ApiBreakersController.list
 POST    /api/breakers/trip                      ApiBreakersController.trip

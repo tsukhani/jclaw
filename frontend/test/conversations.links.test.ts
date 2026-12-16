@@ -45,7 +45,7 @@ let linkReply: Reply = () => ({ links: [] })
 let groupsReply: Reply = () => groups
 
 registerEndpoint('/api/agents', () => [
-  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openai', modelId: 'gpt-4.1' },
+  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' },
 ])
 registerEndpoint('/api/config', () => ({ entries: [] }))
 registerEndpoint('/api/conversations', {

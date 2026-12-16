@@ -281,7 +281,6 @@ const configuredSubscriptionProviders = computed(() => {
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   'ollama-cloud': 'Ollama Cloud',
   'openrouter': 'OpenRouter',
-  'openai': 'OpenAI',
   'together': 'TogetherAI',
   'ollama-local': 'Ollama Local',
   'lm-studio': 'LM Studio',
@@ -896,7 +895,7 @@ const PROVIDER_PALETTE = [
  * rather than by name-hash — the user-facing guarantee is that any two
  * distinct providers in *the operator's actual setup* get different
  * colors (which a hash can't guarantee: real-world strings like
- * "ollama-cloud" and "openai" collide on small palettes). Alphabetical
+ * "ollama-cloud" and "openrouter" can collide on small palettes). Alphabetical
  * sort makes the assignment deterministic regardless of /api/providers
  * response order. Adding a new provider can shift colors of providers
  * alphabetically after it; acceptable for a setup that changes rarely.

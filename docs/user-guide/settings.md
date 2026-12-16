@@ -405,7 +405,7 @@ The most important section. Each row is a model provider JClaw can talk to:
 - **LM Studio, vLLM, llama.cpp**: other self-hosted, OpenAI-compatible servers running on your own hardware. Set the base URL (vLLM defaults to `http://localhost:8000/v1`, llama.cpp to `http://localhost:8080/v1`); no API key needed. With Ollama Local these make up the **Local** group of the provider list.
 - **OpenRouter, TogetherAI**: aggregators serving many vendors' models. Same shape: base URL + API key.
 
-Those are the rows a new install starts with. Any other OpenAI-compatible provider gets a card of its own once you write its `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config`. OpenAI's own API is no longer a built-in row, so this is also how you add it.
+Those are the rows a new install starts with. Any other OpenAI-compatible provider gets a card of its own once you write its `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config`.
 
 For each provider you can:
 

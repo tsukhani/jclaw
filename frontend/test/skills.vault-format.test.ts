@@ -77,7 +77,7 @@ function setupApi(skills?: unknown[]) {
   ])
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5', enabled: true, isMain: true },
-    { id: 5, name: 'finance', modelProvider: 'openai', modelId: 'gpt-5-mini', enabled: true },
+    { id: 5, name: 'finance', modelProvider: 'openrouter', modelId: 'gpt-5-mini', enabled: true },
     { id: 7, name: 'research', modelProvider: 'ollama', modelId: 'qwen3:32b', enabled: true },
   ])
   const agentSkills = {

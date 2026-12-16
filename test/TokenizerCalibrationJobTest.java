@@ -30,7 +30,7 @@ class TokenizerCalibrationJobTest extends UnitTest {
     @Test
     void parseSampleSkipsModelMatched() {
         var json = """
-                { "modelProvider":"openai", "modelId":"gpt-4o",
+                { "modelProvider":"openrouter", "modelId":"openai/gpt-4o",
                   "prompt":1000, "jtokkitPrompt":1010,
                   "jtokkitModelMatched": true }
                 """;

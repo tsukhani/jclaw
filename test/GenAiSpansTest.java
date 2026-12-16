@@ -131,7 +131,7 @@ class GenAiSpansTest extends UnitTest {
     }
 
     private static OpenAiProvider provider(String baseUrl) {
-        return new OpenAiProvider(new ProviderConfig("OpenAI", baseUrl, "sk-test", List.of()));
+        return new OpenAiProvider(new ProviderConfig("OpenRouter", baseUrl, "sk-test", List.of()));
     }
 
     private static OkHttpClient canned(int code, String body) {
@@ -181,7 +181,7 @@ class GenAiSpansTest extends UnitTest {
                 "the model call nests under the turn");
         var a = chat.getAttributes();
         assertEquals("chat", a.get(GenAiAttributes.GEN_AI_OPERATION_NAME));
-        assertEquals("openai", a.get(GenAiAttributes.GEN_AI_PROVIDER_NAME));
+        assertEquals("openrouter", a.get(GenAiAttributes.GEN_AI_PROVIDER_NAME));
         assertEquals("gpt-x", a.get(GenAiAttributes.GEN_AI_REQUEST_MODEL));
         assertEquals("gpt-x-2024", a.get(GenAiAttributes.GEN_AI_RESPONSE_MODEL));
         assertEquals("chatcmpl-1", a.get(GenAiAttributes.GEN_AI_RESPONSE_ID));
@@ -219,7 +219,7 @@ class GenAiSpansTest extends UnitTest {
         assertEquals(5.0, output.getFirst().getSum());
         for (var point : List.of(input.getFirst(), output.getFirst())) {
             assertEquals(1L, point.getCount());
-            assertEquals("openai", point.getAttributes().get(GenAiAttributes.GEN_AI_PROVIDER_NAME));
+            assertEquals("openrouter", point.getAttributes().get(GenAiAttributes.GEN_AI_PROVIDER_NAME));
             assertEquals("gpt-x", point.getAttributes().get(GenAiAttributes.GEN_AI_REQUEST_MODEL));
             assertNull(point.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("gen_ai.token.type")));
             assertTrue(point.getBoundaries().contains(4.0), () -> "semconv buckets on tokens: " + point.getBoundaries());
@@ -315,14 +315,14 @@ class GenAiSpansTest extends UnitTest {
         call.succeeded();
     }
 
-    private static ProviderConfig openAiAt(String host) {
-        return new ProviderConfig("OpenAI", "https://" + host + "/v1", "sk-test", List.of());
+    private static ProviderConfig providerAt(String host) {
+        return new ProviderConfig("OpenRouter", "https://" + host + "/v1", "sk-test", List.of());
     }
 
     @Test
     void aFrameWithoutOutputIsNotAFirstChunk() {
         var spans = OtelRuntime.captureForTest(() -> FRAMES_WITHOUT_OUTPUT.forEach((label, frame) ->
-                stream(openAiAt("silent.example.test"), label, frame)));
+                stream(providerAt("silent.example.test"), label, frame)));
         FRAMES_WITHOUT_OUTPUT.keySet().forEach(label ->
                 assertNull(one(spans, "chat " + label).getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK),
                         label));
@@ -331,7 +331,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aFrameWithoutOutputRecordsNoFirstChunkMetric() {
         var metrics = OtelRuntime.captureMetricsForTest(() -> FRAMES_WITHOUT_OUTPUT.forEach((label, frame) ->
-                stream(openAiAt("silent-metric.example.test"), label, frame)));
+                stream(providerAt("silent-metric.example.test"), label, frame)));
         assertEquals(FRAMES_WITHOUT_OUTPUT.size(),
                 hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_DURATION_NAME, "silent-metric.example.test").size());
         assertNoSeries(metrics, "silent-metric.example.test", GenAiMetrics.GEN_AI_CLIENT_INFERENCE_TIME_TO_FIRST_CHUNK_NAME);
@@ -340,7 +340,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aFrameWithOutputIsAFirstChunk() {
         var spans = OtelRuntime.captureForTest(() -> FRAMES_WITH_OUTPUT.forEach((label, frame) ->
-                stream(openAiAt("speaks.example.test"), label, frame)));
+                stream(providerAt("speaks.example.test"), label, frame)));
         FRAMES_WITH_OUTPUT.keySet().forEach(label ->
                 assertNotNull(one(spans, "chat " + label).getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK),
                         label));
@@ -349,7 +349,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aFrameWithOutputRecordsAFirstChunkMetric() {
         var metrics = OtelRuntime.captureMetricsForTest(() -> FRAMES_WITH_OUTPUT.forEach((label, frame) ->
-                stream(openAiAt("speaks-metric.example.test"), label, frame)));
+                stream(providerAt("speaks-metric.example.test"), label, frame)));
         assertEquals(FRAMES_WITH_OUTPUT.size(),
                 hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_TIME_TO_FIRST_CHUNK_NAME, "speaks-metric.example.test").size());
     }
@@ -357,7 +357,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void firstChunkTimeRunsToTheFirstFrameWithOutputAndNoFurther() {
         var spans = OtelRuntime.captureForTest(() -> {
-            var call = GenAiSpans.start(openAiAt("paced.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
+            var call = GenAiSpans.start(providerAt("paced.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
             call.chunk(FRAMES_WITHOUT_OUTPUT.get("an empty start"));
             pause();
             call.chunk(FRAMES_WITH_OUTPUT.get("text"));
@@ -406,7 +406,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aCallThatFailsAfterReportingUsageRecordsThoseTokensWithTheErrorType() {
         var metrics = OtelRuntime.captureMetricsForTest(() -> {
-            var call = GenAiSpans.start(openAiAt("fails.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
+            var call = GenAiSpans.start(providerAt("fails.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
             call.response("chatcmpl-f", "gpt-x-2024", USAGE, List.of());
             call.failed(new IllegalStateException("stream died after its usage chunk"));
         });
@@ -420,7 +420,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aCallThatFailsBeforeAnyUsageRecordsZeroTokensWithTheErrorType() {
         var metrics = OtelRuntime.captureMetricsForTest(() ->
-                GenAiSpans.start(openAiAt("fails-early.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
+                GenAiSpans.start(providerAt("fails-early.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
                         .failed(new IllegalStateException("refused")));
         assertFailedPoint(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_OPERATION_INPUT_TOKENS_NAME, "fails-early.example.test", 0.0);
         assertFailedPoint(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_OPERATION_OUTPUT_TOKENS_NAME, "fails-early.example.test", 0.0);
@@ -429,7 +429,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aSuccessfulCallWithoutUsageRecordsNoTokens() {
         var metrics = OtelRuntime.captureMetricsForTest(() ->
-                GenAiSpans.start(openAiAt("no-usage.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null).succeeded());
+                GenAiSpans.start(providerAt("no-usage.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null).succeeded());
         assertEquals(1, hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_DURATION_NAME, "no-usage.example.test").size());
         assertNoSeries(metrics, "no-usage.example.test",
                 GenAiMetrics.GEN_AI_CLIENT_INFERENCE_OPERATION_INPUT_TOKENS_NAME,
@@ -437,7 +437,7 @@ class GenAiSpansTest extends UnitTest {
     }
 
     private static void failStream(String host, ChatCompletionChunk frame) {
-        var call = GenAiSpans.start(openAiAt(host), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
+        var call = GenAiSpans.start(providerAt(host), GenAiSpans.OPERATION_CHAT, "gpt-x", true, null);
         call.chunk(frame);
         call.failed(new IllegalStateException("stream died"));
     }
@@ -472,7 +472,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aChatCallThatFailsBeforeAnyFinishReasonReportsError() {
         var chat = one(OtelRuntime.captureForTest(() ->
-                GenAiSpans.start(openAiAt("no-finish.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
+                GenAiSpans.start(providerAt("no-finish.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
                         .failed(new IllegalStateException("refused"))), "chat gpt-x");
         assertEquals(List.of("error"), chat.getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS));
     }
@@ -487,7 +487,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aFailedEmbeddingsCallReportsNoFinishReason() {
         var span = one(OtelRuntime.captureForTest(() ->
-                GenAiSpans.start(openAiAt("embeds-no-finish.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null)
+                GenAiSpans.start(providerAt("embeds-no-finish.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null)
                         .failed(new IllegalStateException("refused"))), "embeddings embed-x");
         assertNull(span.getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS));
     }
@@ -495,7 +495,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aSuccessfulCallWithoutAFinishReasonReportsNone() {
         var chat = one(OtelRuntime.captureForTest(() ->
-                GenAiSpans.start(openAiAt("ok-no-finish.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
+                GenAiSpans.start(providerAt("ok-no-finish.example.test"), GenAiSpans.OPERATION_CHAT, "gpt-x", false, null)
                         .succeeded()), "chat gpt-x");
         assertNull(chat.getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS));
     }
@@ -542,7 +542,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void aFailedEmbeddingsCallRecordsItsReportedTokensWithTheErrorType() {
         var metrics = OtelRuntime.captureMetricsForTest(() -> {
-            var call = GenAiSpans.start(openAiAt("embeds-fail.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null);
+            var call = GenAiSpans.start(providerAt("embeds-fail.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null);
             call.response(null, "embed-x-2024", USAGE, List.of());
             call.failed(new IllegalStateException("died after reporting usage"));
         });
@@ -556,7 +556,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void anEmbeddingsCallThatFailsBeforeAnyUsageRecordsZeroTokensWithTheErrorType() {
         var metrics = OtelRuntime.captureMetricsForTest(() ->
-                GenAiSpans.start(openAiAt("embeds-early.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null)
+                GenAiSpans.start(providerAt("embeds-early.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null)
                         .failed(new IllegalStateException("refused")));
         assertFailedPoint(metrics, GenAiMetrics.GEN_AI_CLIENT_EMBEDDINGS_OPERATION_INPUT_TOKENS_NAME, "embeds-early.example.test", 0.0);
         assertNoInferenceMetrics(metrics, "embeds-early.example.test");
@@ -565,7 +565,7 @@ class GenAiSpansTest extends UnitTest {
     @Test
     void anEmbeddingsCallWithoutReportedUsageRecordsOnlyItsDuration() {
         var metrics = OtelRuntime.captureMetricsForTest(() ->
-                GenAiSpans.start(openAiAt("embeds-bare.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null).succeeded());
+                GenAiSpans.start(providerAt("embeds-bare.example.test"), GenAiSpans.OPERATION_EMBEDDINGS, "embed-x", false, null).succeeded());
         var duration = hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_EMBEDDINGS_DURATION_NAME, "embeds-bare.example.test");
         assertEquals(1, duration.size(), () -> "duration points: " + duration);
         assertNoSeries(metrics, "embeds-bare.example.test", GenAiMetrics.GEN_AI_CLIENT_EMBEDDINGS_OPERATION_INPUT_TOKENS_NAME);

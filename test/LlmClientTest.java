@@ -694,7 +694,7 @@ class LlmClientTest extends UnitTest {
 
     private static llm.OpenAiProvider openAiProvider() {
         return new llm.OpenAiProvider(new llm.LlmTypes.ProviderConfig(
-                "openai", "https://api.openai.com/v1", "sk-test", List.of()));
+                "custom-compat", "http://localhost:1234/v1", "sk-test", List.of()));
     }
 
     private static llm.LlmTypes.ChatRequest chatRequest(String model, List<llm.LlmTypes.ChatMessage> messages) {

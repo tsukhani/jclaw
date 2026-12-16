@@ -6,16 +6,16 @@ import Chat from '~/pages/chat.vue'
 function setupChatApi() {
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main-agent', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5', enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
-    { id: 2, name: 'secondary', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
+    { id: 2, name: 'secondary', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
   ])
   registerEndpoint('/api/config', () => ({
     entries: [
       { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
       { key: 'provider.ollama-cloud.apiKey', value: 'xxxx****' },
       { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com' },
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx****' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false}]' },
+      { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api' },
+      { key: 'provider.openrouter.apiKey', value: 'sk-xxxx****' },
+      { key: 'provider.openrouter.models', value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false}]' },
     ],
   }))
   registerEndpoint('/api/conversations', () => [

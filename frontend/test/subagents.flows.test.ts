@@ -74,8 +74,8 @@ function gateList(when: (query: Record<string, unknown>) => boolean): () => void
 }
 
 registerEndpoint('/api/agents', () => [
-  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openai', modelId: 'gpt-4.1' },
-  { id: 2, name: 'helper', enabled: true, isMain: false, modelProvider: 'openai', modelId: 'gpt-4.1' },
+  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' },
+  { id: 2, name: 'helper', enabled: true, isMain: false, modelProvider: 'openrouter', modelId: 'gpt-4.1' },
 ])
 registerEndpoint('/api/subagent-runs', {
   method: 'GET',

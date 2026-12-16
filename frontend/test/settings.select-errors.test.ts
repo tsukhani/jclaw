@@ -32,11 +32,11 @@ const openrouterAudioModels = JSON.stringify([
 
 function setupApi(entries: Record<string, string>) {
   register('/api/agents', () => [
-    { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4o', enabled: true, isMain: true, providerConfigured: true },
+    { id: 1, name: 'main', modelProvider: 'together', modelId: 'gpt-4o', enabled: true, isMain: true, providerConfigured: true },
   ])
   register('/api/channels', () => [])
   register('/api/providers', () => [
-    { name: 'openai', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
+    { name: 'together', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
   ])
   register('/api/ocr/status', () => ({ providers: [] }))
   register('/api/transcription/state', () => ({
@@ -110,8 +110,8 @@ describe('Settings — a select or input whose save fails shows the saved value 
       entries: { 'caption.provider': 'openrouter', 'caption.model': 'gpt-4o', 'provider.openrouter.apiKey': 'sk-or-****', 'provider.openrouter.models': gptModels } },
     { name: 'search recency filter', section: 'search', control: 'select[aria-label="Recency filter"]', choose: 'week', saved: 'month',
       entries: { 'search.perplexity.enabled': 'true', 'search.perplexity.apiKey': 'pplx-****', 'search.perplexity.recencyFilter': 'month' } },
-    { name: 'subagent model', section: 'subagents', picker: 'Subagent model', choose: 'openai::gpt-4.1', saved: 'openai::gpt-4o',
-      entries: { 'provider.openai.apiKey': 'sk-****', 'provider.openai.models': gptModels, 'subagent.modelProvider': 'openai', 'subagent.modelId': 'gpt-4o' } },
+    { name: 'subagent model', section: 'subagents', picker: 'Subagent model', choose: 'together::gpt-4.1', saved: 'together::gpt-4o',
+      entries: { 'provider.together.apiKey': 'sk-****', 'provider.together.models': gptModels, 'subagent.modelProvider': 'together', 'subagent.modelId': 'gpt-4o' } },
     { name: 'local ASR model', section: 'transcription', picker: 'ASR model', choose: 'base.en', saved: 'small.en',
       entries: { 'transcription.provider': 'whisper-local', 'transcription.localModel': 'small.en' } },
     { name: 'cloud transcription model', section: 'transcription', control: 'input[aria-label="Cloud transcription model"]', choose: 'gpt-4o-transcribe', saved: 'whisper-1',
@@ -180,9 +180,9 @@ describe('Settings — a two-write save that half-lands shows what was saved (JC
   it('subagent model whose model id write fails', async () => {
     const models = JSON.stringify([{ id: 'gpt-4o', name: 'GPT-4o' }])
     const store: Record<string, string> = {
-      'provider.openai.apiKey': 'sk-****', 'provider.openai.models': models,
+      'provider.together.apiKey': 'sk-****', 'provider.together.models': models,
       'provider.ollama-cloud.apiKey': 'oc-****', 'provider.ollama-cloud.models': JSON.stringify([{ id: 'gpt-4o', name: 'GPT-4o (cloud)' }]),
-      'subagent.modelProvider': 'openai', 'subagent.modelId': 'gpt-4o',
+      'subagent.modelProvider': 'together', 'subagent.modelId': 'gpt-4o',
     }
     setupApi(store)
     register('/api/config', {

@@ -78,8 +78,8 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
                             + "\"message\":{\"role\":\"assistant\",\"content\":\"a frame caption\"}}]}"))
                     .build());
         }
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("provider.video-summary-compat.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.video-summary-compat.apiKey", "test-key");
         ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
         ConfigService.set("provider.openrouter.apiKey", "test-key");
         ConfigService.set("caption.provider", "openrouter");
@@ -87,7 +87,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         ConfigService.clearCache();
         ProviderRegistry.refresh();
 
-        var agent = newAgent("openai", "gpt-4o-mini");
+        var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
         var parts = TextSummaryVideoAdapter.contentParts(att, agent);
@@ -108,7 +108,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required to sample frames");
         startCaptionServer();
         for (int i = 0; i < 4; i++) server.enqueue(noText());
-        var agent = newAgent("openai", "gpt-4o-mini");
+        var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
         var first = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
@@ -132,7 +132,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         server.enqueue(captioned("a red ball"));
         for (int i = 0; i < 3; i++) server.enqueue(noText());
         server.enqueue(captioned("A red ball is shown."));
-        var agent = newAgent("openai", "gpt-4o-mini");
+        var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
         var text = (String) TextSummaryVideoAdapter.contentParts(att, agent).get(0).get("text");
@@ -147,8 +147,8 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
     private void startCaptionServer() throws Exception {
         server = new MockWebServer();
         server.start();
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("provider.video-summary-compat.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.video-summary-compat.apiKey", "test-key");
         ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
         ConfigService.set("provider.openrouter.apiKey", "test-key");
         ConfigService.set("caption.provider", "openrouter");
@@ -176,7 +176,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
     }
 
     private MessageAttachment persistVideoAttachment(String summary) {
-        var agent = newAgent("openai", "gpt-4o-mini");
+        var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = attachmentFor(agent, UUID.randomUUID().toString());
         att.videoSummary = summary;
         att.save();

@@ -27,7 +27,7 @@ class OpenAiProviderTest extends UnitTest {
 
     private static OpenAiProvider provider() {
         return new OpenAiProvider(new ProviderConfig(
-                "openai", "https://api.openai.com/v1", "sk-test", List.of()));
+                "custom-compat", "http://localhost:1234/v1", "sk-test", List.of()));
     }
 
     private static JsonObject serialize(LlmProvider p, ChatRequest req) throws Exception {
@@ -242,16 +242,6 @@ class OpenAiProviderTest extends UnitTest {
         var json = serialize(p, noThinking("qwen3.5-4b-mlx"));
         assertEquals("none", json.get("reasoning_effort").getAsString(),
                 "thinking-capable model on a compat endpoint must receive the off-signal");
-    }
-
-    @Test
-    void disableReasoningSkipsRealOpenAi() throws Exception {
-        // OpenAI reasoning models accept low/medium/high/minimal — not "none" —
-        // so emitting it against the real API would be rejected.
-        var p = providerNamed("openai", model("o3", true));
-        var json = serialize(p, noThinking("o3"));
-        assertFalse(json.has("reasoning_effort"),
-                "real OpenAI must never receive reasoning_effort=none");
     }
 
     @Test

@@ -198,14 +198,14 @@ describe('useProviders', () => {
 
   it('parses providers from config entries', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com' },
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx****' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
+      { key: 'provider.custom-compat.baseUrl', value: 'https://llm.example.test' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx****' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
     ])
 
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(1)
-    expect(providers.value[0]!.name).toBe('openai')
+    expect(providers.value[0]!.name).toBe('custom-compat')
     expect(providers.value[0]!.models).toHaveLength(1)
     expect(providers.value[0]!.models[0]!.id).toBe('gpt-4')
   })
@@ -224,9 +224,9 @@ describe('useProviders', () => {
 
   it('filters out providers with empty API key', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com' },
-      { key: 'provider.openai.apiKey', value: '(empty)' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4"}]' },
+      { key: 'provider.custom-compat.baseUrl', value: 'https://llm.example.test' },
+      { key: 'provider.custom-compat.apiKey', value: '(empty)' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4"}]' },
     ])
 
     const { providers } = useProviders(configData)
@@ -245,9 +245,9 @@ describe('useProviders', () => {
 
   it('handles multiple providers', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com' },
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx****' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4"}]' },
+      { key: 'provider.custom-compat.baseUrl', value: 'https://llm.example.test' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx****' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4"}]' },
       { key: 'provider.anthropic.baseUrl', value: 'https://api.anthropic.com' },
       { key: 'provider.anthropic.apiKey', value: 'sk-ant-xxxx****' },
       { key: 'provider.anthropic.models', value: '[{"id":"claude-opus-4-6","name":"Claude Opus 4.6"}]' },
@@ -256,7 +256,7 @@ describe('useProviders', () => {
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(2)
     const names = providers.value.map(p => p.name)
-    expect(names).toContain('openai')
+    expect(names).toContain('custom-compat')
     expect(names).toContain('anthropic')
   })
 
@@ -288,13 +288,13 @@ describe('useProviders', () => {
   it('ignores non-provider config entries', () => {
     const configData = makeConfigRef([
       { key: 'system.name', value: 'jclaw' },
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4"}]' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4"}]' },
     ])
 
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(1)
-    expect(providers.value[0]!.name).toBe('openai')
+    expect(providers.value[0]!.name).toBe('custom-compat')
   })
 
   // JCLAW-110: enabled-flag filter mirrors the backend TelegramModelSelector
@@ -303,8 +303,8 @@ describe('useProviders', () => {
 
   it('filters out providers explicitly disabled via .enabled=false', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4"}]' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4"}]' },
       { key: 'provider.ollama.apiKey', value: 'xxxx' },
       { key: 'provider.ollama.models', value: '[{"id":"llama"}]' },
       { key: 'provider.ollama.enabled', value: 'false' },
@@ -312,14 +312,14 @@ describe('useProviders', () => {
 
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(1)
-    expect(providers.value[0]!.name).toBe('openai')
+    expect(providers.value[0]!.name).toBe('custom-compat')
   })
 
   it('keeps providers with .enabled=true or missing key', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx' },
-      { key: 'provider.openai.models', value: '[{"id":"gpt-4"}]' },
-      { key: 'provider.openai.enabled', value: 'true' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx' },
+      { key: 'provider.custom-compat.models', value: '[{"id":"gpt-4"}]' },
+      { key: 'provider.custom-compat.enabled', value: 'true' },
       { key: 'provider.ollama.apiKey', value: 'xxxx' },
       { key: 'provider.ollama.models', value: '[{"id":"llama"}]' },
       // no .enabled key for ollama → visible by default
@@ -331,8 +331,8 @@ describe('useProviders', () => {
 
   it('enabled-flag match is case-insensitive', () => {
     const configData = makeConfigRef([
-      { key: 'provider.openai.apiKey', value: 'sk-xxxx' },
-      { key: 'provider.openai.enabled', value: 'FALSE' },
+      { key: 'provider.custom-compat.apiKey', value: 'sk-xxxx' },
+      { key: 'provider.custom-compat.enabled', value: 'FALSE' },
     ])
 
     const { providers } = useProviders(configData)
@@ -352,7 +352,7 @@ describe('isLocalProvider', () => {
       { key: 'provider.lm-studio.local', value: 'true' },
       { key: 'provider.vllm.local', value: 'true' },
       { key: 'provider.llama-cpp.local', value: 'true' },
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
+      { key: 'provider.custom-compat.baseUrl', value: 'https://llm.example.test/v1' },
       { key: 'provider.together.baseUrl', value: 'https://api.together.xyz/v1' },
     ],
   } as ConfigData
@@ -367,23 +367,23 @@ describe('isLocalProvider', () => {
   it('treats remote providers as non-local', () => {
     // Absent means remote, which is why no cloud row carries the key.
     expect(isLocalProvider('ollama-cloud', seeded)).toBe(false)
-    expect(isLocalProvider('openai', seeded)).toBe(false)
+    expect(isLocalProvider('custom-compat', seeded)).toBe(false)
     expect(isLocalProvider('openrouter', seeded)).toBe(false)
     expect(isLocalProvider('together', seeded)).toBe(false)
   })
 
   it('follows a reclassification rather than the provider name', () => {
     // JCLAW-1102: the whole point of reading the key. llama-cpp was hardcoded
-    // local and openai hardcoded remote, so a name-based check fails here — and
+    // local and every other name hardcoded remote, so a name-based check fails here — and
     // chat's prefill label would then contradict Settings and the memory gate.
     const flipped = {
       entries: [
         { key: 'provider.llama-cpp.local', value: 'false' },
-        { key: 'provider.openai.local', value: 'true' },
+        { key: 'provider.custom-compat.local', value: 'true' },
       ],
     } as ConfigData
     expect(isLocalProvider('llama-cpp', flipped)).toBe(false)
-    expect(isLocalProvider('openai', flipped)).toBe(true)
+    expect(isLocalProvider('custom-compat', flipped)).toBe(true)
   })
 
   it('defaults an unknown provider to remote', () => {

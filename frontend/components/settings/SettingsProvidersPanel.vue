@@ -739,8 +739,8 @@ const groupedProviders = computed(() => {
         JCLAW-28 follow-up: opt-in nightly pricing refresh, its own "Pricing"
         subsection at the top of LLM Providers (above the provider groups) so it
         reads as a global pricing-data toggle for whichever providers the
-        operator configures. Many provider APIs (OpenAI, Anthropic direct,
-        Google direct, etc.) don't return cost data in their /v1/models response,
+        operator configures. Many provider APIs (Anthropic, Google and
+        Mistral direct, etc.) don't return cost data in their /v1/models response,
         so operators see "$0.00" cost tracking until prices are filled. Toggling
         this on schedules a nightly fetch from LiteLLM's community pricing
         manifest to backfill the gaps; operator-set values are never overwritten.

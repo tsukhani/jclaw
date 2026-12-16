@@ -39,7 +39,7 @@ class LlmProviderTest extends UnitTest {
 
     private static OpenAiProvider openAi() {
         return new OpenAiProvider(new ProviderConfig(
-                "openai", "https://api.openai.com/v1", "sk-test", List.of()));
+                "custom-compat", "http://localhost:1234/v1", "sk-test", List.of()));
     }
 
     private static OpenRouterProvider openRouter() {

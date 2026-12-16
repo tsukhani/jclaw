@@ -66,9 +66,9 @@ describe('Settings — a saved key\'s editor never holds the key or its mask', (
   let posted: Array<{ key: string, value: string }>
 
   const ENTRIES = [
-    { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
+    { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
     // Each saved key as the API reads it back: the mask alone, none of the key's characters.
-    { key: 'provider.openai.apiKey', value: '****' },
+    { key: 'provider.openrouter.apiKey', value: '****' },
     { key: 'provider.bfl.apiKey', value: '****' },
     { key: 'imagegen.provider', value: 'bfl' },
     { key: 'search.exa.apiKey', value: '****' },
@@ -101,7 +101,7 @@ describe('Settings — a saved key\'s editor never holds the key or its mask', (
   }
 
   it.each([
-    ['providers', 'provider.openai.apiKey', 'provider.openai.apiKey'],
+    ['providers', 'provider.openrouter.apiKey', 'provider.openrouter.apiKey'],
     ['search', 'search.exa.apiKey', 'Exa API key'],
     ['malware', 'scanner.malwarebazaar.authKey', 'MalwareBazaar (abuse.ch) authKey'],
     ['image-generation', 'provider.bfl.apiKey', 'Black Forest Labs API key'],

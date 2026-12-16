@@ -54,7 +54,7 @@ let refusal: Reply | null = null
 let deleteBody: Record<string, unknown> | null = null
 
 registerEndpoint('/api/agents', () => [
-  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openai', modelId: 'gpt-4.1' },
+  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' },
 ])
 registerEndpoint('/api/conversations', {
   method: 'GET',

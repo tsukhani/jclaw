@@ -495,8 +495,8 @@ public class ApiProvidersController extends Controller {
      * string with {@code model}, and report whether it worked and at what dimension.
      *
      * <p>JCLAW-931: this is the only authoritative answer available. {@code ModelInfo}
-     * carries no embedding flag and no dimension, and neither OpenAI's nor LM Studio's
-     * {@code /v1/models} marks which models serve embeddings — so calling the endpoint is
+     * carries no embedding flag and no dimension, and no OpenAI-compatible
+     * {@code /v1/models}, LM Studio's included, marks which models serve embeddings — so calling the endpoint is
      * what distinguishes an embedding model from a chat model, and the returned vector's
      * length is what the dimension actually is rather than what someone typed.
      *

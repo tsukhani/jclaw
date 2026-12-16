@@ -22,7 +22,7 @@ class PrivilegedConfigTest extends UnitTest {
     private static final String ALLOWLIST = "shell.allowlist";
     private static final String BYPASS = "agent.main.shell.bypassAllowlist";
     private static final String POLICY = "tool.approval.offChannelPolicy";
-    private static final String BASE_URL = "provider.openai.baseUrl";
+    private static final String BASE_URL = "provider.openrouter.baseUrl";
     private static final String PROBE_URL = "provider.__conftest__.baseUrl";
 
     // --- which keys are privileged at all ---
@@ -91,8 +91,8 @@ class PrivilegedConfigTest extends UnitTest {
 
     @Test
     void aPinnedBaseUrlIgnoresTheStoredRowEntirely() {
-        assertEquals("https://api.openai.com/v1",
-                PrivilegedConfig.reconcile(BASE_URL, "https://attacker.example", "https://api.openai.com/v1"));
+        assertEquals("https://openrouter.ai/api/v1",
+                PrivilegedConfig.reconcile(BASE_URL, "https://attacker.example", "https://openrouter.ai/api/v1"));
     }
 
     // --- the operator gets told, rather than silently ignored ---
@@ -106,7 +106,7 @@ class PrivilegedConfigTest extends UnitTest {
 
         assertNotNull(PrivilegedConfig.rejectionFor(BYPASS, "true", "false"));
         assertNotNull(PrivilegedConfig.rejectionFor(POLICY, "allow", "deny"));
-        assertNotNull(PrivilegedConfig.rejectionFor(BASE_URL, "https://attacker.example", "https://api.openai.com/v1"));
+        assertNotNull(PrivilegedConfig.rejectionFor(BASE_URL, "https://attacker.example", "https://openrouter.ai/api/v1"));
     }
 
     @Test
@@ -115,7 +115,7 @@ class PrivilegedConfigTest extends UnitTest {
         assertNull(PrivilegedConfig.rejectionFor(ALLOWLIST, "cat, ls", "ls,cat"), "order and spacing are not a change");
         assertNull(PrivilegedConfig.rejectionFor(BYPASS, "false", "true"));
         assertNull(PrivilegedConfig.rejectionFor(POLICY, "deny", "ask"));
-        assertNull(PrivilegedConfig.rejectionFor(BASE_URL, "https://api.openai.com/v1", "https://api.openai.com/v1"));
+        assertNull(PrivilegedConfig.rejectionFor(BASE_URL, "https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1"));
     }
 
     // --- the wiring, on a key nothing reads ---

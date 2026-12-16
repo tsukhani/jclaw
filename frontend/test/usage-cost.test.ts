@@ -404,14 +404,14 @@ describe('computeFleetCost (JCLAW-28)', () => {
         agentId: 1, channelType: 'web',
         usage: {
           prompt: 100, completion: 50, reasoning: 0, cached: 0,
-          ...OPENAI_PRICES, modelId: 'gpt-4.1', modelProvider: 'openai',
+          ...OPENAI_PRICES, modelId: 'openai/gpt-4.1', modelProvider: 'openrouter',
         },
       }),
       row({
         agentId: 1, channelType: 'web',
         usage: {
           prompt: 200, completion: 100, reasoning: 0, cached: 0,
-          ...OPENAI_PRICES, modelId: 'gpt-4.1', modelProvider: 'openai',
+          ...OPENAI_PRICES, modelId: 'openai/gpt-4.1', modelProvider: 'openrouter',
         },
       }),
     ]
@@ -429,7 +429,7 @@ describe('computeFleetCost (JCLAW-28)', () => {
         agentId: 1, channelType: 'web',
         usage: {
           prompt: 100, completion: 50, ...OPENAI_PRICES,
-          modelId: 'gpt-4.1', modelProvider: 'openai',
+          modelId: 'openai/gpt-4.1', modelProvider: 'openrouter',
         },
       }),
       row({

@@ -7,7 +7,7 @@ import { useAgentModel, type UseAgentModel, type UseAgentModelDeps } from '~/com
 
 const PROVIDERS: Provider[] = [
   {
-    name: 'openai',
+    name: 'openrouter',
     models: [
       { id: 'gpt-4', name: 'GPT-4', supportsThinking: true, thinkingLevels: ['low', 'medium', 'high'], supportsVision: true },
       { id: 'gpt-3', name: 'GPT-3', supportsThinking: false },
@@ -60,7 +60,7 @@ beforeEach(() => {
 })
 
 function agent(over: Partial<Agent> = {}): Agent {
-  return { id: 1, name: 'main', isMain: true, modelProvider: 'openai', modelId: 'gpt-4', ...over } as Agent
+  return { id: 1, name: 'main', isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4', ...over } as Agent
 }
 
 async function mountAgentModel(over: Partial<UseAgentModelDeps> = {}) {
@@ -90,7 +90,7 @@ describe('useAgentModel', () => {
   it('resolves the selected model and its capability pills from the agent default', async () => {
     const { api } = await mountAgentModel()
     expect(api.selectedModelInfo.value?.id).toBe('gpt-4')
-    expect(api.selectedModelKey.value).toBe('openai::gpt-4')
+    expect(api.selectedModelKey.value).toBe('openrouter::gpt-4')
     expect(api.thinkingSupported.value).toBe(true)
     expect(api.visionSupported.value).toBe(true)
     expect(api.audioSupported.value).toBe(false)
@@ -116,7 +116,7 @@ describe('useAgentModel', () => {
     expect(api.videoSupported.value).toBe(false)
 
     // The stream's route frame lands on the placeholder before the usage record does.
-    const route = { class: 'chat', provider: 'openai', model: 'gpt-3', reason: '' }
+    const route = { class: 'chat', provider: 'openrouter', model: 'gpt-3', reason: '' }
     messages.value = [{ role: 'assistant', content: '', createdAt: '', _route: route }]
     await Promise.resolve()
     expect(api.selectedModelKey.value).toBe('router::auto')
@@ -221,8 +221,8 @@ describe('useAgentModel', () => {
 
   it('a fresh-chat pick of a non-thinking model needs no thinking override at all', async () => {
     const { api } = await mountAgentModel({ selectedConvoId: ref(null), agents: ref([agent({ thinkingMode: 'high' })]) })
-    await api.onModelKeyChange('openai::gpt-3')
-    expect(api.pendingOverrides.value).toEqual({ modelProvider: 'openai', modelId: 'gpt-3' })
+    await api.onModelKeyChange('openrouter::gpt-3')
+    expect(api.pendingOverrides.value).toEqual({ modelProvider: 'openrouter', modelId: 'gpt-3' })
     expect(put.agent).toBeNull()
   })
 

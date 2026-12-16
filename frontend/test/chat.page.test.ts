@@ -1911,7 +1911,7 @@ describe('Chat page — model switch indicator', () => {
       { id: 2803, role: 'assistant', content: 'reply from model B',
         usage: {
           prompt: 12, completion: 7, total: 19, reasoning: 0, cached: 0,
-          durationMs: 100, modelProvider: 'openai', modelId: 'gpt-4',
+          durationMs: 100, modelProvider: 'openrouter', modelId: 'gpt-4',
         },
         createdAt: '2026-05-16T10:00:03Z' },
     ])
@@ -1924,7 +1924,7 @@ describe('Chat page — model switch indicator', () => {
 
     // The page renders a label including the new model's provider/id.
     const text = component.text()
-    expect(text).toContain('openai')
+    expect(text).toContain('openrouter')
     expect(text).toContain('gpt-4')
   })
 })

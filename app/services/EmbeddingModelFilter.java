@@ -57,7 +57,7 @@ public final class EmbeddingModelFilter {
         if (EMBED_AT_BOUNDARY.matcher(lower).find()) return true;
 
         // Audio and image-generation models served alongside chat on /v1/models
-        // (OpenAI hosts whisper/dall-e/tts under the same model catalog).
+        // (an OpenAI-compatible catalog can list whisper/dall-e/tts beside them).
         if (lastSegment.startsWith("whisper-")) return true;
         if (lastSegment.startsWith("dall-e-")) return true;
         return lastSegment.startsWith("tts-");

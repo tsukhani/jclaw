@@ -64,7 +64,7 @@ function ttsState(opts: Opts) {
 
 function setupApi(opts: Opts = {}) {
   registerEndpoint('/api/agents', () => [
-    { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4.1', enabled: true, isMain: true, providerConfigured: true },
+    { id: 1, name: 'main', modelProvider: 'openrouter', modelId: 'gpt-4.1', enabled: true, isMain: true, providerConfigured: true },
   ])
   registerEndpoint('/api/channels', () => [])
   registerEndpoint('/api/providers', () => [])

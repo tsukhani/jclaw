@@ -13,9 +13,9 @@ import type { Breaker } from '~/types/api'
  */
 function breaker(over: Partial<Breaker> = {}): Breaker {
   return {
-    name: 'llm:openai',
+    name: 'llm:openrouter',
     subsystem: 'llm',
-    target: 'openai',
+    target: 'openrouter',
     state: 'CLOSED',
     samples: 40,
     failures: 0,
@@ -49,7 +49,7 @@ describe('BreakerControl', () => {
     expect(wrapper.text()).toContain('2 slow')
     const button = wrapper.find('button')
     expect(button.text()).toBe('Isolate')
-    expect(button.attributes('aria-label')).toBe('Isolate openai')
+    expect(button.attributes('aria-label')).toBe('Isolate openrouter')
   })
 
   it('counts a single recent call in the singular', async () => {
@@ -95,7 +95,7 @@ describe('BreakerControl', () => {
       },
     })
     const wrapper = await mountSuspended(harness(breaker(), () => changed++))
-    await wrapper.find('button[aria-label="Isolate openai"]').trigger('click')
+    await wrapper.find('button[aria-label="Isolate openrouter"]').trigger('click')
     await flushPromises()
 
     const confirmButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
@@ -104,7 +104,7 @@ describe('BreakerControl', () => {
     confirmButton!.click()
 
     await vi.waitFor(() => expect(changed).toBe(1))
-    expect(posted).toEqual({ name: 'llm:openai' })
+    expect(posted).toEqual({ name: 'llm:openrouter' })
   })
 
   it('restores a breaker that is not serving without asking first', async () => {

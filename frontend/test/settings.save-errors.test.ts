@@ -10,9 +10,9 @@ import Settings from '~/pages/settings.vue'
 const REFUSAL = 'Refused: application.conf caps this setting.'
 
 const ENTRIES: Array<{ key: string, value: string }> = [
-  { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-  { key: 'provider.openai.apiKey', value: 'sk-****' },
-  { key: 'provider.openai.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
+  { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
+  { key: 'provider.openrouter.apiKey', value: 'sk-****' },
+  { key: 'provider.openrouter.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
   { key: 'provider.bfl.apiKey', value: 'bfl-****' },
   { key: 'search.exa.enabled', value: 'true' },
   { key: 'search.exa.apiKey', value: '' },
@@ -30,7 +30,7 @@ const ENTRIES: Array<{ key: string, value: string }> = [
   { key: 'tasks.retentionDays', value: '30' },
   { key: 'app.timezone', value: 'UTC' },
   { key: 'subagent.maxDepth', value: '1' },
-  { key: 'skillsPromotion.provider', value: 'openai' },
+  { key: 'skillsPromotion.provider', value: 'openrouter' },
   { key: 'skillsPromotion.timeoutSeconds', value: '300' },
   { key: 'subagent.acp.command', value: 'npx some-acp-agent' },
   { key: 'memory.core.maxCount', value: '20' },
@@ -44,11 +44,11 @@ function refuse(event: H3Event) {
 
 function setupApi(extra: Array<{ key: string, value: string }> = []) {
   registerEndpoint('/api/agents', () => [
-    { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: true, providerConfigured: true },
+    { id: 1, name: 'main', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: true, providerConfigured: true },
   ])
   registerEndpoint('/api/channels', () => [])
   registerEndpoint('/api/providers', () => [
-    { name: 'openai', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
+    { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
   ])
   registerEndpoint('/api/ocr/status', () => ({ providers: [] }))
   registerEndpoint('/api/transcription/state', () => ({ provider: '', localModel: 'small.en', ffmpegAvailable: true, ffmpegReason: 'available', models: [] }))

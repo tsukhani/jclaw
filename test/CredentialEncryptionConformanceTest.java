@@ -111,7 +111,7 @@ class CredentialEncryptionConformanceTest extends TransactionalUnitTest {
 
     /** The Config keys that hold third-party credentials today. Only asked, never written: later classes read them. */
     private static final List<String> CREDENTIAL_KEYS = List.of(
-            "provider.openai.apiKey", "search.exa.apiKey", "scanner.virustotal.apiKey", "scanner.malwarebazaar.authKey",
+            "provider.openrouter.apiKey", "search.exa.apiKey", "scanner.virustotal.apiKey", "scanner.malwarebazaar.authKey",
             "imagegen.local.hfToken", "web_scrape.stealth.hfToken", WebScrapeSettings.PROXY_PASSWORD,
             DataImpulsePlans.passwordKey("residential"), OtelConfig.KEY_SECRET_HEADERS, DecisionSettings.API_KEY,
             LayaDecision.API_KEY, BasetenDecision.API_KEY);

@@ -866,7 +866,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
                     ]}
                     """));
             var result = ModelDiscoveryService.discover(
-                    "openai", baseUrlOf(server), "sk-test");
+                    "custom-compat", baseUrlOf(server), "sk-test");
             assertTrue(result instanceof DiscoveryResult.Ok,
                     "happy path should produce Ok: " + result);
             var ok = (DiscoveryResult.Ok) result;
@@ -900,7 +900,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             server.start();
             server.enqueue(jsonResponse(401, "{\"error\":\"bad key\"}"));
             var result = ModelDiscoveryService.discover(
-                    "openai", baseUrlOf(server), "sk-bad");
+                    "custom-compat", baseUrlOf(server), "sk-bad");
             assertTrue(result instanceof DiscoveryResult.Error,
                     "upstream non-200 must surface as Error: " + result);
             var err = (DiscoveryResult.Error) result;
@@ -947,7 +947,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             server.start();
             server.enqueue(jsonResponse(403, "{\"leak\":\"SUPER_SECRET_UPSTREAM_BODY\"}"));
             var result = ModelDiscoveryService.discover(
-                    "openai", baseUrlOf(server), "sk-bad");
+                    "custom-compat", baseUrlOf(server), "sk-bad");
             var err = (DiscoveryResult.Error) result;
             assertTrue(err.message().contains("403"), "must carry status: " + err.message());
             assertFalse(err.message().contains("SUPER_SECRET_UPSTREAM_BODY"),
@@ -961,7 +961,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             server.start();
             server.enqueue(jsonResponse(200, "not-json{"));
             var result = ModelDiscoveryService.discover(
-                    "openai", baseUrlOf(server), "sk-test");
+                    "custom-compat", baseUrlOf(server), "sk-test");
             assertTrue(result instanceof DiscoveryResult.Error);
             var err = (DiscoveryResult.Error) result;
             assertEquals(502, err.statusCode());
@@ -977,7 +977,7 @@ class ModelDiscoveryServiceTest extends UnitTest {
             server.start();
             server.enqueue(jsonResponse(200, "{\"data\":[]}"));
             var url = baseUrlOf(server) + "/"; // force the trailing-slash branch
-            var result = ModelDiscoveryService.discover("openai", url, "sk-test");
+            var result = ModelDiscoveryService.discover("custom-compat", url, "sk-test");
             assertTrue(result instanceof DiscoveryResult.Ok);
         }
     }

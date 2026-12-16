@@ -4,7 +4,7 @@ import { isSensitiveKey } from '~/utils/secrets'
 // JCLAW-1332: the same two lists as ConfigServiceTest, so the page and the API mask the same keys.
 describe('isSensitiveKey', () => {
   it.each([
-    'provider.openai.apiKey', 'search.exa.apiKey', 'scanner.malwarebazaar.authKey', 'scanner.virustotal.apiKey',
+    'provider.openrouter.apiKey', 'search.exa.apiKey', 'scanner.malwarebazaar.authKey', 'scanner.virustotal.apiKey',
     'imagegen.local.hfToken', 'diarize.hfToken', 'decision.jev.apiKey', 'web_scrape.proxy.password',
     'otel.exporter.secretHeaders', 'jclaw.skills.catalog.github.token', 'http.proxyPassword', 'auth.internal.apiToken',
     'application.secret', 'certificate.password', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'AWS_SECRET_ACCESS_KEY',

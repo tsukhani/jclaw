@@ -12,9 +12,9 @@ import BreakerStatusSection from '~/components/BreakerStatusSection.vue'
  */
 function breaker(over: Record<string, unknown> = {}) {
   return {
-    name: 'llm:openai',
+    name: 'llm:openrouter',
     subsystem: 'llm',
-    target: 'openai',
+    target: 'openrouter',
     state: 'CLOSED',
     samples: 40,
     failures: 0,
@@ -63,7 +63,7 @@ describe('BreakerStatusSection', () => {
     expect(text).toContain('14/20 failed')
     expect(text).toContain('probing')
     // A serving breaker lives beside its provider or server, not here.
-    expect(wrapper.find('[data-testid="breaker-row-llm:openai"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="breaker-row-llm:openrouter"]').exists()).toBe(false)
     expect(text).not.toContain('Isolate')
     expect(wrapper.findAll('button').filter(b => b.text() === 'Restore')).toHaveLength(2)
   })
@@ -72,7 +72,7 @@ describe('BreakerStatusSection', () => {
     registerEndpoint('/api/breakers', () => [
       breaker({ name: 'mcp:alpha', subsystem: 'mcp', target: 'alpha', state: 'HALF_OPEN', samples: 0, reason: 'COOLDOWN_ELAPSED' }),
       breaker({ name: 'mcp:zulu', subsystem: 'mcp', target: 'zulu', state: 'OPEN', samples: 10, failures: 6, reason: 'FAILURE_RATE' }),
-      breaker({ name: 'llm:openai', target: 'openai', state: 'OPEN', reason: 'FAILURE_RATE' }),
+      breaker({ name: 'llm:openrouter', target: 'openrouter', state: 'OPEN', reason: 'FAILURE_RATE' }),
       breaker({ name: 'llm:anthropic', target: 'anthropic', state: 'HALF_OPEN', reason: 'COOLDOWN_ELAPSED' }),
       breaker({ name: 'llm:groq', target: 'groq' }),
     ])
@@ -82,10 +82,10 @@ describe('BreakerStatusSection', () => {
     const groups = wrapper.findAll('section')
     expect(groups.map(g => g.find('h3').text())).toEqual(['LLM providers', 'MCP servers'])
     const rowsOf = (g: typeof groups[number]) => g.findAll('[data-testid^="breaker-row-"]').map(r => r.attributes('data-testid'))
-    expect(rowsOf(groups[0]!)).toEqual(['breaker-row-llm:openai', 'breaker-row-llm:anthropic'])
+    expect(rowsOf(groups[0]!)).toEqual(['breaker-row-llm:openrouter', 'breaker-row-llm:anthropic'])
     expect(rowsOf(groups[1]!)).toEqual(['breaker-row-mcp:zulu', 'breaker-row-mcp:alpha'])
     // The group heading carries the subsystem; the rows do not repeat it.
-    expect(groups[0]!.find('[data-testid="breaker-row-llm:openai"]').text()).not.toMatch(/\bllm\b/)
+    expect(groups[0]!.find('[data-testid="breaker-row-llm:openrouter"]').text()).not.toMatch(/\bllm\b/)
   })
 
   it('links each breaker to where its provider or server is configured', async () => {
@@ -97,8 +97,8 @@ describe('BreakerStatusSection', () => {
     await flushPromises()
 
     const home = (name: string) => wrapper.find(`[data-testid="breaker-row-${name}"] [data-testid="breaker-home"]`)
-    expect(home('llm:openai').attributes('href')).toBe('/settings?section=providers')
-    expect(home('llm:openai').text()).toBe('openai')
+    expect(home('llm:openrouter').attributes('href')).toBe('/settings?section=providers')
+    expect(home('llm:openrouter').text()).toBe('openrouter')
     expect(home('mcp:files').attributes('href')).toBe('/mcp-servers')
   })
 
@@ -146,7 +146,7 @@ describe('BreakerStatusSection', () => {
     await wrapper.findAll('button').filter(b => b.text() === 'Restore')[0]!.trigger('click')
     await vi.waitUntil(() => posted !== null)
     // The colon-bearing registry name is what identifies a breaker, not the display target.
-    expect(posted).toEqual({ name: 'llm:openai' })
+    expect(posted).toEqual({ name: 'llm:openrouter' })
   })
 })
 

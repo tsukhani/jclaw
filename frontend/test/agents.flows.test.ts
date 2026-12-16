@@ -92,7 +92,7 @@ function setupAgentsApi(opts?: {
     {
       id: 2,
       name: 'helper',
-      modelProvider: 'openai',
+      modelProvider: 'openrouter',
       modelId: 'gpt-4',
       enabled: true,
       isMain: false,
@@ -104,7 +104,7 @@ function setupAgentsApi(opts?: {
       compressionText: false,
       compressionTargetRatio: 0.3, acpAllowed: false,
       memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
-      memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
+      memoryAutocaptureProvider: 'openrouter', memoryAutocaptureModel: 'gpt-4',
       fallbackProvider: null, fallbackModelId: null, visionEnabled: true, captionsEnabled: true,
       audioEnabled: true, transcriptionEnabled: true,
       videoEnabled: true, videoInterpretationEnabled: true,
@@ -120,10 +120,10 @@ function setupAgentsApi(opts?: {
         key: 'provider.ollama-cloud.models',
         value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]',
       },
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-      { key: 'provider.openai.apiKey', value: 'sk-****' },
+      { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
+      { key: 'provider.openrouter.apiKey', value: 'sk-****' },
       {
-        key: 'provider.openai.models',
+        key: 'provider.openrouter.models',
         value: '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false,"supportsVision":true,"supportsAudio":true,"supportsVideo":true}]',
       },
     ],
@@ -210,12 +210,12 @@ function stubEquationBoxes() {
 /** The helper agent with the JF-239 compaction-model fields set as `extra` says. */
 function helperWithCompaction(extra: Record<string, unknown>) {
   return {
-    id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: false,
+    id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: false,
     providerConfigured: true, thinkingMode: null, compressionEnabled: false, compressionJson: false,
     compressionCode: false, compressionText: false, compressionTargetRatio: 0.3, acpAllowed: false,
     memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
-    memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
-    compactionModelInherited: true, compactionProvider: 'openai', compactionModel: 'gpt-4',
+    memoryAutocaptureProvider: 'openrouter', memoryAutocaptureModel: 'gpt-4',
+    compactionModelInherited: true, compactionProvider: 'openrouter', compactionModel: 'gpt-4',
     fallbackProvider: null, fallbackModelId: null,
     createdAt: '2026-04-10T10:00:00Z', updatedAt: '2026-04-20T10:00:00Z',
     ...extra,
@@ -270,8 +270,8 @@ describe('Agents page — edit flow opens form and pulls per-agent state', () =>
     // Provider dropdown: the form selects the agent's provider.
     const selects = component.findAll<HTMLSelectElement>('select')
     expect(selects.length).toBeGreaterThan(0)
-    const providerSel = selects.find(s => s.element.value === 'openai')
-    expect(providerSel, 'provider select should default to openai').toBeTruthy()
+    const providerSel = selects.find(s => s.element.value === 'openrouter')
+    expect(providerSel, 'provider select should default to openrouter').toBeTruthy()
 
     // Tools section renders (exec + filesystem rows are listed).
     const text = component.text()
@@ -334,7 +334,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     expect(putBody).toMatchObject({
       name: 'helper',
       description: 'does helpful things',
-      modelProvider: 'openai',
+      modelProvider: 'openrouter',
       modelId: 'gpt-4',
       enabled: true,
     })
@@ -352,9 +352,9 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     })
     setupAgentsApi({
       configEntries: [
-        { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-        { key: 'provider.openai.apiKey', value: 'sk-****' },
-        { key: 'provider.openai.models', value: JSON.stringify([{ id: 'gpt-4', name: 'GPT-4' }, { id: 'gpt-4o', name: 'GPT-4o' }, { id: 'o3' }]) },
+        { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
+        { key: 'provider.openrouter.apiKey', value: 'sk-****' },
+        { key: 'provider.openrouter.models', value: JSON.stringify([{ id: 'gpt-4', name: 'GPT-4' }, { id: 'gpt-4o', name: 'GPT-4o' }, { id: 'o3' }]) },
       ],
     })
     const component = await mountSuspended(Agents)
@@ -373,7 +373,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     const saveBtn = component.findAll('button').find(b => (b.attributes('title') ?? '') === 'Save')
     await saveBtn!.trigger('click')
     await vi.waitFor(() => expect(putBody).not.toBeNull())
-    expect(putBody).toMatchObject({ modelProvider: 'openai', modelId: 'gpt-4o' })
+    expect(putBody).toMatchObject({ modelProvider: 'openrouter', modelId: 'gpt-4o' })
   })
 
   // JCLAW-1190: the fallback pair rides the ordinary Save; None is null/null on the wire.
@@ -394,7 +394,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
 
     const fallbackProvider = component.findAll('label')
       .find(l => l.text().includes('Fallback Provider'))!.find('select')
-    // The helper's own provider is openai, so it must not be offered as its own fallback.
+    // The helper's own provider is openrouter, so it must not be offered as its own fallback.
     expect(fallbackProvider.findAll('option').map(o => o.text().trim())).toEqual(['None', 'ollama-cloud'])
     await fallbackProvider.setValue('ollama-cloud')
     await flushPromises()
@@ -420,11 +420,11 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     setupAgentsApi({
       agents: [
         {
-          id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: false,
+          id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: false,
           providerConfigured: true, thinkingMode: null, compressionEnabled: false, compressionJson: false,
           compressionCode: false, compressionText: false, compressionTargetRatio: 0.3, acpAllowed: false,
           memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
-          memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
+          memoryAutocaptureProvider: 'openrouter', memoryAutocaptureModel: 'gpt-4',
           fallbackProvider: 'ollama-cloud', fallbackModelId: 'kimi-k2.5',
           createdAt: '2026-04-10T10:00:00Z', updatedAt: '2026-04-20T10:00:00Z',
         },
@@ -466,7 +466,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     expect(card.exists(), 'the compaction model card should render').toBe(true)
     expect(card.text()).not.toContain('Use the agent\'s model')
     const provider = card.find('select')
-    expect((provider.element as HTMLSelectElement).value).toBe('openai')
+    expect((provider.element as HTMLSelectElement).value).toBe('openrouter')
     await provider.setValue('ollama-cloud')
     await vi.waitFor(() => expect(putBody).not.toBeNull())
 
@@ -586,7 +586,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     // Re-register the helper with the master ON so its sub-toggles are interactive.
     registerEndpoint('/api/agents', () => [
       {
-        id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4',
+        id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4',
         enabled: true, isMain: false, providerConfigured: true, thinkingMode: null,
         compressionEnabled: true, compressionJson: true, compressionCode: true,
         compressionText: true, compressionTargetRatio: 0.3, acpAllowed: false,
@@ -620,7 +620,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     setupAgentsApi()
     registerEndpoint('/api/agents', () => [
       {
-        id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4',
+        id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4',
         enabled: true, isMain: false, providerConfigured: true, thinkingMode: null,
         compressionEnabled: true, compressionJson: true, compressionCode: true,
         compressionText: true, compressionTargetRatio: 0.3, acpAllowed: false,
@@ -2145,10 +2145,10 @@ describe('Agents page — an opened tool row reads its own tool (JF-142)', () =>
 describe('Agents page — Delete All that fails part-way', () => {
   it('refreshes the list after the agents it did delete, and says why the rest failed', async () => {
     const agent = (id: number, name: string, isMain: boolean) => ({
-      id, name, isMain, modelProvider: 'openai', modelId: 'gpt-4', enabled: true, providerConfigured: true,
+      id, name, isMain, modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, providerConfigured: true,
       thinkingMode: null, compressionEnabled: false, compressionJson: false, compressionCode: false, compressionText: false,
       compressionTargetRatio: 0.3, acpAllowed: false, memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
-      memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4', fallbackProvider: null, fallbackModelId: null,
+      memoryAutocaptureProvider: 'openrouter', memoryAutocaptureModel: 'gpt-4', fallbackProvider: null, fallbackModelId: null,
       createdAt: '2026-04-10T10:00:00Z', updatedAt: '2026-04-20T10:00:00Z',
     })
     setupAgentsApi({ agents: [agent(1, 'main', true), agent(2, 'helper', false), agent(3, 'helper-two', false)] })
@@ -2316,11 +2316,11 @@ describe('Agents page — personal and service agents', () => {
   })
 
   const serviceHelper = {
-    id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: false,
+    id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: false,
     providerConfigured: true, thinkingMode: null, compressionEnabled: false, compressionJson: false,
     compressionCode: false, compressionText: false, compressionTargetRatio: 0.3, acpAllowed: false,
     memoryAutocaptureEnabled: true, memoryAutocaptureModelInherited: true,
-    memoryAutocaptureProvider: 'openai', memoryAutocaptureModel: 'gpt-4',
+    memoryAutocaptureProvider: 'openrouter', memoryAutocaptureModel: 'gpt-4',
     fallbackProvider: null, fallbackModelId: null, serviceAgent: true,
     createdAt: '2026-04-10T10:00:00Z', updatedAt: '2026-04-20T10:00:00Z',
   }

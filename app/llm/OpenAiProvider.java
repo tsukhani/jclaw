@@ -7,8 +7,8 @@ import llm.LlmTypes.ProviderConfig;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Standard OpenAI-compatible provider. Handles direct OpenAI API and any
- * provider that follows the OpenAI chat completions spec without extensions.
+ * Standard OpenAI-compatible provider: any provider that follows the OpenAI
+ * chat completions spec without extensions.
  *
  * <p>Also the catch-all: {@code ProviderRegistry} routes every provider it does
  * not recognize here, so this class is what actually serves LM Studio, vLLM,
@@ -19,9 +19,6 @@ import org.jspecify.annotations.Nullable;
  * Usage: reads {@code completion_tokens_details.reasoning_tokens} from the response.
  */
 public final class OpenAiProvider extends LlmProvider {
-
-    /** Provider name for the real OpenAI API, as opposed to the compat catch-all. */
-    private static final String OPENAI_PROVIDER = "openai";
 
     public OpenAiProvider(ProviderConfig config) {
         super(config);
@@ -45,19 +42,12 @@ public final class OpenAiProvider extends LlmProvider {
         // off-signal at all on any OpenAI-compatible provider — the same omission
         // as extractReasoningFromDelta below, in the opposite direction.
         //
-        // Two guards, because a naive emit here would be a regression rather than
-        // a fix. serializeRequest calls this on EVERY request whose thinking mode
-        // is unset, and thinkingMode is null both when the operator turned
-        // thinking off AND when the model never supported it — indistinguishable
-        // at this layer.
-        //
-        // 1. Real OpenAI is served by this same class. Its reasoning models accept
-        //    low/medium/high/minimal for reasoning_effort but NOT "none", so the
-        //    field would be rejected. Only the compat endpoints get it.
-        // 2. Gate on the model actually advertising thinking. Otherwise ordinary
-        //    non-reasoning traffic would carry reasoning_effort, which OpenAI-shaped
-        //    servers reject on models that have no reasoning mode.
-        if (OPENAI_PROVIDER.equalsIgnoreCase(config().name())) return;
+        // Gated on the model advertising thinking, because a naive emit here would be
+        // a regression rather than a fix: serializeRequest calls this on EVERY request
+        // whose thinking mode is unset, and thinkingMode is null both when the operator
+        // turned thinking off AND when the model never supported it. Ordinary
+        // non-reasoning traffic would then carry reasoning_effort, which OpenAI-shaped
+        // servers reject on models that have no reasoning mode.
         if (!modelSupportsThinking(request)) return;
         request.addProperty("reasoning_effort", "none");
     }

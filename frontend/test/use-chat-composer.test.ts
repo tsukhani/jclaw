@@ -5,7 +5,7 @@ import type { Provider } from '~/composables/useProviders'
 import type { Prompt, SlashCommand } from '~/types/api'
 import { useChatComposer, type UseChatComposer, type UseChatComposerDeps } from '~/composables/useChatComposer'
 
-const PROVIDERS: Provider[] = [{ name: 'openai', models: [{ id: 'gpt-4', name: 'GPT-4' }] }]
+const PROVIDERS: Provider[] = [{ name: 'openrouter', models: [{ id: 'gpt-4', name: 'GPT-4' }] }]
 
 const SLASH_COMMANDS: SlashCommand[] = [
   { literal: '/new', name: 'new', description: 'Start a fresh conversation' },

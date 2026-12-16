@@ -28,7 +28,7 @@ function setupAgentsApi() {
       thinkingMode: null, compressionEnabled: true, compressionJson: true, compressionCode: true,
       compressionText: true, compressionTargetRatio: 0.3, acpAllowed: false,
       createdAt: '2026-04-01T10:00:00Z', updatedAt: '2026-04-22T10:00:00Z' },
-    { id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4',
+    { id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4',
       enabled: true, isMain: false, providerConfigured: true,
       thinkingMode: null, compressionEnabled: false, compressionJson: false, compressionCode: false,
       compressionText: false, compressionTargetRatio: 0.3, acpAllowed: false,
@@ -40,9 +40,9 @@ function setupAgentsApi() {
       { key: 'provider.ollama-cloud.apiKey', value: 'xxxx****' },
       { key: 'provider.ollama-cloud.models', value:
         '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
-      { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-      { key: 'provider.openai.apiKey', value: 'sk-****' },
-      { key: 'provider.openai.models', value:
+      { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
+      { key: 'provider.openrouter.apiKey', value: 'sk-****' },
+      { key: 'provider.openrouter.models', value:
         '[{"id":"gpt-4","name":"GPT-4","supportsThinking":false}]' },
     ],
   }))

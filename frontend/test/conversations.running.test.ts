@@ -48,7 +48,7 @@ let queries: Array<Record<string, unknown>>
 let holdList: Promise<void> | null
 
 registerEndpoint('/api/agents', () => [
-  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openai', modelId: 'gpt-4.1' },
+  { id: 1, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' },
 ])
 // The auth middleware reads a 200 here as signed in; without it a route option lands on /login.
 registerEndpoint('/api/config', () => ({ entries: [] }))

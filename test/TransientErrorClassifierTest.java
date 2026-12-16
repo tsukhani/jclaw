@@ -40,7 +40,7 @@ class TransientErrorClassifierTest extends UnitTest {
         // DNS failures can be transient (resolver hiccup) — classify
         // as retry-worthy. False positives cost one retry.
         assertTrue(TransientErrorClassifier.isTransient(
-                new UnknownHostException("api.openai.com")));
+                new UnknownHostException("openrouter.ai")));
     }
 
     @Test

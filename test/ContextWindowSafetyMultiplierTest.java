@@ -97,8 +97,8 @@ class ContextWindowSafetyMultiplierTest extends UnitTest {
         var estimate = new TokenUsageEstimator.ChatRequestTokens(
                 100, 0, 100, "o200k_base", true);
         // Matched encoding → no multiplier applied even with provider/model set
-        ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + "openai.gpt-4o", "2.0");
-        assertEquals(100, ContextWindowManager.adjustedPromptTokens("openai", "gpt-4o", estimate));
+        ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + "custom-compat.gpt-4o", "2.0");
+        assertEquals(100, ContextWindowManager.adjustedPromptTokens("custom-compat", "gpt-4o", estimate));
     }
 
     @Test
@@ -112,7 +112,7 @@ class ContextWindowSafetyMultiplierTest extends UnitTest {
 
     @Test
     void adjustedMessageTokensRespectsMatchedFlag() {
-        assertEquals(50, ContextWindowManager.adjustedMessageTokens(50, true, "openai", "gpt-4o"));
+        assertEquals(50, ContextWindowManager.adjustedMessageTokens(50, true, "custom-compat", "gpt-4o"));
     }
 
     @Test

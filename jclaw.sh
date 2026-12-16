@@ -298,7 +298,7 @@ Load-test options (only used with the 'loadtest' command):
                           server's HttpContentCompressor engages — measures the cost of the
                           encoding path. Default off.
   --provider <name>       Registered provider name to drive (e.g. ollama-local,
-                          ollama-cloud, openrouter, openai). Must be configured
+                          ollama-cloud, openrouter, together). Must be configured
                           (apiKey/baseUrl set). Pairs with --model: providing
                           one without the other is an error. Omitting both
                           falls back to the in-process mock harness.
@@ -1024,9 +1024,9 @@ Options:
                           HttpContentCompressor engages — measures the cost
                           of the encoding path.
   --provider <name>       Registered provider to drive (e.g. ollama-local,
-                          ollama-cloud, openrouter, openai, anthropic-via-
-                          openrouter, …). Must be configured (apiKey/baseUrl
-                          set in Settings). Pairs with --model: providing one
+                          ollama-cloud, openrouter, together, vllm, …).
+                          Must be configured (apiKey/baseUrl set in
+                          Settings). Pairs with --model: providing one
                           without the other is an error. Omitting both falls
                           back to the in-process mock harness — fine for
                           pipeline checks, but mock latency is stubbed so

@@ -102,7 +102,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
     @Test
     void applyFillsMissingPromptAndCompletionPrices() {
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","name":"GPT-4o","supportsThinking":false}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
@@ -110,7 +110,7 @@ class PricingRefreshServiceTest extends UnitTest {
         assertEquals(1, result.providersScanned());
         assertEquals(1, result.modelsUpdated());
 
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         // Per-million conversion: 2.5e-6 × 1_000_000 = 2.5
         assertEquals(2.5, savedModel.get("promptPrice").getAsDouble(), 1e-9);
@@ -119,7 +119,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
     @Test
     void applyFillsCacheReadAndCacheWritePrices() {
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","name":"GPT-4o"}]""");
         var c = catalog("gpt-4o",
                 "{\"input_cost_per_token\":2.5e-6,\"output_cost_per_token\":1.0e-5,"
@@ -128,7 +128,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
         PricingRefreshService.applyCatalog(c);
 
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         assertEquals(0.125, savedModel.get("cachedReadPrice").getAsDouble(), 1e-9);
         assertEquals(3.125, savedModel.get("cacheWritePrice").getAsDouble(), 1e-9);
@@ -138,13 +138,13 @@ class PricingRefreshServiceTest extends UnitTest {
     void applyDoesNotOverwriteOperatorSetPrices() {
         // Operator manually set prompt price to 99.99; the refresh must
         // leave it alone even when LiteLLM has a different value.
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","promptPrice":99.99}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
         var result = PricingRefreshService.applyCatalog(c);
         assertEquals(1, result.modelsUpdated()); // completionPrice was filled
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         assertEquals(99.99, savedModel.get("promptPrice").getAsDouble(), 1e-9);
         assertEquals(10.0, savedModel.get("completionPrice").getAsDouble(), 1e-9);
@@ -154,13 +154,13 @@ class PricingRefreshServiceTest extends UnitTest {
     void applyTreatsExplicitMinusOneAsMissing() {
         // -1 means "unset" in JClaw's price convention; refresh should
         // treat it the same as field-absent and fill it.
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","promptPrice":-1,"completionPrice":-1}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
         PricingRefreshService.applyCatalog(c);
 
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         assertEquals(2.5, savedModel.get("promptPrice").getAsDouble(), 1e-9);
         assertEquals(10.0, savedModel.get("completionPrice").getAsDouble(), 1e-9);
@@ -171,13 +171,13 @@ class PricingRefreshServiceTest extends UnitTest {
         // Operator sets 0 deliberately for a known-free model. The refresh
         // must NOT overwrite that with a non-zero LiteLLM value (LiteLLM
         // can be wrong about free tiers, especially for new model IDs).
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","promptPrice":0,"completionPrice":0}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
         var result = PricingRefreshService.applyCatalog(c);
         assertEquals(0, result.modelsUpdated());
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         assertEquals(0.0, savedModel.get("promptPrice").getAsDouble(), 1e-9);
         assertEquals(0.0, savedModel.get("completionPrice").getAsDouble(), 1e-9);
@@ -211,7 +211,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
     @Test
     void applyHandlesProviderWithNoModels() {
-        seedProviderModels("openai", "[]");
+        seedProviderModels("custom-compat", "[]");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
         var result = PricingRefreshService.applyCatalog(c);
@@ -223,7 +223,7 @@ class PricingRefreshServiceTest extends UnitTest {
     void applyHandlesProviderWithCorruptModelsJson() {
         // Defensive: malformed JSON in provider.X.models shouldn't crash the
         // refresh — that provider is skipped and the others still process.
-        seedProviderModels("openai", "this-is-not-valid-json");
+        seedProviderModels("custom-compat", "this-is-not-valid-json");
         seedProviderModels("anthropic", """
                 [{"id":"claude-3-5-sonnet"}]""");
         var c = catalog("claude-3-5-sonnet", pricesJson(3.0e-6, 1.5e-5));
@@ -235,7 +235,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
     @Test
     void applyDoesNotMatchModelAbsentFromCatalog() {
-        seedProviderModels("openai", """
+        seedProviderModels("custom-compat", """
                 [{"id":"unknown-future-model"}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
 
@@ -243,7 +243,7 @@ class PricingRefreshServiceTest extends UnitTest {
         assertEquals(1, result.providersScanned());
         assertEquals(0, result.modelsUpdated());
 
-        var saved = ConfigService.get("provider.openai.models");
+        var saved = ConfigService.get("provider.custom-compat.models");
         var savedModel = JsonParser.parseString(saved).getAsJsonArray().get(0).getAsJsonObject();
         assertFalse(savedModel.has("promptPrice"));
     }

@@ -147,8 +147,8 @@ describe('useChatUsageMeter', () => {
 
   it('shouldShowModelSwitchIndicator flags an assistant turn on a different model than the prior one', () => {
     const { api } = mountMeter([
-      assistant({ modelId: 'a', modelProvider: 'openai' }),
-      assistant({ modelId: 'b', modelProvider: 'openai' }),
+      assistant({ modelId: 'a', modelProvider: 'openrouter' }),
+      assistant({ modelId: 'b', modelProvider: 'openrouter' }),
     ])
     expect(api.shouldShowModelSwitchIndicator(1)).toBe(true) // a → b
     expect(api.shouldShowModelSwitchIndicator(0)).toBe(false) // no prior turn
@@ -159,7 +159,7 @@ describe('useChatUsageMeter', () => {
     const { api } = mountMeter([
       assistant({ modelId: 'a', modelProvider: 'ollama-cloud', route }),
       assistant({ modelId: 'b', modelProvider: 'ollama-cloud', route: { ...route, model: 'b' } }),
-      assistant({ modelId: 'c', modelProvider: 'openai' }),
+      assistant({ modelId: 'c', modelProvider: 'openrouter' }),
     ])
     expect(api.shouldShowModelSwitchIndicator(1)).toBe(false)
     expect(api.shouldShowModelSwitchIndicator(2)).toBe(true) // leaving the router is still a switch
@@ -167,8 +167,8 @@ describe('useChatUsageMeter', () => {
 
   it('shouldShowModelSwitchIndicator is false when the model is unchanged', () => {
     const { api } = mountMeter([
-      assistant({ modelId: 'a', modelProvider: 'openai' }),
-      assistant({ modelId: 'a', modelProvider: 'openai' }),
+      assistant({ modelId: 'a', modelProvider: 'openrouter' }),
+      assistant({ modelId: 'a', modelProvider: 'openrouter' }),
     ])
     expect(api.shouldShowModelSwitchIndicator(1)).toBe(false)
   })

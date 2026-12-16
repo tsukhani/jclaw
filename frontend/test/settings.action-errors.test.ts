@@ -21,11 +21,11 @@ function badGateway(event: H3Event) {
 
 function setupApi(extra: Array<{ key: string, value: string }> = []) {
   register('/api/agents', () => [
-    { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4', enabled: true, isMain: true, providerConfigured: true },
+    { id: 1, name: 'main', modelProvider: 'openrouter', modelId: 'gpt-4', enabled: true, isMain: true, providerConfigured: true },
   ])
   register('/api/channels', () => [])
   register('/api/providers', () => [
-    { name: 'openai', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
+    { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
   ])
   register('/api/ocr/status', () => ({
     providers: [{ name: 'tesseract', displayName: 'Tesseract OCR', available: true, enabled: true, version: 'test', reason: null, configKey: 'ocr.tesseract.enabled', description: 'test', installHint: '' }],
@@ -50,9 +50,9 @@ function setupApi(extra: Array<{ key: string, value: string }> = []) {
     method: 'GET',
     handler: () => ({
       entries: [
-        { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-        { key: 'provider.openai.apiKey', value: 'sk-****' },
-        { key: 'provider.openai.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
+        { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
+        { key: 'provider.openrouter.apiKey', value: 'sk-****' },
+        { key: 'provider.openrouter.models', value: '[{"id":"gpt-4","name":"GPT-4"}]' },
         { key: 'provider.replicate.apiKey', value: 'r8_****' },
         { key: 'search.exa.enabled', value: 'true' },
         { key: 'scanner.malwarebazaar.enabled', value: 'true' },
@@ -99,7 +99,7 @@ describe('Settings — a failed toggle, download or detect says why (JCLAW-1221)
     { name: 'malware scanner toggle', section: 'malware', extra: [], click: 'button[aria-label="MalwareBazaar (abuse.ch) scanner"]', url: '/api/config' },
     { name: 'OCR backend toggle', section: 'ocr', extra: [], click: 'button[aria-label="Tesseract OCR"]', url: '/api/config' },
     { name: 'price refresh toggle', section: 'providers', extra: [], click: 'button[aria-label="Auto-update model prices nightly"]', url: '/api/config' },
-    { name: 'provider enable toggle', section: 'providers', extra: [], click: 'button[aria-label="openai provider"]', url: '/api/config' },
+    { name: 'provider enable toggle', section: 'providers', extra: [], click: 'button[aria-label="openrouter provider"]', url: '/api/config' },
   ])('$name', async ({ section, extra, click, url }) => {
     setupApi(extra)
     const component = await mountSection(section)
@@ -154,7 +154,7 @@ describe('Settings — a failed toggle, download or detect says why (JCLAW-1221)
   })
 
   it('a Skills Promotion provider change whose model reset fails shows the provider that was saved', async () => {
-    const store = new Map([['skillsPromotion.provider', 'openai'], ['skillsPromotion.model', 'gpt-4'], ['provider.openai.apiKey', 'sk-****'], ['provider.ollama-local.baseUrl', 'http://localhost:11434/v1']])
+    const store = new Map([['skillsPromotion.provider', 'openrouter'], ['skillsPromotion.model', 'gpt-4'], ['provider.openrouter.apiKey', 'sk-****'], ['provider.ollama-local.baseUrl', 'http://localhost:11434/v1']])
     setupApi()
     register('/api/config', { method: 'GET', handler: () => ({ entries: [...store].map(([key, value]) => ({ key, value, updatedAt: '2026-09-17T10:00:00Z' })) }) })
     register('/api/config', {

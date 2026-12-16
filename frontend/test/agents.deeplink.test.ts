@@ -47,7 +47,7 @@ function setupApi() {
     {
       id: 2,
       name: 'helper',
-      modelProvider: 'openai',
+      modelProvider: 'openrouter',
       modelId: 'gpt-4',
       enabled: true,
       isMain: false,
@@ -61,7 +61,7 @@ function setupApi() {
       acpAllowed: false,
       memoryAutocaptureEnabled: true,
       memoryAutocaptureModelInherited: true,
-      memoryAutocaptureProvider: 'openai',
+      memoryAutocaptureProvider: 'openrouter',
       memoryAutocaptureModel: 'gpt-4',
       createdAt: '2026-04-10T10:00:00Z',
       updatedAt: '2026-04-20T10:00:00Z',

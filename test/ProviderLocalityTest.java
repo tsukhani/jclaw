@@ -52,7 +52,7 @@ class ProviderLocalityTest extends TransactionalUnitTest {
 
     @Test
     void publicAddressesAreNotLocal() {
-        assertFalse(ProviderLocality.isLocalUrl("https://api.openai.com/v1"));
+        assertFalse(ProviderLocality.isLocalUrl("https://api.together.xyz/v1"));
         assertFalse(ProviderLocality.isLocalUrl("https://ollama.com/api"));
         assertFalse(ProviderLocality.isLocalUrl("http://8.8.8.8:11434"));
     }

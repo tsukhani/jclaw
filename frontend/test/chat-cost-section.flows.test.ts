@@ -30,7 +30,7 @@ import type { Agent } from '~/types/api'
 const STUB_AGENTS: Agent[] = [
   { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
     enabled: true, isMain: true, providerConfigured: true } as unknown as Agent,
-  { id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4.1',
+  { id: 2, name: 'helper', modelProvider: 'custom-compat', modelId: 'gpt-4.1',
     enabled: true, isMain: false, providerConfigured: true } as unknown as Agent,
 ]
 
@@ -56,7 +56,7 @@ function makeUsage(u: UsageSpec = {}): string {
     promptPrice: u.promptPrice ?? 0.5,
     completionPrice: u.completionPrice ?? 1.0,
     modelId: u.modelId ?? 'gpt-4.1',
-    modelProvider: u.modelProvider ?? 'openai',
+    modelProvider: u.modelProvider ?? 'custom-compat',
   })
 }
 
@@ -228,8 +228,8 @@ describe('ChatCostSection — filter dropdowns', () => {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-06-01T00:00:00Z',
       rows: [
-        costRow({ modelId: 'model-of-main', modelProvider: 'openai' }, { agentId: 1 }),
-        costRow({ modelId: 'model-of-helper', modelProvider: 'openai' }, { agentId: 2 }),
+        costRow({ modelId: 'model-of-main', modelProvider: 'custom-compat' }, { agentId: 1 }),
+        costRow({ modelId: 'model-of-helper', modelProvider: 'custom-compat' }, { agentId: 2 }),
       ],
     }))
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
@@ -253,8 +253,8 @@ describe('ChatCostSection — filter dropdowns', () => {
       const { getQuery } = await import('h3')
       const sinceMs = Date.parse(String(getQuery(event).since))
       const isSevenDay = Date.now() - sinceMs < 8 * 24 * 60 * 60 * 1000
-      const webRow = costRow({ modelId: 'web-model', modelProvider: 'openai' }, { channelType: 'web' })
-      const tgRow = costRow({ modelId: 'tg-model', modelProvider: 'openai' }, { channelType: 'telegram' })
+      const webRow = costRow({ modelId: 'web-model', modelProvider: 'custom-compat' }, { channelType: 'web' })
+      const tgRow = costRow({ modelId: 'tg-model', modelProvider: 'custom-compat' }, { channelType: 'telegram' })
       return {
         since: String(getQuery(event).since),
         rows: isSevenDay ? [webRow] : [webRow, tgRow],
@@ -290,7 +290,7 @@ describe('ChatCostSection — per-token chip auto-clear', () => {
       since: '2026-06-01T00:00:00Z',
       rows: [
         costRow({ modelId: 'kimi-k2.6', modelProvider: 'openrouter', promptPrice: 1.0, prompt: 1_000_000, completion: 0 }, { agentId: 1 }),
-        costRow({ modelId: 'gpt-4.1', modelProvider: 'openai', promptPrice: 2.0, prompt: 1_000_000, completion: 0 }, { agentId: 2 }),
+        costRow({ modelId: 'gpt-4.1', modelProvider: 'custom-compat', promptPrice: 2.0, prompt: 1_000_000, completion: 0 }, { agentId: 2 }),
       ],
     }))
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
@@ -349,9 +349,9 @@ describe('ChatCostSection — Turns sort + per-agent chart', () => {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-06-01T00:00:00Z',
       rows: [
-        costRow({ modelId: 'shared-model', modelProvider: 'openai' }, { agentId: 1 }),
-        costRow({ modelId: 'shared-model', modelProvider: 'openai' }, { agentId: 2 }),
-        costRow({ modelId: 'shared-model', modelProvider: 'openai' }, { agentId: 99 }),
+        costRow({ modelId: 'shared-model', modelProvider: 'custom-compat' }, { agentId: 1 }),
+        costRow({ modelId: 'shared-model', modelProvider: 'custom-compat' }, { agentId: 2 }),
+        costRow({ modelId: 'shared-model', modelProvider: 'custom-compat' }, { agentId: 99 }),
       ],
     }))
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
@@ -415,7 +415,7 @@ describe('ChatCostSection — CSV export', () => {
   it('exports subscription allocations, unallocated bills, and quoted per-token rows in sort order', async () => {
     stubProviders([
       { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-      { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+      { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
     ])
     registerEndpoint('/api/metrics/cost', () => ({
@@ -443,9 +443,9 @@ describe('ChatCostSection — CSV export', () => {
     expect(lines[0]).toBe('modality,provider,modelId,turnCount,cost,promptTokens,completionTokens,reasoningTokens,cachedTokens')
     // Subscription allocation: the only used model carries the full $100.
     expect(lines).toContain('subscription,ollama-cloud,kimi-k2.5,1,100.000000,500,250,0,0')
-    // openai's $20 subscription had no usage — exported as unallocated so
+    // custom-compat's $20 subscription had no usage — exported as unallocated so
     // spreadsheet sums reconcile against the bill.
-    expect(lines).toContain('subscription-unallocated,openai,,,20.000000,,,,')
+    expect(lines).toContain('subscription-unallocated,custom-compat,,,20.000000,,,,')
     // Per-token rows honor the on-screen sort (cost desc) and quote the
     // comma-bearing model id.
     const plainIdx = lines.indexOf('per-token,openrouter,plain-model,1,2.000000,2000000,0,0,0')

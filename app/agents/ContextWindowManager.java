@@ -102,7 +102,7 @@ public final class ContextWindowManager {
      * ({@link TokenUsageEstimator.ChatRequestTokens#modelMatched()} = true,
      * OpenAI-family models on the o200k_base / cl100k_base shipping encodings),
      * returns the raw estimate. When it does not (cl100k_base fallback for
-     * non-OpenAI providers), multiplies by the resolved per-provider /
+     * other model families), multiplies by the resolved per-provider /
      * per-model safety multiplier — see {@link #resolveSafetyMultiplier}.
      * The request's images are left out of the multiplication: their cost
      * comes from their size, not from a tokenizer.

@@ -12,7 +12,7 @@ import type { Agent } from '~/types/api'
  */
 
 const AGENTS: Agent[] = [
-  { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4.1',
+  { id: 1, name: 'main', modelProvider: 'openrouter', modelId: 'gpt-4.1',
     enabled: true, isMain: true, providerConfigured: true } as unknown as Agent,
 ]
 
@@ -24,7 +24,7 @@ function row() {
     agentId: 1,
     channelType: 'web',
     usageJson: JSON.stringify({ prompt: 100, completion: 50, total: 150, reasoning: 0, cached: 0, durationMs: 100,
-      promptPrice: 0.5, completionPrice: 1.0, modelId: 'gpt-4.1', modelProvider: 'openai' }),
+      promptPrice: 0.5, completionPrice: 1.0, modelId: 'gpt-4.1', modelProvider: 'openrouter' }),
   }
 }
 

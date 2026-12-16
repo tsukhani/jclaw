@@ -122,12 +122,12 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
   const uncachedInputTokens = Math.max(0, prompt - cacheReadTokens - cacheWriteTokens)
 
   const effectivePromptPrice = usage.promptPrice || 0
-  // Fallback 0.1× for cache reads matches Anthropic (OpenAI is 0.5×, but OpenAI users
-  // almost always have pricing populated by discovery, so the fallback rarely fires).
+  // Fallback 0.1× for cache reads matches Anthropic (OpenAI models are 0.5×, but their
+  // routes almost always carry discovered prices, so the fallback rarely fires).
   const effectiveCachedReadPrice
     = usage.cachedReadPrice ?? effectivePromptPrice * 0.1
   // Fallback 1.25× for cache writes matches Anthropic 5-min TTL. Irrelevant on OpenAI
-  // routes where cacheCreation is always 0.
+  // models, whose cacheCreation is always 0.
   const effectiveCacheWritePrice
     = usage.cacheWritePrice ?? effectivePromptPrice * 1.25
   const effectiveCompletionPrice = usage.completionPrice || 0

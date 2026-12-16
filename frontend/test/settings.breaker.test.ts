@@ -67,13 +67,13 @@ describe('Settings page — a provider card shows its own breaker (JCLAW-1301)',
       method: 'GET',
       handler: () => ({
         entries: [
-          { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
+          { key: 'provider.together.baseUrl', value: 'https://api.together.xyz/v1' },
           { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1' },
         ],
       }),
     })
     registerEndpoint('/api/breakers', () => [
-      { name: 'llm:openai', subsystem: 'llm', target: 'openai', state: 'OPEN', samples: 12, failures: 9, slowCalls: 0, reason: 'FAILURE_RATE', manual: false },
+      { name: 'llm:together', subsystem: 'llm', target: 'together', state: 'OPEN', samples: 12, failures: 9, slowCalls: 0, reason: 'FAILURE_RATE', manual: false },
       { name: 'mcp:openrouter', subsystem: 'mcp', target: 'openrouter', state: 'OPEN', samples: 0, failures: 0, slowCalls: 0, reason: 'MANUAL_TRIP', manual: true },
     ])
   })
@@ -82,11 +82,11 @@ describe('Settings page — a provider card shows its own breaker (JCLAW-1301)',
     const component = await mountProviders()
 
     // The breaker read is lazy, so the card renders before its breaker does.
-    await vi.waitFor(() => expect(component.find('[data-testid="provider-breaker-openai"]').exists()).toBe(true))
-    const row = component.find('[data-testid="provider-breaker-openai"]')
+    await vi.waitFor(() => expect(component.find('[data-testid="provider-breaker-together"]').exists()).toBe(true))
+    const row = component.find('[data-testid="provider-breaker-together"]')
     expect(row.text()).toContain('OPEN')
     expect(row.text()).toContain('9/12 failed')
-    expect(row.find('button[aria-label="Restore openai"]').exists()).toBe(true)
+    expect(row.find('button[aria-label="Restore together"]').exists()).toBe(true)
     // openrouter was never called, so it has no llm breaker; an MCP server's breaker of the same name is not its.
     expect(component.find('[data-testid="provider-breaker-openrouter"]').exists()).toBe(false)
   })

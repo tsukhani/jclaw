@@ -398,20 +398,20 @@ describe('Settings page — Memory Embeddings', () => {
   it('offers only local providers for embeddings', async () => {
     // JCLAW-939: embedding a memory sends its full text to the provider, so a cloud one
     // would ship the whole corpus off the machine. The picker must not offer that.
-    baseEndpoints(vectorEnabledConfig(), [localProvider('lm-studio'), cloudProvider('openai')])
+    baseEndpoints(vectorEnabledConfig(), [localProvider('lm-studio'), cloudProvider('openrouter')])
     const component = await mountSettingsSection('memory')
     await flushPromises()
 
     const values = component.find('[data-testid="memory-embedding-provider"]')
       .findAll('option').map(o => o.attributes('value'))
     expect(values).toContain('lm-studio')
-    expect(values).not.toContain('openai')
+    expect(values).not.toContain('openrouter')
   })
 
   it('explains why the provider list is empty when nothing local is configured', async () => {
     // An empty dropdown with no reason reads as a bug. The operator has to learn that
     // the requirement is local inference, not that vector memory is broken.
-    baseEndpoints(vectorEnabledConfig(), [cloudProvider('openai')])
+    baseEndpoints(vectorEnabledConfig(), [cloudProvider('openrouter')])
     const component = await mountSettingsSection('memory')
     await flushPromises()
 

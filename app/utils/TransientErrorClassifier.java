@@ -18,9 +18,9 @@ import java.util.regex.Pattern;
  * preserving the English-language and HTTP/POSIX error-code patterns.
  * Chinese-language provider messages — present in OpenClaw because
  * that codebase targets Chinese LLM providers — are dropped here:
- * JClaw's provider set (OpenAI, Anthropic, Ollama, OpenRouter) emits
- * English. Adding them back later is a one-line append per category
- * if a deployment proves to need them.
+ * JClaw's provider set (OpenRouter, Ollama, TogetherAI and the self-hosted
+ * OpenAI-compatible servers) emits English. Adding them back later is a
+ * one-line append per category if a deployment proves to need them.
  *
  * <h2>Matching strategy</h2>
  * <ul>

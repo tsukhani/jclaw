@@ -53,7 +53,7 @@ function answers(byFilter: Record<string, CompressionTotals>, seen: Record<strin
 function costUsage(fields: Record<string, number>) {
   return JSON.stringify({
     completion: 20, total: 0, reasoning: 0, durationMs: 100, promptPrice: 0.5, completionPrice: 1,
-    modelId: 'gpt-4.1', modelProvider: 'openai', ...fields,
+    modelId: 'gpt-4.1', modelProvider: 'openrouter', ...fields,
   })
 }
 

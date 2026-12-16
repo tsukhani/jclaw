@@ -3,9 +3,19 @@ package jobs;
 import agents.AgentRunner;
 import agents.SkillLoader;
 import agents.ToolResultVerifier;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import llm.ProviderRegistry;
+import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
+import memory.MemoryVectorSettings;
 import models.Agent;
 import models.Config;
+import org.jspecify.annotations.Nullable;
 import play.Logger;
+import play.db.jpa.JPA;
 import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import services.AgentService;
@@ -37,7 +47,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Seeds default runtime configuration and default agent on first startup.
@@ -507,12 +516,29 @@ public class DefaultConfigJob extends Job<Void> {
 
     /**
      * JF-1205: OpenAI is no longer a built-in provider. Once per install its rows go, as deleting them in Settings does,
-     * which switches off an agent left with no configured model; a chat's pick of it is cleared, so the chat runs on its
-     * agent's model; and a setting that picked it as a backend is cleared with its model, before the seeds fill that
-     * setting's default. Once only, so a custom provider named {@code openai} added later stays.
+     * and every pick of it is cleared: a chat's, so the chat runs on its agent's model; a setting's, with its model,
+     * before the seeds fill that setting's default; a router list's entries; an agent's fallback, memory capture and
+     * compaction model; and a task's model pin, so it follows its agent. An agent left with no configured model is then
+     * switched off. Once only, so a custom provider named {@code openai} added later stays.
      */
     public static void dropRemovedProviderOnce() {
         if (ConfigService.get(REMOVED_PROVIDER_DROPPED_KEY) != null) return;
+        boolean agentsAffected = dropRemovedProviderRows();
+        int chats = Tx.run(() -> ConversationService.clearModelOverridesOn(REMOVED_PROVIDER).size());
+        if (chats > 0) logRemoval("cleared the OpenAI model pick of " + counted(chats, "conversation"));
+        clearRemovedProviderSettings();
+        agentsAffected |= dropRemovedProviderFromRouterLists();
+        agentsAffected |= Tx.run(DefaultConfigJob::clearRemovedProviderOnAgents);
+        int tasks = Tx.run(() -> JPA.em()
+                .createQuery("UPDATE Task t SET t.modelProvider = null, t.modelId = null WHERE t.modelProvider = :p")
+                .setParameter("p", REMOVED_PROVIDER).executeUpdate());
+        if (tasks > 0) logRemoval("cleared the OpenAI model pin of " + counted(tasks, "task") + ", so each follows its agent");
+        if (agentsAffected) Tx.run(AgentService::syncEnabledStates);
+        ConfigService.set(REMOVED_PROVIDER_DROPPED_KEY, "true");
+    }
+
+    /** True when a {@code provider.openai.*} row went, which changes which agents have a configured model. */
+    private static boolean dropRemovedProviderRows() {
         List<String> rows = Tx.run(() -> {
             List<Config> found = Config.find("key like ?1 or key = ?2", REMOVED_PROVIDER_PREFIX + "%",
                     REMOVED_IMAGEGEN_MODEL).fetch();
@@ -520,28 +546,113 @@ public class DefaultConfigJob extends Job<Void> {
         });
         for (var key : rows) {
             ConfigService.delete(key);
-            EventLogger.info(EVENT_CATEGORY_SYSTEM, "OpenAI is no longer a provider, so the upgrade deleted config row %s".formatted(key));
+            logRemoval("deleted config row " + key);
         }
-        if (rows.stream().anyMatch(k -> k.startsWith(REMOVED_PROVIDER_PREFIX))) {
-            Tx.run(AgentService::syncEnabledStates);
-        }
-        int chats = Tx.run(() -> ConversationService.clearModelOverridesOn(REMOVED_PROVIDER).size());
-        if (chats > 0) {
-            EventLogger.info(EVENT_CATEGORY_SYSTEM,
-                    "OpenAI is no longer a provider, so the upgrade cleared the OpenAI model pick of %d conversations".formatted(chats));
-        }
-        var choices = new ArrayList<>(ProviderModelReferences.settingPairs());
-        choices.add(Map.entry("transcription.provider", "transcription.model"));
-        choices.add(Map.entry("imagegen.provider", REMOVED_IMAGEGEN_MODEL));
+        return rows.stream().anyMatch(k -> k.startsWith(REMOVED_PROVIDER_PREFIX));
+    }
+
+    /** Each choice is a setting that names a provider, then the settings cleared with it. */
+    private static void clearRemovedProviderSettings() {
+        var choices = new ArrayList<List<String>>();
+        ProviderModelReferences.settingPairs().forEach(pair -> choices.add(List.of(pair.getKey(), pair.getValue())));
+        choices.add(List.of("transcription.provider", "transcription.model"));
+        choices.add(List.of("imagegen.provider", REMOVED_IMAGEGEN_MODEL));
+        choices.add(List.of(RouterPolicy.CLASSIFIER_PROVIDER, RouterPolicy.CLASSIFIER_MODEL));
+        choices.add(List.of(MemoryVectorSettings.KEY_PROVIDER, MemoryVectorSettings.KEY_MODEL));
+        choices.add(List.of(ProviderRegistry.PRIMARY_PROVIDER_KEY));
         for (var choice : choices) {
-            var key = choice.getKey();
+            var key = choice.getFirst();
             if (!REMOVED_PROVIDER.equals(ConfigService.get(key))) continue;
-            ConfigService.delete(key);
-            ConfigService.delete(choice.getValue());
-            EventLogger.info(EVENT_CATEGORY_SYSTEM, "OpenAI is no longer a provider, so the upgrade cleared %s and %s, which picked it"
-                    .formatted(key, choice.getValue()));
+            // The primary pin must refresh the registry, and the vector pair rebuild the memory store.
+            choice.forEach(k -> Tx.run(() -> ConfigService.deleteWithSideEffects(k)));
+            logRemoval("cleared " + String.join(" and ", choice) + ", which picked it");
         }
-        ConfigService.set(REMOVED_PROVIDER_DROPPED_KEY, "true");
+    }
+
+    /**
+     * A router class's list loses its entries on the provider, and a list left empty is deleted, as a new install has
+     * none. Written without validation, which would refuse any other entry whose provider the registry has not loaded
+     * yet at boot; the caller's agent sync is the side effect a router write needs.
+     */
+    private static boolean dropRemovedProviderFromRouterLists() {
+        boolean changed = false;
+        for (var taskClass : TaskClass.values()) {
+            var key = RouterPolicy.modelsKey(taskClass);
+            var list = jsonArrayOrNull(ConfigService.get(key));
+            if (list == null) continue;
+            var kept = new JsonArray();
+            list.forEach(entry -> {
+                if (!namesRemovedProvider(entry)) kept.add(entry);
+            });
+            if (kept.size() == list.size()) continue;
+            if (kept.isEmpty()) ConfigService.delete(key);
+            else ConfigService.set(key, kept.toString());
+            logRemoval("removed it from " + key);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static @Nullable JsonArray jsonArrayOrNull(@Nullable String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            var root = JsonParser.parseString(value);
+            return root.isJsonArray() ? root.getAsJsonArray() : null;
+        } catch (JsonParseException _) {
+            return null;
+        }
+    }
+
+    private static boolean namesRemovedProvider(JsonElement entry) {
+        if (!entry.isJsonObject()) return false;
+        var provider = entry.getAsJsonObject().get("provider");
+        return provider != null && provider.isJsonPrimitive() && REMOVED_PROVIDER.equals(provider.getAsString().strip());
+    }
+
+    /**
+     * Each agent's fallback, memory capture and compaction pick of the provider is cleared, both halves: no fallback,
+     * and capture and compaction on the agent's own model. True when a fallback went, which can leave an agent with no
+     * configured model.
+     */
+    private static boolean clearRemovedProviderOnAgents() {
+        List<Agent> agents = Agent.find("fallbackProvider = ?1 or memoryAutocaptureProvider = ?1 or compactionProvider = ?1 order by id",
+                REMOVED_PROVIDER).fetch();
+        boolean fallbackCleared = false;
+        for (var agent : agents) {
+            var cleared = new ArrayList<String>();
+            if (REMOVED_PROVIDER.equals(agent.fallbackProvider)) {
+                agent.fallbackProvider = null;
+                agent.fallbackModelId = null;
+                cleared.add("fallback model");
+                fallbackCleared = true;
+            }
+            if (REMOVED_PROVIDER.equals(agent.memoryAutocaptureProvider)) {
+                agent.memoryAutocaptureProvider = null;
+                agent.memoryAutocaptureModel = null;
+                cleared.add("memory capture model");
+            }
+            if (REMOVED_PROVIDER.equals(agent.compactionProvider)) {
+                agent.compactionProvider = null;
+                agent.compactionModel = null;
+                cleared.add("compaction model");
+            }
+            agent.save();
+            logRemoval("cleared the OpenAI %s of agent %s".formatted(listed(cleared), agent.name));
+        }
+        return fallbackCleared;
+    }
+
+    private static void logRemoval(String what) {
+        EventLogger.info(EVENT_CATEGORY_SYSTEM, "OpenAI is no longer a provider, so the upgrade " + what);
+    }
+
+    private static String listed(List<String> items) {
+        if (items.size() < 2) return String.join("", items);
+        return String.join(", ", items.subList(0, items.size() - 1)) + " and " + items.getLast();
+    }
+
+    private static String counted(int n, String noun) {
+        return n + " " + noun + (n == 1 ? "" : "s");
     }
 
     private static final String REMOVED_PROVIDER = "openai";

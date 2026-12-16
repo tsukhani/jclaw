@@ -19,7 +19,7 @@ import type { Agent } from '~/types/api'
 const STUB_AGENTS: Agent[] = [
   { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
     enabled: true, isMain: true, providerConfigured: true } as unknown as Agent,
-  { id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4.1',
+  { id: 2, name: 'helper', modelProvider: 'custom-compat', modelId: 'gpt-4.1',
     enabled: true, isMain: false, providerConfigured: true } as unknown as Agent,
 ]
 
@@ -43,7 +43,7 @@ function makeUsage(partial: UsagePartial = {}): string {
     promptPrice: partial.promptPrice ?? 0.5,
     completionPrice: partial.completionPrice ?? 1.0,
     modelId: partial.modelId ?? 'gpt-4.1',
-    modelProvider: partial.modelProvider ?? 'openai',
+    modelProvider: partial.modelProvider ?? 'custom-compat',
   })
 }
 
@@ -160,7 +160,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
       since: '2026-04-10T00:00:00Z',
       rows: [
         { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'openai' }) },
+          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat' }) },
         { timestamp: '2026-05-09T13:00:00Z', agentId: 2, channelType: 'web',
           usageJson: makeUsage({ modelId: 'kimi-k2.5', modelProvider: 'ollama-cloud' }) },
       ],
@@ -294,7 +294,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
       rows: [
         // Paid: should appear
         { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'openai',
+          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat',
             promptPrice: 3, completionPrice: 15 }) },
         // Free-tier: should be filtered from the table
         { timestamp: '2026-05-09T13:00:00Z', agentId: 2, channelType: 'web',
@@ -497,7 +497,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [],
     })
@@ -509,7 +509,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const unused = wrapper.findAll('[data-testid="subscription-no-usage-row"]')
     expect(unused.map(r => r.text())).toEqual([
       expect.stringContaining('ollama-cloud'),
-      expect.stringContaining('openai'),
+      expect.stringContaining('custom-compat'),
     ])
     expect(wrapper.find('tfoot').text()).toContain('$120')
     expect(wrapper.text()).toMatch(/Combined total.*\$120/)
@@ -522,7 +522,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -541,14 +541,14 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const text = wrapper.text()
     expect(text).toContain('ollama-cloud/kimi-k2.5')
     expect(text).toContain('$100.0000')
-    expect(text).toContain('openai · no usage')
+    expect(text).toContain('custom-compat · no usage')
     expect(text).toContain('$20.0000')
   })
 
   it('dims the provider chip when a subscription provider has zero usage', async () => {
-    // OpenAI subscribed at $20/month but never used. Ollama Cloud
+    // custom-compat subscribed at $20/month but never used. Ollama Cloud
     // subscribed at $100/month with one model in use. The model row gets
-    // $100 allocated; OpenAI shows up as a dimmed (opacity-50) provider
+    // $100 allocated; custom-compat shows up as a dimmed (opacity-50) provider
     // chip rather than a footnote line — the visual de-emphasis IS the
     // "no usage this window" signal, replacing the previous explicit
     // footnote text. Asserts (a) both chips render, (b) only the unused
@@ -556,7 +556,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -579,13 +579,13 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     // Both provider chips render. Find them by their displayName label.
     const chips = wrapper.findAll('button[aria-pressed]')
-    const openaiChip = chips.find(c => c.text().includes('OpenAI'))
+    const customChip = chips.find(c => c.text().includes('custom-compat'))
     const ollamaChip = chips.find(c => c.text().includes('Ollama Cloud'))
-    expect(openaiChip).toBeDefined()
+    expect(customChip).toBeDefined()
     expect(ollamaChip).toBeDefined()
     // Unused provider's chip is visually dimmed AND non-clickable.
-    expect(openaiChip!.classes()).toContain('opacity-50')
-    expect((openaiChip!.element as HTMLButtonElement).disabled).toBe(true)
+    expect(customChip!.classes()).toContain('opacity-50')
+    expect((customChip!.element as HTMLButtonElement).disabled).toBe(true)
     // Provider with usage stays at full opacity, but as the only one in use
     // it is not clickable either: filtering to it would show the same rows.
     expect(ollamaChip!.classes()).not.toContain('opacity-50')
@@ -662,7 +662,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -670,7 +670,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -704,14 +704,14 @@ describe('ChatCostSection (JCLAW-28)', () => {
   })
 
   it('disables click on chips for providers with no usage this window', async () => {
-    // OpenAI configured at $20/mo but with no rows — its chip is muted
+    // custom-compat configured at $20/mo but with no rows — its chip is muted
     // and the disabled attribute is set so the operator can't select an
     // empty view. Two other providers have usage, so filtering is on.
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
         { name: 'together', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 10 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -730,9 +730,9 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await flushPromises()
 
     const chips = wrapper.findAll('button[aria-pressed]')
-    const openaiChip = chips.find(c => c.text().includes('OpenAI'))!
+    const customChip = chips.find(c => c.text().includes('custom-compat'))!
     const ollamaChip = chips.find(c => c.text().includes('Ollama Cloud'))!
-    expect(openaiChip.attributes('disabled')).toBeDefined()
+    expect(customChip.attributes('disabled')).toBeDefined()
     expect(ollamaChip.attributes('disabled')).toBeUndefined()
   })
 
@@ -744,7 +744,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
         { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
         { name: 'together', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
       ],
@@ -754,7 +754,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
@@ -788,7 +788,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -796,7 +796,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 2, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -822,11 +822,11 @@ describe('ChatCostSection (JCLAW-28)', () => {
   })
 
   it('charges an agent filter its share of each subscription fee', async () => {
-    // Ollama Cloud ($100): main used 900 tokens, helper 100. OpenAI ($20): main only.
+    // Ollama Cloud ($100): main used 900 tokens, helper 100. custom-compat ($20): main only.
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -838,7 +838,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 60, completion: 40, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -861,11 +861,11 @@ describe('ChatCostSection (JCLAW-28)', () => {
   })
 
   it('counts a subscription with no usage in the Total', async () => {
-    // Ollama Cloud ($100) ran; OpenAI ($20) did not, but is still billed.
+    // Ollama Cloud ($100) ran; custom-compat ($20) did not, but is still billed.
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -883,7 +883,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const unused = wrapper.findAll('[data-testid="subscription-no-usage-row"]')
     expect(unused).toHaveLength(1)
-    expect(unused[0]!.text()).toContain('openai')
+    expect(unused[0]!.text()).toContain('custom-compat')
     expect(unused[0]!.text()).toContain('no usage')
     expect(unused[0]!.text()).toContain('$20')
     expect(wrapper.find('tfoot').text()).toContain('$120')
@@ -897,7 +897,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -905,7 +905,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -982,7 +982,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -990,7 +990,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 500, completion: 250, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -1012,7 +1012,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     // from the palette.
     const swatches = wrapper.findAll('div')
       .filter(d => d.attributes('title') === 'ollama-cloud'
-        || d.attributes('title') === 'openai')
+        || d.attributes('title') === 'custom-compat')
     expect(swatches.length).toBeGreaterThanOrEqual(2)
     const classByProvider = new Map<string, string>()
     for (const s of swatches) {
@@ -1022,8 +1022,8 @@ describe('ChatCostSection (JCLAW-28)', () => {
       if (bgToken) classByProvider.set(provider, bgToken)
     }
     expect(classByProvider.get('ollama-cloud')).toBeDefined()
-    expect(classByProvider.get('openai')).toBeDefined()
-    expect(classByProvider.get('ollama-cloud')).not.toBe(classByProvider.get('openai'))
+    expect(classByProvider.get('custom-compat')).toBeDefined()
+    expect(classByProvider.get('ollama-cloud')).not.toBe(classByProvider.get('custom-compat'))
   })
 
   it('chip cards share the same swatch color as their chart bars', async () => {
@@ -1035,7 +1035,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -1043,7 +1043,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 500, completion: 250, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -1067,24 +1067,24 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const ollamaChip = wrapper.findAll('button')
       .find(b => b.attributes('aria-pressed') !== undefined
         && b.text().includes('Ollama Cloud'))!
-    const openaiChip = wrapper.findAll('button')
+    const customChip = wrapper.findAll('button')
       .find(b => b.attributes('aria-pressed') !== undefined
-        && b.text().includes('OpenAI'))!
+        && b.text().includes('custom-compat'))!
     const ollamaChipColor = extractBg(ollamaChip.find('div').attributes('class'))
-    const openaiChipColor = extractBg(openaiChip.find('div').attributes('class'))
+    const customChipColor = extractBg(customChip.find('div').attributes('class'))
 
     // Bar swatches are findable by title=<provider name>.
     const ollamaBarSwatch = wrapper.findAll('div')
       .find(d => d.attributes('title') === 'ollama-cloud')!
     const openaiBarSwatch = wrapper.findAll('div')
-      .find(d => d.attributes('title') === 'openai')!
+      .find(d => d.attributes('title') === 'custom-compat')!
     const ollamaBarColor = extractBg(ollamaBarSwatch.attributes('class'))
     const openaiBarColor = extractBg(openaiBarSwatch.attributes('class'))
 
     expect(ollamaChipColor).toBeDefined()
-    expect(openaiChipColor).toBeDefined()
+    expect(customChipColor).toBeDefined()
     expect(ollamaChipColor).toBe(ollamaBarColor)
-    expect(openaiChipColor).toBe(openaiBarColor)
+    expect(customChipColor).toBe(openaiBarColor)
   })
 
   it('renders the per-provider swatch on subscription table rows too', async () => {
@@ -1095,7 +1095,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -1103,7 +1103,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 500, completion: 250, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -1122,7 +1122,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const ollamaSwatches = wrapper.findAll('span, div')
       .filter(el => el.attributes('title') === 'ollama-cloud')
     const openaiSwatches = wrapper.findAll('span, div')
-      .filter(el => el.attributes('title') === 'openai')
+      .filter(el => el.attributes('title') === 'custom-compat')
     expect(ollamaSwatches.length).toBeGreaterThanOrEqual(1)
     expect(openaiSwatches.length).toBeGreaterThanOrEqual(1)
   })
@@ -1137,7 +1137,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -1145,7 +1145,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
         { agentId: 1, channelType: 'web', usage: {
-          modelId: 'gpt-5', modelProvider: 'openai',
+          modelId: 'gpt-5', modelProvider: 'custom-compat',
           prompt: 100, completion: 50, promptPrice: 0, completionPrice: 0,
         } },
       ],
@@ -1296,13 +1296,13 @@ describe('ChatCostSection (JCLAW-28)', () => {
   })
 
   it('shows just the fee on a subscription card with zero usage this window', async () => {
-    // OpenAI subscribed but unused → its card carries the bare fee with no
+    // custom-compat subscribed but unused → its card carries the bare fee with no
     // derived figures (effective rate is undefined with zero tokens). The
     // used Ollama Cloud card does carry the effective rate.
     stubSubscriptionFixture({
       providers: [
         { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
-        { name: 'openai', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
+        { name: 'custom-compat', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -1319,10 +1319,10 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await flushPromises()
 
     const chips = wrapper.findAll('button[aria-pressed]')
-    const openaiChip = chips.find(c => c.text().includes('OpenAI'))!
+    const customChip = chips.find(c => c.text().includes('custom-compat'))!
     const ollamaChip = chips.find(c => c.text().includes('Ollama Cloud'))!
     // Unused provider's card: no per-token rate line.
-    expect(openaiChip.text()).not.toContain('/1M')
+    expect(customChip.text()).not.toContain('/1M')
     // Used provider's card: effective rate present.
     expect(ollamaChip.text()).toContain('$10.00/1M')
   })
@@ -1382,11 +1382,11 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
   it('scopes the per-token table to one provider on card click, and clears on re-click', async () => {
     // Two per-token providers, each with one paid model. Click OpenRouter →
-    // only its model stays in the table; click again → OpenAI's returns.
+    // only its model stays in the table; click again → custom-compat's returns.
     stubSubscriptionFixture({
       providers: [
         { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
-        { name: 'openai', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+        { name: 'custom-compat', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
       ],
       rows: [
         { agentId: 1, channelType: 'web', usage: {
@@ -1394,7 +1394,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
           prompt: 1_000_000, completion: 0, promptPrice: 1.0, completionPrice: 0,
         } },
         { agentId: 2, channelType: 'web', usage: {
-          modelId: 'gpt-4.1', modelProvider: 'openai',
+          modelId: 'gpt-4.1', modelProvider: 'custom-compat',
           prompt: 1_000_000, completion: 0, promptPrice: 2.0, completionPrice: 0,
         } },
       ],
@@ -1413,8 +1413,8 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const orChip = wrapper.findAll('button[aria-pressed]').find(c => c.text().includes('OpenRouter'))!
     await orChip.trigger('click')
     await flushPromises()
-    // Table scoped to OpenRouter — the OpenAI model row (gpt-4.1) is gone.
-    // OpenAI's *card* still renders, but it carries no model id.
+    // Table scoped to OpenRouter — the custom-compat model row (gpt-4.1) is gone.
+    // custom-compat's *card* still renders, but it carries no model id.
     expect(wrapper.text()).toContain('kimi-k2.6')
     expect(wrapper.text()).not.toContain('gpt-4.1')
     expect(orChip.attributes('aria-pressed')).toBe('true')

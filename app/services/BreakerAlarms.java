@@ -28,8 +28,8 @@ public final class BreakerAlarms {
      * Wire both of {@code breaker}'s listeners: its transitions to {@link #observe}, and its successes while closed to
      * {@link OperatorAlerts#onBreakerSucceeded}, which ends an outage announced before a restart.
      *
-     * @param name    registry name, e.g. {@code llm:openai}
-     * @param subject how the subsystem names itself in a log line, e.g. {@code LLM provider 'openai'}
+     * @param name    registry name, e.g. {@code llm:openrouter}
+     * @param subject how the subsystem names itself in a log line, e.g. {@code LLM provider 'openrouter'}
      */
     public static CircuitBreaker watch(CircuitBreaker breaker, String name, String subject) {
         breaker.setTransitionListener(listener(name, subject));

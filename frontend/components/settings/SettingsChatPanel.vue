@@ -284,8 +284,8 @@ async function saveChatField(configKey: string, value: string) {
     <!-- Advanced — context window & compaction. Collapsed by default; these
          knobs trade off conversational continuity against context-budget
          safety, and the defaults are deliberately conservative. Surface them
-         because non-OpenAI providers (Kimi, DeepSeek, Gemma, Qwen, GLM,
-         Mistral, Llama) have systematic tokenizer-bias gaps the safety
+         because models outside OpenAI's families (Kimi, DeepSeek, Gemma, Qwen,
+         GLM, Mistral, Llama) have systematic tokenizer-bias gaps the safety
          multiplier compensates for; the compaction rows tune when a summary
          fires and how much of the chat it keeps as it is. -->
     <div class="bg-surface-elevated border border-border">
@@ -434,7 +434,7 @@ async function saveChatField(configKey: string, value: string) {
               label="About jtokkit safety multiplier"
               content-class="w-72 font-mono"
             >
-              Multiplier applied to jtokkit's token estimate when the model uses a fallback encoding (non-OpenAI providers like Kimi, DeepSeek, Gemma, Qwen, GLM). Higher = trim/compact earlier, safer. Lower = closer to raw estimate, more provider-rejection risk. OpenAI-family models use 1.0 regardless.
+              Multiplier applied to jtokkit's token estimate when the model uses a fallback encoding (models such as Kimi, DeepSeek, Gemma, Qwen, GLM). Higher = trim/compact earlier, safer. Lower = closer to raw estimate, more provider-rejection risk. OpenAI-family models use 1.0 regardless.
             </InfoTip>
           </span>
           <template v-if="editingChatField === 'jtokkitSafetyMultiplier'">

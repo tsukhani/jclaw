@@ -287,11 +287,11 @@ describe('model completion source in the shared completer', () => {
 
   it('reacts to provider list changes on update()', () => {
     const providers = ref<Provider[]>([
-      { name: 'openai', models: [{ id: 'gpt-5' }] },
+      { name: 'together', models: [{ id: 'gpt-5' }] },
     ])
     const ac = modelCompleter(providers)
     ac.update('/model ')
-    expect(values(ac)).toEqual(['openai/gpt-5'])
+    expect(values(ac)).toEqual(['together/gpt-5'])
 
     providers.value = [
       { name: 'anthropic', models: [{ id: 'opus-4-7' }] },

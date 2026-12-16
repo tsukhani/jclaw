@@ -73,7 +73,7 @@ class JpaMemoryStoreTest extends UnitTest {
     }
 
     private static Object key(String model, String text) throws Exception {
-        return key("openai", model, text);
+        return key("custom-compat", model, text);
     }
 
     private static Object key(String provider, String model, String text) throws Exception {
@@ -128,7 +128,7 @@ class JpaMemoryStoreTest extends UnitTest {
         // JCLAW-922: the same model name is served by more than one provider
         // (an OpenAI-compatible local server and OpenAI itself), so a
         // provider-blind key would hand one provider's vectors to the other.
-        var k1 = key("openai", "text-embedding-3-small", "shared memory text");
+        var k1 = key("custom-compat", "text-embedding-3-small", "shared memory text");
         var k2 = key("lm-studio", "text-embedding-3-small", "shared memory text");
         assertNotEquals(k1, k2);
     }

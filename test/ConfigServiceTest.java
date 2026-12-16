@@ -418,7 +418,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
     void everyCredentialStaysSensitiveAndNamesThatMerelyContainAWordDoNot() {
         // JCLAW-1332: the frontend's utils/secrets.ts test carries the same two lists.
         for (var key : new String[] {
-                "provider.openai.apiKey", "search.exa.apiKey", "scanner.malwarebazaar.authKey",
+                "provider.openrouter.apiKey", "search.exa.apiKey", "scanner.malwarebazaar.authKey",
                 "scanner.virustotal.apiKey", "imagegen.local.hfToken", "diarize.hfToken", DecisionSettings.API_KEY,
                 WebScrapeSettings.PROXY_PASSWORD, OtelConfig.KEY_SECRET_HEADERS, "jclaw.skills.catalog.github.token",
                 "http.proxyPassword", "auth.internal.apiToken", "application.secret", "certificate.password",

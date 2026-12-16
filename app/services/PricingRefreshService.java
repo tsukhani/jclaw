@@ -24,9 +24,8 @@ import java.util.concurrent.TimeUnit;
  * (JCLAW-28 follow-up).
  *
  * <p>Why LiteLLM and not the providers themselves: most direct provider APIs
- * don't expose pricing in their {@code /v1/models} responses. OpenAI, Anthropic
- * direct, Google direct, Mistral direct all return bare model lists with
- * no cost data. OpenRouter and Together AI are the exceptions — they publish
+ * don't expose pricing in their {@code /v1/models} responses: Anthropic, Google
+ * and Mistral direct all return bare model lists with no cost data. OpenRouter and Together AI are the exceptions — they publish
  * per-model pricing that {@link services.discovery.ModelCatalogParser#inferPrice} captures at
  * discovery time (OpenRouter via {@code pricing.{prompt,completion}},
  * Together via {@code pricing.{input,output}}), so this backfill normally

@@ -108,31 +108,26 @@ class ProviderRegistryAtomicTest extends UnitTest {
     }
 
     @Test
-    void getOpenaiReturnsNullWhenApiKeyBlank() {
-        // JCLAW-160 AC #3: a baseUrl-only row (apiKey blank) must not
-        // register, so `get("openai")` returns null until the operator
-        // pastes a key in Settings.
-        ConfigService.set("provider.openai.baseUrl", "http://127.0.0.1:1/v1");
-        ConfigService.set("provider.openai.apiKey", "");
+    void aProviderWithABlankApiKeyIsNotRegistered() {
+        // A baseUrl-only row must not register until the operator pastes a key in Settings.
+        ConfigService.set("provider.registry-compat.baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider.registry-compat.apiKey", "");
         ProviderRegistry.refresh();
 
-        assertNull(ProviderRegistry.get("openai"),
-                "openai with blank apiKey must not be in the registry");
+        assertNull(ProviderRegistry.get("registry-compat"),
+                "a provider with a blank apiKey must not be in the registry");
     }
 
     @Test
-    void getOpenaiReturnsOpenAiProviderWhenKeyed() {
-        // JCLAW-160 AC #3: with both keys populated the registry produces
-        // an OpenAiProvider via the factory's openai entry (not the
-        // fallback path).
-        ConfigService.set("provider.openai.baseUrl", "http://127.0.0.1:1/v1");
-        ConfigService.set("provider.openai.apiKey", "sk-real");
+    void aKeyedProviderWithNoClassOfItsOwnRoutesToTheOpenAiCompatibleProtocol() {
+        ConfigService.set("provider.registry-compat.baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider.registry-compat.apiKey", "sk-real");
         ProviderRegistry.refresh();
 
-        var provider = ProviderRegistry.get("openai");
-        assertNotNull(provider, "openai must register when both keys are non-blank");
+        var provider = ProviderRegistry.get("registry-compat");
+        assertNotNull(provider, "a provider must register when both keys are non-blank");
         assertInstanceOf(llm.OpenAiProvider.class, provider,
-                "openai must route to OpenAiProvider");
+                "a name LlmProvider's factory does not know falls back to OpenAiProvider");
         assertEquals("http://127.0.0.1:1/v1", provider.config().baseUrl());
     }
 

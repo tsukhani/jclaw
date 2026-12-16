@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * endpoint has something to enumerate.
  *
  * <p>Names are the caller's namespace and must not collide across subsystems;
- * prefix them ({@code "llm:openai"}, {@code "mcp:github"}). {@code config} is
+ * prefix them ({@code "llm:openrouter"}, {@code "mcp:github"}). {@code config} is
  * applied only when the breaker is first created — a later {@link #get} with
  * different tuning returns the existing breaker unchanged, so tuning belongs
  * wherever the name is first minted.
