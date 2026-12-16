@@ -135,6 +135,7 @@ public class Tx {
     }
 
     /** Waits for {@code task} to end, through interrupts, and then restores the interrupt flag a wait cleared. */
+    @SuppressWarnings("java:S2142") // re-asserted after the loop; set inside it, each get() would throw at once
     private static void awaitUninterruptibly(Future<?> task) {
         boolean interrupted = false;
         while (!task.isDone()) {

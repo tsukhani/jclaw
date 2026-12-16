@@ -158,7 +158,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aTurnRecallsItsMemoriesAndStampsTheirAccessTime(TurnPath path) throws Exception {
+    void aTurnRecallsItsMemoriesAndStampsTheirAccessTime(TurnPath path) {
         var seen = turn(path, "kayak");
 
         assertEquals(List.of(), seen);
@@ -170,7 +170,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aDatabaseErrorWhileRecallingCostsTheTurnOnlyItsRecalledMemories(TurnPath path) throws Exception {
+    void aDatabaseErrorWhileRecallingCostsTheTurnOnlyItsRecalledMemories(TurnPath path) {
         searchFails.set(true);
 
         var seen = turn(path, "kayak");
@@ -188,7 +188,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aFailedAccessTimeStampKeepsTheRecalledMemoriesInThePrompt(TurnPath path) throws Exception {
+    void aFailedAccessTimeStampKeepsTheRecalledMemoriesInThePrompt(TurnPath path) {
         Tx.run(() -> JPA.em().createNativeQuery("ALTER TABLE memory ADD CONSTRAINT " + TOUCH_FAILS
                 + " CHECK (last_accessed_at IS NULL) NOCHECK").executeUpdate());
 
@@ -203,7 +203,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aCoreMemoryReadErrorCostsTheTurnOnlyItsCoreMemories(TurnPath path) throws Exception {
+    void aCoreMemoryReadErrorCostsTheTurnOnlyItsCoreMemories(TurnPath path) {
         Memory.failCoreReadsForTest(agentId);
 
         var seen = turn(path, "kayak");
@@ -230,7 +230,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aStoreThatFallsBackPastADatabaseErrorKeepsItsMemoriesAndStampsNoAccessTime(TurnPath path) throws Exception {
+    void aStoreThatFallsBackPastADatabaseErrorKeepsItsMemoriesAndStampsNoAccessTime(TurnPath path) {
         // The Postgres store on H2: its full-text query fails in the database, and the store catches that and falls
         // back to a LIKE search, leaving recall's transaction doomed.
         MemoryStoreFactory.setForTest(new JpaMemoryStore(false, true));
@@ -245,7 +245,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(TurnPath.class)
-    void aTurnEmbedsItsMessageOnceAndOutsideAnyTransaction(TurnPath path) throws Exception {
+    void aTurnEmbedsItsMessageOnceAndOutsideAnyTransaction(TurnPath path) {
         var insideATransaction = new CopyOnWriteArrayList<Boolean>();
         MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
         JpaMemoryStore.setEmbedderForTest(_ -> {
@@ -280,7 +280,7 @@ class RecallBeforePrologueTest extends UnitTest {
 
     // ── helpers ──
 
-    private List<String> turn(TurnPath path, String text) throws Exception {
+    private List<String> turn(TurnPath path, String text) {
         return turn(path, text, List.of());
     }
 
