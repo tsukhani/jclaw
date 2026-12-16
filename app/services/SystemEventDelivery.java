@@ -250,10 +250,11 @@ public final class SystemEventDelivery {
             var dms = ownerDestinations(dmNotice, toldAsker, pending.deliveredTo());
             destinations.addAll(dms);
             askerSending = destinations.size() > dms.size();
+            // Before start, which makes each first send in line: three direct messages held the web tab 4.3 s.
+            publish(payload(event, result, back, dmNotice), clock.instant());
             start(event, destinations, clock);
             EventLogger.info(CATEGORY, "Telling the operator JClaw is back after the %s on %d direct message(s)"
                     .formatted(event.kind().subcommand(), dms.size()));
-            publish(payload(event, result, back, dmNotice), clock.instant());
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "The notice that JClaw is back after the %s was not completed"
                     .formatted(event.kind().subcommand()), e.toString());

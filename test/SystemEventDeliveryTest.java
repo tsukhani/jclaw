@@ -613,6 +613,55 @@ class SystemEventDeliveryTest extends UnitTest {
     }
 
     @Test
+    void theWebTabsNoticeIsOutWhileTheOperatorsDirectMessageIsStillBeingSent() throws Exception {
+        var slackAgent = agent("slack");
+        bindSlack(slackAgent, "xoxb-1195-slow", "U555");
+        recordAt(HANDED_OFF, Kind.RESTART, null, null);
+        SystemEvents.markStopped(STOPPED, HANDED_OFF);
+        var restart = SystemEvents.claim(BACK, 1L).getFirst();
+        writeRestartStatus(HANDED_OFF, "done", "");
+        var sending = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        SENDER_FIELD.set(null, (DeliverySender) (token, target, text) -> {
+            sending.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            slackSent.add(token + " -> " + target + ": " + text);
+            return DeliveryOutcome.delivered();
+        });
+        var published = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SYSTEM_BACK.equals(type)) published.add(data);
+        });
+
+        List<Map<String, Object>> publishedWhileSending;
+        @Nullable Map<String, Object> servedWhileSending;
+        Thread sends = null;
+        try {
+            sends = startDeliveryAt(BACK, restart, null, null);
+            assertTrue(sending.await(15, TimeUnit.SECONDS), "the direct message's send started");
+            publishedWhileSending = List.copyOf(published);
+            servedWhileSending = SystemEventDelivery.recentNotice(BACK);
+        } finally {
+            release.countDown();
+            awaitEnded(sends);
+            unsubscribe.run();
+        }
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+        assertEquals(1, publishedWhileSending.size(), "system.back went out before the direct message was sent");
+        assertEquals(notice, publishedWhileSending.getFirst().get("notice"));
+        assertEquals(publishedWhileSending.getFirst(), servedWhileSending, "a tab connecting meanwhile is served it");
+        assertEquals(publishedWhileSending, published, "it went out once");
+        assertEquals(List.of("xoxb-1195-slow -> U555: " + notice), slackSent);
+        assertEquals(List.of("slack:" + slackAgent.id + ":U555"), SystemEvents.allForTest().getFirst().deliveredTo());
+    }
+
+    @Test
     void anEventAlreadyToldIsNotToldAgain() throws Exception {
         var telegramAgent = agent("tg");
         var token = "351-tg-" + UUID.randomUUID();
