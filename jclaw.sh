@@ -3989,13 +3989,19 @@ do_start_prod() {
         # outside frontend/ — probing only frontend/ skipped the rebuild after
         # a guide edit and served the previous text with no warning.
         #
+        # frontend/test/ (vitest) and frontend/tests/ (Playwright) are left
+        # out: their runners read them and the bundle imports nothing from
+        # them, so counting them would rebuild the SPA, and reload every open
+        # tab, for a test-only change (JF-1197).
+        #
         # The record can't see a change outside the sources (a build-time env
         # var, say), and a missed input means shipping a frontend change that
         # never appears — strictly worse than a wasted rebuild. Same reasoning
         # makes an unreadable file list or a missing record rebuild rather
         # than skip. Hence those fallbacks and the escape hatch.
         spa_record="$SCRIPT_DIR/build/spa-inputs"
-        spa_sources=$(/usr/bin/git -C "$SCRIPT_DIR" ls-files -z --cached --others --exclude-standard -- frontend docs/user-guide 2>/dev/null \
+        spa_sources=$(/usr/bin/git -C "$SCRIPT_DIR" ls-files -z --cached --others --exclude-standard \
+                -- frontend docs/user-guide ':(exclude)frontend/test' ':(exclude)frontend/tests' 2>/dev/null \
             | while IFS= read -r -d '' spa_src; do
                 # --cached still lists a tracked file deleted from the tree.
                 if [[ -e "$SCRIPT_DIR/$spa_src" ]]; then printf '%s\n' "$spa_src"; fi

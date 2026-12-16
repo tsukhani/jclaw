@@ -309,6 +309,30 @@ class RestartProgressScriptTest extends UnitTest {
     }
 
     @Test
+    void testFilesChangedAddedOrDeletedInTheFrontendKeepTheBuiltWebApp() throws Exception {
+        Files.createDirectories(home.resolve("frontend/test"));
+        Files.createDirectories(home.resolve("frontend/tests/e2e"));
+        Files.writeString(home.resolve("frontend/test/chat.test.ts"), "it('sends')\n");
+        Files.writeString(home.resolve("frontend/tests/e2e/chat.uat.spec.ts"), "test('chat')\n");
+        builtSourceCheckout();
+        Files.writeString(home.resolve("frontend/test/chat.test.ts"), "it('sends and stops')\n");
+        Files.delete(home.resolve("frontend/tests/e2e/chat.uat.spec.ts"));
+        Files.writeString(home.resolve("frontend/tests/e2e/agents.uat.spec.ts"), "test('agents')\n");
+
+        var run = start();
+        assertTrue(run.out().lines().toList().contains("==> Skipping the SPA build and frontend dependencies (public/spa is up to date)"), run.out());
+        assertEquals(List.of(), calls().stream().filter(c -> c.startsWith("npx ") || c.startsWith("pnpm ")).toList());
+    }
+
+    @Test
+    void aSourceNamedLikeTheTestFoldersStillRebuildsTheWebApp() throws Exception {
+        builtSourceCheckout();
+        Files.writeString(home.resolve("frontend/test.ts"), "export const seed = 1\n");
+
+        assertTheWebAppIsRebuiltBecause("frontend/test.ts changed since public/spa was built");
+    }
+
+    @Test
     void aLockfileNewerThanThePrecompiledClassesPrecompilesAgain() throws Exception {
         builtSourceCheckout();
         assertTrue(start().out().lines().toList().contains("==> Skipping precompile (precompiled/ is up to date)"));
