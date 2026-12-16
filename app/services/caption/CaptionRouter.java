@@ -11,7 +11,6 @@ import java.util.Optional;
  *
  * <ul>
  *   <li>{@code openrouter} → {@link OpenRouterImageCaptionClient}</li>
- *   <li>{@code openai} → {@link OpenAiImageCaptionClient}</li>
  *   <li>{@code ollama-local} → {@link OpenAiCompatibleImageCaptionClient} bound to the
  *       {@code provider.ollama-local.*} namespace (local Ollama at {@code localhost:11434/v1}).
  *       Caption a non-vision turn with a vision model the operator runs in Ollama. The model is
@@ -41,7 +40,6 @@ public final class CaptionRouter {
     private static Optional<ImageCaptionService> serviceFor(String provider) {
         return switch (provider) {
             case "openrouter" -> Optional.of(new OpenRouterImageCaptionClient());
-            case "openai" -> Optional.of(new OpenAiImageCaptionClient());
             case "ollama-local" -> Optional.of(new OpenAiCompatibleImageCaptionClient("ollama-local", null));
             default -> Optional.empty();
         };

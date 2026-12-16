@@ -30,7 +30,7 @@ An agent can search the web, read your documents and do work on a schedule.
 It also remembers what matters to you.
 
 JClaw runs on your own computer or server. You choose the AI model behind each agent.
-It can be a cloud service, such as OpenAI or OpenRouter, or a model that runs on your own computer.
+It can be a cloud service, such as OpenRouter or Ollama Cloud, or a model that runs on your own computer.
 
 ## See it in action
 

@@ -129,7 +129,7 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertFalse(MediaAccess.canTake(agent("eyes", false), Kind.PICTURE), "no caption model is set");
         assertFalse(MediaAccess.canTake(agent("blind", true), Kind.PICTURE), "no caption model is set");
 
-        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("caption.provider", "openrouter");
 
         assertTrue(MediaAccess.canTake(agent("eyes", false), Kind.PICTURE));
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.PICTURE));
@@ -145,7 +145,7 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertFalse(MediaAccess.canTake(audioOff(agent("eyes", true)), Kind.AUDIO), "no transcription engine is set");
         assertFalse(MediaAccess.canTake(agent("blind", true), Kind.AUDIO), "no transcription engine is set");
 
-        ConfigService.set("transcription.provider", "openai");
+        ConfigService.set("transcription.provider", "openrouter");
 
         assertTrue(MediaAccess.canTake(audioOff(agent("eyes", true)), Kind.AUDIO));
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.AUDIO));
@@ -172,7 +172,7 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertFalse(MediaAccess.canTake(interpretationOff(agent("blind", true)), Kind.VIDEO));
 
         ConfigService.set("video.provider", "");
-        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("caption.provider", "openrouter");
         assertTrue(MediaAccess.canTake(agent("blind", true), Kind.VIDEO), "a summary of its captioned frames");
         assertTrue(MediaAccess.canTake(captionsOff(agent("blind", true)), Kind.VIDEO),
                 "the captions switch covers pictures only");
@@ -204,8 +204,8 @@ class AgentMediaSwitchesTest extends UnitTest {
         assertEquals(List.of(false, false, false), List.of(MediaAccess.canTake(unlisted, Kind.PICTURE),
                 MediaAccess.canTake(unlisted, Kind.AUDIO), MediaAccess.canTake(unlisted, Kind.VIDEO)));
 
-        ConfigService.set("caption.provider", "openai");
-        ConfigService.set("transcription.provider", "openai");
+        ConfigService.set("caption.provider", "openrouter");
+        ConfigService.set("transcription.provider", "openrouter");
 
         assertEquals(List.of(true, true, true), List.of(MediaAccess.canTake(unlisted, Kind.PICTURE),
                 MediaAccess.canTake(unlisted, Kind.AUDIO), MediaAccess.canTake(unlisted, Kind.VIDEO)));

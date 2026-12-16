@@ -297,7 +297,7 @@ class DependencyHealthTest extends UnitTest {
         assertEquals("voice mode, local diarization, local image generation and local video generation",
                 feature("uv"));
         ConfigService.set("videogen.provider", "replicate");
-        ConfigService.set("imagegen.provider", "openai");
+        ConfigService.set("imagegen.provider", "bfl");
         assertEquals("voice mode and local diarization", feature("uv"));
     }
 

@@ -11,7 +11,6 @@ import type { SearchableOption } from '~/components/SearchableSelect.vue'
 const { configData, saving, refresh, getProviderModels, apiKeyConfigured } = useSettingsConfig()
 
 const openrouterApiKeyConfigured = computed(() => apiKeyConfigured('openrouter'))
-const openaiApiKeyConfigured = computed(() => apiKeyConfigured('openai'))
 
 // Non-vision chat models get a generated image description. The operator picks
 // one backend: a CLOUD provider/model, or a LOCAL VLM they run in Ollama
@@ -33,9 +32,7 @@ const captionModel = computed(() =>
 // Master toggle: presence of a non-empty caption.provider IS the "enabled" state (mirrors
 // transcription). Single-select — the operator picks one backend.
 const captionEnabled = computed(() => captionProvider.value.trim().length > 0)
-const captionIsCloud = computed(() =>
-  captionProvider.value === 'openai' || captionProvider.value === 'openrouter',
-)
+const captionIsCloud = computed(() => captionProvider.value === 'openrouter')
 // Vision-capable models the operator configured for the chosen provider (cloud or ollama-local) —
 // the picker filters provider.{name}.models to the vision-tagged ones (the same "supports vision"
 // gate the LLM Providers section sets), so the operator selects rather than free-types.
@@ -190,35 +187,6 @@ async function setCaptionModel(value: string) {
             >OpenRouter</span>
             <span
               v-if="!openrouterApiKeyConfigured"
-              class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
-            >no API key — configure in LLM Providers</span>
-          </label>
-          <label
-            for="caption-provider-openai"
-            class="px-4 py-2.5 flex items-center gap-3"
-            :class="openaiApiKeyConfigured
-              ? 'cursor-pointer'
-              : 'cursor-not-allowed bg-amber-50/40 dark:bg-amber-900/10'"
-            :title="openaiApiKeyConfigured ? '' : 'Add an OpenAI API key in LLM Providers above to enable.'"
-          >
-            <input
-              id="caption-provider-openai"
-              v-model="chosenCaptionProvider"
-              type="radio"
-              name="caption-provider"
-              value="openai"
-              :disabled="!openaiApiKeyConfigured"
-              class="accent-emerald-600"
-              @change="setCaptionProvider('openai')"
-            >
-            <span
-              class="flex-1 text-sm"
-              :class="openaiApiKeyConfigured
-                ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
-            >OpenAI</span>
-            <span
-              v-if="!openaiApiKeyConfigured"
               class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
             >no API key — configure in LLM Providers</span>
           </label>

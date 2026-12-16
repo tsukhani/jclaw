@@ -11,7 +11,6 @@ import type { SearchableOption } from '~/components/SearchableSelect.vue'
 const { configData, saving, refresh, getProviderModels, apiKeyConfigured } = useSettingsConfig()
 
 const openrouterApiKeyConfigured = computed(() => apiKeyConfigured('openrouter'))
-const openaiApiKeyConfigured = computed(() => apiKeyConfigured('openai'))
 
 // Runtime state — ffmpeg probe + per-model download status — comes from
 // /api/transcription/state. Persisted selection (provider radio + local
@@ -65,9 +64,7 @@ const transcriptionEnabled = computed(() =>
   selectedTranscriptionProvider.value.trim().length > 0,
 )
 // Which backend is active, for the status line (mirrors captionActiveBackend).
-const transcriptionIsCloud = computed(() =>
-  selectedTranscriptionProvider.value === 'openai' || selectedTranscriptionProvider.value === 'openrouter',
-)
+const transcriptionIsCloud = computed(() => selectedTranscriptionProvider.value === 'openrouter')
 const transcriptionActiveBackend = computed(() => {
   if (transcriptionIsCloud.value) return 'cloud'
   if (selectedTranscriptionProvider.value === 'whisper-local') return 'local'
@@ -87,7 +84,7 @@ async function toggleTranscriptionEnabled() {
 }
 
 // Diarization runs either through an audio-capable chat model — cloud
-// (OpenRouter/OpenAI) or local (llama.cpp/vLLM), which need an audio-model
+// (OpenRouter) or local (llama.cpp/vLLM), which need an audio-model
 // pick — or through the fully on-device pyannote sidecar (JCLAW-565 revival),
 // which has one fixed model and needs no picker. The operator picks the
 // provider here; the diarize_audio tool errors clearly when unset.
@@ -127,8 +124,7 @@ const diarizationModelPickerOptions = computed<SearchableOption[]>(() => [
 ])
 async function toggleDiarizationEnabled() {
   saving.value = true
-  const defaultProvider = openrouterApiKeyConfigured.value ? 'openrouter' : 'openai'
-  const next = diarizationEnabled.value ? '' : defaultProvider
+  const next = diarizationEnabled.value ? '' : 'openrouter'
   if (await diarizationSave.attempt(async () => {
     await $fetch('/api/config', { method: 'POST', body: { key: 'transcription.diarization.provider', value: next } })
   })) refresh()
@@ -448,35 +444,6 @@ onUnmounted(() => stopTranscriptionPolling())
               >no API key — configure in LLM Providers</span>
             </label>
             <label
-              for="transcription-provider-openai"
-              class="px-4 py-2.5 flex items-center gap-3"
-              :class="openaiApiKeyConfigured
-                ? 'cursor-pointer'
-                : 'cursor-not-allowed bg-amber-50/40 dark:bg-amber-900/10'"
-              :title="openaiApiKeyConfigured ? '' : 'Add an OpenAI API key in LLM Providers above to enable.'"
-            >
-              <input
-                id="transcription-provider-openai"
-                v-model="chosenTranscriptionProvider"
-                type="radio"
-                name="transcription-provider"
-                value="openai"
-                :disabled="!openaiApiKeyConfigured"
-                class="accent-emerald-600"
-                @change="setTranscriptionProvider('openai')"
-              >
-              <span
-                class="flex-1 text-sm"
-                :class="openaiApiKeyConfigured
-                  ? 'text-fg-primary'
-                  : 'text-amber-800 dark:text-amber-300 opacity-80'"
-              >OpenAI</span>
-              <span
-                v-if="!openaiApiKeyConfigured"
-                class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
-              >no API key — configure in LLM Providers</span>
-            </label>
-            <label
               for="transcription-provider-whisper-local"
               class="px-4 py-2.5 flex items-center gap-3 cursor-pointer"
             >
@@ -677,33 +644,6 @@ onUnmounted(() => stopTranscriptionPolling())
               >OpenRouter</span>
               <span
                 v-if="!openrouterApiKeyConfigured"
-                class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
-              >no API key — configure in LLM Providers</span>
-            </label>
-            <label
-              for="diarization-provider-openai"
-              class="px-4 py-2.5 flex items-center gap-3"
-              :class="openaiApiKeyConfigured
-                ? 'cursor-pointer'
-                : 'cursor-not-allowed bg-amber-50/40 dark:bg-amber-900/10'"
-              :title="openaiApiKeyConfigured ? '' : 'Add an OpenAI API key in LLM Providers above to enable.'"
-            >
-              <input
-                id="diarization-provider-openai"
-                v-model="chosenDiarizationProvider"
-                type="radio"
-                name="diarization-provider"
-                value="openai"
-                :disabled="!openaiApiKeyConfigured"
-                class="accent-emerald-600"
-                @change="setDiarizationProvider('openai')"
-              >
-              <span
-                class="flex-1 text-sm"
-                :class="openaiApiKeyConfigured ? 'text-fg-primary' : 'text-amber-800 dark:text-amber-300 opacity-80'"
-              >OpenAI</span>
-              <span
-                v-if="!openaiApiKeyConfigured"
                 class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
               >no API key — configure in LLM Providers</span>
             </label>

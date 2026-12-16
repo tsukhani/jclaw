@@ -3,7 +3,7 @@ package services.imagegen;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Single contract for any image-generation backend in jclaw (JCLAW-225) — the cloud OpenAI / BFL
+ * Single contract for any image-generation backend in jclaw (JCLAW-225) — the cloud BFL and Replicate
  * clients (and the local image sidecar in the JCLAW-226 phase) all implement this so the
  * {@code generate_image} tool can pick one via the {@code imagegen.provider} config key without
  * caring about the transport. This is the producing counterpart to
@@ -30,7 +30,7 @@ public interface ImageGenerationService {
      * JCLAW-694: generate with an optional reference image for image-to-image / style transfer /
      * visual consistency. {@code referenceImage == null} is exactly the text-to-image path (the
      * 4-arg form). The default ignores the reference and delegates to text-to-image; each backend
-     * overrides this as it gains reference support (BFL, Replicate, OpenAI, local — per the
+     * overrides this as it gains reference support (BFL, Replicate, local — per the
      * JCLAW-693 phase stories), so an unsupported backend degrades to plain generation rather than
      * failing.
      *
@@ -43,7 +43,7 @@ public interface ImageGenerationService {
 
     /**
      * A produced image: raw bytes, its MIME type (e.g. {@code image/png}), and a short
-     * {@code generatedBy} tag like {@code openai:gpt-image-1} used for the attachment's
+     * {@code generatedBy} tag like {@code bfl:flux-2-pro} used for the attachment's
      * {@code generationMetadata} (JCLAW-227).
      */
     record GeneratedImage(byte[] bytes, String mimeType, String generatedBy) {}

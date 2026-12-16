@@ -217,8 +217,8 @@ describe('Settings page — provider section', () => {
       entries: [
         { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1', updatedAt: '2026-04-29T10:00:00Z' },
         { key: 'provider.openrouter.apiKey', value: '****', updatedAt: '2026-04-29T10:00:00Z' },
-        { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1', updatedAt: '2026-04-29T10:00:00Z' },
-        { key: 'provider.openai.apiKey', value: '', updatedAt: '2026-04-29T10:00:00Z' },
+        { key: 'provider.together.baseUrl', value: 'https://api.together.xyz/v1', updatedAt: '2026-04-29T10:00:00Z' },
+        { key: 'provider.together.apiKey', value: '', updatedAt: '2026-04-29T10:00:00Z' },
       ],
     }))
     registerEndpoint('/api/ocr/status', () => ocrStatusPayload)
@@ -231,10 +231,10 @@ describe('Settings page — provider section', () => {
         name: card.find('.text-fg-strong').text(),
         configured: card.findAll('span').some(span => span.text() === 'configured'),
       }))
-      .filter(card => card.name === 'OpenRouter' || card.name === 'OpenAI')
+      .filter(card => card.name === 'OpenRouter' || card.name === 'TogetherAI')
     expect(cards).toEqual([
       { name: 'OpenRouter', configured: true },
-      { name: 'OpenAI', configured: false },
+      { name: 'TogetherAI', configured: false },
     ])
   })
 })
@@ -745,7 +745,7 @@ describe('Settings page — Transcription section (JCLAW-164)', () => {
     }
   }
 
-  it('disables both cloud-provider radios when neither API key is configured', async () => {
+  it('disables the cloud-provider radio when its API key is not configured, and offers no OpenAI one', async () => {
     registerEndpoint('/api/agents', () => [])
     registerEndpoint('/api/channels', () => [])
     registerEndpoint('/api/config', () => configPayload([]))
@@ -758,13 +758,13 @@ describe('Settings page — Transcription section (JCLAW-164)', () => {
     expect(whisper.exists()).toBe(true)
     expect(whisper.attributes('disabled')).toBeUndefined()
 
-    // OpenRouter and OpenAI both gated by their respective provider.*.apiKey row.
+    // OpenRouter is gated by its provider.openrouter.apiKey row.
     const openrouter = component.find('input[name="transcription-provider"][value="openrouter"]')
-    const openai = component.find('input[name="transcription-provider"][value="openai"]')
     expect(openrouter.exists()).toBe(true)
-    expect(openai.exists()).toBe(true)
     expect(openrouter.attributes('disabled')).toBeDefined()
-    expect(openai.attributes('disabled')).toBeDefined()
+    // JF-1205: OpenAI is no longer a transcription or diarization backend.
+    expect(component.find('input[name="transcription-provider"][value="openai"]').exists()).toBe(false)
+    expect(component.find('#diarization-provider-openai').exists()).toBe(false)
   })
 
   it('enables a cloud-provider radio once its API key is set', async () => {
@@ -780,10 +780,7 @@ describe('Settings page — Transcription section (JCLAW-164)', () => {
     const component = await mountSettingsSection('transcription')
 
     const openrouter = component.find('input[name="transcription-provider"][value="openrouter"]')
-    const openai = component.find('input[name="transcription-provider"][value="openai"]')
     expect(openrouter.attributes('disabled')).toBeUndefined()
-    // OpenAI key still missing — radio stays disabled.
-    expect(openai.attributes('disabled')).toBeDefined()
   })
 
   it('shows the ffmpeg banner when the probe reports it missing', async () => {

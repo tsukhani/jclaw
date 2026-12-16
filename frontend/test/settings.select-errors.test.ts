@@ -21,7 +21,7 @@ function badGateway(event: H3Event) {
   return '<html><body>Bad Gateway</body></html>'
 }
 
-const openaiModels = JSON.stringify([
+const gptModels = JSON.stringify([
   { id: 'gpt-4o', name: 'GPT-4o', supportsVision: true },
   { id: 'gpt-4.1', name: 'GPT-4.1', supportsVision: true },
 ])
@@ -107,15 +107,15 @@ describe('Settings — a select or input whose save fails shows the saved value 
 
   it.each<{ name: string, section: string, control?: string, picker?: string, choose: string, saved: string, entries: Record<string, string> }>([
     { name: 'image captioning model', section: 'image-caption', picker: 'Vision model (cloud)', choose: 'gpt-4.1', saved: 'gpt-4o',
-      entries: { 'caption.provider': 'openai', 'caption.model': 'gpt-4o', 'provider.openai.apiKey': 'sk-****', 'provider.openai.models': openaiModels } },
+      entries: { 'caption.provider': 'openrouter', 'caption.model': 'gpt-4o', 'provider.openrouter.apiKey': 'sk-or-****', 'provider.openrouter.models': gptModels } },
     { name: 'search recency filter', section: 'search', control: 'select[aria-label="Recency filter"]', choose: 'week', saved: 'month',
       entries: { 'search.perplexity.enabled': 'true', 'search.perplexity.apiKey': 'pplx-****', 'search.perplexity.recencyFilter': 'month' } },
     { name: 'subagent model', section: 'subagents', picker: 'Subagent model', choose: 'openai::gpt-4.1', saved: 'openai::gpt-4o',
-      entries: { 'provider.openai.apiKey': 'sk-****', 'provider.openai.models': openaiModels, 'subagent.modelProvider': 'openai', 'subagent.modelId': 'gpt-4o' } },
+      entries: { 'provider.openai.apiKey': 'sk-****', 'provider.openai.models': gptModels, 'subagent.modelProvider': 'openai', 'subagent.modelId': 'gpt-4o' } },
     { name: 'local ASR model', section: 'transcription', picker: 'ASR model', choose: 'base.en', saved: 'small.en',
       entries: { 'transcription.provider': 'whisper-local', 'transcription.localModel': 'small.en' } },
     { name: 'cloud transcription model', section: 'transcription', control: 'input[aria-label="Cloud transcription model"]', choose: 'gpt-4o-transcribe', saved: 'whisper-1',
-      entries: { 'transcription.provider': 'openai', 'transcription.model': 'whisper-1', 'provider.openai.apiKey': 'sk-****' } },
+      entries: { 'transcription.provider': 'openrouter', 'transcription.model': 'whisper-1', 'provider.openrouter.apiKey': 'sk-or-****' } },
     { name: 'diarization audio model', section: 'transcription', picker: 'Diarization audio model', choose: 'audio/two', saved: 'audio/one',
       entries: { 'transcription.diarization.provider': 'openrouter', 'transcription.diarization.model': 'audio/one', 'provider.openrouter.apiKey': 'sk-or-****', 'provider.openrouter.models': openrouterAudioModels } },
     { name: 'emotion (SER) model', section: 'transcription', picker: 'Emotion model (on-device SER)', choose: 'ser/two', saved: 'ser/one',

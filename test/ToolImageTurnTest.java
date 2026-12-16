@@ -354,8 +354,8 @@ class ToolImageTurnTest extends UnitTest {
         var convo = seedConversation(blindProvider);
         var captionBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/caption";
 
-        var outcome = withConfig("caption.provider", "openai", () -> withConfig("provider.openai.baseUrl", captionBase,
-                () -> withConfig("provider.openai.apiKey", "sk-test", () -> streamed(convo))));
+        var outcome = withConfig("caption.provider", "openrouter", () -> withConfig("provider.openrouter.baseUrl", captionBase,
+                () -> withConfig("provider.openrouter.apiKey", "sk-test", () -> streamed(convo))));
 
         assertEquals(replied(convo, "A blue square on red."), outcome);
         var file = savedFile(convo);
@@ -1642,8 +1642,8 @@ class ToolImageTurnTest extends UnitTest {
     /** {@code body} with {@link #captionServer} as the caption backend. */
     private <T> T withCaptionProvider(Supplier<T> body) {
         var captionBase = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/caption";
-        return withConfig("caption.provider", "openai", () -> withConfig("provider.openai.baseUrl", captionBase,
-                () -> withConfig("provider.openai.apiKey", "sk-test", body)));
+        return withConfig("caption.provider", "openrouter", () -> withConfig("provider.openrouter.baseUrl", captionBase,
+                () -> withConfig("provider.openrouter.apiKey", "sk-test", body)));
     }
 
     /** {@code then}, once the upload at {@code picture} is gone from the workspace. */

@@ -1150,7 +1150,7 @@ public final class LoadTestRunner {
      *
      * <p>{@code providerName} must match a registered provider in
      * {@link llm.ProviderRegistry} (e.g. {@code ollama-local},
-     * {@code ollama-cloud}, {@code openrouter}, {@code openai}). Validation
+     * {@code ollama-cloud}, {@code openrouter}, {@code together}). Validation
      * is intentionally lazy — an unknown name fails at chat time with the
      * provider's own clear error rather than a duplicated up-front check
      * here that could rot out of sync with the registry.

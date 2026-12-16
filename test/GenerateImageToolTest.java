@@ -18,7 +18,6 @@ import services.ConfigService;
 import tools.GenerateImageTool;
 
 import java.io.IOException;
-import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -59,21 +58,14 @@ class GenerateImageToolTest extends TransactionalUnitTest {
 
     @Test
     void toolGeneratesImageAndCarriesItOnTheResult() {
-        var imageBytes = new byte[]{(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("imagegen.provider", "openai");
-        server.enqueue(new MockResponse.Builder().code(200)
-                .addHeader("Content-Type", "application/json")
-                .body(jsonBuf("{\"data\":[{\"b64_json\":\""
-                        + Base64.getEncoder().encodeToString(imageBytes) + "\"}]}")).build());
+        replicateBackend(true);
 
         var result = new GenerateImageTool().executeRich("{\"prompt\":\"a red bicycle\"}", new Agent());
 
         assertEquals(1, result.attachments().size(),
                 "a successful generation must carry the image on the result");
         var image = result.attachments().get(0);
-        assertArrayEquals(imageBytes, image.bytes());
+        assertArrayEquals(REPLICATE_PNG, image.bytes());
         assertEquals("image/png", image.mimeType());
         assertTrue(image.metadata().contains("a red bicycle"), image.metadata());
     }
@@ -82,14 +74,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
     void aspectRatioResolvesToTrueDimensions() {
         // The aspect_ratio enum must map to true-ratio pixels (16:9 = 1536x864, not the old 3:2 1536x1024),
         // recorded in the image metadata the chip and persistence read.
-        var imageBytes = new byte[]{(byte) 0x89, 'P', 'N', 'G'};
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("imagegen.provider", "openai");
-        server.enqueue(new MockResponse.Builder().code(200)
-                .addHeader("Content-Type", "application/json")
-                .body(jsonBuf("{\"data\":[{\"b64_json\":\""
-                        + Base64.getEncoder().encodeToString(imageBytes) + "\"}]}")).build());
+        replicateBackend(true);
 
         var result = new GenerateImageTool().executeRich(
                 "{\"prompt\":\"a kite\",\"aspect_ratio\":\"16:9\"}", new Agent());
@@ -148,7 +133,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         conv.save();
 
         var bytes = new byte[]{1, 2, 3, 4, 5, 6};
-        var meta = "{\"prompt\":\"a cat\",\"generatedBy\":\"openai:gpt-image-1\"}";
+        var meta = "{\"prompt\":\"a cat\",\"generatedBy\":\"bfl:flux-2-pro\"}";
 
         var returned = new ConversationSink(conv).appendAssistantMessage(
                 null, "[]", java.util.List.of(new GeneratedAttachment(bytes, "image/png", meta)), null);
@@ -170,6 +155,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
     /** Curated Kontext slugs: always in the catalog once a Replicate key is set, whatever the cache holds. */
     private static final String CATALOGED = "black-forest-labs/flux-kontext-pro";
     private static final String CONFIGURED = "black-forest-labs/flux-kontext-max";
+    private static final byte[] REPLICATE_PNG = {(byte) 0x89, 'P', 'N', 'G'};
 
     /** Paths the mock Replicate API was asked for, so a test can see which model ran, or that none did. */
     private final List<String> replicatePaths = new CopyOnWriteArrayList<>();
@@ -196,7 +182,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
                 }
                 if (path.equals("/img")) {
                     var png = new Buffer();
-                    png.write(new byte[]{(byte) 0x89, 'P', 'N', 'G'});
+                    png.write(REPLICATE_PNG);
                     return new MockResponse.Builder().code(200).addHeader("Content-Type", "image/png").body(png).build();
                 }
                 return new MockResponse.Builder().code(404).build();
@@ -235,17 +221,17 @@ class GenerateImageToolTest extends TransactionalUnitTest {
 
     @Test
     void modelIsRefusedOnAnotherBackendWithoutCallingIt() {
-        // The failure d5aaf3e7 fixed: a Replicate slug reaching OpenAI, which 400s on it.
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("imagegen.provider", "openai");
+        // The failure d5aaf3e7 fixed: a Replicate slug reaching another backend, which 400s on it.
+        ConfigService.set("provider.bfl.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.bfl.apiKey", "test-key");
+        ConfigService.set("imagegen.provider", "bfl");
 
         var result = new GenerateImageTool().executeRich(
                 "{\"prompt\":\"a lighthouse\",\"model\":\"" + CATALOGED + "\"}", new Agent());
 
         assertTrue(result.attachments().isEmpty());
         assertTrue(result.text().contains("only be chosen on the Replicate image backend"), result.text());
-        assertTrue(result.text().contains("'openai'"), result.text());
+        assertTrue(result.text().contains("'bfl'"), result.text());
         assertEquals(0, server.getRequestCount(), "a refused model must not reach the provider");
     }
 

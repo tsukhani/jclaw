@@ -32,7 +32,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Provider type is resolved by name (substring match, case-insensitive):
  *   "openrouter" → {@link OpenRouterProvider}
  *   "ollama"     → {@link OllamaProvider}  (covers ollama-cloud, ollama-local)
- *   "openai"     → {@link OpenAiProvider}
  *   "together"   → {@link TogetherAiProvider}
  *   anything else → {@link OpenAiProvider}  (lm-studio, groq, azure, …)
  */
@@ -177,7 +176,7 @@ public final class ProviderRegistry {
         // JCLAW-280: payment modality + monthly subscription price.
         // Defaults derive from the provider's supported-modality set,
         // so a fresh-install Ollama-Cloud row is SUBSCRIPTION without
-        // any explicit config row; OpenAI defaults to PER_TOKEN; and
+        // any explicit config row; and
         // free-at-point-of-use providers (ollama-local, lm-studio)
         // get an empty supported set so the registry leaves modality
         // at its safe PER_TOKEN default — the cost path treats them

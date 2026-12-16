@@ -45,7 +45,7 @@
 ## Runtime topology (one-line)
 
 ```
-Browser (Nuxt 4 SPA) ── $fetch + EventSource ──► Play :9000/:9443 ── LlmProvider (OkHttp 5/SSE) ──► OpenAI/OpenRouter/Ollama/TogetherAI
+Browser (Nuxt 4 SPA) ── $fetch + EventSource ──► Play :9000/:9443 ── LlmProvider (OkHttp 5/SSE) ──► OpenRouter/Ollama/TogetherAI
                                        + WS /api/voice          ├── db-scheduler task poller on virtual threads
                                                                 ├── Channel adapters (Slack / Telegram / WhatsApp Cloud+Web)
                                                                 ├── Lucene 10 full-text index (data/jclaw-lucene/)

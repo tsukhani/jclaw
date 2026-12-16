@@ -15,6 +15,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.FetchSidecarManager;
 import services.InternalApiTokenService;
+import services.ProviderModelReferences;
 import services.SessionCompactor;
 import services.SkillPromotionService;
 import services.StealthSidecarManager;
@@ -34,7 +35,9 @@ import utils.HttpFactories;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Seeds default runtime configuration and default agent on first startup.
@@ -62,9 +65,12 @@ public class DefaultConfigJob extends Job<Void> {
     public static final String HISTORY_LIMIT_FLOOR_KEY = "chat.historyLimitFloorApplied";
     /** Written once the rolling summaries have become segments, so a later start never reads segments as a chain. */
     public static final String SUMMARY_SEGMENTS_KEY = "chat.summarySegmentsApplied";
+    /** Written once the OpenAI provider's rows and picks are dropped, so a provider later added under its name stays. */
+    public static final String REMOVED_PROVIDER_DROPPED_KEY = "llm.openaiRemovalApplied";
 
     @Override
     public void doJob() {
+        dropRemovedProviderOnce();
         seedProviders();
         seedToolConfig();
         seedDefaultAgent();
@@ -84,8 +90,8 @@ public class DefaultConfigJob extends Job<Void> {
      * lands.
      */
     private void seedTranscription() {
-        // JCLAW-164: provider defaults to whisper-local; the cloud backends (JCLAW-162) are
-        // switched on via Settings → Transcription once an OpenRouter / OpenAI API key is configured.
+        // JCLAW-164: provider defaults to whisper-local; the cloud backend (JCLAW-162) is
+        // switched on via Settings → Transcription once an OpenRouter API key is configured.
         seedIfAbsent("transcription.provider", "whisper-local");
         // JCLAW-654: diarization is an audio-capable chat model or pyannote-local,
         // chosen in Settings; empty means "not configured" and the diarize
@@ -213,16 +219,6 @@ public class DefaultConfigJob extends Job<Void> {
                 {"id":"anthropic/claude-sonnet-4-6","name":"Claude Sonnet 4.6","contextWindow":200000,"maxTokens":131072},\
                 {"id":"google/gemini-3-flash-preview","name":"Gemini 3 Flash","contextWindow":1000000,"maxTokens":65536},\
                 {"id":"deepseek/deepseek-v3.2","name":"DeepSeek V3.2","contextWindow":128000,"maxTokens":32768}]""");
-
-        // JCLAW-160: OpenAI as a first-class provider, on equal footing with
-        // OpenRouter. apiKey is seeded blank so ProviderRegistry.refreshInner
-        // skips the row until an operator pastes a key in Settings; once
-        // keyed the row enables direct-OpenAI chat plus the OpenAI Whisper
-        // transcription backend (JCLAW-162) without proxying through
-        // OpenRouter. No leaderboard or curated model list — the Settings
-        // UI's discovery flow against /v1/models populates the catalog.
-        seedIfAbsent("provider.openai.baseUrl", "https://api.openai.com/v1");
-        seedIfAbsent("provider.openai.apiKey", "");
 
         // Black Forest Labs (Flux) — IMAGE GENERATION only (JCLAW-225), NOT a chat provider:
         // ProviderRegistry.IMAGE_ONLY_PROVIDERS skips it for /chat/completions; the
@@ -508,6 +504,49 @@ public class DefaultConfigJob extends Job<Void> {
         adoptRollingSummariesOnce();
         dropQueueModeRows();
     }
+
+    /**
+     * JF-1205: OpenAI is no longer a built-in provider. Once per install its rows go, as deleting them in Settings does,
+     * which switches off an agent left with no configured model; a chat's pick of it is cleared, so the chat runs on its
+     * agent's model; and a setting that picked it as a backend is cleared with its model, before the seeds fill that
+     * setting's default. Once only, so a custom provider named {@code openai} added later stays.
+     */
+    public static void dropRemovedProviderOnce() {
+        if (ConfigService.get(REMOVED_PROVIDER_DROPPED_KEY) != null) return;
+        List<String> rows = Tx.run(() -> {
+            List<Config> found = Config.find("key like ?1 or key = ?2", REMOVED_PROVIDER_PREFIX + "%",
+                    REMOVED_IMAGEGEN_MODEL).fetch();
+            return found.stream().map(c -> c.key).toList();
+        });
+        for (var key : rows) {
+            ConfigService.delete(key);
+            EventLogger.info(EVENT_CATEGORY_SYSTEM, "OpenAI is no longer a provider, so the upgrade deleted config row %s".formatted(key));
+        }
+        if (rows.stream().anyMatch(k -> k.startsWith(REMOVED_PROVIDER_PREFIX))) {
+            Tx.run(AgentService::syncEnabledStates);
+        }
+        int chats = Tx.run(() -> ConversationService.clearModelOverridesOn(REMOVED_PROVIDER).size());
+        if (chats > 0) {
+            EventLogger.info(EVENT_CATEGORY_SYSTEM,
+                    "OpenAI is no longer a provider, so the upgrade cleared the OpenAI model pick of %d conversations".formatted(chats));
+        }
+        var choices = new ArrayList<>(ProviderModelReferences.settingPairs());
+        choices.add(Map.entry("transcription.provider", "transcription.model"));
+        choices.add(Map.entry("imagegen.provider", REMOVED_IMAGEGEN_MODEL));
+        for (var choice : choices) {
+            var key = choice.getKey();
+            if (!REMOVED_PROVIDER.equals(ConfigService.get(key))) continue;
+            ConfigService.delete(key);
+            ConfigService.delete(choice.getValue());
+            EventLogger.info(EVENT_CATEGORY_SYSTEM, "OpenAI is no longer a provider, so the upgrade cleared %s and %s, which picked it"
+                    .formatted(key, choice.getValue()));
+        }
+        ConfigService.set(REMOVED_PROVIDER_DROPPED_KEY, "true");
+    }
+
+    private static final String REMOVED_PROVIDER = "openai";
+    private static final String REMOVED_PROVIDER_PREFIX = "provider." + REMOVED_PROVIDER + ".";
+    private static final String REMOVED_IMAGEGEN_MODEL = "imagegen." + REMOVED_PROVIDER + ".model";
 
     /** Each stored {@link ConfigKeyCatalog#retired} row goes, since no code in this build reads it. */
     public static void deleteRetiredKeys() {

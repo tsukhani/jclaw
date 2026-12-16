@@ -45,7 +45,6 @@ public final class TelegramModelKeyboard {
             "ollama-cloud", "Ollama Cloud",
             "ollama-local", "Ollama Local",
             "openrouter", "OpenRouter",
-            "openai", "OpenAI",
             "together", "TogetherAI",
             "lm-studio", "LM Studio",
             "groq", "Groq",

@@ -401,12 +401,11 @@ A **Pricing** subsection at the top of LLM Providers, with one opt-in toggle: **
 
 The most important section. Each row is a model provider JClaw can talk to:
 
-- **OpenAI**: the first-party API. Paste in your API key.
 - **Ollama (local or cloud)**: runs models on your hardware or on Ollama's cloud. Set the base URL; no API key needed for local.
 - **LM Studio, vLLM, llama.cpp**: other self-hosted, OpenAI-compatible servers running on your own hardware. Set the base URL (vLLM defaults to `http://localhost:8000/v1`, llama.cpp to `http://localhost:8080/v1`); no API key needed. With Ollama Local these make up the **Local** group of the provider list.
 - **OpenRouter, TogetherAI**: aggregators serving many vendors' models. Same shape: base URL + API key.
 
-Those are the rows a new install starts with. Any other OpenAI-compatible provider gets a card of its own once you write its `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config`.
+Those are the rows a new install starts with. Any other OpenAI-compatible provider gets a card of its own once you write its `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config`. OpenAI's own API is no longer a built-in row, so this is also how you add it.
 
 For each provider you can:
 
@@ -629,17 +628,16 @@ This pairs every audio attachment with a text transcript before it reaches the L
 JClaw offers a master toggle, then a backend radio group:
 
 - **OpenRouter**: reuses your OpenRouter API key from LLM Providers.
-- **OpenAI**: reuses your OpenAI API key.
 - **Local**: runs a speech-recognition model in the local ASR sidecar (a Python process; needs `uv` on PATH): Whisper **Small**, **Medium**, **Large v3 Turbo** or **Large v3** (all multilingual), or **MERaLiON-3 3B**, tuned for Southeast Asian speech. The chosen model (~950 MB to ~6.6 GB) downloads from Hugging Face on first use with a progress bar. Requires `ffmpeg` on PATH; the page warns inline if it is missing.
 
-With OpenRouter or OpenAI chosen, a **Model** field (`transcription.model`) names the model on that provider's `/audio/transcriptions` endpoint (blank means `whisper-1`), and `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` are suggested.
+With OpenRouter chosen, a **Model** field (`transcription.model`) names the model on OpenRouter's `/audio/transcriptions` endpoint (blank means `whisper-1`), and `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` are suggested.
 
 Cloud backends are disabled in the radio group until their underlying provider key is configured in LLM Providers. An **Active:** status line above the toggle shows the current backend (cloud provider, or Local with the chosen model), or that transcription is off.
 
-Below the backend picker, a **Diarization** subsection covers the who-spoke-when pipeline (independent of the master transcription toggle, since the `diarize_audio` tool runs its own local pipeline). It has its own on/off toggle, which is the `transcription.diarization.provider` key: turning it on picks OpenRouter when its key is set, else OpenAI, and turning it off clears the provider, after which `diarize_audio` reports that no diarization model is configured.
+Below the backend picker, a **Diarization** subsection covers the who-spoke-when pipeline (independent of the master transcription toggle, since the `diarize_audio` tool runs its own local pipeline). It has its own on/off toggle, which is the `transcription.diarization.provider` key: turning it on picks OpenRouter, and turning it off clears the provider, after which `diarize_audio` reports that no diarization model is configured.
 
-- **Diarization**: who-said-what transcripts come from one of five providers you pick here. Ordinary voice-note transcription stays local (whisper) and works without any of this.
-  - **Audio-capable chat model**: pick a provider: **OpenRouter** or **OpenAI** (cloud, using the API keys from LLM Providers), or **llama.cpp** or **vLLM** (local, over their OpenAI-compatible APIs; audio input is experimental upstream), and one of its audio-capable models (the picker lists only models that accept audio input, the same ones showing an "Audio" badge in the chat model picker). The recording is sent to that model with a verbatim-diarization prompt; tell the agent who the speakers are ("the host is Anthony") and the transcript uses real names.
+- **Diarization**: who-said-what transcripts come from one of four providers you pick here. Ordinary voice-note transcription stays local (whisper) and works without any of this.
+  - **Audio-capable chat model**: pick a provider: **OpenRouter** (cloud, using its API key from LLM Providers), or **llama.cpp** or **vLLM** (local, over their OpenAI-compatible APIs; audio input is experimental upstream), and one of its audio-capable models (the picker lists only models that accept audio input, the same ones showing an "Audio" badge in the chat model picker). The recording is sent to that model with a verbatim-diarization prompt; tell the agent who the speakers are ("the host is Anthony") and the transcript uses real names.
   - **Local** (`pyannote-local`): fully offline. `pyannote/speaker-diarization-community-1` produces speaker turns, which are fused with the local ASR transcript; **no audio leaves the host**. It labels speakers by voice within the recording (Speaker 1, Speaker 2) rather than by name, so the chat-model path remains the option when you need named speakers. The gated weights need a Hugging Face token, the same one Image Generation uses. The panel shows download status and live progress for the diarizer and emotion weights, and only contacts the sidecar when this path is active.
 - **Emotion labels on diarized transcripts**: when the `diarize_audio` tool asks for them, each turn on the on-device path is tagged with how it was said (7 categories plus valence / arousal / dominance), classified locally from the voice's tone. The model is operator-selectable (`transcription.diarization.emotionModel`) from a fixed set: **MERaLiON-SER v1** (the default: multilingual, covering English, Chinese, Malay, Tamil and Indonesian), or one of two English-trained wav2vec2 alternatives. Match the model to your audio: the English models load fine on other languages but misclassify them. Best-effort: a failure returns turns without labels. Ordinary voice-note transcription is unaffected.
 
@@ -719,7 +717,6 @@ The vision analogue of Transcription: non-vision chat models get a short **text 
 JClaw offers a master toggle, then a backend radio group:
 
 - **OpenRouter**: reuses your OpenRouter API key from LLM Providers; captions with a vision model on OpenRouter.
-- **OpenAI**: reuses your OpenAI API key.
 - **Local VLM (Ollama)**: captions with a vision model you run in your own local Ollama (at `localhost:11434/v1`). There is **no bundled model**: pull a vision model in Ollama (e.g. `ollama pull moondream` or `llava`), add it under [LLM Providers](#settings-llm-providers) and tick **Supports Vision**, then pick it here.
 
 The model picker is a dropdown of that backend's **vision-tagged** models; cloud backends are disabled until their key is set. An **Active:** status line shows the current backend and model. With captioning off, non-vision models receive a "description unavailable" note for images.
@@ -731,7 +728,6 @@ Backend for the agent's `generate_image` tool (off per-agent by default; turn it
 JClaw offers a master toggle, then a backend radio group:
 
 - **Black Forest Labs (Flux)**: the Flux image API. Paste the BFL key **in this panel**. It is separate from [LLM Providers](#settings-llm-providers) and shared with [Video Generation](#settings-video-generation). With BFL selected, a **Model** dropdown lists the image models BFL offers, read from BFL's published API description. Leave it on *Provider default* (`flux-2-pro`), or pick another model such as `flux-3-image`.
-- **OpenAI**: reuses your OpenAI key from LLM Providers; renders with `gpt-image-1`.
 - **Replicate**: hosted models. Set the Replicate key **in this panel** (it is shared with [Video Generation](#settings-video-generation)). The model dropdown is live-discovered from Replicate's curated text-to-image collection, split into **Image-to-image (style transfer)** and **Text-to-image** groups; leave it on *Provider default* (`black-forest-labs/flux-schnell`), the model JClaw uses when none is picked.
 - **Self-Hosted (Flux 2 Klein)**: runs the local image sidecar on your own GPU, no API key. Three runtime gates must clear, each shown inline:
   1. **uv on PATH**: the sidecar runs under [uv](https://astral.sh/uv); if the panel reports it missing, install it and open the panel again. The panel checks again after 10 seconds, so you don't need to restart JClaw.

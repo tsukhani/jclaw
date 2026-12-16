@@ -80,8 +80,10 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         }
         ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
         ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("caption.provider", "openai");
-        ConfigService.set("caption.model", "gpt-4o-mini");
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openrouter");
+        ConfigService.set("caption.model", "google/gemini-2.5-flash");
         ConfigService.clearCache();
         ProviderRegistry.refresh();
 
@@ -147,8 +149,10 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         server.start();
         ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
         ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("caption.provider", "openai");
-        ConfigService.set("caption.model", "gpt-4o-mini");
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openrouter");
+        ConfigService.set("caption.model", "google/gemini-2.5-flash");
         ConfigService.clearCache();
         ProviderRegistry.refresh();
     }

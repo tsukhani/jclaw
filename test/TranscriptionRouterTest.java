@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
-import services.transcription.OpenAiTranscriptionClient;
 import services.transcription.OpenRouterTranscriptionClient;
 import services.transcription.TranscriptionRouter;
 import services.transcription.WhisperLocalTranscriptionService;
@@ -66,17 +65,9 @@ class TranscriptionRouterTest extends UnitTest {
     }
 
     @Test
-    void openaiSelectsOpenAiClient() {
-        // Note: no API-key check happens in configuredService; the router
-        // hands back the client and the cloud client itself reports a clean
-        // failure later when it discovers no credentials on call. That's
-        // the "falls back gracefully" path from the AC — graceful means
-        // the router doesn't crash, not that it pre-validates auth.
+    void openAiNoLongerTranscribes() {
         ConfigService.set(KEY, "openai");
-        var svc = TranscriptionRouter.configuredService();
-        assertTrue(svc.isPresent(), "openai must resolve");
-        assertTrue(svc.get() instanceof OpenAiTranscriptionClient,
-                "openai must return the OpenAI client: " + svc.get().getClass());
+        assertTrue(TranscriptionRouter.configuredService().isEmpty(), "OpenAI is no longer a transcription backend (JF-1205)");
     }
 
     @Test
@@ -96,9 +87,9 @@ class TranscriptionRouterTest extends UnitTest {
         var first = TranscriptionRouter.configuredService();
         assertTrue(first.isPresent() && first.get() instanceof WhisperLocalTranscriptionService);
 
-        ConfigService.set(KEY, "openai");
+        ConfigService.set(KEY, "openrouter");
         var second = TranscriptionRouter.configuredService();
-        assertTrue(second.isPresent() && second.get() instanceof OpenAiTranscriptionClient,
+        assertTrue(second.isPresent() && second.get() instanceof OpenRouterTranscriptionClient,
                 "settings change must take effect on the next call");
     }
 }

@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
-import services.transcription.OpenAiTranscriptionClient;
+import services.transcription.OpenAiCompatibleTranscriptionClient;
 import services.transcription.OpenRouterTranscriptionClient;
 import services.transcription.TranscriptionException;
 
@@ -19,13 +19,16 @@ import java.time.Instant;
 
 /**
  * JCLAW-162 coverage for the cloud transcription clients. Both
- * {@link OpenAiTranscriptionClient} and {@link OpenRouterTranscriptionClient}
- * delegate to the shared OpenAI-compat base — same wire shape, different
+ * {@link OpenAiCompatibleTranscriptionClient} and {@link OpenRouterTranscriptionClient}
+ * share the OpenAI-compat base — same wire shape, different
  * provider config namespace — so the tests exercise both subclasses
  * against a mocked HTTP transport (mockwebserver3) to confirm the
  * Bearer header, multipart shape, and JSON parse all hold.
  */
 class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
+
+    /** An OpenAI-compatible transcription provider of this test's own. */
+    private static final String COMPAT = "transcription-compat";
 
     private MockWebServer server;
     private OkHttpClient testClient;
@@ -61,27 +64,27 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
     void tearDown() throws Exception {
         server.close();
         Files.deleteIfExists(tempAudio);
-        ConfigService.delete("provider.openai.baseUrl");
-        ConfigService.delete("provider.openai.apiKey");
+        ConfigService.delete("provider." + COMPAT + ".baseUrl");
+        ConfigService.delete("provider." + COMPAT + ".apiKey");
         ConfigService.delete("provider.openrouter.baseUrl");
         ConfigService.delete("provider.openrouter.apiKey");
         ConfigService.delete("transcription.model");
     }
 
     @Test
-    void openAi_happyPath_returnsTranscriptText() throws Exception {
-        ConfigService.set("provider.openai.baseUrl", server.url("/v1").toString());
-        ConfigService.set("provider.openai.apiKey", "sk-openai-test");
+    void compatible_happyPath_returnsTranscriptText() throws Exception {
+        ConfigService.set("provider." + COMPAT + ".baseUrl", server.url("/v1").toString());
+        ConfigService.set("provider." + COMPAT + ".apiKey", "sk-compat-test");
         server.enqueue(jsonResponse(200, "{\"text\":\"hello world\"}"));
 
-        var transcript = new OpenAiTranscriptionClient(testClient).transcribe(attachment);
+        var transcript = new OpenAiCompatibleTranscriptionClient(COMPAT, testClient).transcribe(attachment);
 
         assertEquals("hello world", transcript, "transcript text from JSON body");
         var recorded = server.takeRequest();
         assertEquals("POST", recorded.getMethod());
         assertTrue(recorded.getTarget().endsWith("/audio/transcriptions"),
                 "endpoint path: " + recorded.getTarget());
-        assertEquals("Bearer sk-openai-test", recorded.getHeaders().get("Authorization"),
+        assertEquals("Bearer sk-compat-test", recorded.getHeaders().get("Authorization"),
                 "Bearer header set");
         var body = recorded.getBody().utf8();
         assertTrue(body.contains("name=\"model\""), "multipart includes model field: " + body);
@@ -93,17 +96,17 @@ class OpenAiCompatibleTranscriptionClientTest extends UnitTest {
     }
 
     @Test
-    void openAi_httpError_throwsWithStatusInMessage() {
-        ConfigService.set("provider.openai.baseUrl", server.url("/v1").toString());
-        ConfigService.set("provider.openai.apiKey", "sk-openai-test");
+    void compatible_httpError_throwsWithStatusInMessage() {
+        ConfigService.set("provider." + COMPAT + ".baseUrl", server.url("/v1").toString());
+        ConfigService.set("provider." + COMPAT + ".apiKey", "sk-compat-test");
         server.enqueue(jsonResponse(500, "{\"error\":{\"message\":\"upstream lit on fire\"}}"));
 
-        var client = new OpenAiTranscriptionClient(testClient);
+        var client = new OpenAiCompatibleTranscriptionClient(COMPAT, testClient);
         var ex = assertThrows(TranscriptionException.class,
                 () -> client.transcribe(attachment));
         assertTrue(ex.getMessage().contains("HTTP 500"),
                 "exception message includes status: " + ex.getMessage());
-        assertTrue(ex.getMessage().toLowerCase().contains("openai"),
+        assertTrue(ex.getMessage().contains(COMPAT),
                 "exception message names the provider: " + ex.getMessage());
     }
 

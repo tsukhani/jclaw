@@ -15,7 +15,7 @@ import services.imagegen.ImageGenerationException;
 import services.imagegen.ImageGenerationRouter;
 import services.imagegen.ImageGenerationService;
 import services.imagegen.LocalImageGenerationClient;
-import services.imagegen.OpenAiImageGenerationClient;
+import services.imagegen.OpenAiCompatibleImageGenerationClient;
 import services.imagegen.ReplicateImageGenerationClient;
 
 import java.util.Base64;
@@ -27,13 +27,16 @@ import java.util.Set;
  * JCLAW-225 coverage for the cloud image-generation clients against a mocked transport.
  *
  * <ul>
- *   <li>OpenAI ({@code /images/generations}): happy path parses {@code data[0].b64_json} → bytes;
+ *   <li>An OpenAI-compatible provider ({@code /images/generations}): happy path parses {@code data[0].b64_json} → bytes;
  *       an HTTP error surfaces as {@link ImageGenerationException}.</li>
  *   <li>BFL: the async submit → poll → fetch-signed-URL flow round-trips; a submit error throws.</li>
  *   <li>{@link ImageGenerationRouter} selects the client matching {@code imagegen.provider}.</li>
  * </ul>
  */
 class ImageGenerationClientTest extends UnitTest {
+
+    /** An OpenAI-compatible image provider of this test's own. */
+    private static final String COMPAT = "imagegen-compat";
 
     private MockWebServer server;
     private OkHttpClient testClient;
@@ -45,8 +48,8 @@ class ImageGenerationClientTest extends UnitTest {
         server.start();
         // Plain default client — sidesteps the shared LLM dispatcher pool.
         testClient = new OkHttpClient.Builder().build();
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("provider." + COMPAT + ".baseUrl", server.url("/").toString());
+        ConfigService.set("provider." + COMPAT + ".apiKey", "test-key");
         ConfigService.set("provider.bfl.baseUrl", server.url("/").toString());
         ConfigService.set("provider.bfl.apiKey", "test-key");
         ConfigService.set("imagegen.timeoutSeconds", "5");
@@ -54,7 +57,7 @@ class ImageGenerationClientTest extends UnitTest {
         // isn't wiped by deleteDatabase), so reset the per-provider model
         // overrides to a clean baseline — otherwise one test's model choice
         // leaks into another's default resolution.
-        ConfigService.set("imagegen.openai.model", "");
+        ConfigService.set("imagegen." + COMPAT + ".model", "");
         ConfigService.set("imagegen.bfl.model", "");
         ConfigService.set("imagegen.replicate.model", "");
     }
@@ -65,54 +68,53 @@ class ImageGenerationClientTest extends UnitTest {
     }
 
     @Test
-    void openAiParsesBase64Image() {
+    void compatibleParsesBase64Image() {
         var imageBytes = new byte[]{1, 2, 3, 4, 5};
         var b64 = Base64.getEncoder().encodeToString(imageBytes);
         server.enqueue(new MockResponse.Builder().code(200)
                 .addHeader("Content-Type", "application/json")
                 .body(jsonBuf("{\"data\":[{\"b64_json\":\"" + b64 + "\"}]}")).build());
 
-        var result = new OpenAiImageGenerationClient(testClient).generate("a red bicycle", null, 1024, 1024);
+        var result = new OpenAiCompatibleImageGenerationClient(COMPAT, "gpt-image-1", testClient).generate("a red bicycle", null, 1024, 1024);
         assertArrayEquals(imageBytes, result.bytes());
         assertEquals("image/png", result.mimeType());
-        assertEquals("openai:gpt-image-1", result.generatedBy());
+        assertEquals(COMPAT + ":gpt-image-1", result.generatedBy());
     }
 
     @Test
-    void openAiIgnoresAnotherProvidersModelKey() {
-        // Regression: after switching the image-gen provider (e.g. Replicate → OpenAI),
-        // a stale imagegen.replicate.model must NOT leak into OpenAI — that produced an
-        // HTTP 400 "model does not exist". OpenAI resolves its own imagegen.openai.model
-        // → gpt-image-1 default, ignoring other providers' model keys.
+    void compatibleIgnoresAnotherProvidersModelKey() {
+        // Regression: after switching the image-gen provider (e.g. Replicate → an OpenAI-compatible one),
+        // a stale imagegen.replicate.model must NOT leak into it — that produced an HTTP 400
+        // "model does not exist". It resolves its own imagegen.<name>.model, then its default.
         ConfigService.set("imagegen.replicate.model", "black-forest-labs/flux-kontext-pro");
         var imageBytes = new byte[]{1, 2, 3};
         server.enqueue(new MockResponse.Builder().code(200)
                 .addHeader("Content-Type", "application/json")
                 .body(jsonBuf("{\"data\":[{\"b64_json\":\"" + Base64.getEncoder().encodeToString(imageBytes) + "\"}]}")).build());
 
-        var result = new OpenAiImageGenerationClient(testClient).generate("a red bicycle", null, 1024, 1024);
-        assertEquals("openai:gpt-image-1", result.generatedBy(),
-                "OpenAI must use its own gpt-image-1 default, not another provider's model key");
+        var result = new OpenAiCompatibleImageGenerationClient(COMPAT, "gpt-image-1", testClient).generate("a red bicycle", null, 1024, 1024);
+        assertEquals(COMPAT + ":gpt-image-1", result.generatedBy(),
+                "it must use its own default, not another provider's model key");
     }
 
     @Test
-    void openAiHonorsItsOwnModelKey() {
-        // The provider-scoped override still works: imagegen.openai.model wins for OpenAI.
-        ConfigService.set("imagegen.openai.model", "gpt-image-1-mini");
+    void compatibleHonorsItsOwnModelKey() {
+        // The provider-scoped override still works: imagegen.<name>.model wins for its provider.
+        ConfigService.set("imagegen." + COMPAT + ".model", "gpt-image-1-mini");
         var imageBytes = new byte[]{4, 5, 6};
         server.enqueue(new MockResponse.Builder().code(200)
                 .addHeader("Content-Type", "application/json")
                 .body(jsonBuf("{\"data\":[{\"b64_json\":\"" + Base64.getEncoder().encodeToString(imageBytes) + "\"}]}")).build());
 
-        var result = new OpenAiImageGenerationClient(testClient).generate("a red bicycle", null, 1024, 1024);
-        assertEquals("openai:gpt-image-1-mini", result.generatedBy());
+        var result = new OpenAiCompatibleImageGenerationClient(COMPAT, "gpt-image-1", testClient).generate("a red bicycle", null, 1024, 1024);
+        assertEquals(COMPAT + ":gpt-image-1-mini", result.generatedBy());
     }
 
     @Test
-    void openAiThrowsOnHttpError() {
+    void compatibleThrowsOnHttpError() {
         server.enqueue(new MockResponse.Builder().code(500).body(jsonBuf("upstream boom")).build());
 
-        var client = new OpenAiImageGenerationClient(testClient);
+        var client = new OpenAiCompatibleImageGenerationClient(COMPAT, "gpt-image-1", testClient);
         var ex = assertThrows(ImageGenerationException.class,
                 () -> client.generate("anything", null, null, null),
                 "an HTTP error must surface as an ImageGenerationException");
@@ -120,10 +122,10 @@ class ImageGenerationClientTest extends UnitTest {
     }
 
     @Test
-    void openAiSendsReferenceToImagesEditsForImageToImage() throws Exception {
-        // JCLAW-697: a reference image switches OpenAI from JSON /images/generations to the multipart
+    void compatibleSendsReferenceToImagesEditsForImageToImage() throws Exception {
+        // JCLAW-697: a reference image switches the client from JSON /images/generations to the multipart
         // /images/edits endpoint — the reference rides as the image part, and gpt-image models get
-        // input_fidelity. (The text-to-image path stays JSON — covered by openAiParsesBase64Image.)
+        // input_fidelity. (The text-to-image path stays JSON — covered by compatibleParsesBase64Image.)
         var imageBytes = new byte[]{7, 7, 7};
         server.enqueue(new MockResponse.Builder().code(200)
                 .addHeader("Content-Type", "application/json")
@@ -131,9 +133,9 @@ class ImageGenerationClientTest extends UnitTest {
                         + Base64.getEncoder().encodeToString(imageBytes) + "\"}]}")).build());
 
         var ref = new ImageGenerationService.ReferenceImage(new byte[]{1, 2, 3, 4}, "image/png");
-        var result = new OpenAiImageGenerationClient(testClient).generate("in this style", null, 1024, 1024, ref);
+        var result = new OpenAiCompatibleImageGenerationClient(COMPAT, "gpt-image-1", testClient).generate("in this style", null, 1024, 1024, ref);
         assertArrayEquals(imageBytes, result.bytes());
-        assertEquals("openai:gpt-image-1", result.generatedBy());
+        assertEquals(COMPAT + ":gpt-image-1", result.generatedBy());
 
         // A multipart body proves the edits branch ran (generations is JSON). The reference is the
         // image part; gpt-image-1 carries input_fidelity.
@@ -431,7 +433,7 @@ class ImageGenerationClientTest extends UnitTest {
                 "no imagegen.provider → empty (off)");
 
         ConfigService.set("imagegen.provider", "openai");
-        assertTrue(ImageGenerationRouter.configuredService().orElseThrow() instanceof OpenAiImageGenerationClient);
+        assertTrue(ImageGenerationRouter.configuredService().isEmpty(), "OpenAI is no longer an image backend (JF-1205)");
 
         ConfigService.set("imagegen.provider", "bfl");
         assertTrue(ImageGenerationRouter.configuredService().orElseThrow() instanceof BflImageGenerationClient);

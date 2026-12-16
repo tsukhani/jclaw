@@ -43,6 +43,11 @@ public final class ProviderModelReferences {
             Map.entry("skillsPromotion.provider", "skillsPromotion.model"),
             Map.entry(DiarizeAudioTool.PROVIDER_KEY, DiarizeAudioTool.MODEL_KEY));
 
+    /** The provider/model setting pairs, provider key first. */
+    public static List<Map.Entry<String, String>> settingPairs() {
+        return SETTINGS;
+    }
+
     // A completed, canceled or failed task fires again only once someone revives it.
     static final Set<Task.Status> LIVE =
             Set.of(Task.Status.PENDING, Task.Status.ACTIVE, Task.Status.RUNNING, Task.Status.LOST);

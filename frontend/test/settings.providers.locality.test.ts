@@ -48,21 +48,21 @@ describe('Remote/Local grouping', () => {
   beforeEach(() => clearNuxtData())
 
   it('groups by the served classification, not by provider name', async () => {
-    // Deliberately contradicts the legacy name Set: llama-cpp was hardcoded local, openai
-    // hardcoded remote. If either lands in the old section the grouping is still name-based.
+    // Deliberately contradicts the provider kinds: llama-cpp is self-hosted, together a
+    // hosted API. If either lands in the old section the grouping is still name-based.
     baseEndpoints(
       [],
       [
         { key: 'provider.llama-cpp.baseUrl', value: 'http://100.108.220.119:8080/v1' },
         declare('llama-cpp', false),
-        { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1' },
-        declare('openai', true),
+        { key: 'provider.together.baseUrl', value: 'https://api.together.xyz/v1' },
+        declare('together', true),
       ],
     )
     const component = await mountProviders()
 
     expect(sectionOf(component, 'llama.cpp')).toBe('Remote')
-    expect(sectionOf(component, 'OpenAI')).toBe('Local')
+    expect(sectionOf(component, 'TogetherAI')).toBe('Local')
   })
 
   it('groups a provider that is absent from /api/providers', async () => {

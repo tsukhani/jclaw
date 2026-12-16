@@ -40,7 +40,6 @@ public enum PaymentModality {
      * free-at-point-of-use (no payment modality applies).
      */
     private static final Map<String, Set<PaymentModality>> SUPPORTED = Map.ofEntries(
-            Map.entry("openai", Set.of(PER_TOKEN, SUBSCRIPTION)),
             Map.entry("openrouter", Set.of(PER_TOKEN)),
             Map.entry("together", Set.of(PER_TOKEN)),
             Map.entry("bfl", Set.of(PER_TOKEN)),
@@ -69,9 +68,8 @@ public enum PaymentModality {
     /**
      * The default modality for a provider when nothing is configured:
      * the single supported modality if there is exactly one, else
-     * {@link #PER_TOKEN} as the safe default for an unconfigured
-     * multi-modality provider (OpenAI ships PER_TOKEN by default; the
-     * operator opts into subscription explicitly).
+     * {@link #PER_TOKEN}, which the cost path counts as free for a
+     * provider that supports none.
      */
     public static PaymentModality defaultFor(String providerName) {
         var supported = supportedFor(providerName);

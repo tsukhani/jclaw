@@ -1394,7 +1394,7 @@ class SideQuestionTest extends UnitTest {
         answer = request -> sendsMedia(request) ? null : completion(SIDE);
         var engine = ConfigService.get("transcription.provider");
         // An engine is set, so the missing transcript is one it made no words of, not a voice note the agent cannot hear.
-        Tx.run(() -> ConfigService.set("transcription.provider", "openai"));
+        Tx.run(() -> ConfigService.set("transcription.provider", "openrouter"));
 
         Commands.Result result;
         try {

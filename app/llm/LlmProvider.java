@@ -141,8 +141,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         static final Map<String, Function<ProviderConfig, LlmProvider>> MAP = Map.of(
                 "openrouter", OpenRouterProvider::new,
                 "ollama", OllamaProvider::new,
-                "together", TogetherAiProvider::new,
-                "openai", OpenAiProvider::new
+                "together", TogetherAiProvider::new
         );
 
         private FactoryHolder() {}

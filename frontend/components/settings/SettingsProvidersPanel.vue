@@ -680,7 +680,6 @@ const IMAGE_ONLY_PROVIDERS = new Set(['bfl', 'replicate'])
 const PROVIDER_LABELS: Record<string, string> = {
   'ollama-cloud': 'Ollama Cloud',
   'openrouter': 'OpenRouter',
-  'openai': 'OpenAI',
   'together': 'TogetherAI',
   'ollama-local': 'Ollama Local',
   'lm-studio': 'LM Studio',
@@ -964,7 +963,7 @@ const groupedProviders = computed(() => {
             </template>
           </div>
           <!-- JCLAW-280: paymentModality row — dropdown when the provider supports
-                 more than one modality (OpenAI), locked label otherwise (OpenRouter,
+                 more than one modality, locked label otherwise (OpenRouter,
                  Together = per-token only; Ollama Cloud = subscription only). Local
                  providers (lm-studio, ollama-local, vllm) have an empty supported set
                  and skip the row entirely — they're free at point of use so billing

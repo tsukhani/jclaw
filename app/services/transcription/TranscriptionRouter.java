@@ -15,7 +15,6 @@ import java.util.Optional;
  * options:
  * <ul>
  *   <li>{@code whisper-local} → {@link WhisperLocalTranscriptionService}</li>
- *   <li>{@code openai} → {@link OpenAiTranscriptionClient}</li>
  *   <li>{@code openrouter} → {@link OpenRouterTranscriptionClient}</li>
  * </ul>
  *
@@ -31,7 +30,6 @@ public final class TranscriptionRouter {
         if (provider == null || provider.isBlank()) return Optional.empty();
         return switch (provider) {
             case "whisper-local" -> Optional.of(new WhisperLocalTranscriptionService());
-            case "openai" -> Optional.of(new OpenAiTranscriptionClient());
             case "openrouter" -> Optional.of(new OpenRouterTranscriptionClient());
             default -> Optional.empty();
         };

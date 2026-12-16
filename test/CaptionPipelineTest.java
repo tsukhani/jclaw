@@ -153,9 +153,9 @@ class CaptionPipelineTest extends TransactionalUnitTest {
     @Test
     void applyCaptionsComputesPersistsAndRewrites() throws Exception {
         var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3, 4, 5}, null);
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openrouter");
         server.enqueue(new MockResponse.Builder()
                 .code(200).addHeader("Content-Type", "application/json")
                 .body(jsonBuf("{\"choices\":[{\"message\":{\"role\":\"assistant\","
@@ -189,7 +189,7 @@ class CaptionPipelineTest extends TransactionalUnitTest {
     @Test
     void applyCaptionsNoOpWhenVisionSupported() throws Exception {
         var att = persistImageAttachment("photo.jpg", "image/jpeg", new byte[]{1, 2, 3}, null);
-        ConfigService.set("caption.provider", "openai"); // configured, but must not be called
+        ConfigService.set("caption.provider", "openrouter"); // configured, but must not be called
 
         var fresh = Message.<Message>findById(message.id);
         var messages = new ArrayList<ChatMessage>();
@@ -307,7 +307,7 @@ class CaptionPipelineTest extends TransactionalUnitTest {
     @Test
     void aCaptionTheSetCaptionModelDidNotMakeLeavesTheAgentFreeToAskAgain() throws Exception {
         var att = persistImageAttachment("diagram.png", "image/png", new byte[]{9, 8, 7}, null);
-        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("caption.provider", "openrouter");
         var fresh = Message.<Message>findById(message.id);
 
         var sent = VisionAudioAssembler.userMessageFor(fresh, true, false, NO_VISION);
@@ -346,9 +346,9 @@ class CaptionPipelineTest extends TransactionalUnitTest {
     }
 
     private void configureCaptionBackend() {
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("caption.provider", "openai");
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("caption.provider", "openrouter");
         server.enqueue(new MockResponse.Builder()
                 .code(200).addHeader("Content-Type", "application/json")
                 .body(jsonBuf("{\"choices\":[{\"message\":{\"role\":\"assistant\","

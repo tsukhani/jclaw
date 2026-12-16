@@ -2,7 +2,7 @@
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 // Image Generation settings panel (JCLAW-680 second pass).
 // Moved verbatim from pages/settings.vue. Agents produce images via the
-// generate_image tool; the operator picks one backend — BFL / OpenAI /
+// generate_image tool; the operator picks one backend — BFL /
 // Replicate cloud, or the self-hosted Flux 2 Klein sidecar (GPU-capability
 // probe + model download). Three runtime probes (models list, local sidecar
 // state, host capability) each drive their own poll loop + lifecycle. Config
@@ -11,11 +11,10 @@ import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
 const { configData, saving, refresh, saveField, apiKeyConfigured, editingKey, editValue, editError, updateEntry } = useSettingsConfig()
 
-const openaiApiKeyConfigured = computed(() => apiKeyConfigured('openai'))
 const replicateApiKeyConfigured = computed(() => apiKeyConfigured('replicate'))
 
 // Agents produce images with the generate_image tool (default-off per agent). The operator picks one
-// backend here (OpenAI gpt-image-1, Black Forest Labs / Replicate Flux, or a self-hosted Flux 2 Klein sidecar). A
+// backend here (Black Forest Labs / Replicate Flux, or a self-hosted Flux 2 Klein sidecar). A
 // non-empty imagegen.provider IS the "enabled" state, mirroring Image Captioning. Reads configData,
 // writes via /api/config.
 const imagegenProvider = computed(() =>
@@ -33,11 +32,12 @@ const imagegenEnabled = computed(() => imagegenProvider.value.trim().length > 0)
 const bflApiKeyConfigured = computed(() => apiKeyConfigured('bfl'))
 
 // Master toggle: off clears the provider; on defaults to the first cloud provider that has a key
-// (no keyless cloud option exists, unlike captioning's local Ollama), falling back to OpenAI.
+// (no keyless cloud option exists, unlike captioning's local Ollama), falling back to BFL, whose key
+// this panel takes.
 function defaultImagegenProvider(): string {
-  if (openaiApiKeyConfigured.value) return 'openai'
   if (bflApiKeyConfigured.value) return 'bfl'
-  return 'openai'
+  if (replicateApiKeyConfigured.value) return 'replicate'
+  return 'bfl'
 }
 const { saveError, attempt } = useSaveAttempt()
 // The Replicate model select sits far below the panel's alert, so its failure shows beside it.
@@ -73,7 +73,7 @@ interface ImageModel {
 }
 // Replicate's chosen model is stored provider-scoped (imagegen.replicate.model),
 // not a shared cloud-model key — switching providers must not carry a Replicate
-// slug into OpenAI/BFL, which reject it.
+// slug into BFL, which rejects it.
 const imagegenModel = computed(() =>
   configData.value?.entries?.find(e => e.key === 'imagegen.replicate.model')?.value ?? '',
 )
@@ -404,39 +404,6 @@ onUnmounted(() => stopImagegenLocalPolling())
           >
             No models discovered — Black Forest Labs could not be reached. Refresh to try again.
           </div>
-        </div>
-
-        <!-- OpenAI (gpt-image-1) — reuses the OpenAI key from LLM Providers above; no inline key. -->
-        <div class="bg-surface-elevated border border-border">
-          <label
-            for="imagegen-provider-openai"
-            class="px-4 py-2.5 flex items-center gap-3"
-            :class="openaiApiKeyConfigured
-              ? 'cursor-pointer'
-              : 'cursor-not-allowed bg-amber-50/40 dark:bg-amber-900/10'"
-            :title="openaiApiKeyConfigured ? '' : 'Add an OpenAI API key in LLM Providers above to enable.'"
-          >
-            <input
-              id="imagegen-provider-openai"
-              v-model="chosenImagegenProvider"
-              type="radio"
-              name="imagegen-provider"
-              value="openai"
-              :disabled="!openaiApiKeyConfigured"
-              class="accent-emerald-600"
-              @change="setImagegenProvider('openai')"
-            >
-            <span
-              class="flex-1 text-sm"
-              :class="openaiApiKeyConfigured
-                ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
-            >OpenAI (gpt-image-1)</span>
-            <span
-              v-if="!openaiApiKeyConfigured"
-              class="text-xs text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-600/60 bg-amber-100/60 dark:bg-amber-900/30 px-1"
-            >no API key — configure in LLM Providers</span>
-          </label>
         </div>
 
         <!-- Replicate — image-gen only (hosted Flux etc.); key set in this group. -->

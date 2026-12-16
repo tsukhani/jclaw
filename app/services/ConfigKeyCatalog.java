@@ -109,6 +109,7 @@ public final class ConfigKeyCatalog {
             llm.breaker.stall-seconds
             llm.breaker.wait-seconds
             llm.breaker.window
+            llm.openaiRemovalApplied
             llm.primaryProvider
             logging.level.*
             logs.retentionDays

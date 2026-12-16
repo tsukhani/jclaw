@@ -11,7 +11,6 @@ import java.util.Optional;
  * is the master enable.
  *
  * <ul>
- *   <li>{@code openai} → {@link OpenAiImageGenerationClient} ({@code gpt-image-1})</li>
  *   <li>{@code bfl} → {@link BflImageGenerationClient} (Black Forest Labs Flux)</li>
  *   <li>{@code replicate} → {@link ReplicateImageGenerationClient} (hosted models, e.g. Flux)</li>
  *   <li>{@code flux-local} → {@link LocalImageGenerationClient} (local Flux 2 Klein via the Python sidecar)</li>
@@ -20,8 +19,7 @@ import java.util.Optional;
  * <p>Returns {@link Optional#empty()} when unset/unrecognized — the {@code generate_image} tool then
  * reports "image generation is not configured" to the agent rather than attempting a call. Resolved
  * per call so a Settings change takes effect on the next generation without a restart. (OpenRouter is
- * not wired here yet: its image surface uses a different chat-completions/modalities shape — JCLAW-225
- * shipped two clients, which the AC permits.)
+ * not wired here: its image surface uses a different chat-completions/modalities shape.)
  */
 public final class ImageGenerationRouter {
 
@@ -31,7 +29,6 @@ public final class ImageGenerationRouter {
         var provider = ConfigService.get("imagegen.provider");
         if (provider == null || provider.isBlank()) return Optional.empty();
         return switch (provider) {
-            case "openai" -> Optional.of(new OpenAiImageGenerationClient());
             case "bfl" -> Optional.of(new BflImageGenerationClient());
             case "replicate" -> Optional.of(new ReplicateImageGenerationClient());
             case "flux-local" -> Optional.of(new LocalImageGenerationClient());

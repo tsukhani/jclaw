@@ -172,10 +172,24 @@ public class ConversationService {
      * calling the removed model. Same transaction contract as {@link #setModelOverride}.
      */
     public static List<Long> clearModelOverridesNaming(String provider, String modelId) {
+        return clearModelOverridesWhere("c.modelProviderOverride = :provider AND c.modelIdOverride = :modelId",
+                Map.of("provider", provider, "modelId", modelId));
+    }
+
+    /**
+     * Clear every conversation's override naming any model on {@code provider}, as {@link #clearModelOverridesNaming}
+     * does for one model, and return their ids in id order. For a provider that is gone. Same transaction contract as
+     * {@link #setModelOverride}.
+     */
+    public static List<Long> clearModelOverridesOn(String provider) {
+        return clearModelOverridesWhere("c.modelProviderOverride = :provider", Map.of("provider", provider));
+    }
+
+    private static List<Long> clearModelOverridesWhere(String where, Map<String, String> params) {
         var em = JPA.em();
-        var ids = em.createQuery("SELECT c.id FROM Conversation c WHERE c.modelProviderOverride = :provider "
-                        + "AND c.modelIdOverride = :modelId ORDER BY c.id", Long.class)
-                .setParameter("provider", provider).setParameter("modelId", modelId).getResultList();
+        var select = em.createQuery("SELECT c.id FROM Conversation c WHERE " + where + " ORDER BY c.id", Long.class);
+        params.forEach(select::setParameter);
+        var ids = select.getResultList();
         if (!ids.isEmpty()) {
             em.createQuery("UPDATE Conversation c SET c.modelProviderOverride = null, c.modelIdOverride = null "
                     + "WHERE c.id IN :ids").setParameter("ids", ids).executeUpdate();

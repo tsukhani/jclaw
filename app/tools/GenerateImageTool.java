@@ -65,7 +65,7 @@ public class GenerateImageTool implements ToolRegistry.Tool {
                 an image the user uploaded in this conversation, set 'use_reference_image' true \
                 (image-to-image style transfer / visual consistency); the most recently uploaded \
                 image is used as the reference. The image is produced by the operator-configured \
-                backend (OpenAI gpt-image-1, Black Forest Labs Flux, Replicate, or a self-hosted \
+                backend (Black Forest Labs Flux, Replicate, or a self-hosted \
                 engine) and shown to the user as part of your reply. On the Replicate backend, \
                 'model' picks the model for this one image.""";
     }
@@ -161,7 +161,7 @@ public class GenerateImageTool implements ToolRegistry.Tool {
         var dims = resolveDimensions(args);
         try {
             // Null unless modelRefusal admitted a Replicate slug: each client otherwise resolves its
-            // own provider-scoped key, because one shared key once sent a Replicate slug to OpenAI.
+            // own provider-scoped key, because one shared key once sent a Replicate slug to another backend.
             var image = serviceOpt.get().generate(prompt, model, dims[0], dims[1], reference);
             var metadata = buildMetadata(prompt, image.generatedBy(), dims[0], dims[1]);
 
@@ -271,7 +271,7 @@ public class GenerateImageTool implements ToolRegistry.Tool {
         if (aspect != null) {
             // True ratios at a Flux-safe scale (each side a multiple of 16; long side 1536). Providers
             // that take raw pixels (local Flux, BFL) render these exactly; Replicate maps them back to its
-            // own aspect_ratio label; OpenAI's gpt-image-1 snaps landscape/portrait to its fixed
+            // own aspect_ratio label; a gpt-image model snaps landscape/portrait to its fixed
             // 1536x1024 / 1024x1536 (a 3:2 it can't avoid). The chip shows whatever actually came back.
             return switch (aspect) {
                 case "16:9" -> new Integer[]{1536, 864}; // 1536/864 = 16/9 exactly

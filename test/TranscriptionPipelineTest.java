@@ -46,7 +46,7 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
             new MediaAccess(new MediaSwitches(true, true, true, false, true, true), true, true, true);
     private static final MediaAccess NO_AUDIO = new MediaAccess(MediaSwitches.ALL_ON, true, false, true);
     private static final List<String> ENGINE_KEYS =
-            List.of("transcription.provider", "provider.openai.baseUrl", "provider.openai.apiKey");
+            List.of("transcription.provider", "provider.openrouter.baseUrl", "provider.openrouter.apiKey");
 
     private Agent agent;
     private Conversation conversation;
@@ -94,7 +94,7 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
     @Test
     void transcriptionOffSendsANoteInPlaceOfTheTranscriptStoredOnTheVoiceNote() throws Exception {
         var att = persistAudioAttachment("clip.mp3", "audio/mpeg", new byte[]{1, 2, 3}, "hello, this is a voice note");
-        ConfigService.set("transcription.provider", "openai");
+        ConfigService.set("transcription.provider", "openrouter");
 
         var sent = VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true,
                 TRANSCRIPTION_OFF);
@@ -116,7 +116,7 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
     @Test
     void aTranscriptTheSetEngineDidNotMakeLeavesTheAgentFreeToAskAgain() throws Exception {
         var att = persistAudioAttachment("recording.ogg", "audio/ogg", new byte[]{9, 8, 7}, null);
-        ConfigService.set("transcription.provider", "openai");
+        ConfigService.set("transcription.provider", "openrouter");
 
         var sent = VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id), false, true, NO_AUDIO);
 
@@ -296,9 +296,9 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
     private void configureTranscriptionEngine() throws Exception {
         server = new MockWebServer();
         server.start();
-        ConfigService.set("provider.openai.baseUrl", server.url("/v1").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
-        ConfigService.set("transcription.provider", "openai");
+        ConfigService.set("provider.openrouter.baseUrl", server.url("/v1").toString());
+        ConfigService.set("provider.openrouter.apiKey", "test-key");
+        ConfigService.set("transcription.provider", "openrouter");
         var body = new Buffer();
         body.writeUtf8("{\"text\":\"hello there\"}");
         server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")

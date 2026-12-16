@@ -42,7 +42,7 @@ const DEFAULT_PROVIDERS_INFO = [
     supportedModalities: ['SUBSCRIPTION'],
   },
   {
-    name: 'openai',
+    name: 'openrouter',
     paymentModality: 'PER_TOKEN',
     subscriptionMonthlyUsd: 0,
     supportedModalities: ['PER_TOKEN', 'SUBSCRIPTION'],
@@ -93,11 +93,11 @@ function defaultConfigEntries() {
     { key: 'provider.ollama-cloud.models', value:
       '[{"id":"kimi-k2.5","name":"Kimi K2.5","contextWindow":262144,"maxTokens":65535,"supportsThinking":true,"promptPrice":1.5,"completionPrice":3.0}]',
     updatedAt: '2026-04-22T10:00:00Z' },
-    { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1',
+    { key: 'provider.openrouter.baseUrl', value: 'https://openrouter.ai/api/v1',
       updatedAt: '2026-04-22T10:00:00Z' },
-    { key: 'provider.openai.apiKey', value: 'sk-openai-****',
+    { key: 'provider.openrouter.apiKey', value: 'sk-or-****',
       updatedAt: '2026-04-22T10:00:00Z' },
-    { key: 'provider.openai.models', value:
+    { key: 'provider.openrouter.models', value:
       '[{"id":"gpt-4","name":"GPT-4","contextWindow":128000,"maxTokens":4096}]',
     updatedAt: '2026-04-22T10:00:00Z' },
     { key: 'provider.ollama-local.baseUrl', value: 'http://localhost:11434/v1',
@@ -150,7 +150,7 @@ function setupDefaultApi(opts?: {
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
       enabled: true, isMain: true, providerConfigured: true },
-    { id: 2, name: 'helper', modelProvider: 'openai', modelId: 'gpt-4',
+    { id: 2, name: 'helper', modelProvider: 'openrouter', modelId: 'gpt-4',
       enabled: true, isMain: false, providerConfigured: true },
   ])
   registerEndpoint('/api/channels', () => [])
@@ -408,11 +408,11 @@ describe('Settings page — ollama useNativeApi (JCLAW-1158)', () => {
     setupDefaultApi()
     const component = await mountSettingsSection('providers')
 
-    // The fixture configures ollama-cloud and ollama-local beside OpenAI, which never
+    // The fixture configures ollama-cloud and ollama-local beside OpenRouter, which never
     // speaks the native API. Both Ollama providers get the row: Cloud still reports
     // total_duration over it.
     expect(component.text().match(/useNativeApi/g) ?? []).toHaveLength(2)
-    expect(component.find('button[aria-label="openai native API"]').exists()).toBe(false)
+    expect(component.find('button[aria-label="openrouter native API"]').exists()).toBe(false)
   })
 
   it('reads as off when the key is absent and writes true on the first click', async () => {
@@ -452,15 +452,14 @@ describe('Settings page — payment modality / subscription (JCLAW-280)', () => 
     setupDefaultApi()
     const component = await mountSettingsSection('providers')
 
-    // OpenAI is PER_TOKEN with both modalities supported in our providers fixture.
+    // OpenRouter is PER_TOKEN with both modalities supported in our providers fixture.
     // The row should expose an editable pencil; the LockClosedIcon affordance is
     // for single-modality providers.
     const html = component.html()
     // The aria-label for the modality dropdown is set when editing; in the
     // read state the pencil's title="Edit" is what we can pin without text.
-    // Easier: assert OpenAI section appears with paymentModality + PER_TOKEN.
-    const openaiIdx = html.indexOf('OpenAI')
-    expect(openaiIdx).toBeGreaterThan(-1)
+    // Easier: assert OpenRouter section appears with paymentModality + PER_TOKEN.
+    expect(html.indexOf('OpenRouter')).toBeGreaterThan(-1)
   })
 })
 
@@ -1467,7 +1466,7 @@ describe('Settings page — Transcription enable + provider switch', () => {
 
     const hit = captured.find(b => b.key === 'transcription.diarization.provider')
     expect(hit).toBeTruthy()
-    expect(['openrouter', 'openai']).toContain(hit!.value)
+    expect(hit!.value).toBe('openrouter')
   })
 
   it('diarization audio-model select POSTs transcription.diarization.model (JCLAW-654)', async () => {
@@ -1481,7 +1480,7 @@ describe('Settings page — Transcription enable + provider switch', () => {
       method: 'GET',
       handler: () => ({
         entries: [
-          ...defaultConfigEntries(),
+          ...defaultConfigEntries().filter(e => e.key !== 'provider.openrouter.models'),
           { key: 'transcription.diarization.provider', value: 'openrouter' },
           {
             key: 'provider.openrouter.models',
@@ -1622,7 +1621,7 @@ describe('Settings page — Transcription enable + provider switch', () => {
       handler: () => ({
         entries: [
           ...defaultConfigEntries(),
-          { key: 'transcription.provider', value: 'openai' },
+          { key: 'transcription.provider', value: 'openrouter' },
         ],
       }),
     })
@@ -1725,17 +1724,17 @@ describe('Settings page — Transcription enable + provider switch', () => {
 
     const component = await mountSettingsSection('transcription')
 
-    // OpenAI radio is gated by provider.openai.apiKey — set in our fixture as
-    // sk-openai-****, so it should be enabled.
-    const openaiRadio = component.find('input[name="transcription-provider"][value="openai"]')
-    expect(openaiRadio.exists()).toBe(true)
-    expect(openaiRadio.attributes('disabled')).toBeUndefined()
-    await openaiRadio.trigger('change')
+    // OpenRouter radio is gated by provider.openrouter.apiKey — set in our fixture as
+    // sk-or-****, so it should be enabled.
+    const cloudRadio = component.find('input[name="transcription-provider"][value="openrouter"]')
+    expect(cloudRadio.exists()).toBe(true)
+    expect(cloudRadio.attributes('disabled')).toBeUndefined()
+    await cloudRadio.trigger('change')
     await flushPromises()
 
     const hit = captured.find(b => b.key === 'transcription.provider')
     expect(hit).toBeTruthy()
-    expect(hit!.value).toBe('openai')
+    expect(hit!.value).toBe('openrouter')
   })
 
   it('renders the whisper local model size selector when whisper-local is active', async () => {
@@ -1927,14 +1926,14 @@ describe('Settings page — Image captioning single-select (JCLAW-214)', () => {
 
     const component = await mountSettingsSection('image-caption')
 
-    // OpenAI radio is gated by provider.openai.apiKey (sk-openai-**** in the fixture → enabled).
-    const openaiRadio = component.find('input[name="caption-provider"][value="openai"]')
-    expect(openaiRadio.exists()).toBe(true)
-    expect(openaiRadio.attributes('disabled')).toBeUndefined()
-    await openaiRadio.trigger('change')
+    // OpenRouter radio is gated by provider.openrouter.apiKey (sk-or-**** in the fixture → enabled).
+    const cloudRadio = component.find('input[name="caption-provider"][value="openrouter"]')
+    expect(cloudRadio.exists()).toBe(true)
+    expect(cloudRadio.attributes('disabled')).toBeUndefined()
+    await cloudRadio.trigger('change')
     await flushPromises()
 
-    expect(captured.find(b => b.key === 'caption.provider')?.value).toBe('openai')
+    expect(captured.find(b => b.key === 'caption.provider')?.value).toBe('openrouter')
     // Switching provider also resets the model so a stale one from the prior provider doesn't linger.
     expect(captured.find(b => b.key === 'caption.model')?.value).toBe('')
   })
@@ -1951,7 +1950,7 @@ describe('Settings page — Image captioning single-select (JCLAW-214)', () => {
     const component = await mountSettingsSection('image-caption')
 
     const radios = component.findAll('input[name="caption-provider"]')
-    expect(radios).toHaveLength(3) // openrouter, openai, ollama-local — no "None"
+    expect(radios).toHaveLength(2) // openrouter, ollama-local — no "None", and no OpenAI (JF-1205)
     expect(radios[radios.length - 1]!.attributes('value')).toBe('ollama-local') // local is last
     expect(component.text()).toContain('Local VLM (Ollama)')
     // ollama-local is selected → the "local" badge lights up green as the active cue.
@@ -1966,11 +1965,11 @@ describe('Settings page — Image captioning single-select (JCLAW-214)', () => {
       method: 'GET',
       handler: () => ({
         entries: [
-          // Override (not append) the default provider.openai.models so getProviderModels'
+          // Override (not append) the default provider.openrouter.models so getProviderModels'
           // .find() picks our vision-tagged list, not the default no-vision one.
-          ...defaultConfigEntries().filter(e => e.key !== 'provider.openai.models'),
-          { key: 'caption.provider', value: 'openai', updatedAt: '2026-06-15T10:00:00Z' },
-          { key: 'provider.openai.models', updatedAt: '2026-06-15T10:00:00Z', value: JSON.stringify([
+          ...defaultConfigEntries().filter(e => e.key !== 'provider.openrouter.models'),
+          { key: 'caption.provider', value: 'openrouter', updatedAt: '2026-06-15T10:00:00Z' },
+          { key: 'provider.openrouter.models', updatedAt: '2026-06-15T10:00:00Z', value: JSON.stringify([
             { id: 'gpt-4o', name: 'GPT-4o', supportsVision: true },
             { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo', supportsVision: false },
           ]) },
@@ -1993,11 +1992,11 @@ describe('Settings page — Image captioning single-select (JCLAW-214)', () => {
       method: 'GET',
       handler: () => ({
         entries: [
-          ...defaultConfigEntries().filter(e => e.key !== 'provider.openai.models'),
-          { key: 'caption.provider', value: 'openai', updatedAt: '2026-06-15T10:00:00Z' },
+          ...defaultConfigEntries().filter(e => e.key !== 'provider.openrouter.models'),
+          { key: 'caption.provider', value: 'openrouter', updatedAt: '2026-06-15T10:00:00Z' },
           // A non-vision model saved as the caption model (e.g. set before vision-filtering landed).
           { key: 'caption.model', value: 'gpt-3.5-turbo', updatedAt: '2026-06-15T10:00:00Z' },
-          { key: 'provider.openai.models', updatedAt: '2026-06-15T10:00:00Z', value: JSON.stringify([
+          { key: 'provider.openrouter.models', updatedAt: '2026-06-15T10:00:00Z', value: JSON.stringify([
             { id: 'gpt-4o', name: 'GPT-4o', supportsVision: true },
             { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo', supportsVision: false },
           ]) },
@@ -2284,7 +2283,7 @@ describe('Settings page — skills promotion model', () => {
     registerEndpoint('/api/config', {
       method: 'GET',
       handler: () => ({
-        entries: defaultConfigEntries().map(e => e.key === 'skillsPromotion.provider' ? { ...e, value: 'openai' } : e),
+        entries: defaultConfigEntries().map(e => e.key === 'skillsPromotion.provider' ? { ...e, value: 'openrouter' } : e),
       }),
     })
     const component = await mountSettingsSection('skills')
@@ -2363,21 +2362,21 @@ describe('Settings page — provider radios put the saved choice back when a sav
   }
 
   it('transcription backend', async () => {
-    setupWithSavedChoice([{ key: 'transcription.provider', value: 'openai' }])
+    setupWithSavedChoice([{ key: 'transcription.provider', value: 'openrouter' }])
     const component = await mountSettingsSection('transcription')
-    await chooseAndExpectPutBack(component, '#transcription-provider-whisper-local', '#transcription-provider-openai')
+    await chooseAndExpectPutBack(component, '#transcription-provider-whisper-local', '#transcription-provider-openrouter')
   })
 
   it('diarization provider', async () => {
-    setupWithSavedChoice([{ key: 'transcription.diarization.provider', value: 'openai' }])
+    setupWithSavedChoice([{ key: 'transcription.diarization.provider', value: 'openrouter' }])
     const component = await mountSettingsSection('transcription')
-    await chooseAndExpectPutBack(component, '#diarization-provider-pyannote-local', '#diarization-provider-openai')
+    await chooseAndExpectPutBack(component, '#diarization-provider-pyannote-local', '#diarization-provider-openrouter')
   })
 
   it('image captioning backend', async () => {
-    setupWithSavedChoice([{ key: 'caption.provider', value: 'openai' }])
+    setupWithSavedChoice([{ key: 'caption.provider', value: 'openrouter' }])
     const component = await mountSettingsSection('image-caption')
-    await chooseAndExpectPutBack(component, '#caption-provider-ollama-local', '#caption-provider-openai')
+    await chooseAndExpectPutBack(component, '#caption-provider-ollama-local', '#caption-provider-openrouter')
   })
 })
 
@@ -2424,7 +2423,7 @@ describe('Settings page — a provider switch whose model reset fails shows the 
 
   it('image captioning', async () => {
     setupDefaultApi()
-    statefulConfig([...defaultConfigEntries(), { key: 'caption.provider', value: 'openai' }, { key: 'caption.model', value: 'gpt-4' }], ['caption.model'])
+    statefulConfig([...defaultConfigEntries(), { key: 'caption.provider', value: 'openrouter' }, { key: 'caption.model', value: 'gpt-4' }], ['caption.model'])
     const component = await mountSettingsSection('image-caption')
     await chooseAndExpectLanded(component, '#caption-provider-ollama-local')
   })
@@ -2432,7 +2431,7 @@ describe('Settings page — a provider switch whose model reset fails shows the 
   it('keeps the last saved config on screen when the re-read fails too', async () => {
     setupDefaultApi()
     let serverDown = false
-    const entries = [...defaultConfigEntries(), { key: 'caption.provider', value: 'openai' }]
+    const entries = [...defaultConfigEntries(), { key: 'caption.provider', value: 'openrouter' }]
     unregister.push(registerEndpoint('/api/config', {
       method: 'GET',
       handler: (event) => {
@@ -2455,13 +2454,13 @@ describe('Settings page — a provider switch whose model reset fails shows the 
     await vi.waitFor(() => expect(component.find('[data-testid="api-error"]').exists()).toBe(true))
     await flushPromises()
 
-    expect(component.text()).toContain('Active: cloud captioning via openai')
-    expect((component.find('#caption-provider-openai').element as HTMLInputElement).checked).toBe(true)
+    expect(component.text()).toContain('Active: cloud captioning via openrouter')
+    expect((component.find('#caption-provider-openrouter').element as HTMLInputElement).checked).toBe(true)
   })
 
   it('diarization', async () => {
     setupDefaultApi()
-    statefulConfig([...defaultConfigEntries(), { key: 'transcription.diarization.provider', value: 'openai' }, { key: 'transcription.diarization.model', value: 'gpt-4' }], ['transcription.diarization.model'])
+    statefulConfig([...defaultConfigEntries(), { key: 'transcription.diarization.provider', value: 'openrouter' }, { key: 'transcription.diarization.model', value: 'gpt-4' }], ['transcription.diarization.model'])
     const component = await mountSettingsSection('transcription')
     await chooseAndExpectLanded(component, '#diarization-provider-pyannote-local')
   })

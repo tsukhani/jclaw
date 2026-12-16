@@ -3,8 +3,8 @@ package services.caption;
 import models.MessageAttachment;
 
 /**
- * Single contract for any image-captioning backend in jclaw (JCLAW-207) — the OpenAI,
- * OpenRouter and Ollama clients (JCLAW-212/214) all implement this so the message pipeline
+ * Single contract for any image-captioning backend in jclaw (JCLAW-207) — the OpenRouter and
+ * Ollama clients (JCLAW-212/214) all implement this so the message pipeline
  * can pick one via the {@code caption.provider} config key without caring about the transport.
  *
  * <p>This is the fallback path for <b>non-vision</b> models: a text-only agent still "sees" an

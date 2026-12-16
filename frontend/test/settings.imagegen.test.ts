@@ -12,12 +12,11 @@ import { openPicker, picker, pickerItems, pickerOptionValues, pickerValue, pickV
  */
 
 const PROVIDERS = [
-  { name: 'openai', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
+  { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0, supportedModalities: ['PER_TOKEN'] },
 ]
 
 interface Opts {
   imagegenProvider?: string
-  openaiKey?: string
   bflKey?: string
   replicateKey?: string
   bflModel?: string
@@ -30,8 +29,6 @@ interface Opts {
 
 function configEntries(opts: Opts) {
   const e = [
-    { key: 'provider.openai.baseUrl', value: 'https://api.openai.com/v1', updatedAt: '2026-06-23T10:00:00Z' },
-    { key: 'provider.openai.apiKey', value: opts.openaiKey ?? '', updatedAt: '2026-06-23T10:00:00Z' },
     { key: 'provider.bfl.baseUrl', value: 'https://api.bfl.ai/v1', updatedAt: '2026-06-23T10:00:00Z' },
     { key: 'provider.bfl.apiKey', value: opts.bflKey ?? '', updatedAt: '2026-06-23T10:00:00Z' },
     { key: 'provider.replicate.baseUrl', value: 'https://api.replicate.com/v1', updatedAt: '2026-06-23T10:00:00Z' },
@@ -49,7 +46,7 @@ function configEntries(opts: Opts) {
 
 function setupApi(opts: Opts = {}) {
   registerEndpoint('/api/agents', () => [
-    { id: 1, name: 'main', modelProvider: 'openai', modelId: 'gpt-4.1', enabled: true, isMain: true, providerConfigured: true },
+    { id: 1, name: 'main', modelProvider: 'openrouter', modelId: 'gpt-4.1', enabled: true, isMain: true, providerConfigured: true },
   ])
   registerEndpoint('/api/channels', () => [])
   registerEndpoint('/api/providers', () => PROVIDERS)
@@ -105,33 +102,40 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
   })
 
   it('renders the section and shows off when no provider is set', async () => {
-    setupApi({ openaiKey: 'sk-****' })
+    setupApi()
     const c = await mountSettingsSection('image-generation')
     expect(c.text()).toContain('Image Generation')
     expect(c.text()).toContain('Image generation is off')
   })
 
-  it('renders the three provider radios, checks the active one, and gates the keyless ones', async () => {
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', bflKey: '', replicateKey: '' })
+  it('renders the BFL, Replicate and self-hosted Flux radios, checks the active one, and gates the keyless ones', async () => {
+    setupApi({ imagegenProvider: 'flux-local', uvAvailable: true, bflKey: '', replicateKey: '' })
     const c = await mountSettingsSection('image-generation')
 
-    const openai = c.find<HTMLInputElement>('#imagegen-provider-openai')
     const bfl = c.find<HTMLInputElement>('#imagegen-provider-bfl')
     const replicate = c.find<HTMLInputElement>('#imagegen-provider-replicate')
-    expect(openai.exists()).toBe(true)
+    const flux = c.find<HTMLInputElement>('#imagegen-provider-flux-local')
     expect(bfl.exists()).toBe(true)
     expect(replicate.exists()).toBe(true)
-    // OpenAI key is set (reused from LLM Providers) → enabled + checked.
-    expect(openai.element.checked).toBe(true)
-    expect(openai.element.disabled).toBe(false)
+    expect(flux.exists()).toBe(true)
+    // JF-1205: OpenAI is no longer an image backend.
+    expect(c.find('#imagegen-provider-openai').exists()).toBe(false)
+    expect(c.text()).not.toContain('OpenAI')
+    // uv is detected → the self-hosted Flux radio is enabled + checked.
+    expect(flux.element.checked).toBe(true)
+    expect(flux.element.disabled).toBe(false)
     // No BFL / Replicate keys → those radios are disabled with the "set it below" hint.
     expect(bfl.element.disabled).toBe(true)
     expect(replicate.element.disabled).toBe(true)
     expect(c.text()).toContain('no API key')
-    // The self-hosted Flux radio is present but disabled until uv is detected (none in this setup).
-    const flux = c.find<HTMLInputElement>('#imagegen-provider-flux-local')
-    expect(flux.exists()).toBe(true)
-    expect(flux.element.disabled).toBe(true)
+  })
+
+  it('keeps the self-hosted Flux radio disabled until uv is detected', async () => {
+    setupApi({ imagegenProvider: 'bfl', bflKey: 'bfl-****', uvAvailable: false })
+    registerEndpoint('/api/imagegen/bfl/models', () => [])
+    const c = await mountSettingsSection('image-generation')
+
+    expect(c.find<HTMLInputElement>('#imagegen-provider-flux-local').element.disabled).toBe(true)
   })
 
   it('JCLAW-700: groups Replicate models into image-to-image and text-to-image groups', async () => {
@@ -156,7 +160,8 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
 
   it('enables the self-hosted Flux radio when uv is available and POSTs flux-local on select', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', uvAvailable: true, capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'bfl', bflKey: 'bfl-****', uvAvailable: true, capturePost: b => captured.push(b) })
+    registerEndpoint('/api/imagegen/bfl/models', () => [])
     const c = await mountSettingsSection('image-generation')
 
     const flux = c.find<HTMLInputElement>('#imagegen-provider-flux-local')
@@ -172,14 +177,14 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
   })
 
   it('shows the uv-missing banner when flux-local is selected but uv is absent', async () => {
-    setupApi({ imagegenProvider: 'flux-local', openaiKey: 'sk-****', uvAvailable: false })
+    setupApi({ imagegenProvider: 'flux-local', uvAvailable: false })
     const c = await mountSettingsSection('image-generation')
     expect(c.text()).toContain('Install uv')
   })
 
   it('sets the optional Hugging Face token inline', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'flux-local', openaiKey: 'sk-****', uvAvailable: true, capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'flux-local', uvAvailable: true, capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     // Inline guidance: a link to the HF tokens page is present so users aren't left guessing.
@@ -200,7 +205,7 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
 
   it('triggers the weight pull when the Download button is clicked', async () => {
     const pulls: number[] = []
-    setupApi({ imagegenProvider: 'flux-local', openaiKey: 'sk-****', uvAvailable: true, fluxModelStatus: 'ABSENT', capturePull: () => pulls.push(1) })
+    setupApi({ imagegenProvider: 'flux-local', uvAvailable: true, fluxModelStatus: 'ABSENT', capturePull: () => pulls.push(1) })
     const c = await mountSettingsSection('image-generation')
 
     const btn = c.findAll('button').find(b => b.text() === 'Download')
@@ -212,22 +217,32 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
     c.unmount() // clears the poll interval started by downloadFluxModel()
   })
 
-  it('POSTs imagegen.provider when the section is enabled', async () => {
+  async function providerPostedOnEnable(keys: { bflKey?: string, replicateKey?: string }) {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ openaiKey: 'sk-****', capturePost: b => captured.push(b) })
+    setupApi({ ...keys, capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     await c.find('button[aria-label="Enable image generation"]').trigger('click')
     await flushPromises()
 
-    const hit = captured.find(b => b.key === 'imagegen.provider')
-    expect(hit).toBeTruthy()
-    expect(hit!.value).toBe('openai')
+    return captured.filter(b => b.key === 'imagegen.provider').map(b => b.value)
+  }
+
+  it('enabling the section picks BFL when it has a key', async () => {
+    expect(await providerPostedOnEnable({ bflKey: 'bfl-****', replicateKey: 'r8-****' })).toEqual(['bfl'])
+  })
+
+  it('enabling the section picks Replicate when only Replicate has a key', async () => {
+    expect(await providerPostedOnEnable({ replicateKey: 'r8-****' })).toEqual(['replicate'])
+  })
+
+  it('enabling the section with no image key picks BFL, whose key this panel takes', async () => {
+    expect(await providerPostedOnEnable({})).toEqual(['bfl'])
   })
 
   it('POSTs imagegen.provider=bfl when the BFL radio is selected', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', bflKey: 'bfl-****', capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'flux-local', bflKey: 'bfl-****', capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     await c.find('#imagegen-provider-bfl').trigger('change')
@@ -270,7 +285,7 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
   })
 
   it('hides the BFL model dropdown while another backend is active', async () => {
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', bflKey: 'bfl-****' })
+    setupApi({ imagegenProvider: 'flux-local', bflKey: 'bfl-****' })
     const c = await mountSettingsSection('image-generation')
 
     expect(picker(c, 'Black Forest Labs image model').exists()).toBe(false)
@@ -278,7 +293,7 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
 
   it('sets the BFL API key inline (not via LLM Providers)', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', bflKey: '', capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'flux-local', bflKey: '', capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     // BFL key not set → reveal the inline field, type a key, and save it.
@@ -297,7 +312,7 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
 
   it('POSTs imagegen.provider=replicate when the Replicate radio is selected', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', replicateKey: 'r8-****', capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'flux-local', replicateKey: 'r8-****', capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     await c.find('#imagegen-provider-replicate').trigger('change')
@@ -310,7 +325,7 @@ describe('Settings page — Image Generation (JCLAW-229)', () => {
 
   it('sets the Replicate API key inline', async () => {
     const captured: Array<{ key?: string, value?: string }> = []
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', replicateKey: '', capturePost: b => captured.push(b) })
+    setupApi({ imagegenProvider: 'flux-local', replicateKey: '', capturePost: b => captured.push(b) })
     const c = await mountSettingsSection('image-generation')
 
     await c.find('button[aria-label="Edit Replicate API key"]').trigger('click')
@@ -359,9 +374,9 @@ describe('Settings page — Image Generation radios put the saved choice back wh
   }
 
   it('image generation backend', async () => {
-    setupApi({ imagegenProvider: 'openai', openaiKey: 'sk-****', bflKey: 'bfl-****' })
+    setupApi({ imagegenProvider: 'flux-local', uvAvailable: true, bflKey: 'bfl-****' })
     failSaves()
     const component = await mountSettingsSection('image-generation')
-    await chooseAndExpectPutBack(component, '#imagegen-provider-bfl', '#imagegen-provider-openai')
+    await chooseAndExpectPutBack(component, '#imagegen-provider-bfl', '#imagegen-provider-flux-local')
   })
 })

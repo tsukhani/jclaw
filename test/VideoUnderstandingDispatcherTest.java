@@ -828,11 +828,11 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     private static void captioning(WithServer body) throws Exception {
         try (var server = new mockwebserver3.MockWebServer()) {
             server.start();
-            ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-            ConfigService.set("provider.openai.apiKey", "sk-test");
+            ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
+            ConfigService.set("provider.openrouter.apiKey", "sk-test");
             ConfigService.set("provider.test.baseUrl", server.url("/").toString());
-            ConfigService.set("caption.provider", "openai");
-            ConfigService.set("caption.model", "gpt-4o-mini");
+            ConfigService.set("caption.provider", "openrouter");
+            ConfigService.set("caption.model", "google/gemini-2.5-flash");
             ConfigService.clearCache();
             ProviderRegistry.refresh();
             for (int i = 0; i < 4; i++) {

@@ -5,7 +5,6 @@ import play.test.UnitTest;
 import services.ConfigService;
 import services.caption.CaptionRouter;
 import services.caption.OpenAiCompatibleImageCaptionClient;
-import services.caption.OpenAiImageCaptionClient;
 import services.caption.OpenRouterImageCaptionClient;
 
 /**
@@ -27,14 +26,17 @@ class CaptionRouterTest extends UnitTest {
     }
 
     @Test
+    void openAiNoLongerCaptions() {
+        ConfigService.set("caption.provider", "openai");
+        assertTrue(CaptionRouter.configuredService().isEmpty(), "OpenAI is no longer a caption backend (JF-1205)");
+        assertFalse(CaptionRouter.dispatches("openai"));
+    }
+
+    @Test
     void routesEachProviderToItsBackend() {
         ConfigService.set("caption.provider", "openrouter");
         assertTrue(CaptionRouter.configuredService().orElseThrow() instanceof OpenRouterImageCaptionClient,
                 "openrouter → OpenRouterImageCaptionClient");
-
-        ConfigService.set("caption.provider", "openai");
-        assertTrue(CaptionRouter.configuredService().orElseThrow() instanceof OpenAiImageCaptionClient,
-                "openai → OpenAiImageCaptionClient");
 
         ConfigService.set("caption.provider", "ollama-local");
         assertEquals(OpenAiCompatibleImageCaptionClient.class,

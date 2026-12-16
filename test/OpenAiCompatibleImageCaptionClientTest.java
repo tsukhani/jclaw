@@ -19,7 +19,6 @@ import services.ConfigService;
 import services.EventLogger;
 import services.caption.CaptionException;
 import services.caption.OpenAiCompatibleImageCaptionClient;
-import services.caption.OpenAiImageCaptionClient;
 import services.caption.OpenRouterImageCaptionClient;
 import utils.CircuitBreakers;
 
@@ -27,8 +26,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * JCLAW-212 coverage for the cloud image-caption clients. Both OpenAI and OpenRouter delegate to the
- * shared OpenAI-compat base (same /chat/completions multimodal shape, different provider config
+ * JCLAW-212 coverage for the cloud image-caption clients. A compatible provider and OpenRouter share the
+ * OpenAI-compat base (same /chat/completions multimodal shape, different provider config
  * namespace), so this exercises the HTTP core ({@code captionDataUrl}) against a mocked transport —
  * happy path (parse {@code choices[0].message.content}) and one failure (HTTP error → exception).
  */
@@ -44,8 +43,8 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
         server.start();
         // Plain default client — sidesteps the shared LLM dispatcher pool.
         testClient = new OkHttpClient.Builder().build();
-        ConfigService.set("provider.openai.baseUrl", server.url("/").toString());
-        ConfigService.set("provider.openai.apiKey", "test-key");
+        ConfigService.set("provider." + COMPAT + ".baseUrl", server.url("/").toString());
+        ConfigService.set("provider." + COMPAT + ".apiKey", "test-key");
         ConfigService.set("provider.openrouter.baseUrl", server.url("/").toString());
         ConfigService.set("provider.openrouter.apiKey", "test-key");
         // A model of this test's own: OpenRouter's client remembers, per model, one that cannot stop reasoning.
@@ -68,7 +67,7 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
         server.enqueue(new MockResponse.Builder()
                 .code(200).addHeader("Content-Type", "application/json").body(jsonBuf(body)).build());
 
-        var caption = new OpenAiImageCaptionClient(testClient)
+        var caption = new OpenAiCompatibleImageCaptionClient(COMPAT, null, testClient)
                 .captionDataUrl("data:image/png;base64,iVBORw0KGgo=");
         assertEquals("a dog standing next to a red bicycle", caption);
     }
@@ -77,7 +76,7 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
     void throwsCaptionExceptionOnHttpError() {
         server.enqueue(new MockResponse.Builder().code(500).body(jsonBuf("upstream boom")).build());
 
-        var client = new OpenAiImageCaptionClient(testClient);
+        var client = new OpenAiCompatibleImageCaptionClient(COMPAT, null, testClient);
         var ex = assertThrows(CaptionException.class,
                 () -> client.captionDataUrl("data:image/png;base64,AAAA"),
                 "an HTTP error must surface as a CaptionException");
@@ -89,7 +88,7 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
         // ollama-local passes a null default; a blank caption.model means "no model" → CaptionException
         // BEFORE any request, so a misconfigured local backend is a clean no-op, not a doomed POST.
         ConfigService.delete("caption.model");
-        var client = new OpenAiCompatibleImageCaptionClient("openai", null, testClient);
+        var client = new OpenAiCompatibleImageCaptionClient(COMPAT, null, testClient);
         var ex = assertThrows(CaptionException.class,
                 () -> client.captionDataUrl("data:image/png;base64,AAAA"),
                 "a blank model with no default must fail fast");
@@ -210,10 +209,10 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
         var caption = new String[1];
 
         var events = EventLogger.captureForTest(
-                () -> caption[0] = new OpenAiImageCaptionClient(testClient).captionDataUrl(PICTURE));
+                () -> caption[0] = new OpenAiCompatibleImageCaptionClient(COMPAT, null, testClient).captionDataUrl(PICTURE));
 
         assertEquals("", caption[0]);
-        assertEquals(List.of("openai captioning with " + model + " returned no text (finish reason stop)"),
+        assertEquals(List.of(COMPAT + " captioning with " + model + " returned no text (finish reason stop)"),
                 captionWarnings(events));
     }
 
@@ -228,14 +227,16 @@ class OpenAiCompatibleImageCaptionClientTest extends UnitTest {
     }
 
     @Test
-    void anOpenAiCaptionCarriesNoReasoningSetting() throws Exception {
+    void aCaptionOffOpenRouterCarriesNoReasoningSetting() throws Exception {
         server.enqueue(reply(CAPTIONED));
 
-        new OpenAiImageCaptionClient(testClient).captionDataUrl(PICTURE);
+        new OpenAiCompatibleImageCaptionClient(COMPAT, null, testClient).captionDataUrl(PICTURE);
 
         assertFalse(body(server.takeRequest()).has("reasoning"));
     }
 
+    /** Any OpenAI-compatible provider but OpenRouter, whose client adds a reasoning setting of its own. */
+    private static final String COMPAT = "caption-compat";
     private static final String PICTURE = "data:image/png;base64,iVBORw0KGgo=";
     private static final String CAPTIONED = "{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\","
             + "\"content\":\"a dog standing next to a red bicycle\"}}";
