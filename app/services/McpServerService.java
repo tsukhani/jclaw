@@ -109,6 +109,19 @@ public final class McpServerService {
                        boolean mayOpenApps) {
 
         public static View of(McpServer row) {
+            // Live status preferred over the persisted column. The in-memory
+            // state is updated synchronously by connect()/stop() and the
+            // watchdog; the DB column lags behind by however long the
+            // background persistStatus call takes to commit. For rows with
+            // no in-memory entry (disabled or never connected), the manager
+            // returns DISCONNECTED naturally, except a server JClaw turned off, which stays red until turned back on.
+            return of(row, !row.enabled && row.turnedOffAt != null
+                    ? McpServer.Status.ERROR
+                    : McpConnectionManager.status(row.name));
+        }
+
+        /** {@link #of(McpServer)} answering {@code status}: a new server's connection starts only once its row commits. */
+        public static View of(McpServer row, McpServer.Status status) {
             var cfg = explodeConfigJson(row.transport, row.configJson);
             // JCLAW-780: mask secret values at this serialization seam — the
             // View is an agent-reachable read. env values are token-like, masked
@@ -123,15 +136,6 @@ public final class McpServerService {
             var toolInfo = liveTools.stream()
                     .map(t -> new ToolInfo(t.name(), t.description() == null ? "" : t.description()))
                     .toList();
-            // Live status preferred over the persisted column. The in-memory
-            // state is updated synchronously by connect()/stop() and the
-            // watchdog; the DB column lags behind by however long the
-            // background persistStatus call takes to commit. For rows with
-            // no in-memory entry (disabled or never connected), the manager
-            // returns DISCONNECTED naturally, except a server JClaw turned off, which stays red until turned back on.
-            var liveStatus = !row.enabled && row.turnedOffAt != null
-                    ? McpServer.Status.ERROR.name()
-                    : McpConnectionManager.status(row.name).name();
             // JCLAW-288: same live-preferred read for lastError. Fall back to
             // the persisted column when the manager has no entry (e.g.
             // disabled rows after restart).
@@ -142,7 +146,7 @@ public final class McpServerService {
                     row.transport.name(),
                     cfg.command, cfg.args, maskedEnv,
                     cfg.url, maskedHeaders,
-                    liveStatus,
+                    status.name(),
                     effectiveLastError,
                     row.lastConnectedAt != null ? row.lastConnectedAt.toString() : null,
                     row.lastDisconnectedAt != null ? row.lastDisconnectedAt.toString() : null,

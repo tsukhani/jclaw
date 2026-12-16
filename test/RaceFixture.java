@@ -1,3 +1,4 @@
+import org.hibernate.Session;
 import play.db.jpa.JPA;
 import services.Tx;
 
@@ -10,8 +11,8 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Forces two writers of one unique key to interleave: one holds its insert uncommitted on a thread of its own, the other
- * starts, and the holder is released once the other's insert is running into it.
+ * Forces two writers to interleave: one holds its transaction open, the other starts, and the holder goes on once the
+ * other runs into it, an insert into a unique key the holder inserted or a write waiting on a row the holder locked.
  */
 public final class RaceFixture {
 
@@ -38,6 +39,28 @@ public final class RaceFixture {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * Waits until another session waits on a row the caller's transaction holds, failing after 10 s. H2 gives up such a
+     * wait after 2 s, so the caller ends its transaction soon after this returns.
+     */
+    public static void awaitASessionWaitingOnThisTransaction() {
+        // Over the connection itself: a query would flush first, and the caller may be inside a flush.
+        JPA.em().unwrap(Session.class).doWork(connection -> {
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            try (var waiting = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID()")) {
+                while (true) {
+                    try (var result = waiting.executeQuery()) {
+                        result.next();
+                        if (result.getInt(1) > 0) return;
+                    }
+                    assertTrue(System.nanoTime() < deadline, "no session waited on a row this transaction holds");
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+                }
+            }
+        });
     }
 
     /**

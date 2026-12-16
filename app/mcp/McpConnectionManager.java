@@ -49,6 +49,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Owner of all live MCP server connections (JCLAW-31).
@@ -112,6 +113,7 @@ public final class McpConnectionManager {
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private static volatile boolean protocolSwitchWritesFailForTest;
+    private static volatile boolean turnOffWritesFailForTest;
     private static volatile boolean allowlistClearsFailForTest;
     private static volatile boolean allowlistSyncsFailForTest;
 
@@ -545,23 +547,30 @@ public final class McpConnectionManager {
             }
             entry.client = handshake;
             bestEffortClose(refused);
-            var serverId = server.id;
-            if (serverId != null) {
+            if (server.id != null) {
                 // Its own transaction: a tool call can run inside the caller's, whose rollback must not undo the
                 // switch.
+                var skipped = false;
                 try {
-                    Tx.inOwnTransaction(() -> {
+                    skipped = Tx.inOwnTransaction(() -> {
                         if (protocolSwitchWritesFailForTest) {
                             JPA.em().createNativeQuery("SELECT * FROM mcp_protocol_switch_unwritable_in_test")
                                     .getResultList();
                         }
-                        saveProtocolSwitch(serverId, e.reason());
-                        saveProtocolVersion(serverId, handshake.protocolVersion());
+                        if (saveProtocolSwitch(entry, server, e.reason())) return true;
+                        saveProtocolVersion(entry, server, handshake.protocolVersion());
+                        return false;
                     });
                 } catch (RuntimeException we) {
                     EventLogger.warn(CATEGORY_CONNECT, ("MCP server '%s' moved to the Handshake protocol, but saving"
                             + " the move failed, so it holds only until JClaw restarts and the server then starts on"
                             + " Automatic again: %s").formatted(server.name, EventLogger.rootCause(we)));
+                }
+                if (skipped) {
+                    // An edit retired this connection meanwhile, perhaps before it held the handshake, which then
+                    // nothing else closes.
+                    bestEffortClose(handshake);
+                    return connections.containsKey(server.name) ? replacedFailure(server.name, e) : e;
                 }
             }
             announceProtocolSwitch(entry, server, e.reason());
@@ -584,20 +593,23 @@ public final class McpConnectionManager {
                 .formatted(serverName, e.reason()), e);
     }
 
-    /** Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. */
+    /**
+     * Persist the move to Handshake and tell the operator: the event log, and an alert like an opened breaker's. A move
+     * skipped because the server changed is not told; one whose save failed is, as it holds in memory until a restart.
+     */
     private static void recordProtocolSwitch(Entry entry, McpServer server, String reason) {
         if (server.id != null) {
-            var serverId = server.id;
             try {
-                Tx.inOwnTransaction(() -> saveProtocolSwitch(serverId, reason));
+                if (Tx.inOwnTransaction(() -> saveProtocolSwitch(entry, server, reason))) return;
             } catch (RuntimeException _) { /* best effort persistence */ }
         }
         announceProtocolSwitch(entry, server, reason);
     }
 
-    private static void saveProtocolSwitch(Long serverId, String reason) {
+    /** @return whether the move was skipped, the server having changed or gone since {@code entry} decided it */
+    private static boolean saveProtocolSwitch(Entry entry, McpServer server, String reason) {
         var truncated = reason.length() > 500 ? reason.substring(0, 500) : reason;
-        updateRow(serverId, row -> {
+        return !updateRow(entry, server, "the move to Handshake", row -> {
             row.protocol = McpServer.Protocol.HANDSHAKE;
             row.protocolSwitchedAt = AppClock.now();
             row.protocolSwitchReason = truncated;
@@ -771,6 +783,14 @@ public final class McpConnectionManager {
     }
 
     /**
+     * Test seam: whether each save of a server JClaw turns off fails inside the database ahead of its update, as when the
+     * database cannot be written. Process-wide, so it reaches a turn-off made on a thread of its own.
+     */
+    public static void failTurnOffWritesForTest(boolean fail) {
+        turnOffWritesFailForTest = fail;
+    }
+
+    /**
      * Test seam: whether each allowlist clear fails inside the database ahead of its delete, as when the database cannot
      * be written. Process-wide, so it reaches a clear made on a thread of its own.
      */
@@ -845,7 +865,7 @@ public final class McpConnectionManager {
 
     private static void doConnect(Entry entry, McpServer server, int attempt) {
         entry.status = McpServer.Status.CONNECTING;
-        persistStatus(server.id, McpServer.Status.CONNECTING, null);
+        persistStatus(entry, server, McpServer.Status.CONNECTING, null);
 
         // JCLAW-288: the first attempt's handshake gets cold-cache install headroom (see
         // firstAttemptRequestTimeout); by the second the cache is warm or there's a real
@@ -876,7 +896,7 @@ public final class McpConnectionManager {
             if (opened.switchReason() != null) recordProtocolSwitch(entry, server, opened.switchReason());
             if (client.probeTimedOut() && !entry.skipProbe) {
                 entry.skipProbe = true;
-                persistProbeTimedOut(server.id);
+                persistProbeTimedOut(entry, server);
             }
             // A prior client may still be attached (watchdog reconnect after onTransportError);
             // close it before overwriting so a path that reaches scheduleConnect without a
@@ -895,9 +915,9 @@ public final class McpConnectionManager {
             entry.failedConnects = 0;
             entry.listenAttempts.set(0);
             entry.listenAckedAtNanos = null;
-            persistStatus(server.id, McpServer.Status.CONNECTED, null);
-            persistTimestamp(server.id, "lastConnectedAt");
-            persistProtocolVersion(server.id, client.protocolVersion());
+            persistStatus(entry, server, McpServer.Status.CONNECTED, null);
+            persistTimestamp(entry, server, "lastConnectedAt");
+            persistProtocolVersion(entry, server, client.protocolVersion());
             EventLogger.info(CATEGORY_CONNECT,
                     "MCP server '%s' connected over %s (%d tools)".formatted(
                             server.name, client.protocolVersion(), client.tools().size()));
@@ -1070,8 +1090,8 @@ public final class McpConnectionManager {
         EventLogger.warn(CATEGORY_DISCONNECT,
                 "MCP server '%s' disconnected: %s".formatted(server.name, McpTransport.oneLine(client.lastError())));
         entry.lastError = client.lastError();
-        persistStatus(server.id, McpServer.Status.DISCONNECTED, client.lastError());
-        persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
+        persistStatus(entry, server, McpServer.Status.DISCONNECTED, client.lastError());
+        persistTimestamp(entry, server, TIMESTAMP_LAST_DISCONNECTED);
         // Re-check identity: a toggle/delete during the teardown above would leave this
         // orphan racing the live replacement's own backoff loop for the same server name.
         if (connections.get(server.name) != entry) return;
@@ -1094,11 +1114,11 @@ public final class McpConnectionManager {
         entry.status = McpServer.Status.ERROR;
         entry.lastError = error;
         entry.attempts = attempt + 1;
-        persistStatus(server.id, McpServer.Status.ERROR, error);
+        persistStatus(entry, server, McpServer.Status.ERROR, error);
         if (hadConnection) {
             EventLogger.warn(CATEGORY_DISCONNECT,
                     "MCP server '%s' disconnected: %s".formatted(server.name, McpTransport.oneLine(error)));
-            persistTimestamp(server.id, TIMESTAMP_LAST_DISCONNECTED);
+            persistTimestamp(entry, server, TIMESTAMP_LAST_DISCONNECTED);
         } else {
             EventLogger.warn(CATEGORY_CONNECT,
                     "MCP server '%s' connect attempt %d failed: %s".formatted(
@@ -1134,12 +1154,14 @@ public final class McpConnectionManager {
         retire(server.name, entry);
         OperatorAlerts.onBreakerForgotten(BREAKER_PREFIX + server.name);
         forget(server.name);
-        persistTurnedOff(server.id, withEnd(
+        var skipped = persistTurnedOff(server, withEnd(
                 "JClaw turned this server off after it failed %s. The last one failed:"
                         .formatted(OperatorAlerts.failedConnects(failures)),
                 reason, McpServer.LAST_ERROR_MAX_CHARS));
-        EventLogger.warn(CATEGORY_CONNECT, "MCP server '%s' failed %s, so JClaw turned it off"
-                .formatted(server.name, OperatorAlerts.failedConnects(failures)));
+        if (!skipped) {
+            EventLogger.warn(CATEGORY_CONNECT, "MCP server '%s' failed %s, so JClaw turned it off"
+                    .formatted(server.name, OperatorAlerts.failedConnects(failures)));
+        }
         return true;
     }
 
@@ -1253,75 +1275,122 @@ public final class McpConnectionManager {
         return map;
     }
 
-    /** Change one server's row in the caller's transaction, or one of its own, as {@link McpServer}'s comment says. */
-    private static void updateRow(Long serverId, Consumer<McpServer> change) {
-        Tx.run(() -> {
+    /**
+     * Change one server's row as {@link #updateRow(McpServer, String, Predicate, Consumer)} does, if {@code decidedBy},
+     * the connection that decided the change, is still the server's.
+     */
+    private static boolean updateRow(Entry decidedBy, McpServer server, String change, Consumer<McpServer> write) {
+        return updateRow(server, change, row -> connections.get(server.name) == decidedBy, write);
+    }
+
+    /**
+     * Change one server's row in the caller's transaction, or one of its own, as {@link McpServer}'s comment says, if
+     * {@code stillDecided} holds once the row is read under its lock. An operator's update holds that lock from its read
+     * until it commits and replaces the server's connection inside that window, so a change that waited behind an update
+     * is judged against the connection the update left (JF-1198). A delete takes the lock only at its flush, after it
+     * has stopped the server. A skipped change is logged; a missing row is not.
+     *
+     * @return whether {@code write} was saved
+     */
+    private static boolean updateRow(McpServer server, String change, Predicate<McpServer> stillDecided,
+                                     Consumer<McpServer> write) {
+        var serverId = server.id;
+        if (serverId == null) return false;
+        return Tx.run(() -> {
             var row = McpServerService.findByIdForUpdate(serverId);
-            if (row == null) return;
-            change.accept(row);
+            if (row == null) return false;
+            if (!stillDecided.test(row)) {
+                EventLogger.info(CATEGORY_CONNECT, ("Did not save %s for MCP server '%s': its connection was replaced"
+                        + " or stopped after JClaw decided it").formatted(change, server.name));
+                return false;
+            }
+            write.accept(row);
             row.save();
+            return true;
         });
     }
 
-    private static void persistStatus(Long serverId, McpServer.Status status, @Nullable String error) {
-        if (serverId == null) return;
+    private static void persistStatus(Entry entry, McpServer server, McpServer.Status status, @Nullable String error) {
+        if (server.id == null) return;
         var truncated = error != null && error.length() > McpServer.LAST_ERROR_MAX_CHARS
                 ? error.substring(0, McpServer.LAST_ERROR_MAX_CHARS) : error;
         try {
-            Tx.inOwnTransaction(() -> updateRow(serverId, row -> {
+            Tx.inOwnTransaction(() -> updateRow(entry, server, "status " + status, row -> {
                 row.status = status;
                 row.lastError = truncated;
             }));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
-    private static void persistTurnedOff(Long serverId, String lastError) {
-        if (serverId == null) return;
+    /**
+     * Saves the server as turned off, unless it changed meanwhile. Its connection is gone already, so one holding its
+     * name now is a connection the operator started since, and a row turned off is the operator's turn-off.
+     *
+     * @return whether the turn-off was skipped, the server having changed or gone; a save that failed was not
+     */
+    private static boolean persistTurnedOff(McpServer server, String lastError) {
+        if (server.id == null) return false;
         try {
-            Tx.inOwnTransaction(() -> updateRow(serverId, row -> {
-                var now = AppClock.now();
-                row.enabled = false;
-                row.status = McpServer.Status.ERROR;
-                row.lastError = lastError;
-                row.lastDisconnectedAt = now;
-                row.turnedOffAt = now;
-            }));
+            return !Tx.inOwnTransaction(() -> {
+                if (turnOffWritesFailForTest) {
+                    JPA.em().createNativeQuery("SELECT * FROM mcp_turn_off_unwritable_in_test").getResultList();
+                }
+                return updateRow(server, "the turn-off", row -> row.enabled && !connections.containsKey(row.name),
+                        row -> {
+                            var now = AppClock.now();
+                            row.enabled = false;
+                            row.status = McpServer.Status.ERROR;
+                            row.lastError = lastError;
+                            row.lastDisconnectedAt = now;
+                            row.turnedOffAt = now;
+                        });
+            });
         } catch (RuntimeException e) {
             // Off in memory but not on disk: the next start connects it again, and its failures count afresh.
-            EventLogger.warn(CATEGORY_CONNECT, "Could not save MCP server %d as turned off: %s".formatted(serverId,
-                    e.getMessage()));
+            EventLogger.warn(CATEGORY_CONNECT, "Could not save MCP server '%s' as turned off: %s"
+                    .formatted(server.name, e.getMessage()));
+            return false;
         }
     }
 
     /** Stamp {@code lastConnectedAt} or {@code lastDisconnectedAt} to now. Best-effort like its siblings: swallows
      *  persistence failures and an unsupported column alike. */
-    private static void persistTimestamp(Long serverId, String column) {
-        if (serverId == null) return;
+    private static void persistTimestamp(Entry entry, McpServer server, String column) {
+        if (server.id == null) return;
         try {
-            BiConsumer<McpServer, Instant> stamp = switch (column) {
-                case "lastConnectedAt" -> (row, now) -> row.lastConnectedAt = now;
-                case TIMESTAMP_LAST_DISCONNECTED -> (row, now) -> row.lastDisconnectedAt = now;
+            BiConsumer<McpServer, Instant> stamp;
+            String change;
+            switch (column) {
+                case "lastConnectedAt" -> {
+                    stamp = (row, now) -> row.lastConnectedAt = now;
+                    change = "the connect time";
+                }
+                case TIMESTAMP_LAST_DISCONNECTED -> {
+                    stamp = (row, now) -> row.lastDisconnectedAt = now;
+                    change = "the disconnect time";
+                }
                 default -> throw new IllegalArgumentException("Unsupported timestamp column: " + column);
-            };
-            Tx.inOwnTransaction(() -> updateRow(serverId, row -> stamp.accept(row, AppClock.now())));
+            }
+            Tx.inOwnTransaction(() -> updateRow(entry, server, change, row -> stamp.accept(row, AppClock.now())));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
-    private static void persistProtocolVersion(Long serverId, @Nullable String version) {
-        if (serverId == null) return;
+    private static void persistProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
+        if (server.id == null) return;
         try {
-            Tx.inOwnTransaction(() -> saveProtocolVersion(serverId, version));
+            Tx.inOwnTransaction(() -> saveProtocolVersion(entry, server, version));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 
-    private static void saveProtocolVersion(Long serverId, @Nullable String version) {
-        updateRow(serverId, row -> row.protocolVersion = version);
+    private static void saveProtocolVersion(Entry entry, McpServer server, @Nullable String version) {
+        updateRow(entry, server, "the protocol version", row -> row.protocolVersion = version);
     }
 
-    private static void persistProbeTimedOut(Long serverId) {
-        if (serverId == null) return;
+    private static void persistProbeTimedOut(Entry entry, McpServer server) {
+        if (server.id == null) return;
         try {
-            Tx.inOwnTransaction(() -> updateRow(serverId, row -> row.probeTimedOutAt = AppClock.now()));
+            Tx.inOwnTransaction(() -> updateRow(entry, server, "the probe timeout",
+                    row -> row.probeTimedOutAt = AppClock.now()));
         } catch (RuntimeException _) { /* best effort persistence */ }
     }
 

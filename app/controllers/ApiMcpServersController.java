@@ -192,8 +192,15 @@ public class ApiMcpServersController extends Controller {
         recordProjectFiles(row, body);
         row.save();
 
-        McpServerService.syncRuntime(row);
-        renderJSON(gson.toJson(McpServerService.View.of(row)));
+        if (row.enabled) {
+            // Started any sooner, the connect's first status write finds no committed row and is lost (JF-1198).
+            Tx.afterCommit(() -> McpServerService.syncRuntime(row));
+        } else {
+            // No connect to start, and the reset it saves needs this transaction.
+            McpServerService.syncRuntime(row);
+        }
+        renderJSON(gson.toJson(McpServerService.View.of(row,
+                row.enabled ? McpServer.Status.CONNECTING : McpServer.Status.DISCONNECTED)));
     }
 
     @SuppressWarnings("java:S2259")
@@ -260,6 +267,7 @@ public class ApiMcpServersController extends Controller {
             // No grant fix-up: JCLAW-983 keys them by this row's id, so the rename cannot
             // strand any. Restoring one here would reintroduce the coupling it removed.
         }
+        // Before the commit frees the row's lock, so a runtime write waiting on it finds this connection (JF-1198).
         McpServerService.syncRuntime(row);
         // Disabling or renaming takes the server's tools from every agent; a reconnect replaces them a moment later.
         if (!row.enabled || !priorName.equals(row.name)) reconcileEveryAgent();

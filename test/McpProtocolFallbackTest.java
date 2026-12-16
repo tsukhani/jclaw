@@ -1,3 +1,4 @@
+import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import mcp.McpConnectionManager;
@@ -35,6 +36,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -77,8 +79,9 @@ class McpProtocolFallbackTest extends UnitTest {
                 if (era === 'modern') return err(m, -32022, 'Unsupported protocol version', { supported: ['2026-07-28'] });
                 if (SCENARIO.includes('handshake-broken')) return err(m, -32603, 'handshake broken');
                 era = 'handshake';
-                return ok(m, { protocolVersion: '2025-06-18', capabilities: { tools: {} },
-                               serverInfo: { name: 'dual', version: '1' } });
+                const reply = () => ok(m, { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+                                            serverInfo: { name: 'dual', version: '1' } });
+                return SCENARIO.includes('handshake-held') ? whenReleased(reply) : reply();
               }
               if (era === 'modern' && !modern) return err(m, -32020, 'header mismatch');
               if (m.method === 'tools/list') {
@@ -104,10 +107,16 @@ class McpProtocolFallbackTest extends UnitTest {
               send({ jsonrpc: '2.0', id: m.id, error: data ? { code, message, data } : { code, message } });
             }
             function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+            function whenReleased(f) {
+              if (fs.existsSync(process.env.RELEASE)) return f();
+              setTimeout(() => whenReleased(f), 20);
+            }
             """;
 
     private final List<Path> temps = new ArrayList<>();
     private Path log;
+    /** Once it exists, a handshake the {@code handshake-held} scenario holds is answered. */
+    private Path released;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -121,6 +130,8 @@ class McpProtocolFallbackTest extends UnitTest {
         McpConnectionManager.setBackoff(50, 200);
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(10));
         log = temp("mcp-log-", ".txt");
+        released = log.resolveSibling(log.getFileName() + ".released");
+        temps.add(released);
     }
 
     @AfterEach
@@ -417,6 +428,52 @@ class McpProtocolFallbackTest extends UnitTest {
         assertEquals("AUTOMATIC", column(server.id, "protocol"));
     }
 
+    /**
+     * The operator turns the server off while the handshake a refused call opened is unanswered, and the switch's save
+     * waits on the row until that edit commits.
+     */
+    @Test
+    void aFallbackWhoseConnectionAnEditStoppedClosesItsHandshakeAndClaimsNoSwitch() throws Exception {
+        var name = "stopped";
+        var server = seed(name, "handshake-held", McpServer.Protocol.AUTOMATIC);
+        McpConnectionManager.connect(server);
+        awaitState(name, McpServer.Status.CONNECTED);
+        await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
+                "precondition: the connect stored its version");
+
+        var answer = new AtomicReference<String>();
+        var lines = new AtomicReference<List<String>>();
+        var alerts = OperatorAlerts.captureMcpAlertsForTest(() -> lines.set(serverLines(name, () -> {
+            var call = CompletableFuture.supplyAsync(() -> assertThrows(McpException.class,
+                            () -> McpConnectionManager.callTool(name, "mismatch", new JsonObject())).getMessage(),
+                    task -> Thread.ofVirtual().start(task));
+            await(() -> processes().size() == 2 && processes().getLast().methods().getFirst().equals("initialize"),
+                    "the refused call opened its handshake");
+            Tx.run(() -> {
+                var row = Objects.requireNonNull(McpServerService.findByIdForUpdate(server.id));
+                row.enabled = false;
+                McpServerService.syncRuntime(row);
+                Files.createFile(released);
+                RaceFixture.awaitASessionWaitingOnThisTransaction();
+                return null;
+            });
+            answer.set(call.get(20, TimeUnit.SECONDS));
+        })));
+
+        assertEquals("[code=-32020] a request was refused for a header mismatch (-32020)", answer.get(),
+                "the refusal as it came, with no switch and no retry to offer for a server turned off");
+        assertEquals(List.of("INFO Did not save the move to Handshake for MCP server 'stopped': its connection was"
+                + " replaced or stopped after JClaw decided it"), lines.get());
+        assertEquals(List.of(), alerts.stream().filter(a -> a.contains("'" + name + "'")).toList());
+        assertNull(ToolRegistry.lookupTool(McpServer.toolName(name, "")), "no tools republished");
+        assertEquals("AUTOMATIC", column(server.id, "protocol"));
+        assertNull(column(server.id, "protocolSwitchedAt"));
+        for (var p : processes()) {
+            await(() -> ProcessHandle.of(Long.parseLong(p.pid())).filter(ProcessHandle::isAlive).isEmpty(),
+                    "process " + p.pid() + " " + p.methods() + " was left running");
+        }
+    }
+
     @Test
     void aCallRefusedForAMissingCapabilityFailsAlone() throws Exception {
         var server = seed("needs", "", McpServer.Protocol.AUTOMATIC);
@@ -553,6 +610,7 @@ class McpProtocolFallbackTest extends UnitTest {
         var env = new JsonObject();
         env.addProperty("MCP_LOG", log.toString());
         env.addProperty("SCENARIO", scenario);
+        env.addProperty("RELEASE", released.toString());
         cfg.add("env", env);
         return seedRow(name, McpServer.Transport.STDIO, cfg.toString(), protocol);
     }
@@ -616,6 +674,20 @@ class McpProtocolFallbackTest extends UnitTest {
                         throw new RuntimeException(e);
                     }
                 });
+    }
+
+    /** The MCP_CONNECT and MCP_PROTOCOL lines naming server {@code name}, as {@code LEVEL message}, while body runs. */
+    private static List<String> serverLines(String name, Body body) {
+        return EventLogger.captureMatchingForTest(
+                e -> (e.category().equals("MCP_CONNECT") || e.category().equals("MCP_PROTOCOL"))
+                        && e.message().contains("'" + name + "'"),
+                _ -> {
+                    try {
+                        body.run();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }).stream().map(e -> e.level() + " " + e.message()).toList();
     }
 
     private static void awaitState(String name, McpServer.Status target) throws InterruptedException {

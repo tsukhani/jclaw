@@ -100,7 +100,9 @@ each time a turn that did not save its request has settled that request's files,
 so a test stops the turn in between (JF-951). `ApiChatController.heartbeatChatStreamsEveryForTest` heartbeats each chat
 stream opened after it at the test's interval in place of 15 s, until its handle puts 15 s back, so a test whose client
 drops sees the server notice within a few intervals rather than 30 s (JF-1046; process-global, since the stream opens on
-the request's thread).
+the request's thread). `McpConnectionManager.failTurnOffWritesForTest` makes each save of an MCP server JClaw turns off
+fail in the database, so a test sees what such a turn-off logs (JF-1198; a process-global setter, listed since no hook
+in `app/` calls it).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

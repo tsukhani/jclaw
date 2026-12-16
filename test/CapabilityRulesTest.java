@@ -704,6 +704,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("agents.AgentRunner", Set.of("observeRequestSavesForTest", "observeRequestCommitsForTest",
                     "observeUnsavedRequestsForTest")),
             Map.entry("controllers.ApiChatController", Set.of("heartbeatChatStreamsEveryForTest")),
+            Map.entry("mcp.McpConnectionManager", Set.of("failTurnOffWritesForTest")),
             Map.entry("services.SessionCompactor", Set.of("callWithPlanHookForTest")),
             Map.entry("memory.graph.GraphLifecycle", Set.of("callWithRetirementReadHookForTest")),
             Map.entry("services.KeptSkillFiles", Set.of("callWithOpenHookForTest")),
@@ -739,7 +740,7 @@ class CapabilityRulesTest extends UnitTest {
      * production caller would hand its binding to everything that runs inside it — every URL screened,
      * every request sent, every time read.
      *
-     * <p>The {@code *ForTest} setters elsewhere in {@code app/} are deliberately not here: they flip
+     * <p>The other {@code *ForTest} setters in {@code app/} are deliberately not here: they flip
      * process-global state, and several are called by other test hooks in {@code app/}
      * ({@code TelegramChannel.installForTest} reaches {@code TelegramClientCache.installForTest}), so
      * the same ban would fail on legitimate callers. Guarding those needs a frozen store, not this list.

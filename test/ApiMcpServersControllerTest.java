@@ -3,6 +3,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import jakarta.transaction.Synchronization;
 import mcp.McpAppPage;
 import mcp.McpConnectionManager;
 import mcp.McpServerFence;
@@ -13,12 +14,16 @@ import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import models.AgentSkillAllowedTool;
 import models.McpServer;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.event.service.spi.EventListenerGroup;
+import org.hibernate.event.spi.PostInsertEventListener;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -28,6 +33,7 @@ import services.EventLogger;
 import services.McpServerService;
 import services.Tx;
 import tools.ShellExecTool;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
 import java.net.URLEncoder;
@@ -35,12 +41,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -191,6 +201,123 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         login();
         var resp = POST("/api/mcp-servers", "application/json", body);
         assertEquals(400, resp.status.intValue());
+    }
+
+    @Test
+    void anEnabledServersConnectStartsOnceItsRowIsCommittedAndItsFirstStatusIsStored() throws Exception {
+        login();
+        var name = "fresh-" + UUID.randomUUID().toString().substring(0, 8);
+        var reached = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        try (var http = new MockWebServer()) {
+            // The handshake waits here, so the connect's first status is the only one it stores meanwhile.
+            http.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    reached.countDown();
+                    released.await(10, TimeUnit.SECONDS);
+                    return new MockResponse.Builder().code(503).build();
+                }
+            });
+            http.start();
+            try {
+                var answer = new AtomicReference<JsonObject>();
+
+                // The connect writes its first status before its handshake reaches the server.
+                var connectedFirst = aConnectionStartedBeforeTheInsertCommitted(name, reached, () -> answer.set(created(
+                        "{\"name\":\"" + name + "\",\"transport\":\"HTTP\",\"url\":\"" + http.url("/mcp") + "\"}")));
+
+                awaitCommitted(() -> McpServer.findByName(name).status == McpServer.Status.CONNECTING,
+                        () -> "the connect's first status was never stored: "
+                                + Tx.run(() -> McpServer.findByName(name).status));
+                assertFalse(connectedFirst, "the connect started before the server's row was committed");
+                assertEquals("CONNECTING", answer.get().get("status").getAsString(), "the answer's status");
+                assertTrue(McpConnectionManager.connectedServerNames().contains(name), "the server is connecting");
+            } finally {
+                released.countDown();
+            }
+        }
+    }
+
+    @Test
+    void aDisabledServerIsAnsweredDisconnectedAndNotConnected() {
+        login();
+        var name = "off-" + UUID.randomUUID().toString().substring(0, 8);
+        var before = AppClock.now();
+
+        var answer = created("{\"name\":\"" + name + "\",\"enabled\":false,\"transport\":\"HTTP\","
+                + "\"url\":\"http://127.0.0.1:1/mcp\"}");
+
+        var after = AppClock.now();
+        assertEquals("DISCONNECTED", answer.get("status").getAsString());
+        assertFalse(McpConnectionManager.connectedServerNames().contains(name), "no connection");
+        var stored = Tx.run(() -> McpServer.findByName(name));
+        assertEquals(McpServer.Status.DISCONNECTED, stored.status);
+        // The status above is the column's default; the disconnect time is the reset's own.
+        var disconnectedAt = Objects.requireNonNull(stored.lastDisconnectedAt, "the reset's disconnect time");
+        // Widened to the column's microseconds, which may round up.
+        assertFalse(disconnectedAt.isBefore(before.truncatedTo(ChronoUnit.MICROS)), disconnectedAt + " before " + before);
+        assertFalse(disconnectedAt.isAfter(after.truncatedTo(ChronoUnit.MICROS).plus(1, ChronoUnit.MICROS)),
+                disconnectedAt + " after " + after);
+    }
+
+    /**
+     * Runs {@code create}, a request adding the server {@code name}, and returns whether a connection of the server's
+     * existed when the transaction that inserted its row began to commit. The commit then waits for
+     * {@code handshakeReached}, which counts down when that connection's handshake reaches the server: {@code doConnect}
+     * writes its first status, CONNECTING, before it sends the handshake, so a slow commit lets that write run ahead of
+     * it, and a connect started too soon is caught every time.
+     */
+    private static boolean aConnectionStartedBeforeTheInsertCommitted(String name, CountDownLatch handshakeReached,
+                                                                      Runnable create) {
+        hookInserts();
+        var started = new AtomicBoolean();
+        onInsert.set(event -> {
+            if (!(event.getEntity() instanceof McpServer row) || !name.equals(row.name)) return;
+            event.getSession().getTransaction().registerSynchronization(new Synchronization() {
+                @Override
+                public void beforeCompletion() {
+                    if (!McpConnectionManager.connectedServerNames().contains(name)) return;
+                    started.set(true);
+                    try {
+                        handshakeReached.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException _) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+
+                @Override
+                public void afterCompletion(int status) {
+                    // only the commit's start is held
+                }
+            });
+        });
+        try {
+            create.run();
+        } finally {
+            onInsert.set(null);
+        }
+        return started.get();
+    }
+
+    /** What {@link #hookInserts}'s listener runs for each insert, while a test sets it. */
+    private static final AtomicReference<@Nullable PostInsertEventListener> onInsert = new AtomicReference<>();
+    private static final AtomicReference<@Nullable EventListenerGroup<PostInsertEventListener>> hookedInserts =
+            new AtomicReference<>();
+
+    /**
+     * Appends, once per session factory, the listener that runs {@link #onInsert}. It is never taken out again: a group
+     * is put back only by clearing it and appending its listeners, and an insert made in between runs none of them.
+     * Doing that to the flush group lost a write: a commit flushing then wrote nothing.
+     */
+    private static void hookInserts() {
+        var inserts = Tx.run(() -> JPA.em().getEntityManagerFactory().unwrap(SessionFactoryImplementor.class))
+                .getEventListenerGroups().eventListenerGroup_POST_INSERT;
+        if (hookedInserts.getAndSet(inserts) == inserts) return;
+        inserts.appendListener(event -> {
+            var hook = onInsert.get();
+            if (hook != null) hook.onPostInsert(event);
+        });
     }
 
     // ==================== update ====================
