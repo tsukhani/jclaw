@@ -182,7 +182,7 @@ describe('ModelCapabilityPills — an agent\'s vision and captions switches (JF-
     const captions = button(wrapper, 'captions')!
     expect([vision.attributes('aria-pressed'), vision.attributes('title')]).toEqual(['true', VISION_ON])
     expect([captions.attributes('aria-pressed'), captions.attributes('title')]).toEqual(['true', CAPTIONS_ON])
-    expect(wrapper.find('[role="group"]').attributes('aria-label')).toBe('pictures')
+    expect(wrapper.find('fieldset').attributes('aria-label')).toBe('pictures')
 
     await vision.trigger('click')
     await captions.trigger('click')
@@ -246,7 +246,7 @@ describe('ModelCapabilityPills — an agent\'s audio and transcription switches 
       },
     })
   }
-  const audioGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('[role="group"][aria-label="audio"]')
+  const audioGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('fieldset[aria-label="audio"]')
   const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
     audioGroup(w).findAll('button').find(b => b.text() === label)
 
@@ -305,7 +305,7 @@ describe('ModelCapabilityPills — an agent\'s video and video interpretation sw
       },
     })
   }
-  const videoGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('[role="group"][aria-label="video"]')
+  const videoGroup = (w: Awaited<ReturnType<typeof mountWith>>) => w.find('fieldset[aria-label="video"]')
   const button = (w: Awaited<ReturnType<typeof mountWith>>, label: string) =>
     videoGroup(w).findAll('button').find(b => b.text() === label)
 

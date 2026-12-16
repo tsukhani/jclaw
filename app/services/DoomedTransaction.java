@@ -24,6 +24,7 @@ public final class DoomedTransaction {
             "The changes were not saved: an error caught inside the transaction doomed it, so it rolled back.";
 
     /** Where {@link #report} sends its line: {@code EventLogger} installs itself, which this class may not name. */
+    @SuppressWarnings("java:S3077") // a sink installed whole, never changed in place
     private static volatile @Nullable Consumer<String> sink;
 
     private DoomedTransaction() {}

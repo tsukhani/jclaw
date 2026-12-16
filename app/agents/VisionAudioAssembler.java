@@ -111,6 +111,10 @@ public final class VisionAudioAssembler {
     /** {@link #IMAGE_UNAVAILABLE} for an agent that cannot view pictures at all. */
     private static final String PICTURES_NOT_VIEWED = "[Image: you cannot view pictures, so you cannot know what it "
             + "shows; tell the sender you cannot view pictures rather than asking for it again]";
+    /** Opens the note on a picture sent to an agent that cannot view pictures at all; the file's path follows. */
+    private static final String PICTURE_SENT_NOT_VIEWED = ": a picture was sent here, but you cannot view pictures, so "
+            + "you cannot know what it shows; tell the sender you cannot view pictures rather than asking for it again. "
+            + "The file is in your workspace at \"";
     /** Stands in for a message's frames or clip once its row is gone. */
     private static final String VIDEO_UNAVAILABLE =
             "[Video: description unavailable — you cannot watch the video directly]";
@@ -120,6 +124,10 @@ public final class VisionAudioAssembler {
     /** {@link #AUDIO_UNAVAILABLE} for an agent that cannot hear audio at all. */
     private static final String AUDIO_NOT_HEARD = "[Voice note: you cannot hear audio, so you cannot know what it "
             + "says; tell the sender you cannot hear audio rather than asking for it again]";
+    /** Opens the note on a voice note sent to an agent that cannot hear audio at all; the file's path follows. */
+    private static final String AUDIO_SENT_NOT_HEARD = ": a voice note or audio file was sent here, but you cannot hear "
+            + "audio, so you cannot know what it says; tell the sender you cannot hear audio rather than asking for it "
+            + "again. The file is in your workspace at \"";
     /** {@link #VIDEO_UNAVAILABLE} for an agent that cannot view videos at all. */
     private static final String VIDEO_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows; "
             + "tell the sender you cannot view videos rather than asking for it again]";
@@ -598,9 +606,7 @@ public final class VisionAudioAssembler {
             } else if (!access.audioAtAll()) {
                 transcriptBlocks.append("\n\n[Voice note")
                         .append(a.originalFilename != null ? " \"" + a.originalFilename + "\"" : "")
-                        .append(": a voice note or audio file was sent here, but you cannot hear audio, so you cannot "
-                                + "know what it says; tell the sender you cannot hear audio rather than asking for it "
-                                + "again. The file is in your workspace at \"")
+                        .append(AUDIO_SENT_NOT_HEARD)
                         .append(path)
                         .append("\", which you can move/copy/send with the documents or filesystem tools]");
             } else {
@@ -669,9 +675,7 @@ public final class VisionAudioAssembler {
             } else if (!access.picturesAtAll()) {
                 captionBlocks.append("\n\n[Image")
                         .append(a.originalFilename != null ? " \"" + a.originalFilename + "\"" : "")
-                        .append(": a picture was sent here, but you cannot view pictures, so you cannot know what it "
-                                + "shows; tell the sender you cannot view pictures rather than asking for it again. The "
-                                + "file is in your workspace at \"")
+                        .append(PICTURE_SENT_NOT_VIEWED)
                         .append(path)
                         .append("\", which you can move/copy/send with the documents or filesystem tools]");
             } else {

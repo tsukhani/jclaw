@@ -6,7 +6,6 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.ProviderRegistry;
 import memory.JpaMemoryStore;
-import memory.MemoryStore.MemoryEntry;
 import memory.MemoryStoreFactory;
 import models.Agent;
 import models.Conversation;
@@ -292,7 +291,7 @@ class RecallBeforePrologueTest extends UnitTest {
      * doomed the prologue itself, fail on the code before JF-1090: a streamed turn commits its message before its
      * prologue, and a task fire saves none.
      */
-    private List<String> turn(TurnPath path, String text, List<AttachmentService.Input> files) throws Exception {
+    private List<String> turn(TurnPath path, String text, List<AttachmentService.Input> files) {
         var conversationId = path == TurnPath.TASK_FIRE ? null
                 : Tx.run(() -> ConversationService.create((Agent) Agent.findById(agentId), "web", null).id);
         var seen = new AtomicReference<List<EventLogger.Captured>>();

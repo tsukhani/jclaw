@@ -690,7 +690,7 @@ describe('Agents page — an agent\'s vision and captions switches (JF-1157)', (
     })
     return sent
   }
-  const pictures = (component: VueWrapper) => component.findAll('[role="group"][aria-label="pictures"]')
+  const pictures = (component: VueWrapper) => component.findAll('fieldset[aria-label="pictures"]')
   const switchIn = (group: ReturnType<typeof pictures>[number], label: string) =>
     group.findAll('button').find(b => b.text() === label)!
 
@@ -719,7 +719,7 @@ describe('Agents page — an agent\'s vision and captions switches (JF-1157)', (
     await openHelperEdit(component)
 
     const form = component.find('[data-tour="agent-edit-form"]')
-    const group = form.find('[role="group"][aria-label="pictures"]')
+    const group = form.find('fieldset[aria-label="pictures"]')
     await switchIn(group as never, 'vision').trigger('click')
     await switchIn(group as never, 'captions').trigger('click')
     expect(group.findAll('button').map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false'])
@@ -743,7 +743,7 @@ describe('Agents page — an agent\'s audio and transcription switches (JF-1159)
     })
     return sent
   }
-  const audio = (component: VueWrapper) => component.findAll('[role="group"][aria-label="audio"]')
+  const audio = (component: VueWrapper) => component.findAll('fieldset[aria-label="audio"]')
   const switchIn = (group: ReturnType<typeof audio>[number], label: string) =>
     group.findAll('button').find(b => b.text() === label)!
 
@@ -771,7 +771,7 @@ describe('Agents page — an agent\'s audio and transcription switches (JF-1159)
     await flushPromises()
     await openHelperEdit(component)
 
-    const group = component.find('[data-tour="agent-edit-form"]').find('[role="group"][aria-label="audio"]')
+    const group = component.find('[data-tour="agent-edit-form"]').find('fieldset[aria-label="audio"]')
     await switchIn(group as never, 'audio').trigger('click')
     await switchIn(group as never, 'transcription').trigger('click')
     expect(group.findAll('button').map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false'])
@@ -795,7 +795,7 @@ describe('Agents page — an agent\'s video and video interpretation switches (J
     })
     return sent
   }
-  const video = (component: VueWrapper) => component.findAll('[role="group"][aria-label="video"]')
+  const video = (component: VueWrapper) => component.findAll('fieldset[aria-label="video"]')
   const switchIn = (group: ReturnType<typeof video>[number], label: string) =>
     group.findAll('button').find(b => b.text() === label)!
 
@@ -823,7 +823,7 @@ describe('Agents page — an agent\'s video and video interpretation switches (J
     await flushPromises()
     await openHelperEdit(component)
 
-    const group = component.find('[data-tour="agent-edit-form"]').find('[role="group"][aria-label="video"]')
+    const group = component.find('[data-tour="agent-edit-form"]').find('fieldset[aria-label="video"]')
     await switchIn(group as never, 'video').trigger('click')
     await switchIn(group as never, 'interpretation').trigger('click')
     expect(group.findAll('button').map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false'])

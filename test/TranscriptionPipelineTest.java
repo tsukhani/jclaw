@@ -80,7 +80,7 @@ class TranscriptionPipelineTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void tearDown() throws Exception {
+    void tearDown() {
         PendingTranscripts.clearForTest();
         priorConfig.forEach((key, prior) -> {
             if (prior == null) ConfigService.delete(key);

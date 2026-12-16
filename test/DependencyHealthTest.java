@@ -123,7 +123,7 @@ class DependencyHealthTest extends UnitTest {
     // ----- the state machine, on ffmpeg -----
 
     @Test
-    void oneFailedCheckBetweenGoodOnesSendsNothing() throws Exception {
+    void oneFailedCheckBetweenGoodOnesSendsNothing() {
         var sent = sent(() -> {
             check("ffmpeg");
             program("ffmpeg", "exit 134");
@@ -139,7 +139,7 @@ class DependencyHealthTest extends UnitTest {
     }
 
     @Test
-    void anFfmpegThatFailsTwoChecksInARowIsAnnouncedOnceAndReportedToItsReaders() throws Exception {
+    void anFfmpegThatFailsTwoChecksInARowIsAnnouncedOnceAndReportedToItsReaders() {
         var sent = sent(() -> {
             check("ffmpeg");
             program("ffmpeg", "exit 134");
@@ -225,7 +225,7 @@ class DependencyHealthTest extends UnitTest {
     void withNothingSetTheRoundChecksFfmpegFfprobeUvAndTesseractAndAnnouncesEachOutageAndRecoveryOnce()
             throws Exception {
         assertEquals(List.of("ffmpeg", "ffprobe", "uv", "tesseract"), ids());
-        var working = sent(() -> round());
+        var working = sent(this::round);
         assertEquals(List.of(), working);
 
         for (var name : List.of("ffmpeg", "ffprobe", "uv", "tesseract")) program(name, "exit 1");
@@ -260,7 +260,7 @@ class DependencyHealthTest extends UnitTest {
     }
 
     @Test
-    void uvIsCheckedForVoiceModeWithNoSidecarSelectedAndItsAlertNamesEachSelectedOne() throws Exception {
+    void uvIsCheckedForVoiceModeWithNoSidecarSelectedAndItsAlertNamesEachSelectedOne() {
         ConfigService.set("tts.engine", "jvm");
         ConfigService.set(FetchSidecarManager.CFG_ENABLED, "false");
         ConfigService.set(StealthSidecarManager.CFG_ENABLED, "false");
@@ -311,7 +311,7 @@ class DependencyHealthTest extends UnitTest {
     // ----- the sandbox -----
 
     @Test
-    void theSandboxIsCheckedWhileAKeyConfinesOrAnEnabledAgentHasExec() throws Exception {
+    void theSandboxIsCheckedWhileAKeyConfinesOrAnEnabledAgentHasExec() {
         assertFalse(ids().contains("sandbox"), String.valueOf(ids()));
 
         customAgent("dep-health-no-exec", "dep-health-remote", false);
@@ -382,7 +382,7 @@ class DependencyHealthTest extends UnitTest {
     // ----- Tailscale -----
 
     @Test
-    void tailscaleIsNotProbedWhileFunnelIsOff() throws Exception {
+    void tailscaleIsNotProbedWhileFunnelIsOff() {
         var commands = new CopyOnWriteArrayList<List<String>>();
         TailscaleFunnel.setRunnerForTest((command, _) -> {
             commands.add(command);
@@ -396,7 +396,7 @@ class DependencyHealthTest extends UnitTest {
     }
 
     @Test
-    void aTailscaleThatStopsAnsweringIsAnnouncedOnceAndItsReturnOnce() throws Exception {
+    void aTailscaleThatStopsAnsweringIsAnnouncedOnceAndItsReturnOnce() {
         ConfigService.set(TailscaleFunnel.CFG_ENABLED, "true");
         var running = new boolean[] {true};
         TailscaleFunnel.setRunnerForTest((command, _) -> {
@@ -425,7 +425,7 @@ class DependencyHealthTest extends UnitTest {
     // ----- local providers -----
 
     @Test
-    void aLocalProviderInUseThatStopsAnsweringIsAnnouncedNamingWhatUsesIt() throws Exception {
+    void aLocalProviderInUseThatStopsAnsweringIsAnnouncedNamingWhatUsesIt() {
         var provider = localProvider();
         customAgent("dep-health-user", provider, false);
         ConfigService.set(MemoryVectorSettings.KEY_ENABLED, "true");
@@ -594,7 +594,7 @@ class DependencyHealthTest extends UnitTest {
     }
 
     @Test
-    void aLocalProviderWhoseBreakerIsOpenIsLeftToTheBreaker() throws Exception {
+    void aLocalProviderWhoseBreakerIsOpenIsLeftToTheBreaker() {
         var provider = localProvider();
         customAgent("dep-health-breaker", provider, false);
         sent(() -> HttpFactories.callWith(client(chain -> reply(chain, 200, "{\"data\":[]}")), () -> {

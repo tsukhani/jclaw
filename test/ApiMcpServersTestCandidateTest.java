@@ -59,7 +59,7 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
     }
 
     @AfterEach
-    void tearDown() throws Exception {
+    void tearDown() {
         McpConnectionManager.shutdown();
         CircuitBreakers.remove("mcp:pinned");
         for (var server : servers) server.close();

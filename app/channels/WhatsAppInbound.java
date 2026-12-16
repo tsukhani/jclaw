@@ -200,11 +200,6 @@ public final class WhatsAppInbound {
         return peerId.endsWith(WhatsAppCobaltParser.GROUP_SERVER_SUFFIX);
     }
 
-    /**
-     * The user turn {@code msg} becomes: sender-attributed in a group, with the message it quotes ahead of it
-     * when {@code bindingId}'s number delivered it and JClaw recorded it (JCLAW-1297). The Cloud API sends only
-     * the quoted id.
-     */
     /** The turn {@code msg} starts, and the media JClaw staged for it. */
     public record InboundTurn(QuotedReply.Turn turn, List<AttachmentService.Input> attachments) {}
 
@@ -236,6 +231,11 @@ public final class WhatsAppInbound {
         });
     }
 
+    /**
+     * The user turn {@code msg} becomes: sender-attributed in a group, with the message it quotes ahead of it
+     * when {@code bindingId}'s number delivered it and JClaw recorded it (JCLAW-1297). The Cloud API sends only
+     * the quoted id.
+     */
     public static QuotedReply.Turn turnText(long bindingId, WhatsAppInboundMessage msg) {
         return turnText(bindingId, msg, 0, 0, MediaAccess.ALL);
     }

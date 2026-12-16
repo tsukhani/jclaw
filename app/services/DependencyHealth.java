@@ -286,7 +286,7 @@ public final class DependencyHealth {
     private static List<String> sandboxFeatures() {
         var out = new ArrayList<String>();
         if (HarnessSandbox.scope(HarnessSandbox.SHELL_SANDBOX_KEY) != HarnessSandbox.Scope.OFF
-                || Tx.run(DependencyHealth::anAgentHasExec)) {
+                || Boolean.TRUE.equals(Tx.run(DependencyHealth::anAgentHasExec))) {
             out.add("agents' shell commands");
         }
         if (HarnessSandbox.scope(HarnessSandbox.ACP_SANDBOX_KEY) != HarnessSandbox.Scope.OFF) {

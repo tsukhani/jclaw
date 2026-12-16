@@ -134,6 +134,7 @@ public class OpenAiCompatibleImageCaptionClient extends OpenAiCompatibleClientBa
      * Whether {@code error}, the body of a reply refused with {@code status}, refuses the {@link #reasoningFor}
      * setting for {@code model}. True asks once more, with the setting {@link #reasoningFor} gives then.
      */
+    @SuppressWarnings("java:S1172") // a hook: OpenRouterImageCaptionClient overrides it and reads all three
     protected boolean refusedReasoningSetting(String model, int status, String error) {
         return false;
     }

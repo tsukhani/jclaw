@@ -46,9 +46,9 @@ public final class RaceFixture {
      */
     public static void awaitInsertRunningInto(String table) {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (Tx.run(() -> ((Number) JPA.em().createNativeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS"
+        while (((Number) Tx.run(() -> JPA.em().createNativeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS"
                 + " WHERE SESSION_STATE = 'RUNNING' AND LOWER(EXECUTING_STATEMENT) LIKE ?1")
-                .setParameter(1, "insert into " + table + " %").getSingleResult()).longValue()) == 0) {
+                .setParameter(1, "insert into " + table + " %").getSingleResult())).longValue() == 0) {
             assertTrue(System.nanoTime() < deadline, "no insert into " + table + " started");
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }

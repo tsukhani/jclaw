@@ -844,7 +844,8 @@ public class SkillLoader {
     public static boolean isTextFile(String name, Path file) {
         if (isTextFile(name)) return true;
         var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
-        return lower.substring(lower.lastIndexOf('/') + 1).lastIndexOf('.') <= 0 && holdsText(file);
+        // No extension: the last dot, if any, is in a folder name or opens the base name, as in .env.
+        return lower.lastIndexOf('.') <= lower.lastIndexOf('/') + 1 && holdsText(file);
     }
 
     private static boolean holdsText(Path file) {

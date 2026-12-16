@@ -175,6 +175,7 @@ public final class CircuitBreaker {
     private int probeWindow;          // HALF_OPEN entries so far; the stamp on a probe's admission
 
     private volatile @Nullable Consumer<Transition> listener;
+    @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
     private volatile @Nullable Runnable successListener;
 
     public CircuitBreaker(int windowSize, double failureRateThreshold, int minVolume, long cooldownMillis) {

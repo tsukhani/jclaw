@@ -36,6 +36,7 @@ public class DoomedTransactionPlugin extends PlayPlugin {
     private static final Set<String> SUCCESS_HEADERS =
             Set.of("location", "content-disposition", "content-length", "etag", "last-modified", "cache-control");
 
+    @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
     private static volatile @Nullable Runnable beforeVerdictForTest;
 
     @Override

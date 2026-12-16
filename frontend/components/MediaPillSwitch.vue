@@ -40,10 +40,9 @@ const iconCls = computed(() => pillIconCls(props.size))
 </script>
 
 <template>
-  <span
-    role="group"
+  <fieldset
     :aria-label="media"
-    class="inline-flex gap-1"
+    class="inline-flex gap-1 min-w-0"
   >
     <button
       v-if="native"
@@ -86,5 +85,5 @@ const iconCls = computed(() => pillIconCls(props.size))
       />
       <span>{{ fallbackLabel }}</span>
     </button>
-  </span>
+  </fieldset>
 </template>

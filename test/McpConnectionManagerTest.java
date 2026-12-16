@@ -255,6 +255,7 @@ class McpConnectionManagerTest extends UnitTest {
         var subject = "MCP server '" + name + "'";
         var pids = Files.createTempFile("mcp-cm-pids-", ".txt");
         pids.toFile().deleteOnExit();
+        // \n, not %n (S3457): the format string is a node script, whose lines end in LF on any platform.
         var server = seedStdioServer(name, "require('fs').appendFileSync(%s, process.pid + '\\n');\n"
                 .formatted(new JsonPrimitive(pids.toString())) + FIXTURE_SCRIPT);
         // No reconnect within the test: one that worked would end the outage.
@@ -945,7 +946,7 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     @Test
-    void aServerThatExitsBeforeAnsweringRecordsTheEndOfItsStderr() throws Exception {
+    void aServerThatExitsBeforeAnsweringRecordsTheEndOfItsStderr() {
         // No retry inside the test, so the row keeps the first attempt's error.
         McpConnectionManager.setBackoff(60_000, 60_000);
         var cfg = new JsonObject();

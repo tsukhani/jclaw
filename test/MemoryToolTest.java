@@ -430,13 +430,14 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @Test
     void theOwnersStoreInAGroupIsTheirOwnRowEvenWhereAGuestSaidTheSame() {
-        var group = services.ConversationService.create(agent, "telegram", "-100555");
-        services.ConversationService.appendUserMessage(group, "Remember that the router is upstairs");
-        agents.DangerousActionGate.withOwnerInitiated(false, group.channelType, group.peerId, () -> in(group, ROUTER_STORE));
+        var telegramGroup = services.ConversationService.create(agent, "telegram", "-100555");
+        services.ConversationService.appendUserMessage(telegramGroup, "Remember that the router is upstairs");
+        agents.DangerousActionGate.withOwnerInitiated(false, telegramGroup.channelType, telegramGroup.peerId,
+                () -> in(telegramGroup, ROUTER_STORE));
         var guests = onlyMemory();
 
-        var out = agents.DangerousActionGate.withOwnerInitiated(true, group.channelType, group.peerId,
-                () -> in(group, ROUTER_STORE));
+        var out = agents.DangerousActionGate.withOwnerInitiated(true, telegramGroup.channelType, telegramGroup.peerId,
+                () -> in(telegramGroup, ROUTER_STORE));
 
         assertEquals("Remembered [core]: The user keeps the router upstairs", out);
         var owners = onlyMemory();

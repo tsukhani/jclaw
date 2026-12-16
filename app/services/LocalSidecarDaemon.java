@@ -121,6 +121,7 @@ public final class LocalSidecarDaemon {
     private volatile @Nullable Process process;
     private volatile @Nullable Thread outDrain;
     private volatile @Nullable Thread errDrain;
+    @SuppressWarnings("java:S3077") // replaced whole per child; its one field is itself volatile
     private volatile @Nullable StderrTail stderrTail;
 
     /** One per spawned child, so a drain still emptying a stopped child's pipe cannot write into its successor's. */
@@ -389,6 +390,7 @@ public final class LocalSidecarDaemon {
     }
 
     /** Alert {@code message} plus the last non-blank line the exited child wrote to stderr, which usually names the cause. */
+    @SuppressWarnings("java:S2142") // the interrupt is re-asserted below, once the alert, which can reach H2, has run
     private void alertStartupExit(String message) {
         var drain = errDrain;
         var tail = stderrTail;

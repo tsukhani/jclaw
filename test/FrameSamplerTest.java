@@ -237,6 +237,7 @@ class FrameSamplerTest extends TransactionalUnitTest {
     void aFramesFolderSwappedForALinkWhileFfmpegRunsIsNotWrittenThrough(@TempDir Path dir) throws Exception {
         var outside = Files.createDirectories(dir.resolve("outside"));
         var clip = new Clip(dir, "printf 20.0", "");
+        // \n, not %n (S3457): the format string is a shell script, whose lines end in LF on any platform.
         clip.ffmpeg("[ -L '%1$s' ] || { rm -rf '%1$s'; ln -s '%2$s' '%1$s'; }\n".formatted(clip.frames(), outside)
                 + FRAME_AT_SEEK);
 

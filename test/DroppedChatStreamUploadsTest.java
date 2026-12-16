@@ -129,7 +129,7 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
     }
 
     @AfterEach
-    void tearDown() throws IOException {
+    void tearDown() {
         observers.forEach(Runnable::run);
         if (llmServer != null) llmServer.stop(0);
         if (serverThreads != null) serverThreads.shutdownNow();

@@ -115,6 +115,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
                 """.formatted(mainId));
 
         assertRefusedForMain(response);
+        // A lambda: WhatsAppBinding::count binds to GenericModel.count(), which throws (S1612).
         assertEquals(0L, (long) Tx.run(() -> WhatsAppBinding.count()), "nothing is saved");
     }
 

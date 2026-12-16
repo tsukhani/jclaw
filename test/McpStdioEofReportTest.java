@@ -322,7 +322,7 @@ class McpStdioEofReportTest extends UnitTest {
     }
 
     @Test
-    void aConnectWhoseServerExitedBeforeInitializeWasWrittenFailsWithTheReadLoopsReport() throws Exception {
+    void aConnectWhoseServerExitedBeforeInitializeWasWrittenFailsWithTheReadLoopsReport() {
         try (var stdio = new McpStdioTransport("eof-report", List.of("/bin/sh", "-c", FAILS), Map.of(), List.of());
              var client = new McpClient("eof-report", new StartedAfterTheExit(stdio, false), "0",
                      Duration.ofSeconds(10), Duration.ofSeconds(10))) {
@@ -333,7 +333,7 @@ class McpStdioEofReportTest extends UnitTest {
     }
 
     @Test
-    void aConnectWhoseClientClosedTheTransportOnTheReadLoopsReportFailsWithThatReport() throws Exception {
+    void aConnectWhoseClientClosedTheTransportOnTheReadLoopsReportFailsWithThatReport() {
         try (var stdio = new McpStdioTransport("eof-report", List.of("/bin/sh", "-c", FAILS), Map.of(), List.of());
              var client = new McpClient("eof-report", new StartedAfterTheExit(stdio, true), "0",
                      Duration.ofSeconds(10), Duration.ofSeconds(10))) {

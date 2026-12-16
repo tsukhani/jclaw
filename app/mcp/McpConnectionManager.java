@@ -94,6 +94,7 @@ public final class McpConnectionManager {
     public static final String STOP_AFTER_KEY = "mcp.stopAfterFailedConnects";
     public static final int STOP_AFTER_DEFAULT = 20;
 
+    @SuppressWarnings("java:S3077") // an immutable record replaced whole
     private static volatile Backoff backoff = Backoff.DEFAULT;
 
     /** JCLAW-288: per-request timeout used on the very first connect attempt
@@ -832,6 +833,16 @@ public final class McpConnectionManager {
         Thread.ofVirtual().name("mcp-connect-" + server.name).start(() -> doConnect(entry, server, attempt));
     }
 
+    /** {@link #onConnected}, logging a failure: thrown inside doConnect's try, it would tear down the connection. */
+    private static void onConnectedLoggingFailure(String serverName) {
+        try {
+            onConnected(serverName);
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY_CONNECT, ("MCP server '%s' connected, but clearing its breaker or ending"
+                    + " its outage failed: %s").formatted(serverName, e));
+        }
+    }
+
     private static void doConnect(Entry entry, McpServer server, int attempt) {
         entry.status = McpServer.Status.CONNECTING;
         persistStatus(server.id, McpServer.Status.CONNECTING, null);
@@ -897,13 +908,7 @@ public final class McpConnectionManager {
                 handleDisconnect(entry, server);
             } else {
                 // The watchdog reconnect path never goes through stop(), so clear the breaker here too.
-                try {
-                    onConnected(server.name);
-                } catch (RuntimeException e) {
-                    // Inside doConnect's try, a failure here would tear down the connection it reports on.
-                    EventLogger.warn(CATEGORY_CONNECT, ("MCP server '%s' connected, but clearing its breaker or ending"
-                            + " its outage failed: %s").formatted(server.name, e));
-                }
+                onConnectedLoggingFailure(server.name);
                 if (client.isModern() && client.toolsListChangedOffered()) openListen(entry, server, client);
             }
             signalFirstAttemptResolved(entry, attempt);

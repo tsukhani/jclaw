@@ -240,28 +240,34 @@ public final class FrameSampler {
         if (!kept.equals(keptFolder(video))) return;
         try {
             Files.createDirectories(kept);
-            if (duration != null) {
-                var partial = Files.createTempFile(kept, PARTIAL_PREFIX, null);
-                try {
-                    Files.writeString(partial, Double.toString(duration));
-                    Files.move(partial, kept.resolve(DURATION_FILE), StandardCopyOption.ATOMIC_MOVE);
-                } finally {
-                    Files.deleteIfExists(partial);
-                }
-            }
-            var partial = Files.createTempDirectory(kept, PARTIAL_PREFIX);
-            var set = kept.resolve(Integer.toString(n));
-            try {
-                for (int i = 0; i < frames.size(); i++) Files.write(partial.resolve(i + ".jpg"), frames.get(i).jpeg());
-                Files.move(partial, set, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException e) {
-                AtomicDirSwap.deleteRecursive(partial);
-                // Another turn kept this count first: rename(2) onto its set fails with ENOTEMPTY, which the JDK
-                // throws as a plain FileSystemException.
-                if (!Files.isDirectory(set)) throw e;
-            }
+            if (duration != null) keepDuration(kept, duration);
+            keepSet(kept, n, frames);
         } catch (IOException | UncheckedIOException e) {
             Logger.warn("FrameSampler: the frames sampled from %s were not kept: %s", kept.getFileName(), e.getMessage());
+        }
+    }
+
+    private static void keepDuration(Path kept, double duration) throws IOException {
+        var partial = Files.createTempFile(kept, PARTIAL_PREFIX, null);
+        try {
+            Files.writeString(partial, Double.toString(duration));
+            Files.move(partial, kept.resolve(DURATION_FILE), StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(partial);
+        }
+    }
+
+    private static void keepSet(Path kept, int n, List<Frame> frames) throws IOException {
+        var partial = Files.createTempDirectory(kept, PARTIAL_PREFIX);
+        var set = kept.resolve(Integer.toString(n));
+        try {
+            for (int i = 0; i < frames.size(); i++) Files.write(partial.resolve(i + ".jpg"), frames.get(i).jpeg());
+            Files.move(partial, set, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            AtomicDirSwap.deleteRecursive(partial);
+            // Another turn kept this count first: rename(2) onto its set fails with ENOTEMPTY, which the JDK
+            // throws as a plain FileSystemException.
+            if (!Files.isDirectory(set)) throw e;
         }
     }
 

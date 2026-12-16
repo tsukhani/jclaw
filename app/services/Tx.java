@@ -12,6 +12,7 @@ import play.libs.F;
 import utils.VirtualThreads;
 
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -125,23 +126,27 @@ public class Tx {
         if (!JPA.isInsideTransaction()) return run(work::get);
         var task = new FutureTask<T>(() -> run(work::get));
         VirtualThreads.startUnbound("own-transaction", Context.current().wrap(task));
+        awaitUninterruptibly(task);
+        if (task.state() == Future.State.SUCCESS) return task.resultNow();
+        var cause = task.exceptionNow();
+        if (cause instanceof RuntimeException re) throw re;
+        if (cause instanceof Error error) throw error;
+        throw new IllegalStateException(cause);
+    }
+
+    /** Waits for {@code task} to end, through interrupts, and then restores the interrupt flag a wait cleared. */
+    private static void awaitUninterruptibly(Future<?> task) {
         boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    return task.get();
-                } catch (InterruptedException _) {
-                    interrupted = true;
-                }
+        while (!task.isDone()) {
+            try {
+                task.get();
+            } catch (InterruptedException _) {
+                interrupted = true;
+            } catch (ExecutionException _) {
+                // The task has ended; its caller reads the cause.
             }
-        } catch (ExecutionException e) {
-            var cause = e.getCause();
-            if (cause instanceof RuntimeException re) throw re;
-            if (cause instanceof Error error) throw error;
-            throw new IllegalStateException(cause);
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
         }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     /** {@link #inOwnTransaction(Supplier)} for work that returns nothing. */

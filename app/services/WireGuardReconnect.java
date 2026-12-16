@@ -91,7 +91,9 @@ public final class WireGuardReconnect {
             Pattern.MULTILINE);
 
     private static final Runner NO_SCUTIL = (_, _) -> new Result(Result.NOT_STARTED, "", "", false);
+    @SuppressWarnings("java:S3077") // a test seam swapped whole, never changed in place
     private static volatile @Nullable Runner runnerForTest;
+    @SuppressWarnings("java:S3077") // a test seam swapped whole, never changed in place
     private static volatile @Nullable Resolver resolverForTest;
 
     // The outage: failed minute checks of outageUrl since it last answered.

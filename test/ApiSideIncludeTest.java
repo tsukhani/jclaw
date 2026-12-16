@@ -1916,9 +1916,9 @@ class ApiSideIncludeTest extends FunctionalTest {
 
     /** How many triggers named {@code name} the test database holds. */
     private static long triggers(String name) {
-        return Tx.run(() -> ((Number) JPA.em().createNativeQuery(
+        return ((Number) Tx.run(() -> JPA.em().createNativeQuery(
                         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_NAME = ?1")
-                .setParameter(1, name).getSingleResult()).longValue());
+                .setParameter(1, name).getSingleResult())).longValue();
     }
 
     /**

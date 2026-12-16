@@ -319,8 +319,9 @@ public final class DangerousActionGate {
             return new TurnTrust(false, withOrigin ? effectiveOrigin(conversationId) : null);
         }
         var chat = tag.provenFor(conversationId) ? new Chat(tag.channelType, tag.peerId) : chatOf(conversationId);
+        Supplier<@Nullable String> channel = () -> chat == null ? null : chat.channelType();
         return new TurnTrust(chat != null && tag.countsFor(conversationId, chat.channelType(), chat.peerId()),
-                withOrigin ? effectiveOrigin(conversationId, () -> chat == null ? null : chat.channelType()) : null);
+                withOrigin ? effectiveOrigin(conversationId, channel) : null);
     }
 
     /** {@link #operatorTurn(Long)} for a caller holding the conversation's channel and peer: no row read. */

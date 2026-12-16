@@ -39,7 +39,7 @@ public final class WriteMark implements StatementInspector {
 
     /** Clears the mark, as a transaction or an invocation begins, so none leaks into the next on a reused thread. */
     public static void clear() {
-        MARKED.set(Boolean.FALSE);
+        MARKED.remove();
     }
 
     private static boolean isWordPart(char c) {

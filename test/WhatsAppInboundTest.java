@@ -749,9 +749,8 @@ class WhatsAppInboundTest extends UnitTest {
     /**
      * Runs the owner's DM quoting {@code quotedId} through a WhatsApp-Web binding's dispatch to a turn on a held
      * model, the binding's Cobalt socket stood in for, and returns the turn's conversation, whose mark the model was
-     * called under is the one the turn left.
+     * called under is the one the turn left. {@code quotedIdFor} gets the id of the binding the reply arrives on.
      */
-    /** {@code quotedIdFor} gets the id of the binding the reply arrives on. */
     private static Long runOwnersDmTurn(LongFunction<String> quotedIdFor) throws Exception {
         var senderField = WhatsAppCobaltChannel.class.getDeclaredField("textSender");
         senderField.setAccessible(true);

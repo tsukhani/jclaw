@@ -353,6 +353,7 @@ public class ConversationService {
     }
 
     /** Whether the conversation is one {@link #TOP_LEVEL} admits; false for a missing id. */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     public static boolean isTopLevel(Long conversationId) {
         return JPA.em().createQuery("SELECT COUNT(c) FROM Conversation c WHERE c.id = :id AND " + TOP_LEVEL, Long.class)
                 .setParameter("id", conversationId)
@@ -484,7 +485,7 @@ public class ConversationService {
             Tx.afterCompletion(committed -> {
                 synchronized (COUNT_LOCK) {
                     countsInFlight--;
-                    if (!committed) mergeUncounted(conversationId, later);
+                    if (!Boolean.TRUE.equals(committed)) mergeUncounted(conversationId, later);
                 }
             });
             return later;
