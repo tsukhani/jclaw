@@ -68,14 +68,32 @@ public class AgentService {
         return ModelRouter.findModel(providerName, modelId);
     }
 
+    /**
+     * A top-level agent with its workspace written.
+     *
+     * @throws java.io.UncheckedIOException when the agent's workspace cannot be written, except main's, whose error is
+     *         only logged; what the create wrote there is removed once its transaction rolls back
+     */
     public static Agent create(String name, String modelProvider, String modelId) {
         return create(name, modelProvider, modelId, null, null, true);
     }
 
+    /**
+     * A top-level agent with its workspace written.
+     *
+     * @throws java.io.UncheckedIOException when the agent's workspace cannot be written, except main's, whose error is
+     *         only logged; what the create wrote there is removed once its transaction rolls back
+     */
     public static Agent create(String name, String modelProvider, String modelId, String thinkingMode) {
         return create(name, modelProvider, modelId, thinkingMode, null, true);
     }
 
+    /**
+     * A top-level agent with its workspace written.
+     *
+     * @throws java.io.UncheckedIOException when the agent's workspace cannot be written, except main's, whose error is
+     *         only logged; what the create wrote there is removed once its transaction rolls back
+     */
     public static Agent create(String name, String modelProvider, String modelId,
                                 @Nullable String thinkingMode, @Nullable String description) {
         return create(name, modelProvider, modelId, thinkingMode, description, true);
@@ -102,6 +120,9 @@ public class AgentService {
      *                         (SOUL / IDENTITY / USER / BOOTSTRAP / AGENT
      *                         scaffolding); subagents pass false
      * @return the persisted Agent
+     * @throws java.io.UncheckedIOException when {@code createWorkspace} is set and the agent's workspace cannot be
+     *         written, except main's, whose error is only logged; what the create wrote there is removed once its
+     *         transaction rolls back
      */
     public static Agent create(String name, String modelProvider, String modelId,
                                 @Nullable String thinkingMode, @Nullable String description,
@@ -120,6 +141,9 @@ public class AgentService {
      * failure in between makes permanent.
      *
      * @param parentAgent spawning agent for a subagent, null for a top-level one
+     * @throws java.io.UncheckedIOException when {@code createWorkspace} is set and the agent's workspace cannot be
+     *         written, except main's, whose error is only logged; what the create wrote there is removed once its
+     *         transaction rolls back
      */
     public static Agent create(String name, String modelProvider, String modelId,
                                 @Nullable String thinkingMode, @Nullable String description,
@@ -127,7 +151,12 @@ public class AgentService {
         return create(name, modelProvider, modelId, thinkingMode, description, createWorkspace, parentAgent, false);
     }
 
-    /** Creates a top-level service agent: its workspace is seeded without USER.md and BOOTSTRAP.md. */
+    /**
+     * Creates a top-level service agent: its workspace is seeded without USER.md and BOOTSTRAP.md.
+     *
+     * @throws java.io.UncheckedIOException when the agent's workspace cannot be written; what the create wrote there
+     *         is removed once its transaction rolls back
+     */
     public static Agent createServiceAgent(String name, String modelProvider, String modelId,
                                            @Nullable String thinkingMode, @Nullable String description) {
         return create(name, modelProvider, modelId, thinkingMode, description, true, null, true);
@@ -157,7 +186,9 @@ public class AgentService {
         agent.save();
 
         if (createWorkspace) {
-            WorkspaceFiles.createWorkspace(name);
+            // Boot creates main, where a disk error must not stop the boot, so main's is only logged.
+            if (agent.isMain()) WorkspaceFiles.createWorkspace(name);
+            else WorkspaceFiles.createWorkspaceForNewAgent(name);
         }
 
         // Disable browser tool for non-main agents (security)

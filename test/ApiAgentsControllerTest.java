@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,9 +23,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -538,8 +542,36 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aCreateWhoseMcpGrantsCannotBeWrittenAnswers500AndLeavesNoAgent() throws Exception {
+    void aCreateWhoseMcpGrantsCannotBeWrittenAnswers500AndLeavesNoAgentOrFolder() throws Exception {
         var name = "grants-unwritable-" + UUID.randomUUID().toString().substring(0, 8);
+        var dir = AgentService.workspacePath(name);
+        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList())).getMessage();
+
+        mcp.McpAllowlist.failNewAgentGrantsForTest(1);
+        try {
+            var response = postOverHttp("/api/agents", """
+                    {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
+                    """.formatted(name));
+
+            assertEquals(500, response.statusCode());
+            assertEquals(executionFailure(databaseFailure), JsonParser.parseString(response.body()));
+            assertNull(services.Tx.run(() -> Agent.findByName(name)));
+            // The create wrote its workspace before the grants failed.
+            assertEquals(false, Files.exists(dir));
+        } finally {
+            mcp.McpAllowlist.failNewAgentGrantsForTest(0);
+            deleteTree(dir);
+        }
+    }
+
+    @Test
+    void aFailedCreateKeepsTheFolderItsNameAlreadyHad() throws Exception {
+        var name = "folder-kept-" + UUID.randomUUID().toString().substring(0, 8);
+        var dir = AgentService.workspacePath(name);
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("SOUL.md"), "Kept from an earlier agent.");
+        var before = contents(dir);
         var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
                 .createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList())).getMessage();
 
@@ -549,20 +581,51 @@ class ApiAgentsControllerTest extends FunctionalTest {
             response = postOverHttp("/api/agents", """
                     {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
                     """.formatted(name));
+            assertEquals(500, response.statusCode());
+            assertEquals(executionFailure(databaseFailure), JsonParser.parseString(response.body()));
+            assertNull(services.Tx.run(() -> Agent.findByName(name)));
+            assertEquals(before, contents(dir));
         } finally {
             mcp.McpAllowlist.failNewAgentGrantsForTest(0);
-            // The create wrote its workspace before the grants failed, and the rollback leaves it.
-            deleteTree(AgentService.workspacePath(name));
+            deleteTree(dir);
+        }
+    }
+
+    @Test
+    void aCreateWhoseWorkspaceCannotBeWrittenAnswers500AndLeavesNoAgentOrFolder() throws Exception {
+        var name = "workspace-unwritable-" + UUID.randomUUID().toString().substring(0, 8);
+        var root = Files.createDirectories(AgentService.workspaceRoot());
+        var dir = AgentService.workspacePath(name);
+        var rootPermissions = Files.getPosixFilePermissions(root);
+
+        HttpResponse<String> response;
+        try {
+            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("r-xr-xr-x"));
+            // chmod is a no-op for root, which would make this assert a create that succeeded.
+            Assumptions.assumeTrue(!Files.isWritable(root), "chmod r-x not effective; skipping");
+            response = postOverHttp("/api/agents", """
+                    {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
+                    """.formatted(name));
+        } finally {
+            Files.setPosixFilePermissions(root, rootPermissions);
         }
 
-        // The body of the dev mode the test server runs in, which names the exception; a prod install's is Play's
-        // generic one (errors/500.json).
+        assertEquals(500, response.statusCode());
+        assertEquals(executionFailure("Failed to create workspace for agent %s: %s".formatted(name, dir)),
+                JsonParser.parseString(response.body()));
+        assertNull(services.Tx.run(() -> Agent.findByName(name)));
+        assertEquals(false, Files.exists(dir));
+    }
+
+    /**
+     * The body of the dev mode the test server runs in, which names the exception; a prod install's is Play's generic
+     * one (errors/500.json).
+     */
+    private static JsonObject executionFailure(String message) {
         var expected = new JsonObject();
         expected.addProperty("type", "play.exceptions.JavaExecutionException");
-        expected.addProperty("message", databaseFailure);
-        assertEquals(500, response.statusCode());
-        assertEquals(expected, JsonParser.parseString(response.body()));
-        assertNull(services.Tx.run(() -> Agent.findByName(name)));
+        expected.addProperty("message", message);
+        return expected;
     }
 
     /**
@@ -582,6 +645,17 @@ class ApiAgentsControllerTest extends FunctionalTest {
                     .findFirst().orElseThrow();
             return client.send(jsonPost(base + path, body, session), HttpResponse.BodyHandlers.ofString());
         }
+    }
+
+    /** Every entry under {@code dir} by its relative path, a folder as {@code "/"} and a file as its text. */
+    private static Map<String, String> contents(Path dir) throws IOException {
+        var contents = new TreeMap<String, String>();
+        try (var walk = Files.walk(dir)) {
+            for (var path : walk.toList()) {
+                contents.put(dir.relativize(path).toString(), Files.isDirectory(path) ? "/" : Files.readString(path));
+            }
+        }
+        return contents;
     }
 
     private static void deleteTree(Path root) throws IOException {

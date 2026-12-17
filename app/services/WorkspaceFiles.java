@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -49,6 +50,8 @@ public final class WorkspaceFiles {
     private WorkspaceFiles() {}
 
     private static final String LOG_CATEGORY = "agent";
+
+    private static final AtomicInteger personaWritesToFailForTest = new AtomicInteger();
 
     /**
      * Workspace-file cache (JCLAW-202). Caffeine's atomic size-bound eviction closes the
@@ -354,14 +357,22 @@ public final class WorkspaceFiles {
         if (relative.isEmpty() || PROTECTED_ROOT_FILES.contains(relative)) return DeleteOutcome.PROTECTED;
         if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return DeleteOutcome.MISSING;
 
-        deleteRecursively(target);
-        fileCache.invalidate(agentName + "/" + relative);
-        invalidateWorkspaceSize();
+        try {
+            deleteRecursively(target);
+        } finally {
+            // A removal that fails partway has still removed most of the subtree.
+            fileCache.invalidate(agentName + "/" + relative);
+            invalidateWorkspaceSize();
+        }
         EventLogger.info(LOG_CATEGORY, "Deleted workspace entry %s/%s".formatted(agentName, relative));
         return DeleteOutcome.DELETED;
     }
 
-    /** Depth-first removal. {@link Files#walk} does not follow symlinks, so a link is unlinked, not chased. */
+    /**
+     * Depth-first removal that goes on past an entry it cannot delete and then throws the first such failure, so one
+     * stuck file leaves only itself and its parents behind. {@link Files#walk} does not follow symlinks, so a link is
+     * unlinked, not chased.
+     */
     private static void deleteRecursively(Path target) throws IOException {
         if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
             Files.delete(target);
@@ -371,7 +382,15 @@ public final class WorkspaceFiles {
         try (Stream<Path> walk = Files.walk(target)) {
             paths = walk.sorted(Comparator.reverseOrder()).toList();
         }
-        for (var path : paths) Files.delete(path);
+        IOException first = null;
+        for (var path : paths) {
+            try {
+                Files.delete(path);
+            } catch (IOException e) {
+                if (first == null) first = e;
+            }
+        }
+        if (first != null) throw first;
     }
 
     /**
@@ -617,6 +636,64 @@ public final class WorkspaceFiles {
 
     public static void resetWorkspace(String agentName) {
         writeWorkspaceFiles(agentName, true);
+    }
+
+    /**
+     * The workspace of an agent the ambient transaction creates. Unlike {@link #createWorkspace}, an I/O error fails
+     * the create, and what this call wrote is removed if the transaction rolls back: the folder when it made it, or
+     * else each file and the {@code skills/} folder it added to the one the name already had, which otherwise stays
+     * as it was.
+     *
+     * @throws UncheckedIOException when the folder or one of its files cannot be written
+     */
+    static void createWorkspaceForNewAgent(String agentName) {
+        // Resolved once the agent's insert is flushed, as save() leaves it: a concurrent create of the name then waits
+        // on the unique index rather than take this create's folder for one the name already had.
+        var dir = workspacePath(agentName);
+        var made = new ArrayList<Path>();
+        // Registered before the write, so a write that fails partway still takes back what it made.
+        Tx.afterCompletion(committed -> {
+            if (!committed) removeWhatTheCreateMade(agentName, made);
+        });
+        try {
+            writeWorkspaceFilesOrThrow(agentName, dir, false, made);
+        } catch (IOException e) {
+            var message = "Failed to create workspace for agent %s: %s".formatted(agentName, e.getMessage());
+            EventLogger.error(LOG_CATEGORY, message);
+            throw new UncheckedIOException(message, e);
+        }
+    }
+
+    // Runs inside the rollback's completion, where a throw would replace the caller's error with its own. In the
+    // order made: a new folder comes first and takes everything in it.
+    private static void removeWhatTheCreateMade(String agentName, List<Path> made) {
+        String failure = null;
+        for (var path : made) {
+            try {
+                if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) deleteRecursively(path);
+            } catch (IOException | UncheckedIOException e) {
+                if (failure == null) failure = e.getMessage();
+            }
+        }
+        if (failure != null) {
+            EventLogger.warn(LOG_CATEGORY, ("Failed to remove what the rolled-back create of agent %s wrote to its "
+                    + "workspace: %s").formatted(agentName, failure));
+        }
+    }
+
+    /**
+     * Test seam: the next {@code writes} persona files a workspace write reaches fail with an I/O error before anything
+     * is written to them; 0 fails none. Process-wide, so it reaches a write made on a thread of its own.
+     */
+    public static void failPersonaWritesForTest(int writes) {
+        personaWritesToFailForTest.set(writes);
+    }
+
+    private static void failPersonaWriteIfAskedForTest(Path path) throws IOException {
+        if (personaWritesToFailForTest.get() > 0
+                && personaWritesToFailForTest.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            throw new IOException("Writing " + path + " failed, as a test asked");
+        }
     }
 
     /**
@@ -885,60 +962,74 @@ public final class WorkspaceFiles {
     }
 
     private static void writeWorkspaceFiles(String agentName, boolean overwrite) {
-        var dir = workspacePath(agentName);
         try {
-            Files.createDirectories(dir);
-            Files.createDirectories(dir.resolve("skills"));
-
-            // Workspace markdown files are injected into the system prompt in the order:
-            // SOUL → IDENTITY → USER → BOOTSTRAP → AGENT. Each file is optional: a missing
-            // or blank file is silently dropped from the prompt, so operators only need
-            // to edit the ones they want to populate.
-
-            // The default agent ships a real soul and identity; every other agent gets
-            // the blank templates to fill in. Only these two differ — USER, BOOTSTRAP
-            // and AGENT are boilerplate for main as well, deliberately: USER.md in
-            // particular must start empty, since shipping a populated one is what
-            // published the operator's personal details before JCLAW-910.
-            var isDefaultAgent = Agent.MAIN_AGENT_NAME.equals(agentName);
-
-            writePersonaFile(agentName, dir, "SOUL.md", isDefaultAgent ? MAIN_SOUL : """
-                    # Soul
-
-                    <!-- Define the psyche and character of the entity described in IDENTITY.md.
-                         This is the philosophical lens through which AGENT.md instructions are
-                         executed. Leave blank to skip. -->
-                    """, overwrite);
-
-            writePersonaFile(agentName, dir, "IDENTITY.md", isDefaultAgent ? MAIN_IDENTITY : """
-                    # Identity
-
-                    Name: %s
-                    """.formatted(agentName), overwrite);
-
-            if (!ownedByServiceAgent(agentName)) {
-                writePersonaFile(agentName, dir, USER_MD, USER_TEMPLATE, overwrite);
-
-                writePersonaFile(agentName, dir, BOOTSTRAP_MD, BOOTSTRAP_TEMPLATE, overwrite);
-            }
-
-            writePersonaFile(agentName, dir, "AGENT.md", """
-                    # Agent Instructions
-
-                    You are a general-purpose agent, configured by your operator to get real
-                    work done on their behalf. Use your tools and skills freely, prefer taking
-                    action over describing it, and report results plainly and honestly.
-
-                    Replace this file with instructions specific to what you want this agent to
-                    do — its job, its domain, and how it should behave.
-                    """, overwrite);
-
-            // A reset rewrites these on disk; the prompt must not keep serving the cached copies.
-            for (var file : PROTECTED_ROOT_FILES) fileCache.invalidate(agentName + "/" + file);
-
+            writeWorkspaceFilesOrThrow(agentName, workspacePath(agentName), overwrite, null);
         } catch (IOException e) {
             EventLogger.error(LOG_CATEGORY, "Failed to create workspace for agent %s: %s"
                     .formatted(agentName, e.getMessage()));
+        }
+    }
+
+    /** {@code made}, when given, records each folder and file this call creates, in the order it creates them. */
+    private static void writeWorkspaceFilesOrThrow(String agentName, Path dir, boolean overwrite,
+                                                   @Nullable List<Path> made) throws IOException {
+        createDirectory(dir, made);
+        createDirectory(dir.resolve("skills"), made);
+
+        // Workspace markdown files are injected into the system prompt in the order:
+        // SOUL → IDENTITY → USER → BOOTSTRAP → AGENT. Each file is optional: a missing
+        // or blank file is silently dropped from the prompt, so operators only need
+        // to edit the ones they want to populate.
+
+        // The default agent ships a real soul and identity; every other agent gets
+        // the blank templates to fill in. Only these two differ — USER, BOOTSTRAP
+        // and AGENT are boilerplate for main as well, deliberately: USER.md in
+        // particular must start empty, since shipping a populated one is what
+        // published the operator's personal details before JCLAW-910.
+        var isDefaultAgent = Agent.MAIN_AGENT_NAME.equals(agentName);
+
+        writePersonaFile(agentName, dir, "SOUL.md", isDefaultAgent ? MAIN_SOUL : """
+                # Soul
+
+                <!-- Define the psyche and character of the entity described in IDENTITY.md.
+                     This is the philosophical lens through which AGENT.md instructions are
+                     executed. Leave blank to skip. -->
+                """, overwrite, made);
+
+        writePersonaFile(agentName, dir, "IDENTITY.md", isDefaultAgent ? MAIN_IDENTITY : """
+                # Identity
+
+                Name: %s
+                """.formatted(agentName), overwrite, made);
+
+        if (!ownedByServiceAgent(agentName)) {
+            writePersonaFile(agentName, dir, USER_MD, USER_TEMPLATE, overwrite, made);
+
+            writePersonaFile(agentName, dir, BOOTSTRAP_MD, BOOTSTRAP_TEMPLATE, overwrite, made);
+        }
+
+        writePersonaFile(agentName, dir, "AGENT.md", """
+                # Agent Instructions
+
+                You are a general-purpose agent, configured by your operator to get real
+                work done on their behalf. Use your tools and skills freely, prefer taking
+                action over describing it, and report results plainly and honestly.
+
+                Replace this file with instructions specific to what you want this agent to
+                do — its job, its domain, and how it should behave.
+                """, overwrite, made);
+
+        // A reset rewrites these on disk; the prompt must not keep serving the cached copies.
+        for (var file : PROTECTED_ROOT_FILES) fileCache.invalidate(agentName + "/" + file);
+    }
+
+    // notExists, not !exists: a folder whose presence cannot be told may be the name's own, so it is not recorded.
+    private static void createDirectory(Path path, @Nullable List<Path> made) throws IOException {
+        if (made != null && Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectories(path);
+            made.add(path);
+        } else {
+            Files.createDirectories(path);
         }
     }
 
@@ -957,9 +1048,13 @@ public final class WorkspaceFiles {
 
     // A template JClaw writes is approved as written. A file already there, from a workspace an agent of the same
     // name left, is approved as the upgrade approves one: when it passes the scan and has no approval yet.
-    private static void writePersonaFile(String agentName, Path dir, String filename, String content, boolean overwrite)
-            throws IOException {
-        if (writeFile(dir.resolve(filename), content, overwrite)) {
+    private static void writePersonaFile(String agentName, Path dir, String filename, String content, boolean overwrite,
+                                         @Nullable List<Path> made) throws IOException {
+        var path = dir.resolve(filename);
+        // Recorded before the write, so a file a failed write leaves half-written goes too.
+        if (made != null && Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) made.add(path);
+        failPersonaWriteIfAskedForTest(path);
+        if (writeFile(path, content, overwrite)) {
             PersonaFileApprovals.approve(agentName, filename, content, PersonaFileVersion.Source.JCLAW);
         } else {
             PersonaFileApprovals.approveFoundFile(agentName, filename);
@@ -1072,11 +1167,9 @@ public final class WorkspaceFiles {
     static void deleteWorkspaceDirectory(String agentName) {
         var dir = workspacePath(agentName);
         if (!Files.exists(dir)) return;
-        try (Stream<Path> paths = Files.walk(dir)) {
-            paths.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.delete(p); } catch (IOException _) { /* best-effort */ }
-            });
-        } catch (IOException e) {
+        try {
+            deleteRecursively(dir);
+        } catch (IOException | UncheckedIOException e) {
             EventLogger.warn(LOG_CATEGORY, "Failed to remove workspace for deleted agent %s: %s"
                     .formatted(agentName, e.getMessage()));
         }

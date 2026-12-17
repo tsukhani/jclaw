@@ -1,7 +1,12 @@
+import models.Agent;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.AgentService;
+import services.EventLogger;
+import services.Tx;
 import services.WorkspaceFiles;
 import services.WorkspaceFiles.DeleteOutcome;
 
@@ -9,7 +14,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -121,6 +128,50 @@ class WorkspaceDeleteTest extends UnitTest {
     void refusesAPathThatEscapesTheWorkspace() {
         assertThrows(SecurityException.class,
                 () -> WorkspaceFiles.deleteWorkspaceEntry(agentName, "../../etc/passwd"));
+    }
+
+    /** The delete goes on past an entry it cannot remove, so the rest of what the operator asked to delete goes. */
+    @Test
+    void aStuckEntryKeepsOnlyItselfAndTheFailureNamesIt() throws IOException {
+        var locked = Files.createDirectories(root.resolve("downloads/locked"));
+        Files.writeString(root.resolve("downloads/sibling.txt"), "goes");
+        Files.writeString(locked.resolve("stuck.txt"), "stays");
+        try {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("r-xr-xr-x"));
+            // chmod is a no-op for root, where everything would go.
+            Assumptions.assumeTrue(!Files.isWritable(locked), "chmod r-x not effective; skipping");
+
+            var thrown = assertThrows(IOException.class,
+                    () -> WorkspaceFiles.deleteWorkspaceEntry(agentName, "downloads"));
+
+            assertEquals(locked.resolve("stuck.txt").toString(), thrown.getMessage());
+            assertFalse(Files.exists(root.resolve("downloads/sibling.txt")));
+            assertEquals("stays", Files.readString(locked.resolve("stuck.txt")));
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    @Test
+    void anAgentDeleteWhoseWorkspaceCannotBeReadDeletesTheAgentAndLogsOneWarning() throws IOException {
+        var agent = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1"));
+        var locked = Files.createDirectories(root.resolve("locked"));
+        try {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
+            // chmod is a no-op for root, where the walk would read the folder and the delete would log nothing.
+            Assumptions.assumeTrue(!Files.isReadable(locked), "chmod 000 not effective; skipping");
+
+            var events = EventLogger.captureForTest(
+                    () -> Tx.run(() -> AgentService.delete(Agent.findById(agent.id))));
+
+            assertNull(Tx.run(() -> Agent.findById(agent.id)));
+            assertEquals(List.of(new EventLogger.Captured("WARN", "agent", null, null,
+                            "Failed to remove workspace for deleted agent %s: java.nio.file.AccessDeniedException: %s"
+                                    .formatted(agentName, locked), null)),
+                    events.stream().filter(event -> "WARN".equals(event.level())).toList());
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     @Test
