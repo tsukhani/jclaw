@@ -58,6 +58,13 @@ function conversationRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
+/** Each body row's cell under the named header, in row order. */
+function column(root: Element, header: string): string[] {
+  const index = [...root.querySelectorAll('thead th')].findIndex(th => th.textContent?.trim() === header)
+  expect(index, header).toBeGreaterThanOrEqual(0)
+  return [...root.querySelectorAll('tbody tr')].map(tr => tr.querySelectorAll('td')[index]!.textContent?.trim() ?? '')
+}
+
 mockNuxtImport('navigateTo', () => navigateToMock)
 
 beforeEach(() => {
@@ -168,69 +175,17 @@ describe('Conversations page — row + icon navigation', () => {
 })
 
 describe('Conversations page — list/pagination/filter init', () => {
-  it('renders the page shell when the conversations list is empty', async () => {
-    // Empty list exercises the total.value === 0 branch in rangeStart and
-    // the v-if=conversations.length=0 empty-state rendering. The DataTable
-    // renders one placeholder row when the data array is empty, so we
-    // assert "no rows with a data-id attribute" rather than zero total
-    // rows — the placeholder is intentionally a tr without that hook.
+  it('shows the first-run landing, not an empty table, when there are no conversations and no filters', async () => {
     registerEndpoint('/api/conversations', listHandler([]))
     const component = await mountSuspended(Conversations)
     await flushPromises()
-    // Mount succeeded — page shell is up. The interesting branch (load
-    // returning 0 rows) was exercised; we don't pin the placeholder
-    // markup since DataTable's internals own that.
-    expect(component.exists()).toBe(true)
+
+    expect(component.get('section h2').text()).toBe('No conversations yet')
+    expect(component.find('input[aria-label="Filter query"]').exists()).toBe(false)
+    expect(component.find('[data-testid="conversation-list"]').exists()).toBe(false)
   })
 
-  it('honors the x-total-count header for pagination math', async () => {
-    // x-total-count of 42 (>>20 default pageSize) drives totalPages = 3
-    // even when the current response only carries 2 rows. registerEndpoint
-    // can't set response headers via the default JSON return, so we use
-    // the function-handler form via event.node.res.setHeader, but mount-
-    // suspended only routes through $fetch — the simpler verification
-    // is that totalPages computation responds to header presence vs
-    // absence in subsequent tests. Here we just sanity-check the mount
-    // doesn't crash on a header-bearing response shape.
-    registerEndpoint('/api/conversations', (event) => {
-      if (getQuery(event).pinned === 'true' || getQuery(event).active === 'true') return []
-      event.node.res.setHeader('x-total-count', '42')
-      return [
-        {
-          id: 201,
-          agentId: 1,
-          agentName: 'main',
-          channelType: 'web',
-          peerId: 'admin',
-          messageCount: 1,
-          preview: 'first',
-          createdAt: '2026-05-01T10:00:00Z',
-          updatedAt: '2026-05-01T10:00:00Z',
-        },
-        {
-          id: 202,
-          agentId: 1,
-          agentName: 'main',
-          channelType: 'web',
-          peerId: 'admin',
-          messageCount: 1,
-          preview: 'second',
-          createdAt: '2026-05-01T10:01:00Z',
-          updatedAt: '2026-05-01T10:01:00Z',
-        },
-      ]
-    })
-    const component = await mountSuspended(Conversations)
-    await flushPromises()
-    // Both rows render even when header total exceeds row count.
-    const rows = component.findAll('tbody tr')
-    expect(rows).toHaveLength(2)
-  })
-
-  it('mounts with a heterogeneous mix of channels and renders all', async () => {
-    // Exercises the row render loop over differing channelType values —
-    // covers branches in the channel-badge / icon resolution that the
-    // homogeneous web-only fixture in setupTwoConversations skips.
+  it('shows each row\'s own channel in the Channel column', async () => {
     registerEndpoint('/api/conversations', listHandler([
       {
         id: 301, agentId: 1, agentName: 'main', channelType: 'web', peerId: 'web-user',
@@ -250,8 +205,7 @@ describe('Conversations page — list/pagination/filter init', () => {
     ]))
     const component = await mountSuspended(Conversations)
     await flushPromises()
-    const rows = component.findAll('tbody tr')
-    expect(rows).toHaveLength(3)
+    expect(column(component.get('[data-testid="conversation-list"]').element, 'Channel')).toEqual(['web', 'telegram', 'slack'])
   })
 
   it('serializes preview text into the row markup', async () => {
@@ -363,6 +317,62 @@ describe('Conversations page — star, pin and rename', () => {
     expect(component.html()).toContain('At most 10 conversations can be pinned')
   })
 
+  it('pin PUTs for an unpinned row and DELETEs for a pinned one, and the row changes section', async () => {
+    const methods: string[] = []
+    const pinned = new Set([102])
+    const all = [conversationRow({ id: 101, preview: 'Invoices' }), conversationRow({ id: 102, preview: 'Roadmap' })]
+    registerEndpoint('/api/conversations', (event: H3Event) => {
+      const query = getQuery(event)
+      if (query.active === 'true') return []
+      const wantPinned = query.pinned === 'true'
+      return all.filter(c => pinned.has(c.id) === wantPinned).map(c => ({ ...c, pinned: pinned.has(c.id) }))
+    })
+    for (const id of [101, 102]) {
+      registerEndpoint(`/api/conversations/${id}/pin`, {
+        method: 'PUT',
+        handler: () => {
+          methods.push(`PUT:${id}`)
+          pinned.add(id)
+          return { status: 'pinned' }
+        },
+      })
+      registerEndpoint(`/api/conversations/${id}/pin`, {
+        method: 'DELETE',
+        handler: () => {
+          methods.push(`DELETE:${id}`)
+          pinned.delete(id)
+          return { status: 'unpinned' }
+        },
+      })
+    }
+
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+    const titles = (testid: string) => component.findAll(`[data-testid="${testid}"] [data-testid="conversation-title"]`)
+      .map(t => t.text())
+    const pinToggle = (testid: string, title: string) => component.findAll(`[data-testid="${testid}"] tbody tr`)
+      .find(tr => tr.find('[data-testid="conversation-title"]').text() === title)!
+      .get('[data-testid="pin-toggle"]')
+    expect(titles('pinned-conversations')).toEqual(['Roadmap'])
+    expect(titles('conversation-list')).toEqual(['Invoices'])
+
+    await pinToggle('conversation-list', 'Invoices').trigger('click')
+    await vi.waitFor(() => expect(titles('pinned-conversations')).toEqual(['Invoices', 'Roadmap']))
+    const pinnedNow = pinToggle('pinned-conversations', 'Invoices')
+    expect([pinnedNow.attributes('aria-pressed'), pinnedNow.attributes('aria-label')]).toEqual(['true', 'Unpin this conversation'])
+
+    await pinToggle('pinned-conversations', 'Roadmap').trigger('click')
+    await vi.waitFor(() => expect(methods).toHaveLength(2))
+    await flushPromises()
+
+    expect(methods).toEqual(['PUT:101', 'DELETE:102'])
+    await vi.waitFor(() => expect(titles('conversation-list')).toEqual(['Roadmap']))
+    expect(titles('pinned-conversations')).toEqual(['Invoices'])
+    const unpinnedNow = pinToggle('conversation-list', 'Roadmap')
+    expect([unpinnedNow.attributes('aria-pressed'), unpinnedNow.attributes('aria-label')]).toEqual(['false', 'Pin this conversation'])
+    expect(navigateToMock).not.toHaveBeenCalled()
+  })
+
   it('rename commits the trimmed name on Enter', async () => {
     let sent: unknown = null
     registerEndpoint('/api/conversations', listHandler([conversationRow({ id: 101, preview: 'Hi' })]))
@@ -393,6 +403,31 @@ describe('Conversations page — star, pin and rename', () => {
     await flushPromises()
 
     expect(sent).toEqual({ name: 'Invoice thread' })
+  })
+
+  it('says when a rename is refused and keeps the old name', async () => {
+    registerEndpoint('/api/conversations', listHandler([conversationRow({ id: 101, preview: 'Hi' })]))
+    registerEndpoint('/api/conversations/101/name', {
+      method: 'PUT',
+      handler: (event) => {
+        setResponseStatus(event, 400)
+        return { code: 'invalid_name', message: 'The name is not valid', template: null }
+      },
+    })
+
+    const component = await mountSuspended(Conversations)
+    await flushPromises()
+
+    await component.find('[data-testid="rename-button"]').trigger('click')
+    await flushPromises()
+    const input = component.find('[data-testid="rename-input"]')
+    const field = input.element as HTMLInputElement
+    field.value = 'Invoice thread'
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(component.get('[role="status"] > span').text()).toBe('Could not rename that conversation.')
+    expect(component.get('[data-testid="conversation-title"]').text()).toBe('Hi')
   })
 
   it('Escape leaves the rename without sending a request', async () => {
@@ -435,12 +470,6 @@ describe('Conversations page — Messages count', () => {
     document.body.querySelectorAll('[data-slot="sheet-content"]').forEach(el => el.remove())
   })
 
-  function messagesColumn(root: Element): string[] {
-    const index = [...root.querySelectorAll('thead th')].findIndex(th => th.textContent?.trim() === 'Messages')
-    expect(index).toBeGreaterThanOrEqual(0)
-    return [...root.querySelectorAll('tbody tr')].map(tr => tr.querySelectorAll('td')[index]!.textContent?.trim())
-  }
-
   it('shows each conversation\'s stored count in the Messages column', async () => {
     registerEndpoint('/api/conversations', listHandler([
       conversationRow({ id: 101, preview: 'Tool-heavy chat', messageCount: 386 }),
@@ -449,7 +478,7 @@ describe('Conversations page — Messages count', () => {
     const component = await mountSuspended(Conversations)
     await flushPromises()
 
-    expect(messagesColumn(component.element)).toEqual(['386', '2'])
+    expect(column(component.get('[data-testid="conversation-list"]').element, 'Messages')).toEqual(['386', '2'])
   })
 
   it('shows the same stored count in the side panel, not the number of rows it loaded', async () => {

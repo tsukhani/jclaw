@@ -107,6 +107,37 @@ describe('BreakerControl', () => {
     expect(posted).toEqual({ name: 'llm:openrouter' })
   })
 
+  it('cancelling the confirmation isolates nothing', async () => {
+    let trips = 0
+    let changed = 0
+    registerEndpoint('/api/breakers/trip', {
+      method: 'POST',
+      handler: () => {
+        trips += 1
+        return breaker({ state: 'OPEN', reason: 'MANUAL_TRIP', manual: true })
+      },
+    })
+    const wrapper = await mountSuspended(harness(breaker(), () => changed++))
+    await wrapper.find('button[aria-label="Isolate openrouter"]').trigger('click')
+    await flushPromises()
+
+    // An earlier test's harness is still mounted, and its ConfirmDialog opens on the same request: this test's is last.
+    const dialogs = document.body.querySelectorAll('[role="dialog"]')
+    const dialog = dialogs[dialogs.length - 1]!
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe('Isolate openrouter?')
+    const cancelButton = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => (b.textContent ?? '').trim() === 'Cancel')
+    expect(cancelButton, 'the dialog offers Cancel').toBeTruthy()
+    // A danger dialog opens on Cancel, so an Enter pressed once too often isolates nothing.
+    expect(document.activeElement).toBe(cancelButton)
+    cancelButton!.click()
+    await flushPromises()
+
+    expect(trips).toBe(0)
+    expect(changed).toBe(0)
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0)
+  })
+
   it('restores a breaker that is not serving without asking first', async () => {
     let posted: Record<string, unknown> | null = null
     let changed = 0

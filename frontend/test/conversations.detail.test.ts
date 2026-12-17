@@ -131,10 +131,13 @@ describe('Conversation detail page', () => {
   it('renders the conversation identity', async () => {
     setupApi()
     const c = await mountPage()
-    expect(c.text()).toContain('Quarterly report draft')
-    expect(c.text()).toContain('main-agent')
-    expect(c.text()).toContain('telegram')
-    expect(c.text()).toContain('12345')
+    expect(c.get('h1').text()).toBe('Quarterly report draft')
+    // stats() folds the narrow no-break space some locales put before AM/PM into a plain one.
+    const shown = (iso: string) => new Date(iso).toLocaleString().replace(/\s+/g, ' ')
+    expect(stats(c)).toMatchObject({
+      Channel: 'telegram', Agent: 'main-agent', Peer: '12345',
+      Created: shown(CONVO.createdAt), Updated: shown(CONVO.updatedAt),
+    })
   })
 
   it('shows the stored count of every saved row under Messages, not the number of rows it loaded (JF-1075)',
@@ -286,6 +289,16 @@ describe('Conversation detail page', () => {
     expect(c.text()).not.toContain('tok/s')
   })
 
+  it('leaves an untimed turn, and a timed one with no output, out of the average speed', async () => {
+    setupApi({ messages: [
+      msg({ id: 1, usage: PRICED_USAGE }),
+      msg({ id: 2, usage: { ...PRICED_USAGE, durationMs: 0 } }),
+      msg({ id: 3, usage: { ...PRICED_USAGE, completion: 0 } }),
+    ] })
+    const c = await mountPage()
+    expect(stats(c)['Avg speed']).toBe('50.0 tok/s')
+  })
+
   // ─────── model-switch divider ─────────────────────────────────────────────
 
   it('marks the turn where the model changed mid-conversation', async () => {
@@ -325,6 +338,24 @@ describe('Conversation detail page', () => {
     const c = await mountPage()
     expect(c.text()).toContain('Switched to ollama-cloud/kimi-k2.5')
   })
+
+  it('draws no switch divider between routed turns, which change model by design, but does when a turn leaves the router',
+    async () => {
+      const routed = (model: string) => ({
+        ...PRICED_USAGE, modelId: model, route: { class: 'chat', provider: 'ollama-cloud', model, reason: 'short prompt' },
+      })
+      setupApi({ messages: [
+        msg({ id: 1, usage: routed('a') }),
+        msg({ id: 2, usage: routed('b') }),
+        msg({ id: 3, usage: { ...PRICED_USAGE, modelId: 'c', modelProvider: 'openrouter' } }),
+      ] })
+      const c = await mountPage()
+
+      expect(c.findAll('span[title^="Auto router"]').map(s => s.text().replace(/\s+/g, ' ')))
+        .toEqual(['· ollama-cloud/a (auto: Chat)', '· ollama-cloud/b (auto: Chat)'])
+      expect(c.findAll('span.whitespace-nowrap').map(s => s.text()).filter(t => t.startsWith('Switched to')))
+        .toEqual(['Switched to openrouter/c'])
+    })
 
   // ─────── summaries ────────────────────────────────────────────────────────
 
@@ -485,26 +516,45 @@ describe('Conversation detail page', () => {
       captured = b
       return 'blob:mock'
     })
-    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: vi.fn() })
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const revokeUrl = vi.fn()
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: revokeUrl })
+    let downloaded: string | null = null
+    let href: string | null = null
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded = this.download
+      href = this.href
+    })
 
-    await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
-      .trigger('click')
-    await flushPromises()
+    // A red assertion must not leave URL stubbed for the tests after this one.
+    try {
+      await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
+        .trigger('click')
+      await flushPromises()
 
-    expect(createUrl).toHaveBeenCalledOnce()
-    const markdown = await captured!.text()
-    expect(markdown).toContain('# Quarterly report draft')
-    expect(markdown).toContain('- **Channel:** telegram')
-    expect(markdown).toContain('- **Agent:** main-agent')
-    expect(markdown).toContain('## user')
-    expect(markdown).toContain('Draft the report')
-    expect(markdown).toContain('## assistant')
-    expect(markdown).toContain('Here is the draft.')
-    expect(clickSpy).toHaveBeenCalledOnce()
-
-    clickSpy.mockRestore()
-    vi.unstubAllGlobals()
+      expect(createUrl).toHaveBeenCalledOnce()
+      expect(downloaded).toBe('conversation-7.md')
+      expect(href).toBe('blob:mock')
+      expect(revokeUrl).toHaveBeenCalledWith('blob:mock')
+      const markdown = await captured!.text()
+      expect(markdown.slice(0, markdown.indexOf('---\n'))).toBe([
+        '# Quarterly report draft',
+        '',
+        '- **Channel:** telegram',
+        '- **Agent:** main-agent',
+        '- **Peer:** 12345',
+        `- **Created:** ${new Date(CONVO.createdAt).toLocaleString()}`,
+        `- **Updated:** ${new Date(CONVO.updatedAt).toLocaleString()}`,
+        '',
+        '',
+      ].join('\n'))
+      const turns = markdown.split('---\n')[1]!.split(/^## /m).slice(1).map(t => t.replace(/ — .*\n\n/, '|').trim())
+      expect(turns).toEqual(['user|Draft the report', 'assistant|Here is the draft.'])
+      expect(clickSpy).toHaveBeenCalledOnce()
+    }
+    finally {
+      clickSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('shows a request steered into a reply in the operator\'s words under its form, as the chat does, and exports it so',
