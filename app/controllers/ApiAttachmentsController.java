@@ -1,11 +1,16 @@
 package controllers;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import models.MessageAttachment;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.AgentService;
 import services.AttachmentService;
+import services.ConversationService;
 import utils.ApiResponses;
 import utils.HttpKeys;
 import utils.ServedFiles;
@@ -16,6 +21,7 @@ import java.nio.file.Path;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
+import static utils.GsonHolder.GSON;
 
 /**
  * Download endpoint for persisted chat-message attachments (JCLAW-279).
@@ -84,7 +90,8 @@ public class ApiAttachmentsController extends Controller {
      * row is kept (with {@code deleted=true}) so the chat UI can show a "deleted
      * from workspace" marker on reload, preserving the prompt/provenance as a
      * permanent record. Idempotent: deleting an already-deleted attachment is a
-     * no-op success.
+     * no-op success. Every view open on its conversation hears of a delete on the
+     * {@code attachment.deleted} bus event, and of a no-op nothing.
      *
      * @param uuid the attachment's client-facing key
      */
@@ -95,12 +102,23 @@ public class ApiAttachmentsController extends Controller {
     public static void deleteAttachment(String uuid) {
         var att = MessageAttachment.findByUuid(uuid);
         if (att == null) notFound();
-        if (!att.deleted) {
-            AttachmentService.deleteImageFile(att);
-            att.deleted = true;
-            att.save();
-        }
+        AttachmentService.markDeleted(att);
         ok();
+    }
+
+    /**
+     * GET /api/conversations/{id}/deleted-attachments — the uuids of the conversation's deleted attachments, oldest
+     * first, which a view reads when its event bus reconnects: the bus replays none of the deletes it missed.
+     *
+     * @param id the conversation's id
+     */
+    @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = String.class))))
+    @Operation(summary = "List the uuids of a conversation's attachments deleted from the workspace, oldest first")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the chat's views catching up on deletes; an agent reads each attachment's state from /messages")
+    public static void deletedInConversation(Long id) {
+        if (ConversationService.findById(id) == null) notFound();
+        renderJSON(GSON.toJson(AttachmentService.deletedUuids(id)));
     }
 
     /**

@@ -112,6 +112,22 @@ describe('useChatMessageActions', () => {
     expect(att.deleted).toBe(true)
   })
 
+  // JF-934: a delete that fails changes no view, this tab's included.
+  it('deleteAttachment the server fails leaves the attachment shown as present', async () => {
+    registerEndpoint('/api/attachments/att-2', {
+      method: 'DELETE',
+      handler: (event: H3Event) => {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal', message: 'boom' }
+      },
+    })
+    const att = { uuid: 'att-2', deleted: false } as unknown as Parameters<UseChatMessageActions['deleteAttachment']>[0]
+    const messages = shallowRef<Message[]>([msg({ id: 11, attachments: [att] })])
+    const { api } = await mountActions({ messages })
+    await api.deleteAttachment(att)
+    expect(messages.value[0]!.attachments).toEqual([{ uuid: 'att-2', deleted: false }])
+  })
+
   it('editUserMessage loads the text back into the composer and resizes', async () => {
     const input = ref('')
     const el = { focus: vi.fn(), setSelectionRange: vi.fn(), scrollIntoView: vi.fn(), value: '' } as unknown as HTMLTextAreaElement

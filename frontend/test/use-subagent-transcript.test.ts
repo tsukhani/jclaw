@@ -947,3 +947,96 @@ describe('useSubagentTranscript lookback reads', () => {
     wrapper.unmount()
   })
 })
+
+// JF-934: a delete made in the chat, or in another tab, reaches the panel on the bus, whatever its row's age.
+describe('useSubagentTranscript — an attachment deleted elsewhere', () => {
+  /** A child conversation whose pictures sit on a row ten minutes older than its newest, before any read's window. */
+  function oldPictures(): Row[] {
+    return [
+      row(1, { role: 'user', content: 'draw a cat and a dog', createdAt: at(0) }),
+      row(2, { content: 'Here they are.', createdAt: at(1), attachments: [image('cat'), { ...image('dog'), deleted: true }] }),
+      callRow(3, 'c1', { createdAt: at(600) }),
+      resultRow(4, 'c1', { createdAt: at(605) }),
+    ]
+  }
+
+  function serveDeleted(convoId: number, answer: () => string[] | 'fail') {
+    const reads = { count: 0 }
+    registerEndpoint(`/api/conversations/${convoId}/deleted-attachments`, async (event) => {
+      reads.count++
+      const result = answer()
+      if (result !== 'fail') return result
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal', message: 'boom' }
+    })
+    return reads
+  }
+
+  it('shows it deleted at once on a running panel, though no read would cover its row, and reads no row', async () => {
+    const server = serve(130, oldPictures())
+    const { api, wrapper } = await mountTranscript(130, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    const reply = api.messages.value[1]!
+    const revision = api.revision.value
+
+    emit('attachment.deleted', { conversationId: 130, uuid: 'cat' })
+
+    expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }, { ...image('dog'), deleted: true }])
+    expect(api.messages.value[1]).toBe(reply)
+    expect(api.revision.value).toBe(revision + 1)
+    await settle()
+    expect(server.asked).toEqual(['offset 0'])
+    wrapper.unmount()
+  })
+
+  it('changes nothing for a delete in another conversation, of an attachment it does not hold, or of one already deleted', async () => {
+    serve(131, oldPictures())
+    const { api, wrapper } = await mountTranscript(131, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    const revision = api.revision.value
+
+    emit('attachment.deleted', { conversationId: 1131, uuid: 'cat' })
+    emit('attachment.deleted', { conversationId: 131, uuid: 'owl' })
+    emit('attachment.deleted', { conversationId: 131, uuid: 'dog' })
+    emit('attachment.deleted', null)
+
+    expect(api.messages.value[1]!.attachments).toEqual([image('cat'), { ...image('dog'), deleted: true }])
+    expect(api.revision.value).toBe(revision)
+    wrapper.unmount()
+  })
+
+  it('reads the deletes it missed when the bus reconnects, which its rows read does not reach', async () => {
+    const server = serve(132, oldPictures())
+    const reads = serveDeleted(132, () => ['dog', 'cat'])
+    const { api, wrapper } = await mountTranscript(132, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    const reply = api.messages.value[1]!
+
+    for (const open of [...bus.opens]) open()
+
+    await vi.waitFor(() => expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }, { ...image('dog'), deleted: true }]))
+    expect(reads.count).toBe(1)
+    await settle()
+    expect(server.asked).toEqual(['offset 0', 'after 2'])
+    wrapper.unmount()
+  })
+
+  it('changes nothing when the read on reconnect fails', async () => {
+    serve(133, oldPictures())
+    serveDeleted(133, () => 'fail')
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { api, wrapper } = await mountTranscript(133, 'COMPLETED')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    const revision = api.revision.value
+
+    for (const open of [...bus.opens]) open()
+
+    await vi.waitFor(() => expect(errors.mock.calls.map(call => call[0])).toContain('Failed to read the deleted attachments:'))
+    await settle()
+    expect(api.messages.value[1]!.attachments).toEqual([image('cat'), { ...image('dog'), deleted: true }])
+    expect(api.revision.value).toBe(revision)
+    errors.mockRestore()
+    wrapper.unmount()
+  })
+})

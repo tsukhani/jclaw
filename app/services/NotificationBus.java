@@ -52,6 +52,10 @@ public class NotificationBus {
      *  reads them ({@link SubagentRegistry#childRowsSaved}). Payload carries {@code runId} and
      *  {@code childConversationId}. */
     public static final String BUS_SUBAGENT_RUN_ROWS = "subagentrun.rows";
+    /** An attachment's bytes were deleted from the workspace (JF-934), so every view showing it, a chat tab or a subagent's
+     *  transcript, marks it deleted however old its row is. Payload carries {@code conversationId}, its message's, and
+     *  {@code uuid}. */
+    public static final String BUS_ATTACHMENT_DELETED = "attachment.deleted";
     /** A conversation's queue went from idle to busy or back, or a message joined, left or moved in its queue
      *  (JF-202), which {@link ConversationTopics} reads a turn's end from, and on which the Conversations page reads
      *  which conversations are running (JF-1189), and a chat's Side list its sides (JF-233), again. A chat page reads its

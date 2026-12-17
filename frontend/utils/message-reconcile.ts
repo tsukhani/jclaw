@@ -314,6 +314,10 @@ function syncHydratedFields(shown: Message, fresh: Message, prior: Map<string, P
   }
   const prevAttachments = shown.attachments ?? []
   const nextAttachments = fresh.attachments ?? []
+  // Nothing takes `deleted` back, so a read begun before a delete it lands after must not show the attachment again.
+  for (const att of nextAttachments) {
+    if (prevAttachments.some(p => p.deleted && p.uuid === att.uuid)) att.deleted = true
+  }
   if (!sameAttachments(prevAttachments, nextAttachments)) {
     shown.attachments = nextAttachments
     changed = true

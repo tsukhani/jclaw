@@ -6,6 +6,7 @@ import models.Message;
 import models.MessageAttachment;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import play.db.jpa.JPA;
 import services.transcription.LlmAudio;
 import services.video.FrameSampler;
 import utils.AppClock;
@@ -315,6 +316,28 @@ public final class AttachmentService {
         } catch (IOException | UncheckedIOException | SecurityException e) {
             Logger.warn("Failed to delete attachment file %s: %s", att.uuid, e.getMessage());
         }
+    }
+
+    /**
+     * Frees {@code att}'s bytes and flags its row deleted, and once that commits tells every view of its conversation
+     * ({@link NotificationBus#BUS_ATTACHMENT_DELETED}); false, with nothing done or told, when it already was.
+     */
+    public static boolean markDeleted(MessageAttachment att) {
+        if (att.deleted) return false;
+        deleteImageFile(att);
+        att.deleted = true;
+        att.save();
+        NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_ATTACHMENT_DELETED,
+                Map.of("conversationId", att.message.conversation.id, "uuid", att.uuid));
+        return true;
+    }
+
+    /** The uuids of {@code conversationId}'s attachments deleted from the workspace, oldest first. */
+    public static List<String> deletedUuids(Long conversationId) {
+        return JPA.em().createQuery("SELECT a.uuid FROM MessageAttachment a WHERE a.message.conversation.id = :c"
+                        + " AND a.deleted = true ORDER BY a.id", String.class)
+                .setParameter("c", conversationId)
+                .getResultList();
     }
 
     /**

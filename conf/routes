@@ -295,6 +295,8 @@ POST    /api/chat/upload                        ApiChatController.uploadChatFile
 GET     /api/attachments/{uuid}                 ApiAttachmentsController.download
 # Delete an attachment's bytes from the workspace, retaining the record (JCLAW-209)
 DELETE  /api/attachments/{uuid}                 ApiAttachmentsController.deleteAttachment
+# The uuids of a conversation's deleted attachments, for a view whose event bus reconnected (JF-934)
+GET     /api/conversations/{id}/deleted-attachments ApiAttachmentsController.deletedInConversation
 
 # Conversations API
 GET     /api/conversations                      ApiConversationsController.listConversations

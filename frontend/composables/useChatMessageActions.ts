@@ -1,5 +1,7 @@
 import { nextTick, ref, triggerRef, type Ref, type ShallowRef } from 'vue'
 import type { Message, MessageAttachment, ToolCall } from '~/types/api'
+import { useAttachmentDeletions } from '~/composables/useAttachmentDeletions'
+import { markAttachmentsDeleted } from '~/utils/attachment-deletions'
 import { includedOf } from '~/utils/included-answer'
 import { isSteered, wordsOf } from '~/utils/steered-message'
 
@@ -8,7 +10,8 @@ import { isSteered, wordsOf } from '~/utils/steered-message'
  * from pages/chat.vue). Copy, delete, edit, regenerate, and the thinking /
  * tool-call collapse toggles — everything the ChatMessage row emits back up.
  * Mutates the conversation's messages shallowRef in place (with triggerRef,
- * since it's shallow) and talks to the message/attachment DELETE endpoints;
+ * since it's shallow) and talks to the message/attachment DELETE endpoints,
+ * marking deleted too each attachment another view deletes (useAttachmentDeletions);
  * regenerate/edit reach into the composer (input + autoResize) and the stream
  * (sendMessage), which are injected.
  */
@@ -233,6 +236,10 @@ export function useChatMessageActions(deps: UseChatMessageActionsDeps): UseChatM
     att.deleted = true
     triggerRef(messages)
   }
+
+  useAttachmentDeletions(() => selectedConvoId.value, (uuids) => {
+    if (markAttachmentsDeleted(messages.value, uuids)) triggerRef(messages)
+  })
 
   async function editUserMessage(msg: Message) {
     if (streaming.value) return

@@ -432,6 +432,23 @@ describe('reconcileWindow', () => {
       expect(reply.attachments).toBe(before)
       expect(merged.changed).toBe(false)
     })
+
+    // A read begun before another view's delete committed can land after the view marked it (JF-934).
+    it('stays deleted when a read made before its delete says it is not', () => {
+      const { reply, merged } = mergeInto({ deleted: true }, { deleted: false })
+      const before = reply.attachments
+
+      expect(reply.attachments).toBe(before)
+      expect(reply.attachments).toEqual([{ ...video, deleted: true }])
+      expect(merged.changed).toBe(false)
+    })
+
+    it('stays deleted while taking the other fields a read made before its delete brings', () => {
+      const { reply, merged } = mergeInto({ deleted: true }, { sizeBytes: 2048 })
+
+      expect(reply.attachments).toEqual([{ ...video, sizeBytes: 2048, deleted: true }])
+      expect(merged.changed).toBe(true)
+    })
   })
 
   it('gives a shown call the round text its saved row brings, as the merge at a turn\'s end does (JF-568)', () => {

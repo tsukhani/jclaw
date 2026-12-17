@@ -1,3 +1,5 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -9,6 +11,8 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.AtomicDirSwap;
+import services.AttachmentService;
+import services.NotificationBus;
 import services.Tx;
 
 import java.io.IOException;
@@ -17,6 +21,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Functional HTTP tests for {@code ApiAttachmentsController.download}
@@ -452,6 +458,124 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         assertIsOk(DELETE("/api/attachments/" + uuid));
         // A second delete on the already-deleted row is still a no-op success.
         assertIsOk(DELETE("/api/attachments/" + uuid));
+    }
+
+    // ===== Every view open on the conversation hears of a delete (JF-934) =====
+
+    /** The {@code attachment.deleted} events published while {@code action} runs, each as its payload. */
+    private static List<Map<String, Object>> deletedEventsDuring(Runnable action) {
+        var heard = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_ATTACHMENT_DELETED.equals(type)) heard.add(data);
+        });
+        try {
+            action.run();
+        } finally {
+            unsubscribe.run();
+        }
+        return List.copyOf(heard);
+    }
+
+    private static Long conversationOf(String uuid) {
+        return Tx.run(() -> MessageAttachment.findByUuid(uuid).message.conversation.id);
+    }
+
+    @Test
+    void deletingAnAttachmentTellsEveryViewItsConversationAndUuid() throws Exception {
+        login();
+        var uuid = seedAttachment("att-agent-del-event", java.util.UUID.randomUUID().toString(),
+                "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, true);
+
+        var heard = deletedEventsDuring(() -> assertIsOk(DELETE("/api/attachments/" + uuid)));
+
+        assertEquals(List.of(Map.of("conversationId", conversationOf(uuid), "uuid", uuid)), heard);
+    }
+
+    @Test
+    void deletingAnAlreadyDeletedAttachmentTellsNoView() throws Exception {
+        login();
+        var uuid = seedAttachment("att-agent-del-again", java.util.UUID.randomUUID().toString(),
+                "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, true);
+        assertIsOk(DELETE("/api/attachments/" + uuid));
+
+        var heard = deletedEventsDuring(() -> assertIsOk(DELETE("/api/attachments/" + uuid)));
+
+        assertEquals(List.of(), heard);
+    }
+
+    @Test
+    void deletingAnUnknownAttachmentTellsNoView() {
+        login();
+
+        var heard = deletedEventsDuring(() ->
+                assertEquals(404, DELETE("/api/attachments/" + java.util.UUID.randomUUID()).status.intValue()));
+
+        assertEquals(List.of(), heard);
+    }
+
+    @Test
+    void aDeleteThatRollsBackTellsNoViewAndKeepsTheAttachment() throws Exception {
+        var uuid = seedAttachment("att-agent-del-rollback", java.util.UUID.randomUUID().toString(),
+                "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, false);
+
+        var heard = deletedEventsDuring(() -> assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            assertTrue(AttachmentService.markDeleted(MessageAttachment.findByUuid(uuid)));
+            throw new IllegalStateException("the write after the delete failed");
+        })));
+
+        assertEquals(List.of(), heard);
+        assertFalse(Tx.run(() -> MessageAttachment.findByUuid(uuid).deleted));
+    }
+
+    @Test
+    void deletedAttachmentsListsExactlyTheConversationsDeletedOnesInOrder() throws Exception {
+        login();
+        var first = seedAttachment("att-agent-list", java.util.UUID.randomUUID().toString(),
+                "one.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1}, true);
+        var conversationId = conversationOf(first);
+        var kept = addAttachment(conversationId, "kept.png");
+        var second = addAttachment(conversationId, "two.png");
+        var elsewhere = seedAttachment("att-agent-list-other", java.util.UUID.randomUUID().toString(),
+                "other.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1}, true);
+        assertEquals("[]", GET("/api/conversations/" + conversationId + "/deleted-attachments").out.toString());
+
+        for (var uuid : List.of(second, first, elsewhere)) assertIsOk(DELETE("/api/attachments/" + uuid));
+
+        var response = GET("/api/conversations/" + conversationId + "/deleted-attachments");
+        assertIsOk(response);
+        var expected = new JsonArray();
+        expected.add(first);
+        expected.add(second);
+        assertEquals(expected, JsonParser.parseString(response.out.toString()));
+        assertFalse(Tx.run(() -> MessageAttachment.findByUuid(kept).deleted));
+    }
+
+    @Test
+    void deletedAttachmentsOfAnUnknownConversationIs404() {
+        login();
+        assertEquals(404, GET("/api/conversations/987654321/deleted-attachments").status.intValue());
+    }
+
+    @Test
+    void deletedAttachmentsRequiresAuth() {
+        assertEquals(401, GET("/api/conversations/1/deleted-attachments").status.intValue());
+    }
+
+    /** A second attachment on the conversation's message, with no file behind it; returns its uuid. */
+    private static String addAttachment(Long conversationId, String filename) {
+        return Tx.run(() -> {
+            Message carrier = Message.find("conversation.id = ?1 ORDER BY id ASC", conversationId).first();
+            var att = new MessageAttachment();
+            att.message = carrier;
+            att.uuid = java.util.UUID.randomUUID().toString();
+            att.originalFilename = filename;
+            att.storagePath = carrier.conversation.agent.name + "/attachments/" + conversationId + "/" + att.uuid + ".png";
+            att.mimeType = "image/png";
+            att.sizeBytes = 1;
+            att.kind = MessageAttachment.KIND_IMAGE;
+            att.save();
+            return att.uuid;
+        });
     }
 
     // --- asciiSafeFilename helper (reflection) ---
