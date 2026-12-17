@@ -1209,28 +1209,53 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
         var accumulator = new StreamAccumulator();
         // A stop after the failover's canceled() check, before the fallback's stream registers its cancel, settles the
-        // call in the primary's failure, and that cancel then settles it again in "Stream canceled before it was read".
+        // call in the failure it failed over from, and that cancel then settles it again in "Stream canceled before it
+        // was read".
         var settledOnce = new AtomicBoolean();
         Consumer<Exception> settle = e -> {
             if (!settledOnce.compareAndSet(false, true)) return;
             accumulator.error = e;
             accumulator.markComplete();
         };
+        // The failover runs on the primary's stream thread or a thread of its own, neither carrying the turn's trace nor
+        // its span.
+        var trace = LatencyTrace.current();
+        var callerContext = Context.current();
+        Consumer<Exception> failOver = failure -> {
+            // The primary's cancel does nothing once its failure settled it, a refused call never had one, and the
+            // reshape can wait a minute on a transcript, so until the fallback's stream takes over, a stop settles it.
+            accumulator.cancelWith(() -> settle.accept(failure));
+            // Unsettled, the call would hold its turn until the turn is stopped, so every way out settles it.
+            Runnable toFallback = () -> {
+                try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
+                    var request = fallback.request(messages);
+                    // A turn stopped while its request was reshaped would spend the fallback's admission.
+                    if (request == null || accumulator.canceled()) {
+                        settle.accept(failure);
+                        return;
+                    }
+                    var fallbackProvider = fallback.provider();
+                    fallbackProvider.streamInto(accumulator,
+                            LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
+                            request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
+                            fallbackFailure -> settle.accept(carryingPrimary(fallbackFailure, failure)));
+                } catch (RuntimeException e) {
+                    EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
+                    if (!accumulator.complete) settle.accept(failure);
+                }
+            };
+            // A reshape can wait on a model, such as a caption's, which would hold the turn's thread past its stop, and
+            // a stalled stream's failure arrives on the one stall sweeper every stream shares.
+            if (fallback.reshape() == null) toFallback.run();
+            else Thread.ofVirtual().name("llm-failover").start(toFallback);
+        };
         if (admission == null) {
             var refused = LlmResilience.openBreakerFailure(primary.config().name());
             EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                     primary.config().name(), fallback.describe(), refused.getMessage()));
-            var request = fallback.request(messages);
-            if (request == null) {
-                settle.accept(refused);
-                return accumulator;
-            }
-            return fallback.provider().chatStreamAccumulate(fallback.modelId(), request, tools, onToken, onReasoning,
-                    maxTokens, thinkingMode, channel);
+            failOver.accept(refused);
+            return accumulator;
         }
-        // The failure arrives on the stream's own thread, which carries neither the turn's trace nor its span.
-        var trace = LatencyTrace.current();
-        var callerContext = Context.current();
         primary.streamInto(accumulator, admission, model, messages, tools, onToken, onReasoning, maxTokens,
                 thinkingMode, channel, failure -> {
                     if (accumulator.deltaSent || accumulator.canceled()) {
@@ -1241,32 +1266,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
                             primary.config().name(), fallback.describe(), failure.getMessage()));
                     accumulator.forgetUnseenAttempt();
-                    // The primary's own cancel does nothing once its failure settled it, and the reshape can wait a
-                    // minute on a transcript, so until the fallback's stream takes over, a stop settles the call.
-                    accumulator.cancelWith(() -> settle.accept(failure));
-                    // Unsettled, the call would hold its turn until the turn is stopped, so every way out settles it.
-                    Runnable failOver = () -> {
-                        try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
-                            var request = fallback.request(messages);
-                            // A turn stopped while its request was reshaped would spend the fallback's admission.
-                            if (request == null || accumulator.canceled()) {
-                                settle.accept(failure);
-                                return;
-                            }
-                            var fallbackProvider = fallback.provider();
-                            fallbackProvider.streamInto(accumulator,
-                                    LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
-                                    request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
-                                    fallbackFailure -> settle.accept(carryingPrimary(fallbackFailure, failure)));
-                        } catch (RuntimeException e) {
-                            EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
-                            if (!accumulator.complete) settle.accept(failure);
-                        }
-                    };
-                    // A reshape can wait on a model, such as a caption's, and a stalled stream's failure arrives on the
-                    // one stall sweeper every stream shares.
-                    if (fallback.reshape() == null) failOver.run();
-                    else Thread.ofVirtual().name("llm-failover").start(failOver);
+                    failOver.accept(failure);
                 });
         return accumulator;
     }

@@ -1759,6 +1759,44 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aStopWhileTheFallbacksRequestIsReshapedBehindTheOpenPrimaryEndsTheTurnsWaitWithinASecondInTheRefusal()
+            throws Exception {
+        LlmResilience.breakerFor(provider).trip();
+        var agent = seedConversation("web").agent;
+        var flag = new AtomicBoolean();
+        var reshaping = new CountDownLatch(1);
+        var reshaped = new CountDownLatch(1);
+        var failingOver = new AtomicReference<Thread>();
+        var call = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var fallback = new LlmProvider.Fallback(Objects.requireNonNull(ProviderRegistry.get(fallbackProvider)),
+                FALLBACK_MODEL).sending(messages -> {
+                    failingOver.set(Thread.currentThread());
+                    reshaping.countDown();
+                    awaitWithin(reshaped, Duration.ofSeconds(30));
+                    return messages;
+                });
+        try {
+            var waited = madeAndWaitedOn(() -> {
+                call.set(readCall(fallback));
+                return call.get();
+            }, flag, agent, _ -> {
+                assertTrue(reshaping.await(30, TimeUnit.SECONDS),
+                        "test precondition: the breaker turned the call away and the fallback's request is being built");
+                TurnCancellation.cancel(flag);
+            }, Duration.ofSeconds(1));
+
+            assertEquals(new Waited(false, List.of(STREAM_CANCELED)), waited);
+            assertEquals("Circuit breaker for " + provider + " was opened by the operator: not calling it until it is "
+                    + "restored", Objects.requireNonNull(call.get().error()).getMessage(),
+                    "the stop ended the call in the breaker's refusal");
+        } finally {
+            reshaped.countDown();
+        }
+        assertTrue(Objects.requireNonNull(failingOver.get()).join(Duration.ofSeconds(10)), "the failover gave up");
+        assertEquals(List.of(), models(), "a call stopped while its fallback's request was built asks no provider");
+    }
+
+    @Test
     void aStopThatLandsAtTheErrorRepliesCommitEndsTheTurnStoppedWithItsReplyUnsaved() throws Exception {
         var convo = seedConversation("web");
         var reached = new CountDownLatch(1);
@@ -2137,6 +2175,11 @@ class StreamingTurnEngineTest extends UnitTest {
         void run() throws Exception;
     }
 
+    /** What a test does once the thread that waits on a call has started. */
+    private interface OnceStarted {
+        void run(Thread waiting) throws Exception;
+    }
+
     /**
      * {@code CancellationManager.awaitAccumulatorOrCancel}, package-private in agents, waiting on {@code call} on a
      * virtual thread. With {@code whileParked}, that runs once the thread parks on the call with no timeout, and the
@@ -2144,6 +2187,20 @@ class StreamingTurnEngineTest extends UnitTest {
      */
     private static Waited waitOnTheCall(LlmProvider.StreamAccumulator call, AtomicBoolean flag, Agent agent,
                                         @Nullable WhileParked whileParked, Duration within) throws Exception {
+        return madeAndWaitedOn(() -> call, flag, agent, whileParked == null ? null : waiting -> {
+            assertEquals(Thread.State.WAITING, parkedOnItsCall(waiting), "the wait parks on its call with no timeout");
+            whileParked.run();
+        }, within);
+    }
+
+    /**
+     * {@code makeCall} and then {@link #waitOnTheCall}'s wait on the call it returns, on one virtual thread, as a turn's
+     * thread makes its call and waits on it. With {@code onceStarted}, that runs given the thread, and the thread must
+     * end within {@code within} of it; without, within {@code within} of its start.
+     */
+    private static Waited madeAndWaitedOn(Supplier<LlmProvider.StreamAccumulator> makeCall, AtomicBoolean flag,
+                                          Agent agent, @Nullable OnceStarted onceStarted, Duration within)
+            throws Exception {
         var wait = CancellationManager.class.getDeclaredMethod("awaitAccumulatorOrCancel",
                 LlmProvider.StreamAccumulator.class, AtomicBoolean.class, Agent.class, String.class,
                 AgentRunner.StreamingCallbacks.class);
@@ -2154,17 +2211,13 @@ class StreamingTurnEngineTest extends UnitTest {
         EventLogger.captureMatchingForTest(e -> agent.name.equals(e.agentId()), log -> {
             var waiting = Thread.ofVirtual().start(() -> {
                 try {
-                    live.set((Boolean) wait.invoke(null, call, flag, agent, "web", new Tab().callbacks()));
+                    live.set((Boolean) wait.invoke(null, makeCall.get(), flag, agent, "web", new Tab().callbacks()));
                 } catch (Throwable e) {
                     failure.set(e);
                 }
             });
             try {
-                if (whileParked != null) {
-                    assertEquals(Thread.State.WAITING, parkedOnItsCall(waiting),
-                            "the wait parks on its call with no timeout");
-                    whileParked.run();
-                }
+                if (onceStarted != null) onceStarted.run(waiting);
                 assertTrue(waiting.join(within), "the wait ended within " + within);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

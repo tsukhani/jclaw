@@ -248,18 +248,87 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     @Test
-    void anOpenPrimarySendsTheSecondaryTheRequestItsFallbackReshapes() throws Exception {
+    void anOpenPrimarySendsTheSecondaryTheRequestItsFallbackReshapesOffTheCallersThread() throws Exception {
         var primary = streamingProvider("jf838-open-primary", "from-primary");
         var secondary = streamingProvider("jf838-open-secondary", "from-secondary");
         LlmResilience.breakerFor("jf838-open-primary").trip();
-        var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
-                .sending(_ -> List.of(ChatMessage.user("reshaped")));
+        var reshapedOn = new AtomicReference<String>();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            reshapedOn.set(Thread.currentThread().getName());
+            return List.of(ChatMessage.user("reshaped from " + messages.size()));
+        });
 
         var accumulator = streamVia(primary, fallback);
 
         assertNull(accumulator.error());
         assertEquals("from-secondary", accumulator.content());
-        assertEquals(sentMessages(ChatMessage.user("reshaped")), messages(server(secondary)));
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(sentMessages(ChatMessage.user("reshaped from 1")), messages(server(secondary)));
+        assertEquals("llm-failover", reshapedOn.get(), "a reshape may wait on a model, so it gets a thread of its own");
+    }
+
+    @Test
+    void anOpenPrimarysStreamStoppedWhileItsFallbackRequestIsBuiltEndsAtTheStopInTheRefusalAndAsksNoSecondary()
+            throws Exception {
+        var primary = streamingProvider("jf1022-stopped-primary", "from-primary");
+        var secondary = streamingProvider("jf1022-stopped-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf1022-stopped-primary").trip();
+        // Its next admission is its one trial call, which a canceled stream hands back as a success that closes it.
+        var secondaryBreaker = halfOpenOnNextCall("jf1022-stopped-secondary");
+        var reshaping = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var failingOver = new AtomicReference<Thread>();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(messages -> {
+            failingOver.set(Thread.currentThread());
+            reshaping.countDown();
+            awaitOrFail(stopped);
+            return messages;
+        });
+
+        LlmProvider.StreamAccumulator accumulator;
+        try {
+            accumulator = startedWithin(Duration.ofSeconds(1), primary, fallback);
+            assertTrue(reshaping.await(10, TimeUnit.SECONDS), "the reshape began");
+            accumulator.cancel();
+            assertTrue(accumulator.awaitCompletion(1_000), "the stop ended the call while its fallback's request was built");
+        } finally {
+            stopped.countDown();
+        }
+
+        assertTrue(failingOver.get().join(Duration.ofSeconds(10)), "the failover gave up once the reshape returned");
+        var error = assertInstanceOf(LlmException.ManuallyIsolated.class, accumulator.error());
+        assertEquals("Circuit breaker for jf1022-stopped-primary was opened by the operator: not calling it until it is "
+                + "restored", error.getMessage());
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount(), "a call stopped during the reshape asks nobody else");
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 0, 0, 0, CircuitBreaker.Reason.MANUAL_TRIP),
+                secondaryBreaker.stats(), "a call stopped during the reshape takes no admission from the secondary");
+    }
+
+    @Test
+    void anOpenPrimarysFailoverThatBreaksBeforeItsStreamStartsEndsInTheRefusalRatherThanHoldingTheCall()
+            throws Exception {
+        var primary = streamingProvider("jf1022-broken-primary", "from-primary");
+        var secondary = streamingProvider("jf1022-broken-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf1022-broken-primary").trip();
+        // Costing a request with a missing message throws on the failover's own thread, before any stream exists.
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback")
+                .sending(_ -> Collections.singletonList((ChatMessage) null));
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("Failing over to jf1022-broken-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ManuallyIsolated.class, accumulator.get().error());
+        assertEquals("Circuit breaker for jf1022-broken-primary was opened by the operator: not calling it until it is "
+                + "restored", error.getMessage());
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(1, events.size(), "the break is logged: " + events);
+        assertTrue(events.getFirst().message().startsWith(
+                "Failing over to jf1022-broken-secondary / x-fallback broke off: java.lang.NullPointerException"),
+                events.getFirst().message());
     }
 
     @Test
@@ -434,6 +503,16 @@ class LlmStreamFailoverTest extends UnitTest {
                 _ -> { }, _ -> { }, null, null, null);
         assertTrue(accumulator.awaitCompletion(10_000), "the stream should settle well inside 10s");
         return accumulator;
+    }
+
+    /** The call {@code chatStreamAccumulateWithFailover} starts, which must return within {@code within}. */
+    private static LlmProvider.StreamAccumulator startedWithin(Duration within, LlmProvider primary,
+                                                               LlmProvider.Fallback fallback) throws InterruptedException {
+        var started = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var starting = Thread.ofVirtual().start(() -> started.set(LlmProvider.chatStreamAccumulateWithFailover(primary,
+                fallback, "x", List.of(ChatMessage.user("hi")), null, _ -> { }, _ -> { }, null, null, null)));
+        assertTrue(starting.join(within), "the call returned while its fallback's request was still being built");
+        return started.get();
     }
 
     private LlmProvider.StreamAccumulator streamOrFail(LlmProvider primary, @Nullable LlmProvider secondary) {
