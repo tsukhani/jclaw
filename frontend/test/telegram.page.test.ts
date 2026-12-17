@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { createFetchError } from 'ofetch'
 import { clearNuxtData } from '#app'
 import { nextTick } from 'vue'
+import type { H3Event } from 'h3'
 import Telegram from '~/pages/channels/telegram.vue'
 
 // JCLAW-339: the webhook URL is base + the fixed /api/webhooks/telegram/{id} path.
@@ -12,6 +14,16 @@ import Telegram from '~/pages/channels/telegram.vue'
 // Tailscale Funnel (or a public origin), else blank.
 
 const AGENT = { id: 1, name: 'main', enabled: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
+
+// A binding save that gets no response at all, as when JClaw is down; `sent` keeps the body it carried.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[] }))
+mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
+  if (unreachable.save && url === '/api/channels/telegram/bindings' && opts?.method === 'POST') {
+    unreachable.sent.push(opts.body)
+    return Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
+  }
+  return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
+})
 
 function binding(overrides: Record<string, unknown> = {}) {
   return {
@@ -318,6 +330,447 @@ describe('Telegram page — a failed binding switch (JCLAW-1221)', () => {
       await c.find('button[aria-label="Enable binding"]').trigger('click')
       await vi.waitFor(() => expect(c.find('[data-testid="api-error"]').exists()).toBe(true))
       expect(c.find('[data-testid="api-error"]').text()).toContain('/api/channels/telegram/bindings/9')
+    }
+    finally {
+      off()
+    }
+  })
+})
+
+describe('the binding form says why a save was refused (JF-1190)', () => {
+  const LIST = '/api/channels/telegram/bindings'
+  // Shaped as ApiErrorTemplates writes each code's envelope.
+  const TOKEN_CONFLICT = {
+    type: 'error',
+    code: 'bot_token_conflict',
+    message: 'A binding with this bot token already exists',
+    template: {
+      whatBroke: 'That bot token is already bound to another agent.',
+      whatToCheck: 'A token drives exactly one binding; check which agent already holds it.',
+      howToRetry: 'Release the existing binding, or use a different bot token.',
+    },
+  }
+  const TOKEN_CONFLICT_LINES = [
+    'A binding with this bot token already exists',
+    'What broke — That bot token is already bound to another agent.',
+    'What to check — A token drives exactly one binding; check which agent already holds it.',
+    'How to retry — Release the existing binding, or use a different bot token.',
+  ]
+  const INVALID_REQUEST_TEMPLATE = {
+    whatBroke: 'The request was not in a form the server could accept.',
+    whatToCheck: 'The message above names the field or value that was refused.',
+    howToRetry: 'Correct that value and submit again.',
+  }
+  const invalidRequestLines = (message: string) => [
+    message,
+    'What broke — The request was not in a form the server could accept.',
+    'What to check — The message above names the field or value that was refused.',
+    'How to retry — Correct that value and submit again.',
+  ]
+  // agent_already_bound has no row of its own until JF-1214, so the server sends the fallback template.
+  const AGENT_BOUND = {
+    type: 'error',
+    code: 'agent_already_bound',
+    message: 'Agent \'main\' is already bound to another Telegram binding',
+    template: {
+      whatBroke: 'The operation did not complete.',
+      whatToCheck: 'Open Logs and find the matching entry — it carries the technical detail this message deliberately omits.',
+      howToRetry: 'Retry the operation.',
+    },
+  }
+  const AGENT_BOUND_LINES = [
+    'Agent \'main\' is already bound to another Telegram binding',
+    'What broke — The operation did not complete.',
+    'What to check — Open Logs and find the matching entry — it carries the technical detail this message deliberately omits.',
+    'How to retry — Retry the operation.',
+  ]
+  const CREATE_BODY = {
+    agentId: 1,
+    telegramUserId: '878224171',
+    transport: 'POLLING',
+    replyToMode: null,
+    errorReplyPolicy: null,
+    notifierCooldownMs: null,
+    enabled: true,
+    botToken: '123456:ABC-DEF',
+    webhookBaseUrl: null,
+    webhookSecret: null,
+  }
+  const EDIT_BODY = {
+    agentId: 1,
+    telegramUserId: '878224171',
+    transport: 'POLLING',
+    replyToMode: null,
+    errorReplyPolicy: null,
+    notifierCooldownMs: null,
+    webhookBaseUrl: null,
+    webhookSecret: null,
+  }
+  const PROBE_FAILED = 'Probe request failed — check server logs.'
+
+  function stub(url: string, method: 'POST' | 'PUT', reply: (event: H3Event) => unknown) {
+    const sent: unknown[] = []
+    const off = registerEndpoint(url, {
+      method,
+      handler: async (event) => {
+        const { readBody } = await import('h3')
+        sent.push(await readBody(event))
+        return reply(event)
+      },
+    })
+    return { sent, off }
+  }
+
+  function refusing(status: number, body: unknown) {
+    return async (event: H3Event) => {
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, status)
+      return body
+    }
+  }
+
+  function held() {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { gate, release }
+  }
+
+  const alerts = (c: VueWrapper) => c.findAll('[data-testid="api-error"]')
+  const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
+  const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
+  const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save' || b.text() === 'Saving…')!
+
+  async function openCreate(c: VueWrapper) {
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    await c.find('#binding-bot-token').setValue('123456:ABC-DEF')
+    await c.find('#binding-agent').setValue('main')
+    await c.find('#binding-agent').trigger('input')
+    await nextTick()
+    await c.findAll('button').find(b => b.text().includes('gpt-4.1'))!.trigger('mousedown')
+    await nextTick()
+    await c.find('#binding-user-id').setValue('878224171')
+  }
+
+  async function openEdit(c: VueWrapper) {
+    await c.find('[aria-label="Edit binding"]').trigger('click')
+    await nextTick()
+  }
+
+  async function mountPage() {
+    const c = await mountSuspended(Telegram)
+    await flushPromises()
+    return c
+  }
+
+  it('shows the token conflict when a new binding is refused, and keeps the form open', async () => {
+    // Another agent's binding, so the list GET has a card to serve beside the POST stub.
+    bindingsResponse = [binding({ id: 9, agentId: 2, agentName: 'helper', transport: 'POLLING' })]
+    const { sent, off } = stub(LIST, 'POST', refusing(409, TOKEN_CONFLICT))
+    try {
+      const c = await mountPage()
+      expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(1)
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([CREATE_BODY])
+      expect(alertLines(c)).toEqual(TOKEN_CONFLICT_LINES)
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the token conflict when an edit to another bot token is refused', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { sent, off } = stub(`${LIST}/7`, 'PUT', refusing(409, TOKEN_CONFLICT))
+    try {
+      const c = await mountPage()
+      await openEdit(c)
+      await c.find('[aria-label="Edit botToken"]').trigger('click')
+      await c.find('#binding-bot-token').setValue('654321:XYZ')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([{ ...EDIT_BODY, botToken: '654321:XYZ' }])
+      expect(alertLines(c)).toEqual(TOKEN_CONFLICT_LINES)
+      expect(formTitle(c)).toBe('Edit binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows why a cooldown of zero was refused', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const message = 'notifierCooldownMs must be a positive number of milliseconds'
+    const { sent, off } = stub(`${LIST}/7`, 'PUT', refusing(400, {
+      type: 'error', code: 'invalid_request', message, template: INVALID_REQUEST_TEMPLATE,
+    }))
+    try {
+      const c = await mountPage()
+      await openEdit(c)
+      await c.find('#binding-notifier-cooldown').setValue('0')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([{ ...EDIT_BODY, notifierCooldownMs: 0 }])
+      expect(alertLines(c)).toEqual(invalidRequestLines(message))
+      expect(formTitle(c)).toBe('Edit binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the agent conflict with the fallback template when the agent was bound meanwhile', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(409, AGENT_BOUND))
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([CREATE_BODY])
+      expect(alertLines(c)).toEqual(AGENT_BOUND_LINES)
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows why an edit was refused when its agent was disabled meanwhile', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const message = 'agentId must reference an enabled agent'
+    const { sent, off } = stub(`${LIST}/7`, 'PUT', refusing(400, {
+      type: 'error', code: 'invalid_request', message, template: INVALID_REQUEST_TEMPLATE,
+    }))
+    try {
+      const c = await mountPage()
+      await openEdit(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([EDIT_BODY])
+      expect(alertLines(c)).toEqual(invalidRequestLines(message))
+      expect(formTitle(c)).toBe('Edit binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and status when an edited binding was deleted elsewhere', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { sent, off } = stub(`${LIST}/7`, 'PUT', refusing(404, '<html><body>Not found</body></html>'))
+    try {
+      const c = await mountPage()
+      await openEdit(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([EDIT_BODY])
+      expect(alertLines(c)).toEqual(['[PUT] "/api/channels/telegram/bindings/7": 404'])
+      expect(formTitle(c)).toBe('Edit binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and status when the answer is a 500 page', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(500, '<html><body>Internal Server Error</body></html>'))
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(sent).toEqual([CREATE_BODY])
+      expect(alertLines(c)).toEqual(['[POST] "/api/channels/telegram/bindings": 500'])
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and that nothing answered when the save gets no response', async () => {
+    unreachable.save = true
+    unreachable.sent = []
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(unreachable.sent).toEqual([CREATE_BODY])
+      expect(alertLines(c)).toEqual(['[POST] "/api/channels/telegram/bindings": <no response> fetch failed'])
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      unreachable.save = false
+    }
+  })
+
+  it('drops the refusal once the form is cancelled and opened again', async () => {
+    const { off } = stub(LIST, 'POST', refusing(409, TOKEN_CONFLICT))
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      await c.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
+      await nextTick()
+      await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+      await nextTick()
+      expect(formTitle(c)).toBe('New binding')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('drops the refusal when a card\'s Edit opens the form', async () => {
+    bindingsResponse = [binding({ id: 9, agentId: 2, agentName: 'helper', transport: 'POLLING' })]
+    const { off } = stub(LIST, 'POST', refusing(409, TOKEN_CONFLICT))
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(TOKEN_CONFLICT_LINES))
+      await openEdit(c)
+      expect(formTitle(c)).toBe('Edit binding')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('drops an edit\'s refusal when + New binding opens the form', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { off } = stub(`${LIST}/7`, 'PUT', refusing(409, TOKEN_CONFLICT))
+    try {
+      const c = await mountPage()
+      await openEdit(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(TOKEN_CONFLICT_LINES))
+      await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+      await nextTick()
+      expect(formTitle(c)).toBe('New binding')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('closes the form on a successful save though a probe failed while it waited', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const save = held()
+    const { sent, off } = stub(`${LIST}/7`, 'PUT', async () => {
+      await save.gate
+      return binding({ id: 7, transport: 'POLLING' })
+    })
+    const offProbe = registerEndpoint(`${LIST}/7/test`, { method: 'POST', handler: refusing(502, '<html><body>Bad Gateway</body></html>') })
+    const c = await mountPage()
+    try {
+      await openEdit(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await c.find('[title^="Test binding"]').trigger('click')
+      await vi.waitFor(() => expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED))
+      expect(saveButton(c).text()).toBe('Saving…')
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      save.release()
+      await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
+      expect(alerts(c)).toHaveLength(0)
+      expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED)
+    }
+    finally {
+      save.release()
+      off()
+      offProbe()
+      c.unmount()
+    }
+  })
+
+  it('clears a refusal when the next save starts, replaces it with that save\'s refusal, and closes once a save succeeds', async () => {
+    const second = held()
+    const created = binding({ id: 31, transport: 'POLLING', enabled: true })
+    const replies = [
+      refusing(409, TOKEN_CONFLICT),
+      async (event: H3Event) => {
+        await second.gate
+        return refusing(409, AGENT_BOUND)(event)
+      },
+      () => {
+        bindingsResponse = [created]
+        return created
+      },
+    ]
+    const { sent, off } = stub(LIST, 'POST', event => replies[sent.length - 1]!(event))
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(TOKEN_CONFLICT_LINES))
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      expect(alerts(c)).toHaveLength(0)
+      second.release()
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(AGENT_BOUND_LINES)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
+      expect(sent).toEqual([CREATE_BODY, CREATE_BODY, CREATE_BODY])
+      expect(alerts(c)).toHaveLength(0)
+      expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(1)
+    }
+    finally {
+      second.release()
+      off()
+    }
+  })
+
+  it('leaves the form\'s Save button as it was while a probe runs', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const probe = held()
+    const offProbe = registerEndpoint(`${LIST}/7/test`, {
+      method: 'POST',
+      handler: async () => {
+        await probe.gate
+        return { ...probeResponse, ok: true, transport: 'POLLING', botUsername: 'jclaw_test_bot' }
+      },
+    })
+    const c = await mountPage()
+    try {
+      await openEdit(c)
+      await c.find('[title^="Test binding"]').trigger('click')
+      await vi.waitFor(() => expect(c.find('[title^="Test binding"]').text()).toBe('Testing…'))
+      expect(saveButton(c).text()).toBe('Save')
+      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    }
+    finally {
+      probe.release()
+      offProbe()
+      c.unmount()
+    }
+  })
+
+  it('closes the form, lists the new binding and shows no alert once the save succeeds', async () => {
+    const created = binding({ id: 31, transport: 'POLLING', enabled: true })
+    const { sent, off } = stub(LIST, 'POST', () => {
+      bindingsResponse = [created]
+      return created
+    })
+    try {
+      const c = await mountPage()
+      await openCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(1))
+      expect(sent).toEqual([CREATE_BODY])
+      expect(formTitle(c)).toBeUndefined()
+      expect(alerts(c)).toHaveLength(0)
     }
     finally {
       off()

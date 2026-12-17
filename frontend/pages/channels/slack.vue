@@ -5,7 +5,7 @@ import {
   PencilIcon,
   TrashIcon,
 } from '@heroicons/vue/24/outline'
-import type { Agent, SlackBindingSummary } from '~/types/api'
+import type { Agent, ApiErrorDetails, SlackBindingSummary } from '~/types/api'
 
 // JCLAW-441: structured result of the per-binding health probe
 // (POST /api/channels/slack/bindings/{id}/test) — Slack's auth.test.
@@ -29,9 +29,11 @@ const editing = ref<SlackBindingSummary | null>(null)
 
 const { availableAgents } = useBindingAgents(agents, bindings, editing)
 
-const { mutate, loading: saving } = useApiMutation()
+const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
+// The card's Test probe: apart from the form's mutation, whose error save() reads as its own refusal and whose loading is Save's.
+const { mutate: mutateProbe } = useApiMutation()
 const { confirm } = useConfirm()
 
 interface BindingForm {
@@ -67,7 +69,8 @@ const emptyForm = (): BindingForm => ({
 
 const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
-const errorMessage = ref('')
+// The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
+const formError = ref<ApiErrorDetails | null>(null)
 // JCLAW-458: page-level non-blocking warning shown after a save when the bot token can't list
 // channels for name-based delivery (missing channels:read/groups:read). Dismissible.
 const scopeNotice = ref('')
@@ -146,7 +149,7 @@ function prefillBase() {
 
 function openCreate() {
   form.value = emptyForm()
-  errorMessage.value = ''
+  formError.value = null
   creating.value = true
   editing.value = null
   prefillBase()
@@ -163,7 +166,7 @@ function openEdit(binding: SlackBindingSummary) {
     ownerUserId: binding.ownerUserId ?? '',
     webhookBaseUrl: binding.webhookBaseUrl ?? '',
   }
-  errorMessage.value = ''
+  formError.value = null
   editing.value = binding
   creating.value = false
   prefillBase()
@@ -172,7 +175,7 @@ function openEdit(binding: SlackBindingSummary) {
 function closeModal() {
   creating.value = false
   editing.value = null
-  errorMessage.value = ''
+  formError.value = null
 }
 
 function selectAgent(a: Agent) {
@@ -190,7 +193,7 @@ function onAgentQueryInput() {
 
 async function save() {
   if (!canSave.value) return
-  errorMessage.value = ''
+  formError.value = null
   const url = editing.value
     ? `/api/channels/slack/bindings/${editing.value.id}`
     : '/api/channels/slack/bindings'
@@ -211,14 +214,14 @@ async function save() {
   if (form.value.botToken.trim()) body.botToken = form.value.botToken.trim()
   if (form.value.signingSecret.trim()) body.signingSecret = form.value.signingSecret.trim()
   if (form.value.appToken.trim()) body.appToken = form.value.appToken.trim()
-  const result = await mutate(url, { method, body })
-  if (result === null) {
-    errorMessage.value = 'Save failed — check server logs for details.'
+  const result = await mutate<SlackBindingSummary>(url, { method, body })
+  if (saveError.value) {
+    formError.value = saveError.value
     return
   }
   // JCLAW-458: the binding saved, but surface a non-blocking scope warning if the bot token
   // can't resolve channels by name (the save would otherwise look clean and fail at delivery).
-  scopeNotice.value = (result as { deliveryScopeWarning?: string | null }).deliveryScopeWarning ?? ''
+  scopeNotice.value = result?.deliveryScopeWarning ?? ''
   closeModal()
   refresh()
 }
@@ -252,7 +255,7 @@ const probeResults = ref<Record<number, ProbeResult>>({})
 async function testBinding(binding: SlackBindingSummary) {
   probing.value = new Set(probing.value).add(binding.id)
   try {
-    const result = await mutate<ProbeResult>(
+    const result = await mutateProbe<ProbeResult>(
       `/api/channels/slack/bindings/${binding.id}/test`,
       { method: 'POST' },
     )
@@ -945,12 +948,10 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
         </template>
       </div>
 
-      <p
-        v-if="errorMessage"
-        class="mt-3 text-xs text-red-700 dark:text-red-400"
-      >
-        {{ errorMessage }}
-      </p>
+      <ApiErrorAlert
+        :error="formError"
+        class="mt-3"
+      />
 
       <div class="flex gap-2 mt-4">
         <button

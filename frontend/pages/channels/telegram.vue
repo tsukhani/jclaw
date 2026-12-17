@@ -3,7 +3,7 @@ import {
   PencilIcon,
   TrashIcon,
 } from '@heroicons/vue/24/outline'
-import type { Agent, TelegramBindingSummary } from '~/types/api'
+import type { Agent, ApiErrorDetails, TelegramBindingSummary } from '~/types/api'
 import TelegramChannelDefaults from '~/components/TelegramChannelDefaults.vue'
 
 // JCLAW-378: per-binding setting overrides ride on the binding summary the
@@ -42,9 +42,11 @@ const editing = ref<TelegramBindingSummary | null>(null)
 
 const { availableAgents } = useBindingAgents(agents, bindings, editing)
 
-const { mutate, loading: saving } = useApiMutation()
+const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
+// The card's Test probe: apart from the form's mutation, whose error save() reads as its own refusal and whose loading is Save's.
+const { mutate: mutateProbe } = useApiMutation()
 const { confirm } = useConfirm()
 
 interface BindingForm {
@@ -80,7 +82,8 @@ const emptyForm = (): BindingForm => ({
 
 const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
-const errorMessage = ref('')
+// The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
+const formError = ref<ApiErrorDetails | null>(null)
 
 const filteredAgents = computed(() => {
   const q = form.value.agentQuery.toLowerCase().trim()
@@ -144,7 +147,7 @@ watch(() => form.value.transport, () => enterWebhookMode())
 
 function openCreate() {
   form.value = emptyForm()
-  errorMessage.value = ''
+  formError.value = null
   creating.value = true
   editing.value = null
 }
@@ -164,7 +167,7 @@ function openEdit(binding: TelegramBindingSummary) {
       ? String((binding as BindingWithOverrides).notifierCooldownMs)
       : '',
   }
-  errorMessage.value = ''
+  formError.value = null
   editing.value = binding
   creating.value = false
   enterWebhookMode()
@@ -173,7 +176,7 @@ function openEdit(binding: TelegramBindingSummary) {
 function closeModal() {
   creating.value = false
   editing.value = null
-  errorMessage.value = ''
+  formError.value = null
 }
 
 function selectAgent(a: Agent) {
@@ -191,7 +194,7 @@ function onAgentQueryInput() {
 
 async function save() {
   if (!canSave.value) return
-  errorMessage.value = ''
+  formError.value = null
   const url = editing.value
     ? `/api/channels/telegram/bindings/${editing.value.id}`
     : '/api/channels/telegram/bindings'
@@ -231,9 +234,9 @@ async function save() {
     body.webhookBaseUrl = null
     body.webhookSecret = null
   }
-  const result = await mutate(url, { method, body })
-  if (result === null) {
-    errorMessage.value = 'Save failed — check server logs for details.'
+  await mutate(url, { method, body })
+  if (saveError.value) {
+    formError.value = saveError.value
     return
   }
   closeModal()
@@ -269,7 +272,7 @@ const probeResults = ref<Record<number, ProbeResult>>({})
 async function testBinding(binding: TelegramBindingSummary) {
   probing.value = new Set(probing.value).add(binding.id)
   try {
-    const result = await mutate<ProbeResult>(
+    const result = await mutateProbe<ProbeResult>(
       `/api/channels/telegram/bindings/${binding.id}/test`,
       { method: 'POST' },
     )
@@ -725,12 +728,10 @@ async function testBinding(binding: TelegramBindingSummary) {
         </template>
       </div>
 
-      <p
-        v-if="errorMessage"
-        class="mt-3 text-xs text-red-700 dark:text-red-400"
-      >
-        {{ errorMessage }}
-      </p>
+      <ApiErrorAlert
+        :error="formError"
+        class="mt-3"
+      />
 
       <div class="flex gap-2 mt-4">
         <button
