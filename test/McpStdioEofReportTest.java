@@ -5,6 +5,7 @@ import mcp.transport.McpStdioTransport;
 import mcp.transport.McpTransport;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.CredentialMask;
 import services.EventLogger;
 
 import java.io.IOException;
@@ -96,6 +97,20 @@ class McpStdioEofReportTest extends UnitTest {
                 Map.of("SERVER_SECRET", "s3cr3t-value-123", "MODE", "prod", "WORKDIR", "/tmp/eof-report-dir"),
                 List.of("s3cr3t-value-123", "prod"));
         assertEquals(HEAD + "\nserver refused [redacted] in prod from /tmp/eof-report-dir", report);
+    }
+
+    @Test
+    void aValueOfExactlyEightCharactersIsMaskedAndOneOfSevenIsNot() throws Exception {
+        assertEquals(8, CredentialMask.MIN_CHARS, "the fixtures sit either side of the masking threshold");
+        assertEquals(HEAD + "\na [redacted] b pw7char", reportOf("echo \"a $A b $B\" >&2; exit 1",
+                Map.of("A", "pw8chars", "B", "pw7char"), List.of("pw8chars", "pw7char")));
+    }
+
+    @Test
+    void aSecretHoldingAShorterMaskedValueIsMaskedWhole() throws Exception {
+        assertEquals(HEAD + "\nlogin [redacted] as [redacted]", reportOf("echo \"login $FULL as $SHORT\" >&2; exit 1",
+                Map.of("FULL", "acct-4821-77.k9Rv2xQ", "SHORT", "acct-4821-77"),
+                List.of("acct-4821-77", "acct-4821-77.k9Rv2xQ")));
     }
 
     @Test

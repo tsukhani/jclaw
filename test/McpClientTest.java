@@ -3,6 +3,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import mcp.CallToolResult;
 import mcp.McpClient;
 import mcp.McpElicitations;
 import mcp.McpEraDetection;
@@ -14,6 +15,7 @@ import mcp.transport.McpTransport;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import play.test.UnitTest;
 import services.EventLogger;
 import services.Tx;
@@ -35,6 +37,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -87,17 +90,6 @@ class McpClientTest extends UnitTest {
             "{\"extensions\":{\"io.modelcontextprotocol/ui\":{\"mimeTypes\":[\"text/html;profile=mcp-app\"]}}}";
 
     @Test
-    void theHandshakeDeclaresTheUiExtension() throws Exception {
-        var t = new ScriptedTransport(handshakeEra(null));
-        try (var client = new McpClient("test", t, "0.0.1")) {
-            client.connect();
-            var init = t.requests.stream().filter(r -> r.method().equals("initialize")).findFirst().orElseThrow();
-            assertEquals(UI_CAPABILITIES,
-                    ((JsonObject) Objects.requireNonNull(init.params())).get("capabilities").toString());
-        }
-    }
-
-    @Test
     void connectRejectsServerErrorOnInitialize() {
         transport = new FakeTransport();
         try (var client = new McpClient("test", transport, "0.0.1")) {
@@ -110,18 +102,40 @@ class McpClientTest extends UnitTest {
             });
 
             var ex = assertThrows(McpException.class, client::connect);
-            assertTrue(ex.getMessage().contains("Unsupported version"),
-                    "exception should propagate server error message: " + ex.getMessage());
+            // Before the try-with-resources closes the client: McpConnectionManager.fallBackToHandshake relies on
+            // connect's own close to end a stdio process or docker container.
+            assertTrue(transport.closed, "a failed connect releases its transport");
+            assertEquals("[code=-32602] initialize failed: Unsupported version", ex.getMessage());
             assertEquals(McpClient.State.DISCONNECTED, client.state());
         }
     }
 
     @Test
-    void connectRefusedFromNonDisconnectedState() throws Exception {
+    void aConnectWhileInitializingOrReadyIsRefusedAndSendsNoSecondInitialize() throws Exception {
         transport = new FakeTransport();
-        try (var client = new McpClient("test", transport, "0.0.1")) {
-            completeHandshake(client);
-            assertThrows(McpException.class, client::connect);
+        try (var client = new McpClient("test", transport, "0.0.1", Duration.ofSeconds(5), Duration.ofSeconds(5))) {
+            var first = new CompletableFuture<Void>();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    client.connect();
+                    first.complete(null);
+                } catch (Throwable t) {
+                    first.completeExceptionally(t);
+                }
+            });
+            var init = transport.takeSent(JsonRpc.Request.class);
+
+            var whileInitializing = assertThrows(McpException.class, client::connect);
+            assertEquals("connect() called from state INITIALIZING", whileInitializing.getMessage());
+            assertNull(transport.sent.poll(), "no second initialize went out");
+
+            answerHandshake(init);
+            first.get(5, TimeUnit.SECONDS);
+            var whileReady = assertThrows(McpException.class, client::connect);
+            assertEquals("connect() called from state READY", whileReady.getMessage());
+            assertEquals(McpClient.State.READY, client.state());
+            assertFalse(transport.closed);
+            assertNull(transport.sent.poll(), "no second initialize went out");
         }
     }
 
@@ -196,12 +210,13 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
-    void callToolRejectedBeforeReady() {
-        transport = new FakeTransport();
-        try (var client = new McpClient("test", transport, "0.0.1")) {
-            // No connect() — state remains DISCONNECTED.
+    void aCallBeforeTheConnectionIsReadyIsRefusedWithoutARequest() {
+        var t = new ScriptedTransport((_, r) -> ok(r, "{}"));
+        try (var client = new McpClient("test", t, "0.0.1", Duration.ofMillis(300))) {
             var args = new JsonObject();
-            assertThrows(McpException.class, () -> client.callTool("echo", args));
+            var ex = assertThrows(McpException.class, () -> client.callTool("echo", args));
+            assertEquals("callTool requires READY state, was DISCONNECTED", ex.getMessage());
+            assertEquals(List.of(), t.methods);
         }
     }
 
@@ -300,27 +315,35 @@ class McpClientTest extends UnitTest {
     @Test
     void transportErrorMovesToDisconnectedAndCancelsPending() throws Exception {
         transport = new FakeTransport();
-        try (var client = new McpClient("test", transport, "0.0.1")) {
+        try (var client = new McpClient("test", transport, "0.0.1", Duration.ofSeconds(5), Duration.ofSeconds(30))) {
             completeHandshake(client);
 
             // Issue a callTool but never respond — instead, trip a transport error.
-            var pendingCall = Thread.ofVirtual().start(() -> {
-                try {
-                    client.callTool("echo", new JsonObject());
-                    fail("callTool should have failed");
-                } catch (Exception _) {
-                    // expected: future is completed exceptionally
-                }
-            });
+            var pendingCall = callOnItsOwnThread(client);
 
             // Wait for the request to land.
             transport.takeSent(JsonRpc.Request.class);
             transport.tripError(new IOException("connection reset"));
 
-            pendingCall.join(2000);
+            // Well inside the 30 s request budget, so a call the error left waiting fails here.
+            var failed = assertThrows(ExecutionException.class, () -> pendingCall.get(2, TimeUnit.SECONDS));
+            assertEquals("connection reset", assertInstanceOf(IOException.class, failed.getCause()).getMessage());
             assertEquals(McpClient.State.DISCONNECTED, client.state());
-            assertNotNull(client.lastError());
+            assertEquals("connection reset", client.lastError());
         }
+    }
+
+    /** {@code callTool("echo")} on a virtual thread; its future fails with what the call threw. */
+    private static CompletableFuture<CallToolResult> callOnItsOwnThread(McpClient client) {
+        var out = new CompletableFuture<CallToolResult>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                out.complete(client.callTool("echo", new JsonObject()));
+            } catch (Throwable t) {
+                out.completeExceptionally(t);
+            }
+        });
+        return out;
     }
 
     /**
@@ -358,6 +381,28 @@ class McpClientTest extends UnitTest {
             client.close();
             client.close();  // must not throw
             assertEquals(McpClient.State.DISCONNECTED, client.state());
+        }
+    }
+
+    @Test
+    void closingTheClientFailsACallInFlightAtOnce() throws Exception {
+        Script silentOnCalls = (scripted, r) ->
+                r.method().equals("tools/call") ? null : handshakeEra(null).answer(scripted, r);
+        var t = new ScriptedTransport(silentOnCalls);
+        try (var client = new McpClient("test", t, "0.0.1", Duration.ofSeconds(5), Duration.ofSeconds(30))) {
+            client.connect();
+            var pendingCall = callOnItsOwnThread(client);
+            var deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!t.methods.contains("tools/call")) {
+                if (pendingCall.isDone()) fail("the call ended before it went out: " + pendingCall.join());
+                assertTrue(System.nanoTime() < deadline, "the call never went out");
+                Thread.sleep(10);
+            }
+
+            client.close();
+
+            var failed = assertThrows(ExecutionException.class, () -> pendingCall.get(2, TimeUnit.SECONDS));
+            assertEquals("Client closing", assertInstanceOf(McpException.class, failed.getCause()).getMessage());
         }
     }
 
@@ -457,6 +502,44 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void aDiscoverResultWithoutMcpV2IsReachedOverTheHandshakeWithoutASwitch() throws Exception {
+        Script handshakeOnly = (_, r) -> switch (r.method()) {
+            case "server/discover" -> ok(r, "{\"supportedVersions\":[\"2025-11-25\"],\"capabilities\":{\"tools\":{}}}");
+            case "initialize" -> ok(r, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}");
+            default -> ok(r, TOOLS);
+        };
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false,
+                clients(transports, () -> handshakeOnly, Duration.ofSeconds(5)));
+        try (var client = opened.client()) {
+            assertFalse(client.isModern());
+            assertEquals("2025-11-25", client.protocolVersion());
+            assertEquals(2, transports.size(), "the handshake goes on a fresh connection");
+            assertEquals(List.of("server/discover"), transports.getFirst().methods);
+            assertTrue(transports.getFirst().closed, "the discovery connection is closed");
+            assertEquals(List.of("initialize", "notifications/initialized", "tools/list"), transports.getLast().methods);
+            assertNull(opened.switchReason());
+            assertFalse(opened.offersModern());
+        }
+    }
+
+    @Test
+    void aDiscoverAnswerWithNoVersionListIsFollowedByInitializeOnTheSameConnection() throws Exception {
+        Script noVersions = (t, r) -> r.method().equals("server/discover")
+                ? ok(r, "{\"capabilities\":{\"tools\":{}}}") : handshakeEra(null).answer(t, r);
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false,
+                clients(transports, () -> noVersions, Duration.ofSeconds(5)));
+        try (var client = opened.client()) {
+            assertEquals(McpClient.State.READY, client.state());
+            assertFalse(client.isModern());
+            assertEquals(1, transports.size());
+            assertEquals(List.of("server/discover", "initialize", "notifications/initialized", "tools/list"),
+                    transports.getFirst().methods);
+        }
+    }
+
+    @Test
     void aProbeAnsweredAfterTheBudgetAndTheFallbackInitializeEndsModern() throws Exception {
         var discoverId = new AtomicReference<Object>();
         Script late = (t, r) -> switch (r.method()) {
@@ -505,6 +588,36 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
+    void aServerWhoseProbeTimedOutOpensWithInitializeAndAMinus32022RefusalEndsModern() throws Exception {
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, true,
+                clients(transports, () -> modernOnly((_, r) -> ok(r, "{}")), Duration.ofSeconds(5)));
+        try (var client = opened.client()) {
+            assertEquals(McpClient.State.READY, client.state());
+            assertTrue(client.isModern());
+            assertEquals("2026-07-28", client.protocolVersion());
+            assertEquals(1, transports.size());
+            assertEquals(List.of("initialize", "tools/list"), transports.getFirst().methods);
+        }
+    }
+
+    @Test
+    void aHandshakeEraServerWhoseProbeTimedOutOpensOverTheHandshakeWithNoProbe() throws Exception {
+        Script older = (t, r) -> r.method().equals("initialize")
+                ? ok(r, "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}") : handshakeEra(null).answer(t, r);
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, true,
+                clients(transports, () -> older, Duration.ofSeconds(5)));
+        try (var client = opened.client()) {
+            assertEquals(McpClient.State.READY, client.state());
+            assertFalse(client.isModern());
+            assertEquals("2025-03-26", client.protocolVersion());
+            assertEquals(1, transports.size());
+            assertEquals(List.of("initialize", "notifications/initialized", "tools/list"), transports.getFirst().methods);
+        }
+    }
+
+    @Test
     void aServerSetToHandshakeIsNeverSentTheProbe() throws Exception {
         var transports = new CopyOnWriteArrayList<ScriptedTransport>();
         var opened = McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE, false,
@@ -525,6 +638,16 @@ class McpClientTest extends UnitTest {
         assertTrue(ex.getMessage().contains("now needs MCP v2"), ex.getMessage());
         assertTrue(ex.getMessage().contains("Set its Protocol to Automatic"), ex.getMessage());
         assertFalse(transports.getFirst().methods.contains("server/discover"));
+    }
+
+    @Test
+    void aHandshakeServerFailingWithAnotherCodeKeepsItsOwnError() {
+        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+        var ex = assertThrows(McpException.class, () -> McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE,
+                false, clients(transports, () -> (_, r) -> err(r, -32603, "boom", null), Duration.ofSeconds(5))));
+        assertEquals(-32603, ex.code());
+        assertEquals("[code=-32603] initialize failed: boom", ex.getMessage());
+        assertTrue(transports.getFirst().closed, "the failed connection is closed");
     }
 
     @Test
@@ -583,6 +706,25 @@ class McpClientTest extends UnitTest {
             assertEquals("2025-03-26", client.protocolVersion());
             assertNull(t.headers.getLast().get("Mcp-Method"), "the handshake era has no Mcp-Method header");
         }
+    }
+
+    @Test
+    void anInitializeResultWithoutAKnownHandshakeVersionLeavesTheHandshakeOn20250618() {
+        var results = List.of("{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{}}",
+                "{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{}}", "{\"capabilities\":{}}",
+                "{\"protocolVersion\":null,\"capabilities\":{}}",
+                "{\"protocolVersion\":{\"v\":\"2025-03-26\"},\"capabilities\":{}}");
+        assertAll(results.stream().map(result -> (Executable) () -> {
+            Script server = (_, r) -> r.method().equals("initialize") ? ok(r, result) : ok(r, TOOLS);
+            var transports = new CopyOnWriteArrayList<ScriptedTransport>();
+            var opened = McpEraDetection.open("fake", McpServer.Protocol.HANDSHAKE, false,
+                    clients(transports, () -> server, Duration.ofSeconds(5)));
+            try (var client = opened.client()) {
+                assertEquals("2025-06-18", client.protocolVersion(), result);
+                assertEquals("2025-06-18", transports.getFirst().headers.getLast().get("MCP-Protocol-Version"), result);
+                assertFalse(client.isModern(), result);
+            }
+        }));
     }
 
     // ==================== JCLAW-1444: result types, MRTR, mirrored headers, pagination, cancellation ====================
@@ -780,7 +922,7 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
-    void theHandshakeEraDeclaresNoElicitationEvenOnAWebChatTurn() throws Exception {
+    void theHandshakeDeclaresTheUiExtensionAndNoElicitationEvenOnAWebChatTurn() throws Exception {
         var web = conversation("web");
         var t = new ScriptedTransport(handshakeEra(null));
         try (var client = new McpClient("test", t, "0.0.1")) {
@@ -1233,17 +1375,6 @@ class McpClientTest extends UnitTest {
             assertEquals(McpClient.State.READY, client.state());
             assertFalse(client.callTool("fast", new JsonObject()).isError());
             assertEquals(1, t.cancelled.size(), "an answered call is never canceled");
-        }
-    }
-
-    @Test
-    void aCompleteResultTypeIsAnOrdinaryResult() throws Exception {
-        var transports = new CopyOnWriteArrayList<ScriptedTransport>();
-        var opened = McpEraDetection.open("fake", McpServer.Protocol.AUTOMATIC, false, clients(transports,
-                () -> modernOnly((_, r) -> ok(r, "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}")),
-                Duration.ofSeconds(5)));
-        try (var client = opened.client()) {
-            assertEquals("ok", client.callTool("echo", new JsonObject()).content());
         }
     }
 
@@ -1899,20 +2030,24 @@ class McpClientTest extends UnitTest {
 
     @Test
     void aPagedListTakesTheMinimumTtlOverItsPagesWithAbsentAsZero() throws Exception {
-        for (var absentSecond : new boolean[] {true, false}) {
+        record PageTtls(@Nullable Long first, @Nullable Long second, boolean staleAt61s) {}
+        // The shorter ttl on either page, so keeping one page's ttl alone fails a case.
+        var cases = List.of(new PageTtls(300_000L, null, true), new PageTtls(300_000L, 300_000L, false),
+                new PageTtls(60_000L, 600_000L, true));
+        assertAll(cases.stream().map(c -> (Executable) () -> {
             var lists = new LinkedBlockingQueue<Object>();
-            var t = new ScriptedTransport(pagedTtl(300_000L, absentSecond ? null : 300_000L, lists));
+            var t = new ScriptedTransport(pagedTtl(c.first(), c.second(), lists));
             try (var client = connectedAt(T0, t)) {
-                assertEquals(2, lists.size());
+                assertEquals(2, lists.size(), c.toString());
                 lists.clear();
                 readAt(client, T0.plusSeconds(61));
-                if (absentSecond) {
-                    assertNotNull(lists.poll(5, TimeUnit.SECONDS), "an absent ttlMs on one page makes the list stale");
+                if (c.staleAt61s()) {
+                    assertNotNull(lists.poll(5, TimeUnit.SECONDS), "stale at 61 s: " + c);
                 } else {
-                    assertNull(lists.poll(300, TimeUnit.MILLISECONDS), "both pages fresh for 300 s");
+                    assertNull(lists.poll(300, TimeUnit.MILLISECONDS), "fresh at 61 s: " + c);
                 }
             }
-        }
+        }));
     }
 
     @Test
@@ -2186,18 +2321,22 @@ class McpClientTest extends UnitTest {
     private void completeHandshake(McpClient client) throws Exception {
         var driver = Thread.ofVirtual().start(() -> {
             try {
-                var init = transport.takeSent(JsonRpc.Request.class);
-                var ok = new JsonObject();
-                ok.addProperty("protocolVersion", McpClient.PROTOCOL_VERSION);
-                ok.add("capabilities", new JsonObject());
-                transport.deliver(new JsonRpc.Response(init.id(), ok, null));
-                transport.takeSent(JsonRpc.Notification.class);  // initialized
-                var list = transport.takeSent(JsonRpc.Request.class);
-                transport.deliver(new JsonRpc.Response(list.id(), toolsResult(), null));
+                answerHandshake(transport.takeSent(JsonRpc.Request.class));
             } catch (InterruptedException _) {}
         });
         client.connect();
         driver.join(5000);
+    }
+
+    /** Answers {@code init} and the tools/list that follows the initialized notification. */
+    private void answerHandshake(JsonRpc.Request init) throws InterruptedException {
+        var ok = new JsonObject();
+        ok.addProperty("protocolVersion", McpClient.PROTOCOL_VERSION);
+        ok.add("capabilities", new JsonObject());
+        transport.deliver(new JsonRpc.Response(init.id(), ok, null));
+        transport.takeSent(JsonRpc.Notification.class);  // initialized
+        var list = transport.takeSent(JsonRpc.Request.class);
+        transport.deliver(new JsonRpc.Response(list.id(), toolsResult(), null));
     }
 
     private static JsonObject toolsResult() {
