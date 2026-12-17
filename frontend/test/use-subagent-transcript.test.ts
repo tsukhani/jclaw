@@ -5,7 +5,7 @@ import { defineComponent, h, nextTick, ref, watch } from 'vue'
 import type { Message, MessageAttachment } from '~/types/api'
 import type { SubagentRunStatus } from '~/utils/subagent-status'
 import { hydrateToolCalls } from '~/utils/tool-calls'
-import { useSubagentTranscript, type UseSubagentTranscript } from '~/composables/useSubagentTranscript'
+import { LOOKBACK_READ_PERIOD_MS, useSubagentTranscript, type UseSubagentTranscript } from '~/composables/useSubagentTranscript'
 import { FakeEventSource, fakeConversationStreams } from './conversation-stream'
 
 // The tab's /api/events client: the test hands it events and reconnects, as the server and the browser would.
@@ -51,6 +51,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -79,11 +80,21 @@ function image(uuid: string): MessageAttachment {
 
 // Each test serves its own conversation id: the transcript cache is module-level by design.
 function serve(convoId: number, initial: Row[]) {
-  const server = { rows: [...initial], asked: [] as string[], gate: null as Promise<void> | null, failing: false }
+  const server = {
+    rows: [...initial],
+    asked: [] as string[],
+    /** The ids each answered read carried, in the order of `asked`'s answered entries. */
+    served: [] as number[][],
+    /** When each request of `asked` arrived. */
+    times: [] as number[],
+    gate: null as Promise<void> | null,
+    failing: false,
+  }
   registerEndpoint(`/api/conversations/${convoId}/messages`, async (event) => {
     if (server.gate) await server.gate
     const { getQuery, setResponseStatus } = await import('h3')
     const query = getQuery(event) as Record<string, string>
+    server.times.push(Date.now())
     if (server.failing) {
       server.asked.push(`failed ${query.after ?? query.offset}`)
       setResponseStatus(event, 500)
@@ -91,13 +102,12 @@ function serve(convoId: number, initial: Row[]) {
     }
     // The endpoint's paging: 200 rows unless asked, 500 at most, oldest first, by offset or after a message id.
     const limit = Math.min(Number(query.limit) || 200, 500)
-    if (query.after != null) {
-      server.asked.push(`after ${query.after}`)
-      return structuredClone(server.rows.filter(r => r.id > Number(query.after)).slice(0, limit))
-    }
-    const offset = Number(query.offset) || 0
-    server.asked.push(`offset ${offset}`)
-    return structuredClone(server.rows.slice(offset, offset + limit))
+    const page = query.after != null
+      ? server.rows.filter(r => r.id > Number(query.after)).slice(0, limit)
+      : server.rows.slice(Number(query.offset) || 0, (Number(query.offset) || 0) + limit)
+    server.asked.push(query.after != null ? `after ${query.after}` : `offset ${Number(query.offset) || 0}`)
+    server.served.push(page.map(r => r.id))
+    return structuredClone(page)
   })
   return server
 }
@@ -134,6 +144,23 @@ async function settle() {
   for (let i = 0; i < 5; i++) await flushPromises()
 }
 
+const START = Date.parse('2026-09-13T00:00:00Z')
+
+/** Fake timers from the run's start, so a row saved now carries the time the panel's lookback reads measure from. */
+function fakeClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: START })
+}
+
+/** Lets `ms` pass on the fake clock, then lets every read it started finish. */
+async function wait(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await settle()
+}
+
+function now(): string {
+  return new Date().toISOString()
+}
+
 describe('useSubagentTranscript', () => {
   it('hydrates tool calls and applies the chat page\'s collapse defaults on first load', async () => {
     serve(101, [
@@ -164,7 +191,7 @@ describe('useSubagentTranscript', () => {
     wrapper.unmount()
   })
 
-  it('reads the rows saved since its last read when the bus says its child conversation saved rows, keeping the rows already shown', async () => {
+  it('reads only the rows after the newest it shows when the bus says its child conversation saved rows, keeping the rows already shown', async () => {
     const server = serve(103, [row(1)])
     const { api, wrapper } = await mountTranscript(103, 'RUNNING')
     await vi.waitFor(() => expect(ids(api)).toEqual([1]))
@@ -175,7 +202,8 @@ describe('useSubagentTranscript', () => {
     rowsSaved(103)
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3]))
-    expect(server.asked).toEqual(['offset 0', 'after 0'])
+    expect(server.asked).toEqual(['offset 0', 'after 1'])
+    expect(server.served).toEqual([[1], [2, 3]])
     expect(api.messages.value[0]).toBe(first)
     expect(first.thinkingCollapsed).toBe(false)
     wrapper.unmount()
@@ -236,7 +264,8 @@ describe('useSubagentTranscript', () => {
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3, 4, 5]))
     await settle()
-    expect(server.asked).toEqual(['offset 0', 'after 0', 'after 0'])
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'after 5'])
+    expect(server.served).toEqual([[1], [2, 3, 4, 5], []])
     wrapper.unmount()
   })
 
@@ -264,7 +293,7 @@ describe('useSubagentTranscript', () => {
     await vi.waitFor(() => expect(retried).not.toBeNull())
     await retried
 
-    expect(server.asked).toEqual(['offset 0', 'after 0', 'offset 0'])
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'offset 0'])
     expect(ids(api)).toEqual([1, 2, 3])
     wrapper.unmount()
   })
@@ -298,11 +327,12 @@ describe('useSubagentTranscript', () => {
       '8: c1=c1 result, c2=c2 result, c3=c3 result | a1, a3',
       '10: c4=c4 result | a4',
     ])
-    expect(server.asked).toEqual(['offset 0', ...steps.map(() => 'after 0')])
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'after 2', 'after 3', 'after 4', 'after 6', 'after 7', 'after 8', 'after 9'])
+    expect(server.served.slice(1)).toEqual(steps.map(saved => saved.map(r => r.id)))
     wrapper.unmount()
   })
 
-  it('reads from the newest row a minute older than its newest, so a row that commits below one already read shows in its place', async () => {
+  it('reads, on a lookback, from the newest row a minute older than its newest, so a row that commits below one already read shows in its place', async () => {
     const server = serve(119, [
       row(1, { role: 'user', content: 'go', createdAt: at(0) }),
       callRow(2, 'c1', { createdAt: at(100) }),
@@ -315,10 +345,11 @@ describe('useSubagentTranscript', () => {
     // Row 4 was saved before row 5 and committed after it, as a message sent into the child can race its own round.
     server.rows.splice(3, 0, row(4, { role: 'user', content: 'and this', createdAt: at(159) }))
     server.rows.push(resultRow(6, 'c2', { createdAt: at(170) }))
-    rowsSaved(119)
+    for (const reopen of bus.opens) reopen()
 
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3, 4, 5, 6]))
     expect(server.asked).toEqual(['offset 0', 'after 2'])
+    expect(server.served[1]).toEqual([3, 4, 5, 6])
     expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
     wrapper.unmount()
   })
@@ -326,7 +357,7 @@ describe('useSubagentTranscript', () => {
   it.each([
     ['exactly a minute', 60_000, 'after 2'],
     ['a millisecond under a minute', 59_999, 'after 1'],
-  ])('starts its read at a row %s older than the newest, and not at a newer one', async (_, gap, asked) => {
+  ])('starts a lookback read at a row %s older than the newest, and not at a newer one', async (_, gap, asked) => {
     const convo = 120 + gap
     const newest = 100_000 + gap
     const server = serve(convo, [
@@ -337,28 +368,34 @@ describe('useSubagentTranscript', () => {
     const { api, wrapper } = await mountTranscript(convo, 'RUNNING')
     await vi.waitFor(() => expect(api.loaded.value).toBe(true))
 
-    rowsSaved(convo)
+    for (const reopen of bus.opens) reopen()
 
     await vi.waitFor(() => expect(server.asked).toHaveLength(2))
     expect(server.asked[1]).toBe(asked)
     wrapper.unmount()
   })
 
-  it('shows an attachment the server marks deleted as deleted on a row already shown, at the next read that covers it', async () => {
+  it('shows an attachment the server marks deleted as deleted on a row already shown, at the lookback read a period after the next round', async () => {
+    fakeClock()
     const server = serve(110, [row(1, { role: 'user', content: 'draw a cat' }), row(2, { content: 'Here it is.', attachments: [image('cat')] })])
     const { api, wrapper } = await mountTranscript(110, 'RUNNING')
-    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+    await settle()
     const reply = api.messages.value[1]!
     const revision = api.revision.value
 
     server.rows[1] = { ...server.rows[1]!, attachments: [{ ...image('cat'), deleted: true }] }
     server.rows.push(callRow(3, 'c1'))
     rowsSaved(110)
-
-    await vi.waitFor(() => expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }]))
-    expect(api.messages.value[1]).toBe(reply)
+    await settle()
+    expect(ids(api)).toEqual([1, 2, 3])
+    expect(reply.attachments).toEqual([image('cat')])
     expect(api.revision.value).toBe(revision + 1)
-    expect(server.asked).toEqual(['offset 0', 'after 0'])
+
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    expect(reply.attachments).toEqual([{ ...image('cat'), deleted: true }])
+    expect(api.messages.value[1]).toBe(reply)
+    expect(api.revision.value).toBe(revision + 2)
+    expect(server.asked).toEqual(['offset 0', 'after 2', 'after 0'])
     wrapper.unmount()
   })
 
@@ -395,7 +432,7 @@ describe('useSubagentTranscript', () => {
     await vi.waitFor(() => expect(ids(api)).toEqual([1, 2, 3]))
     expect(api.failed.value).toBe(false)
     // $fetch tries a GET that answers 500 once more before it throws.
-    expect(server.asked).toEqual(['offset 0', 'failed 0', 'failed 0', 'after 0'])
+    expect(server.asked).toEqual(['offset 0', 'failed 2', 'failed 2', 'after 2'])
     wrapper.unmount()
   })
 
@@ -505,5 +542,177 @@ describe('useSubagentTranscript', () => {
     expect(server.asked).toEqual(['offset 0'])
     expect(api.messages.value).toHaveLength(0)
     expect(api.loaded.value).toBe(false)
+  })
+})
+
+// A round's rows commit as one tool round does, a call row then its result; the server sends one event for each commit.
+describe('useSubagentTranscript lookback reads', () => {
+  /** Round `k` of a tool-only child run, saved now: a call row and its result row. */
+  function round(k: number): Row[] {
+    return [callRow(2 * k, `c${k}`, { createdAt: now() }), resultRow(2 * k + 1, `c${k}`, { createdAt: now() })]
+  }
+
+  /** Each request with the second of the run it arrived at. */
+  function timeline(server: ReturnType<typeof serve>) {
+    return server.asked.map((asked, i) => `${(server.times[i]! - START) / 1000}s ${asked}`)
+  }
+
+  it('reads on each round of a long tool-only run only the rows it lacks, and shows the whole transcript at every step', async () => {
+    fakeClock()
+    const server = serve(140, [row(1, { role: 'user', content: 'search thirty things' })])
+    const { api, wrapper } = await mountTranscript(140, 'RUNNING')
+    await settle()
+
+    for (let k = 1; k <= 30; k++) {
+      await wait(4000)
+      const before = server.asked.length
+      server.rows.push(...round(k))
+      rowsSaved(140)
+      await settle()
+      expect(server.asked.slice(before), `round ${k}`).toEqual([`after ${2 * k - 1}`])
+      expect(server.served.at(-1), `round ${k}`).toEqual([2 * k, 2 * k + 1])
+      expect(ids(api), `round ${k}`).toEqual(server.rows.map(r => r.id))
+      expect(placed(api.messages.value), `round ${k}`).toEqual(placed(reload(server.rows)))
+    }
+    wrapper.unmount()
+  })
+
+  it('reads the last minute again at most once a period while rounds go on, once more after the last round, then nothing while the run is quiet', async () => {
+    fakeClock()
+    const server = serve(141, [row(1, { role: 'user', content: 'search thirty things' })])
+    const { wrapper } = await mountTranscript(141, 'RUNNING')
+    await settle()
+
+    for (let k = 1; k <= 30; k++) {
+      await wait(4000)
+      server.rows.push(...round(k))
+      rowsSaved(141)
+      await settle()
+    }
+    await wait(5 * LOOKBACK_READ_PERIOD_MS)
+
+    // Each lookback starts at the newest row a minute older than the newest it shows: round 8 is at 32 s, round 15 at 60 s.
+    const lookbacks = [[34, 'after 0'], [64, 'after 1'], [94, 'after 17'], [124, 'after 31']] as const
+    const rounds = Array.from({ length: 30 }, (_, i) => [4 * (i + 1), `after ${2 * i + 1}`] as const)
+    expect(timeline(server)).toEqual(['0s offset 0', ...[...lookbacks, ...rounds].sort((a, b) => a[0] - b[0]).map(([t, q]) => `${t}s ${q}`)])
+    wrapper.unmount()
+  })
+
+  it('sends its first lookback read one period after a round, and not a millisecond sooner', async () => {
+    fakeClock()
+    const server = serve(142, [row(1)])
+    const { wrapper } = await mountTranscript(142, 'RUNNING')
+    await settle()
+
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(142)
+    await settle()
+    await wait(LOOKBACK_READ_PERIOD_MS - 1)
+    expect(server.asked).toEqual(['offset 0', 'after 1'])
+
+    await wait(1)
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'after 0'])
+    expect(server.served.at(-1)).toEqual([1, 2])
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['with an event of its own', 143, true],
+    ['with no event of its own', 1143, false],
+  ])('shows a row that commits below one it shows, %s, in its place within one period, while the run still runs', async (_, convo, ownEvent) => {
+    fakeClock()
+    const server = serve(convo, [row(1, { role: 'user', content: 'go' }), callRow(2, 'c1'), resultRow(3, 'c1'), callRow(5, 'c2')])
+    const { api, status, wrapper } = await mountTranscript(convo, 'RUNNING')
+    await settle()
+
+    await wait(1000)
+    server.rows.push(resultRow(6, 'c2', { createdAt: now() }))
+    rowsSaved(convo)
+    await settle()
+    // Row 4 was saved before row 5 and commits after both, as a message sent into the child can race its own round.
+    await wait(1000)
+    server.rows.splice(3, 0, row(4, { role: 'user', content: 'and this' }))
+    if (ownEvent) rowsSaved(convo)
+    await settle()
+    expect(ids(api)).toEqual([1, 2, 3, 5, 6])
+
+    await wait(LOOKBACK_READ_PERIOD_MS - 1000)
+    expect(ids(api)).toEqual([1, 2, 3, 4, 5, 6])
+    expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
+    expect(status.value).toBe('RUNNING')
+    expect(timeline(server)).toEqual(['0s offset 0', '1s after 5', ...(ownEvent ? ['2s after 6'] : []), '31s after 0'])
+    wrapper.unmount()
+  })
+
+  it('tries a lookback read that failed again a period later, keeping the rows it shows meanwhile', async () => {
+    fakeClock()
+    const server = serve(144, [row(1)])
+    const { api, wrapper } = await mountTranscript(144, 'RUNNING')
+    await settle()
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(144)
+    await settle()
+
+    server.failing = true
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    expect(api.failed.value).toBe(true)
+    expect(ids(api)).toEqual([1, 2])
+
+    server.failing = false
+    await wait(LOOKBACK_READ_PERIOD_MS - 1)
+    // $fetch tries a GET that answers 500 once more before it throws.
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'failed 0', 'failed 0'])
+    await wait(1)
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'failed 0', 'failed 0', 'after 0'])
+    expect(api.failed.value).toBe(false)
+
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(server.asked).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('sends no lookback read once the run ends, its last read being the whole transcript', async () => {
+    fakeClock()
+    const server = serve(145, [row(1)])
+    const { status, wrapper } = await mountTranscript(145, 'RUNNING')
+    await settle()
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(145)
+    await settle()
+
+    status.value = 'COMPLETED'
+    await settle()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(server.asked).toEqual(['offset 0', 'after 1', 'offset 0'])
+    wrapper.unmount()
+  })
+
+  it('sends no lookback read once unmounted', async () => {
+    fakeClock()
+    const server = serve(146, [row(1)])
+    const { wrapper } = await mountTranscript(146, 'RUNNING')
+    await settle()
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(146)
+    await settle()
+
+    wrapper.unmount()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(server.asked).toEqual(['offset 0', 'after 1'])
+  })
+
+  it('reads the rows an ended run saved after its newest when the bus says so, and no lookback after them', async () => {
+    fakeClock()
+    const server = serve(147, [row(1)])
+    const { api, wrapper } = await mountTranscript(147, 'COMPLETED')
+    await settle()
+
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(147)
+    await settle()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(server.asked).toEqual(['offset 0', 'after 1'])
+    expect(ids(api)).toEqual([1, 2])
+    wrapper.unmount()
   })
 })

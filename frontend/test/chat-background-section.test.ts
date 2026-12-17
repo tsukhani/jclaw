@@ -549,7 +549,7 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     await vi.waitFor(() => expect(linesOf('SUBAGENT#42')).toEqual([['Reply', 'Reading.'], ['Reply', 'Found it.']]))
     expect(linesOf('SUBAGENT#41')).toEqual([['Reply', 'Searching.']])
     expect(firstAsked.map(q => q.offset)).toEqual(['0'])
-    expect(secondAsked.map(q => q.after ?? `offset ${q.offset}`)).toEqual(['offset 0', '0'])
+    expect(secondAsked.map(q => q.after ?? `offset ${q.offset}`)).toEqual(['offset 0', '1'])
     expect(FakeEventSource.all).toEqual([])
   })
 
