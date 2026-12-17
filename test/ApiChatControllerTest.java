@@ -13,8 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.libs.ws.MultipartFormData;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -22,11 +25,19 @@ import services.ConversationTurnStream;
 import services.NotificationBus;
 import services.Tx;
 
+import javax.imageio.ImageIO;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -455,6 +466,58 @@ class ApiChatControllerTest extends FunctionalTest {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
+    }
+
+    @Test
+    void uploadKeepsTheBytesOfTwoFilesThatShareAFileName() throws Exception {
+        // A browser names every pasted image image.png, so two pastes in one message arrive as these two parts.
+        login();
+        var id = createAgent("upload-same-name");
+        var red = png(0xFF0000);
+        var blue = png(0x0000FF);
+        var multipart = new MultipartFormData();
+        multipart.addField("agentId", id, StandardCharsets.UTF_8);
+        multipart.addFile("files", writeInOwnDir("image.png", red));
+        multipart.addFile("files", writeInOwnDir("image.png", blue));
+        var request = newRequest();
+        request.headers.put("content-type", new Http.Header("content-type", multipart.getContentType()));
+
+        var response = POST(request, "/api/chat/upload", MULTIPART_FORM_DATA,
+                new ByteArrayInputStream(multipart.toByteArray()));
+
+        assertIsOk(response);
+        var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files");
+        var staged = new ArrayList<Path>();
+        sent.forEach(e -> staged.add(AgentService.acquireWorkspacePath("upload-same-name",
+                "attachments/staging/" + e.getAsJsonObject().get("attachmentId").getAsString() + ".png")));
+        try {
+            assertEquals(List.of("image.png", "image.png"),
+                    sent.asList().stream().map(e -> e.getAsJsonObject().get("originalFilename").getAsString()).toList());
+            assertEquals(List.of("IMAGE", "IMAGE"),
+                    sent.asList().stream().map(e -> e.getAsJsonObject().get("kind").getAsString()).toList());
+            var encoder = Base64.getEncoder();
+            var stagedBytes = new ArrayList<String>();
+            for (var path : staged) stagedBytes.add(encoder.encodeToString(Files.readAllBytes(path)));
+            assertEquals(List.of(encoder.encodeToString(red), encoder.encodeToString(blue)), stagedBytes);
+        } finally {
+            for (var path : staged) Files.deleteIfExists(path);
+        }
+    }
+
+    private static byte[] png(int rgb) throws IOException {
+        var image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, rgb);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    private static File writeInOwnDir(String name, byte[] bytes) throws IOException {
+        var f = Files.createTempDirectory("chat-upload-same-name").resolve(name).toFile();
+        Files.write(f.toPath(), bytes);
+        f.deleteOnExit();
+        f.getParentFile().deleteOnExit();
+        return f;
     }
 
     // =====================
