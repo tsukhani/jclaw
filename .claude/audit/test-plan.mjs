@@ -17,7 +17,7 @@ const loc = (f) => text(f).split('\n').length - 1
 
 const isJavaTest = (f) => /^test\/[^/]+\.java$/.test(f) && /@Test\b/.test(text(f))
 const isTsTest = (f) => /^frontend\/test\/.+\.(test|spec)\.ts$/.test(f)
-const isJavaCode = (f) => f.startsWith('app/') && f.endsWith('.java') && !f.startsWith('app/com/aspose/')
+const isJavaCode = (f) => f.startsWith('app/') && f.endsWith('.java')
 const isTsCode = (f) => /^frontend\/(components|composables|layouts|pages|plugins|stores|tools|utils|middleware)\/.+\.(ts|vue)$/.test(f)
 
 // Rule checks guard the whole tree rather than a behaviour, so no break in one feature's code is theirs to catch.
