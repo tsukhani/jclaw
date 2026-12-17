@@ -760,7 +760,14 @@ const columns: DataTableColumn<Conversation>[] = [
   {
     accessorKey: 'agentName',
     header: 'Agent',
-    cell: ({ getValue }) => h('span', { class: 'text-fg-primary' }, getValue() as string),
+    // grid-cols-1 is minmax(0, 1fr): the name sets no minimum width, so the table cuts it short before Actions leaves
+    // the window. No fixed cap fits every channel: a WhatsApp row's channel and peer leave it about 60 px at 1280.
+    cell: ({ getValue }) => {
+      const name = getValue() as string
+      return h('span', { class: 'grid grid-cols-1' }, [
+        h('span', { 'class': 'text-fg-primary truncate', 'title': name, 'data-testid': 'agent-name' }, name),
+      ])
+    },
   },
   {
     accessorKey: 'peerId',

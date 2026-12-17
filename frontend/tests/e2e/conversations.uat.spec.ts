@@ -96,6 +96,40 @@ test.describe('UAT-8 conversations', () => {
     }
   })
 
+  test('a long agent name gives way before the Actions column does, on any channel', async ({ page }) => {
+    // A WhatsApp row's channel and peer leave the agent about 60 px at 1280, so no fixed cap fits every channel.
+    const since = new Date(Date.now() - 65_000).toISOString()
+    const row = (id: number, agentName: string, channelType: string, peerId: string) => ({
+      id, agentId: 1, agentName, channelType, peerId, messageCount: 4,
+      preview: 'A long first message that the name column has to truncate', createdAt: since, updatedAt: since,
+      tags: [], running: true, runningSince: since, backgroundGoing: 2,
+    })
+    const agents = ['main', 'a-forty-character-agent-name-for-a-tests', 'a-twenty-five-char-agent1']
+    await page.route(u => u.pathname === '/api/conversations' && u.searchParams.get('active') === 'true', route =>
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'x-total-count': '3' }, body: JSON.stringify([
+        row(990001, agents[0]!, 'web', 'admin'),
+        row(990002, agents[1]!, 'web', 'admin'),
+        row(990003, agents[2]!, 'whatsapp', '601234567890'),
+      ]) }))
+    const running = page.getByTestId('running-conversations')
+    const layout = () => running.evaluate((section) => {
+      const box = section.querySelector('[data-slot="table-container"]')!
+      const cells = [...section.querySelectorAll<HTMLElement>('[data-testid="agent-name"]')]
+      return {
+        overflowPx: box.scrollWidth - box.clientWidth,
+        titles: cells.map(c => c.title),
+        cut: cells.map(c => c.scrollWidth > c.clientWidth),
+      }
+    })
+
+    for (const [width, cut] of [[1280, [false, true, true]], [1400, [false, true, true]], [1920, [false, false, false]]] as const) {
+      await page.setViewportSize({ width, height: 900 })
+      await gotoPage(page, '/conversations')
+      await expect(running.getByTestId('background-badge')).toHaveCount(3)
+      expect(await layout(), `${width} px window`).toEqual({ overflowPx: 0, titles: agents, cut })
+    }
+  })
+
   test('channel facet is accepted by the filter parser', async ({ page }) => {
     await gotoPage(page, '/conversations')
     await applyFilter(page, 'channel:web')
