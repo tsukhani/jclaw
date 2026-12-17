@@ -32,8 +32,6 @@ const { availableAgents } = useBindingAgents(agents, bindings, editing)
 const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
-// The card's Test probe: apart from the form's mutation, whose error save() reads as its own refusal and whose loading is Save's.
-const { mutate: mutateProbe } = useApiMutation()
 const { confirm } = useConfirm()
 
 interface BindingForm {
@@ -277,8 +275,10 @@ const probeResults = ref<Record<number, ProbeResult>>({})
 
 async function testBinding(binding: SlackBindingSummary) {
   probing.value = new Set(probing.value).add(binding.id)
+  // One mutation per call: the form's error is save()'s refusal, and two cards' probes can run at once.
+  const probe = useApiMutation()
   try {
-    const result = await mutateProbe<ProbeResult>(
+    const result = await probe.mutate<ProbeResult>(
       `/api/channels/slack/bindings/${binding.id}/test`,
       { method: 'POST' },
     )
@@ -289,7 +289,7 @@ async function testBinding(binding: SlackBindingSummary) {
         botUserId: null,
         teamId: null,
         teamName: null,
-        error: 'Probe request failed — check server logs.',
+        error: probe.errorDetails.value?.message || null,
       },
     }
     if (result?.ok) refresh() // pick up the freshly cached botUserId/teamId
@@ -570,7 +570,7 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
           </button>
         </div>
         <!-- JCLAW-441: health-probe result. ok → green summary with the bot user
-             + team; not-ok → the Slack error reason. -->
+             + team; not-ok → the error reason. -->
         <div
           v-if="probeResults[b.id]"
           :data-testid="`probe-result-${b.id}`"

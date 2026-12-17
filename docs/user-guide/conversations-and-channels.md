@@ -175,7 +175,7 @@ You need:
 - Your numeric Telegram user id (**telegramUserId**). DM `@userinfobot`, and it replies with it. Save stays disabled until you fill this in.
 - An [agent](/agents) you want this bot to run as.
 
-The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
+The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
 To use the bot in a group, add it to the group. The Main Agent's bot can join a group but ignores every message there (see [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers)), so use a custom agent's bot there. Telegram turns on a bot's privacy mode by default. In privacy mode, a group message reaches the bot only when it replies to one of the bot's messages or is a command: an @mention or a wake word never arrives. To have the bot answer @mentions and wake words, do one of these:
 
@@ -212,7 +212,7 @@ The transport must match the **Socket Mode** switch in the Slack app's own setti
 - To **Events API**: turn Socket Mode off, paste the binding's two Request URLs into **Event Subscriptions** and **Interactivity & Shortcuts**, and check that **signingSecret** matches the Signing Secret under **Basic Information → App Credentials**.
 - To **Socket Mode**: turn Socket Mode on, and give the binding an **appToken** with the `connections:write` scope (**Basic Information → App-Level Tokens**).
 
-Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. A pass also fills in the card's **Bot user**.
+Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. A pass also fills in the card's **Bot user**.
 
 ### WhatsApp
 

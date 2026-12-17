@@ -35,14 +35,21 @@ function binding(overrides: Record<string, unknown> = {}) {
 let bindingsResponse: unknown[] = []
 let tailscaleResponse: Record<string, unknown> = {}
 let wireguardResponse: Record<string, unknown> = {}
-// The next probe response the test endpoint returns (Slack auth.test shape).
+// The next probe response the test endpoint returns (Slack auth.test shape), and how many probes reached it.
 let probeResponse: Record<string, unknown> = {}
+let probeCalls = 0
 
 registerEndpoint('/api/agents', () => [AGENT])
 registerEndpoint('/api/channels/slack/bindings', () => bindingsResponse)
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
 registerEndpoint('/api/wireguard', () => wireguardResponse)
-registerEndpoint('/api/channels/slack/bindings/7/test', { method: 'POST', handler: () => probeResponse })
+registerEndpoint('/api/channels/slack/bindings/7/test', {
+  method: 'POST',
+  handler: () => {
+    probeCalls++
+    return probeResponse
+  },
+})
 
 beforeEach(() => {
   // useFetch caches by URL across mounts; clear so each test re-fetches.
@@ -51,6 +58,7 @@ beforeEach(() => {
   tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
   probeResponse = {}
+  probeCalls = 0
 })
 
 describe('slack bindings page — Request URL + setup (JCLAW-441)', () => {
@@ -304,11 +312,8 @@ describe('slack bindings page — health probe (JCLAW-441)', () => {
     await c.find('[title^="Test binding"]').trigger('click')
     await flushPromises()
     await nextTick()
-    const result = c.find('[data-testid="probe-result-7"]')
-    expect(result.exists()).toBe(true)
-    expect(result.text()).toContain('OK')
-    expect(result.text()).toContain('UBOTOK')
-    expect(result.text()).toContain('Acme')
+    expect(probeCalls).toBe(1)
+    expect(c.find('[data-testid="probe-result-7"]').text()).toBe('OK — connected as UBOTOK in Acme')
   })
 
   it('renders the error reason when the probe reports not-ok', async () => {
@@ -318,9 +323,8 @@ describe('slack bindings page — health probe (JCLAW-441)', () => {
     await c.find('[title^="Test binding"]').trigger('click')
     await flushPromises()
     await nextTick()
-    const result = c.find('[data-testid="probe-result-7"]')
-    expect(result.exists()).toBe(true)
-    expect(result.text()).toContain('invalid_auth')
+    expect(probeCalls).toBe(1)
+    expect(c.find('[data-testid="probe-result-7"]').text()).toBe('invalid_auth')
   })
 })
 

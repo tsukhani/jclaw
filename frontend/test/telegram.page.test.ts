@@ -16,11 +16,16 @@ import Telegram from '~/pages/channels/telegram.vue'
 const AGENT = { id: 1, name: 'main', enabled: true, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
 
 // A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
-const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve() }))
+// `probe` makes every card's Test get no response, rejecting at once rather than waiting on `gate`; `probes` keeps the URLs it was sent to.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve(), probe: false, probes: [] as string[] }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
   if (unreachable.save && url === '/api/channels/telegram/bindings' && opts?.method === 'POST') {
     unreachable.sent.push(opts.body)
     return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
+  }
+  if (unreachable.probe && /^\/api\/channels\/telegram\/bindings\/\d+\/test$/.test(url) && opts?.method === 'POST') {
+    unreachable.probes.push(url)
+    return Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
   }
   return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
 })
@@ -48,8 +53,9 @@ function binding(overrides: Record<string, unknown> = {}) {
 let bindingsResponse: unknown[] = []
 let tailscaleResponse: Record<string, unknown> = {}
 let wireguardResponse: Record<string, unknown> = {}
-// JCLAW-362: the next probe response the test endpoint returns.
+// JCLAW-362: the next probe response the test endpoint returns, and how many probes reached it.
 let probeResponse: Record<string, unknown> = {}
+let probeCalls = 0
 // JCLAW-378: capture the PUT body of a binding save (endpoint registered at module
 // scope — a registerEndpoint inside an it() block doesn't intercept reliably).
 let capturedPutBody: unknown = null
@@ -61,7 +67,13 @@ registerEndpoint('/api/agents', () => [AGENT])
 registerEndpoint('/api/channels/telegram/bindings', () => bindingsResponse)
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
 registerEndpoint('/api/wireguard', () => wireguardResponse)
-registerEndpoint('/api/channels/telegram/bindings/7/test', { method: 'POST', handler: () => probeResponse })
+registerEndpoint('/api/channels/telegram/bindings/7/test', {
+  method: 'POST',
+  handler: () => {
+    probeCalls++
+    return probeResponse
+  },
+})
 registerEndpoint('/api/channels/telegram/bindings/7', {
   method: 'PUT',
   handler: async (event) => {
@@ -88,6 +100,7 @@ beforeEach(() => {
   tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
   probeResponse = {}
+  probeCalls = 0
   capturedPutBody = null
   configEntries = []
   postedConfig = []
@@ -235,10 +248,8 @@ describe('telegram bindings page — health probe (JCLAW-362)', () => {
     await c.find('[title^="Test binding"]').trigger('click')
     await flushPromises()
     await nextTick()
-    const result = c.find('[data-testid="probe-result-7"]')
-    expect(result.exists()).toBe(true)
-    expect(result.text()).toContain('OK')
-    expect(result.text()).toContain('@jclaw_test_bot')
+    expect(probeCalls).toBe(1)
+    expect(c.find('[data-testid="probe-result-7"]').text()).toBe('OK — connected as @jclaw_test_bot')
   })
 
   it('renders the error reason when the probe reports not-ok', async () => {
@@ -257,10 +268,8 @@ describe('telegram bindings page — health probe (JCLAW-362)', () => {
     await c.find('[title^="Test binding"]').trigger('click')
     await flushPromises()
     await nextTick()
-    const result = c.find('[data-testid="probe-result-7"]')
-    expect(result.exists()).toBe(true)
-    expect(result.text()).toContain('getMe failed')
-    expect(result.text()).toContain('Unauthorized')
+    expect(probeCalls).toBe(1)
+    expect(c.find('[data-testid="probe-result-7"]').text()).toBe('getMe failed: [401] Unauthorized')
   })
 
   it('surfaces webhook pending-updates and last error for a webhook binding', async () => {
@@ -405,7 +414,28 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
     webhookBaseUrl: null,
     webhookSecret: null,
   }
-  const PROBE_FAILED = 'Probe request failed — check server logs.'
+  const PROBE_BAD_GATEWAY = '[POST] "/api/channels/telegram/bindings/7/test": 502'
+  // Shaped as AuthCheck writes it for a request whose session is gone.
+  const AUTH_REQUIRED = {
+    type: 'error',
+    code: 'authentication_required',
+    message: 'Authentication required',
+    template: {
+      whatBroke: 'You are not signed in.',
+      whatToCheck: 'Nothing to check — the session is absent or expired.',
+      howToRetry: 'Sign in and try again.',
+    },
+  }
+  const PROBE_OK = {
+    ok: true,
+    transport: 'POLLING',
+    botUsername: 'jclaw_test_bot',
+    botId: 4242,
+    webhookUrl: null,
+    webhookPendingUpdates: null,
+    webhookLastError: null,
+    error: null,
+  }
 
   function stub(url: string, method: 'POST' | 'PUT', reply: (event: H3Event) => unknown) {
     const sent: unknown[] = []
@@ -440,6 +470,8 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
   const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
   const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
   const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save' || b.text() === 'Saving…')!
+  const testButton = (c: VueWrapper) => c.find('[title^="Test binding"]')
+  const probeCard = (c: VueWrapper) => c.find('[data-testid="probe-result-7"]')
 
   async function openCreate(c: VueWrapper) {
     await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
@@ -670,26 +702,132 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
       await save.gate
       return binding({ id: 7, transport: 'POLLING' })
     })
-    const offProbe = registerEndpoint(`${LIST}/7/test`, { method: 'POST', handler: refusing(502, '<html><body>Bad Gateway</body></html>') })
-    const c = await mountPage()
+    const probe = stub(`${LIST}/7/test`, 'POST', refusing(502, '<html><body>Bad Gateway</body></html>'))
+    let mounted: VueWrapper | undefined
     try {
+      const c = await mountPage()
+      mounted = c
       await openEdit(c)
       await saveButton(c).trigger('click')
       await vi.waitFor(() => expect(sent).toHaveLength(1))
-      await c.find('[title^="Test binding"]').trigger('click')
-      await vi.waitFor(() => expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED))
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).text()).toBe(PROBE_BAD_GATEWAY))
+      expect(probe.sent).toHaveLength(1)
+      expect(alerts(c)).toHaveLength(0)
       expect(saveButton(c).text()).toBe('Saving…')
       expect(saveButton(c).attributes('disabled')).toBeDefined()
       save.release()
       await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
       expect(alerts(c)).toHaveLength(0)
-      expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED)
+      expect(probeCard(c).text()).toBe(PROBE_BAD_GATEWAY)
     }
     finally {
       save.release()
       off()
-      offProbe()
-      c.unmount()
+      probe.off()
+      mounted?.unmount()
+    }
+  })
+
+  it('shows the server\'s message, and none of its template, when the probe is refused', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(401, AUTH_REQUIRED))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('Authentication required')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and that nothing answered when the probe gets no response', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    unreachable.probe = true
+    unreachable.probes = []
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(unreachable.probes).toEqual([`${LIST}/7/test`])
+      expect(probeCard(c).text()).toBe('[POST] "/api/channels/telegram/bindings/7/test": <no response> fetch failed')
+    }
+    finally {
+      unreachable.probe = false
+    }
+  })
+
+  it('shows each card its own reason when two cards\' probes fail at once', async () => {
+    bindingsResponse = [
+      binding({ id: 7, transport: 'POLLING' }),
+      binding({ id: 8, agentId: 2, agentName: 'helper', telegramUserId: '111222333', transport: 'POLLING' }),
+    ]
+    unreachable.probe = true
+    unreachable.probes = []
+    try {
+      const c = await mountPage()
+      const [first, second] = c.findAll('[title^="Test binding"]')
+      await Promise.all([first!.trigger('click'), second!.trigger('click')])
+      await vi.waitFor(() => expect(c.findAll('[data-testid^="probe-result-"]')).toHaveLength(2))
+      expect(unreachable.probes).toEqual([`${LIST}/7/test`, `${LIST}/8/test`])
+      expect(c.find('[data-testid="probe-result-7"]').text()).toBe('[POST] "/api/channels/telegram/bindings/7/test": <no response> fetch failed')
+      expect(c.find('[data-testid="probe-result-8"]').text()).toBe('[POST] "/api/channels/telegram/bindings/8/test": <no response> fetch failed')
+    }
+    finally {
+      unreachable.probe = false
+    }
+  })
+
+  it('shows the request and status when the probed binding was deleted elsewhere', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(404, '<html><body>Not found</body></html>'))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('[POST] "/api/channels/telegram/bindings/7/test": 404')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('says the probe failed when its refusal carries an empty message', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(401, { ...AUTH_REQUIRED, message: '' }))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('Probe failed.')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('replaces a refused probe\'s reason with the next probe\'s OK', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING' })]
+    const replies = [refusing(401, AUTH_REQUIRED), () => PROBE_OK]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', event => replies[sent.length - 1]!(event))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).text()).toBe('Authentication required'))
+      await vi.waitFor(() => expect(testButton(c).text()).toBe('Test'))
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      await vi.waitFor(() => expect(testButton(c).text()).toBe('Test'))
+      expect(probeCard(c).text()).toBe('OK — connected as @jclaw_test_bot')
+    }
+    finally {
+      off()
     }
   })
 

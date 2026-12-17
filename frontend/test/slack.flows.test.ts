@@ -32,11 +32,16 @@ import ConfirmDialog from '~/components/ConfirmDialog.vue'
  */
 
 // A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
-const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve() }))
+// `probe` makes every card's Test get no response, rejecting at once rather than waiting on `gate`; `probes` keeps the URLs it was sent to.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve(), probe: false, probes: [] as string[] }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
   if (unreachable.save && url === '/api/channels/slack/bindings' && opts?.method === 'POST') {
     unreachable.sent.push(opts.body)
     return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
+  }
+  if (unreachable.probe && /^\/api\/channels\/slack\/bindings\/\d+\/test$/.test(url) && opts?.method === 'POST') {
+    unreachable.probes.push(url)
+    return Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
   }
   return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
 })
@@ -418,7 +423,18 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
     webhookBaseUrl: 'https://jclaw.tnet.ts.net',
     ownerUserId: 'U-OWNER',
   }
-  const PROBE_FAILED = 'Probe request failed — check server logs.'
+  const PROBE_BAD_GATEWAY = '[POST] "/api/channels/slack/bindings/7/test": 502'
+  // Shaped as AuthCheck writes it for a request whose session is gone.
+  const AUTH_REQUIRED = {
+    type: 'error',
+    code: 'authentication_required',
+    message: 'Authentication required',
+    template: {
+      whatBroke: 'You are not signed in.',
+      whatToCheck: 'Nothing to check — the session is absent or expired.',
+      howToRetry: 'Sign in and try again.',
+    },
+  }
   const WARNING = 'This bot token cannot look up channels by name (missing the channels:read / groups:read scope), '
     + 'so name-based delivery will fail. Add the scope and reinstall, or deliver by channel id.'
 
@@ -455,6 +471,20 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
   const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
   const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
   const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save' || b.text() === 'Saving…')!
+  const testButton = (c: VueWrapper) => c.find('[title^="Test binding"]')
+  const probeCard = (c: VueWrapper) => c.find('[data-testid="probe-result-7"]')
+
+  function countListGets() {
+    const gets = { count: 0 }
+    const off = registerEndpoint(LIST, {
+      method: 'GET',
+      handler: () => {
+        gets.count++
+        return bindingsResponse
+      },
+    })
+    return { gets, off }
+  }
 
   async function openCreate(c: VueWrapper) {
     await openCreateAndPickAgent(c, 'help', 'helper')
@@ -653,26 +683,137 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
       await save.gate
       return binding()
     })
-    const offProbe = registerEndpoint(`${LIST}/7/test`, { method: 'POST', handler: refusing(502, '<html><body>Bad Gateway</body></html>') })
-    const c = await mountPage()
+    const probe = stub(`${LIST}/7/test`, 'POST', refusing(502, '<html><body>Bad Gateway</body></html>'))
+    let mounted: VueWrapper | undefined
     try {
+      const c = await mountPage()
+      mounted = c
       await openEdit(c)
       await saveButton(c).trigger('click')
       await vi.waitFor(() => expect(sent).toHaveLength(1))
-      await c.find('[title^="Test binding"]').trigger('click')
-      await vi.waitFor(() => expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED))
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).text()).toBe(PROBE_BAD_GATEWAY))
+      expect(probe.sent).toHaveLength(1)
+      expect(alerts(c)).toHaveLength(0)
       expect(saveButton(c).text()).toBe('Saving…')
       expect(saveButton(c).attributes('disabled')).toBeDefined()
       save.release()
       await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
       expect(alerts(c)).toHaveLength(0)
-      expect(c.find('[data-testid="probe-result-7"]').text()).toBe(PROBE_FAILED)
+      expect(probeCard(c).text()).toBe(PROBE_BAD_GATEWAY)
     }
     finally {
       save.release()
       off()
-      offProbe()
-      c.unmount()
+      probe.off()
+      mounted?.unmount()
+    }
+  })
+
+  it('shows the server\'s message, and none of its template, when the probe is refused', async () => {
+    bindingsResponse = [binding()]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(401, AUTH_REQUIRED))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('Authentication required')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and that nothing answered when the probe gets no response', async () => {
+    bindingsResponse = [binding()]
+    unreachable.probe = true
+    unreachable.probes = []
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(unreachable.probes).toEqual([`${LIST}/7/test`])
+      expect(probeCard(c).text()).toBe('[POST] "/api/channels/slack/bindings/7/test": <no response> fetch failed')
+    }
+    finally {
+      unreachable.probe = false
+    }
+  })
+
+  it('shows each card its own reason when two cards\' probes fail at once', async () => {
+    bindingsResponse = [binding(), binding({ id: 8, agentId: 2, agentName: 'helper', ownerUserId: null })]
+    unreachable.probe = true
+    unreachable.probes = []
+    try {
+      const c = await mountPage()
+      const [first, second] = c.findAll('[title^="Test binding"]')
+      await Promise.all([first!.trigger('click'), second!.trigger('click')])
+      await vi.waitFor(() => expect(c.findAll('[data-testid^="probe-result-"]')).toHaveLength(2))
+      expect(unreachable.probes).toEqual([`${LIST}/7/test`, `${LIST}/8/test`])
+      expect(c.find('[data-testid="probe-result-7"]').text()).toBe('[POST] "/api/channels/slack/bindings/7/test": <no response> fetch failed')
+      expect(c.find('[data-testid="probe-result-8"]').text()).toBe('[POST] "/api/channels/slack/bindings/8/test": <no response> fetch failed')
+    }
+    finally {
+      unreachable.probe = false
+    }
+  })
+
+  it('shows the request and status when the probed binding was deleted elsewhere', async () => {
+    bindingsResponse = [binding()]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(404, '<html><body>Not found</body></html>'))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('[POST] "/api/channels/slack/bindings/7/test": 404')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('says the probe failed when its refusal carries an empty message', async () => {
+    bindingsResponse = [binding()]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', refusing(401, { ...AUTH_REQUIRED, message: '' }))
+    try {
+      const c = await mountPage()
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).exists()).toBe(true))
+      expect(sent).toHaveLength(1)
+      expect(probeCard(c).text()).toBe('Probe failed.')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('replaces a refused probe\'s reason with the next probe\'s OK, and refreshes the list only on the OK', async () => {
+    bindingsResponse = [binding()]
+    const replies = [refusing(401, AUTH_REQUIRED), () => ({ ok: true, botUserId: 'UBOTOK', teamId: 'T1', teamName: 'Acme', error: null })]
+    const { sent, off } = stub(`${LIST}/7/test`, 'POST', event => replies[sent.length - 1]!(event))
+    const { gets, off: offGets } = countListGets()
+    let mounted: VueWrapper | undefined
+    try {
+      const c = await mountPage()
+      mounted = c
+      const loaded = gets.count
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(probeCard(c).text()).toBe('Authentication required'))
+      await vi.waitFor(() => expect(testButton(c).text()).toBe('Test'))
+      await flushPromises()
+      expect(gets.count).toBe(loaded)
+      await testButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      await vi.waitFor(() => expect(gets.count).toBe(loaded + 1))
+      expect(probeCard(c).text()).toBe('OK — connected as UBOTOK in Acme')
+    }
+    finally {
+      off()
+      offGets()
+      mounted?.unmount()
     }
   })
 
@@ -776,18 +917,6 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
     const newBindingButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === '+ New binding')!
     const cancel = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
     const settled = (c: VueWrapper) => vi.waitFor(() => expect(c.findAll('button').some(b => b.text() === 'Saving…')).toBe(false))
-
-    function countListGets() {
-      const gets = { count: 0 }
-      const off = registerEndpoint(LIST, {
-        method: 'GET',
-        handler: () => {
-          gets.count++
-          return bindingsResponse
-        },
-      })
-      return { gets, off }
-    }
 
     type Outcome = 'refused' | 'unknown' | 'saved'
 

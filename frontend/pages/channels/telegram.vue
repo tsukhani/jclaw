@@ -45,8 +45,6 @@ const { availableAgents } = useBindingAgents(agents, bindings, editing)
 const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
-// The card's Test probe: apart from the form's mutation, whose error save() reads as its own refusal and whose loading is Save's.
-const { mutate: mutateProbe } = useApiMutation()
 const { confirm } = useConfirm()
 
 interface BindingForm {
@@ -293,8 +291,10 @@ const probeResults = ref<Record<number, ProbeResult>>({})
 
 async function testBinding(binding: TelegramBindingSummary) {
   probing.value = new Set(probing.value).add(binding.id)
+  // One mutation per call: the form's error is save()'s refusal, and two cards' probes can run at once.
+  const probe = useApiMutation()
   try {
-    const result = await mutateProbe<ProbeResult>(
+    const result = await probe.mutate<ProbeResult>(
       `/api/channels/telegram/bindings/${binding.id}/test`,
       { method: 'POST' },
     )
@@ -308,7 +308,7 @@ async function testBinding(binding: TelegramBindingSummary) {
         webhookUrl: null,
         webhookPendingUpdates: null,
         webhookLastError: null,
-        error: 'Probe request failed — check server logs.',
+        error: probe.errorDetails.value?.message || null,
       },
     }
   }
