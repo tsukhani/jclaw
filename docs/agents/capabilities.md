@@ -105,6 +105,11 @@ fail in the database, so a test sees what such a turn-off logs (JF-1198; a proce
 in `app/` calls it). `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches
 fail with an I/O error, so a test sees a create whose own write fails after its folder exists (JF-1216; a
 process-global setter, listed since no hook in `app/` calls it).
+`SubagentSpawnTool.failChildSetupStepForTest` makes the next n children to reach the named setup
+step fail it in the database, `doomChildSetupForTest` dooms the next n children's setup transactions with a database
+error caught outside every step, and `failChildDiscardForTest` fails the next n deletes of what a spawn whose run row
+failed to record had made, so a test sees each child refused and a batch go on (JF-1215; process-global setters, listed
+for the same reason).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

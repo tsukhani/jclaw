@@ -13,7 +13,9 @@ import models.Conversation;
 import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.AgentService;
 import services.ConfigService;
+import services.ConversationDeletionCascade;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -485,6 +488,85 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         return ScopedValue.where(MODEL_CHOICE_FOR_TEST, Boolean.TRUE).call(body::get);
     }
 
+    /** A write that sets a child up once its agent exists; {@code action} is how the child's refusal names it. */
+    public enum ChildSetupStep {
+        TOOL_RESTRICTIONS("copy the parent's tool restrictions to the child agent"),
+        SHELL("grant the child agent its parent's shell"),
+        MCP_TOOLS("grant the child agent its parent's MCP tools"),
+        ENABLED_TOOLS("give the child agent its parent's enabled tools"),
+        CONVERSATION("create the child conversation"),
+        RUN("record the child's run");
+
+        final String action;
+
+        ChildSetupStep(String action) {
+            this.action = action;
+        }
+    }
+
+    /** The spawn's refusal of a child whose setup failed to do {@code action}. */
+    static String setupRefusal(String action, RuntimeException failure) {
+        var why = failure.getMessage();
+        return "Error: failed to " + action + ": " + (why != null ? why : failure.getClass().getName());
+    }
+
+    private record StepFailures(ChildSetupStep step, int children) {}
+
+    private static final AtomicReference<@Nullable StepFailures> stepFailuresForTest = new AtomicReference<>();
+    private static final AtomicInteger setupsToDoomForTest = new AtomicInteger();
+    private static final AtomicInteger discardsToFailForTest = new AtomicInteger();
+
+    /**
+     * Test seam (JF-1215): the next {@code children} children to reach {@code step} fail it inside the database ahead of
+     * its write, as when the database cannot be written; a null step or 0 fails none. Process-wide, so it reaches a
+     * spawn made on a thread of its own.
+     */
+    public static void failChildSetupStepForTest(@Nullable ChildSetupStep step, int children) {
+        stepFailuresForTest.set(step == null || children <= 0 ? null : new StepFailures(step, children));
+    }
+
+    /** Called inside the step's transaction, so the failure dooms it as a real one would. */
+    static void failChildSetupStepIfAskedForTest(ChildSetupStep step) {
+        var asked = stepFailuresForTest.get();
+        if (asked == null || asked.step() != step) return;
+        var before = stepFailuresForTest.getAndUpdate(f -> f == null || f.step() != step ? f
+                : f.children() > 1 ? new StepFailures(step, f.children() - 1) : null);
+        if (before != null && before.step() == step) failInDatabaseForTest();
+    }
+
+    /**
+     * Test seam (JF-1215): the next {@code children} children's setup transactions catch a database error outside every
+     * step, as code that swallows one would, so each is doomed and rolls back when it ends; 0 dooms none.
+     */
+    public static void doomChildSetupForTest(int children) {
+        setupsToDoomForTest.set(children);
+    }
+
+    static void doomChildSetupIfAskedForTest() {
+        if (!takeOneForTest(setupsToDoomForTest)) return;
+        try {
+            failInDatabaseForTest();
+        } catch (RuntimeException _) {
+            // Swallowed, as the code this stands in for would.
+        }
+    }
+
+    /**
+     * Test seam (JF-1215): the next {@code children} deletes of what a spawn whose run failed to record had made fail
+     * inside the database ahead of the delete; 0 fails none.
+     */
+    public static void failChildDiscardForTest(int children) {
+        discardsToFailForTest.set(children);
+    }
+
+    private static boolean takeOneForTest(AtomicInteger count) {
+        return count.get() > 0 && count.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
+    }
+
+    private static void failInDatabaseForTest() {
+        JPA.em().createNativeQuery("SELECT * FROM child_setup_unwritable_in_test").getResultList();
+    }
+
     /** JF-286: whether the call picks a model, at the top level or in a {@code tasks[]} object; a null names none. */
     private static boolean namesAModel(JsonObject args) {
         if (namesValue(args, ARG_MODEL_PROVIDER) || namesValue(args, ARG_MODEL_ID)) return true;
@@ -640,8 +722,14 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             // Step 3: insert the SubagentRun audit row (RUNNING + startedAt). It commits at once, and is
             // visible to the thread we hand the run to, only because insideTransaction refused a caller
             // holding a transaction: its Tx.run would join that one.
-            runId = SubagentRunStore.insertSubagentRun(parentAgent.id, bootstrap.childAgentId(), parentConvId,
-                    parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
+            try {
+                runId = SubagentRunStore.insertSubagentRun(parentAgent.id, bootstrap.childAgentId(), parentConvId,
+                        parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
+            } catch (SubagentRunStore.RunNotRecorded e) {
+                discardChild(parentAgent.name, bootstrap, parsed.requestedAgentId() == null, parentConvId);
+                if (approval != null) approval.failed("JClaw could not set the run up");
+                return new ChildSetup.NotStarted(setupRefusal(ChildSetupStep.RUN.action, e.failure));
+            }
             if (approval != null) {
                 approval.started(runId);
                 // The harness's reply is outside content, which readsOutsideContent left unmarked for this call. Marked
@@ -870,17 +958,25 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             var perArgs = SubagentSpawnArgs.batchChild(args, spec.task(), spec.label(),
                     fMode, fContext, fTimeout);
             var bootstrap = SubagentChildBootstrap.bootstrapChildInTx(parentAgent, parentConv, perArgs, summary);
-            if (bootstrap.error() != null) {
+            var setupError = bootstrap.error();
+            if (setupError != null) {
                 // JCLAW-823: don't silently drop a child whose bootstrap failed.
                 // Record the reason against its task so the parent LLM sees which
                 // spawns were skipped and why, and emit an auditable event per skip
                 // (no child/run id yet — bootstrap never got that far).
-                failures.put(spec.task(), bootstrap.error());
-                EventLogger.recordSubagentError(parentAgent.name, null, null, fMode, fContext, bootstrap.error());
+                skipChild(failures, spec.task(), parentAgent.name, null, fMode, fContext, setupError);
                 continue; // the rest of the fan-out still runs
             }
-            var runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(),
-                    parentConvIdFinal, parentTaskRunId, bootstrap.childConvId(), spec.label(), acpLaunch != null);
+            Long runId;
+            try {
+                runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(),
+                        parentConvIdFinal, parentTaskRunId, bootstrap.childConvId(), spec.label(), acpLaunch != null);
+            } catch (SubagentRunStore.RunNotRecorded e) {
+                discardChild(parentAgent.name, bootstrap, true, parentConvIdFinal);
+                skipChild(failures, spec.task(), parentAgent.name, bootstrap.childAgentName(), fMode, fContext,
+                        setupRefusal(ChildSetupStep.RUN.action, e.failure));
+                continue;
+            }
             EventLogger.recordSubagentSpawn(parentAgent.name, bootstrap.childAgentName(),
                     String.valueOf(runId), fMode, fContext);
             if (acpLaunch != null) {
@@ -902,6 +998,40 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         }
         payload.put("hint", "children run in parallel; collect them all with one subagent_yield using runIds (or all=true)");
         return GsonHolder.GSON.toJson(payload, Map.class);
+    }
+
+    private static void skipChild(Map<String, String> failures, String task, String parentAgentName,
+                                  @Nullable String childAgentName, String mode, String context, String reason) {
+        failures.put(task, reason);
+        EventLogger.recordSubagentError(parentAgentName, childAgentName, null, mode, context, reason);
+    }
+
+    /**
+     * Deletes, in a transaction of its own, what a spawn whose run row failed to record had committed: the child agent
+     * it created ({@code agentIsNew}), whose cascade takes the child's conversation, or for an {@code agent_spawn}
+     * hand-off only the hand-off conversation, never the operator's agent. A failed delete is logged and leaves them.
+     */
+    private static void discardChild(String parentAgentName, SubagentChildBootstrap.Bootstrap child, boolean agentIsNew,
+                                     @Nullable Long parentConvId) {
+        var agentId = child.childAgentId();
+        var convId = child.childConvId();
+        try {
+            Tx.run(() -> {
+                if (takeOneForTest(discardsToFailForTest)) failInDatabaseForTest();
+                if (agentIsNew) {
+                    Agent agent = agentId == null ? null : Agent.findById(agentId);
+                    if (agent != null && agent.parentAgent != null) AgentService.delete(agent);
+                } else if (convId != null && !convId.equals(parentConvId)) {
+                    // An inline run's conversation is the parent chat, which stays (subagents.md).
+                    ConversationDeletionCascade.deleteByIds(List.of(convId));
+                }
+            });
+        } catch (RuntimeException e) {
+            var left = agentIsNew ? "Child agent '%s' (id %s)".formatted(child.childAgentName(), agentId)
+                    : "Hand-off conversation %s with agent '%s'".formatted(convId, child.childAgentName());
+            EventLogger.warn(SUBAGENT_CHANNEL, parentAgentName, null,
+                    left + " stays: its run failed to record, and deleting it failed: " + e.getMessage());
+        }
     }
 
     /** True, with a warning, when the calling thread holds a transaction: the spawn's rows would join it, and

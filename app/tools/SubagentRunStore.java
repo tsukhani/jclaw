@@ -35,26 +35,44 @@ final class SubagentRunStore {
      *  transaction (SubagentSpawnTool refuses one that does): {@link Tx#run} would join it,
      *  and the child's thread could not read the row before it commits (JF-163). JCLAW-326: persist
      *  the spawn-time {@code label} on the row so {@code conversation_list} can filter / display
-     *  without re-parsing per-run announce-message metadata JSON. */
+     *  without re-parsing per-run announce-message metadata JSON.
+     *
+     *  @throws RunNotRecorded when the row's own transaction fails, before the run's start is published */
     static Long insertSubagentRun(Long parentAgentId, @Nullable Long childAgentId,
                                   @Nullable Long parentConvId, @Nullable Long parentTaskRunId,
                                   @Nullable Long childConvId, @Nullable String label, boolean codingHarness) {
-        var inserted = Tx.run(() -> {
-            var run = new SubagentRun();
-            run.parentAgent = Agent.findById(parentAgentId);
-            run.childAgent = Agent.findById(childAgentId);
-            run.parentConversation = parentConvId == null ? null : Conversation.findById(parentConvId);
-            run.parentTaskRun = parentTaskRunId == null ? null : TaskRun.findById(parentTaskRunId);
-            run.childConversation = Conversation.findById(childConvId);
-            run.label = label != null && !label.isBlank() ? label : null;
-            // Recorded at the insert: a run refused approval or a folder fails before it has a workdir to show for it.
-            run.runtime = codingHarness ? SubagentSpawnTool.RUNTIME_ACP : null;
-            // status defaults to RUNNING, startedAt populated by @PrePersist.
-            run.save();
-            return run;
-        });
+        SubagentRun inserted;
+        try {
+            inserted = Tx.run(() -> {
+                var run = new SubagentRun();
+                run.parentAgent = Agent.findById(parentAgentId);
+                run.childAgent = Agent.findById(childAgentId);
+                run.parentConversation = parentConvId == null ? null : Conversation.findById(parentConvId);
+                run.parentTaskRun = parentTaskRunId == null ? null : TaskRun.findById(parentTaskRunId);
+                run.childConversation = Conversation.findById(childConvId);
+                run.label = label != null && !label.isBlank() ? label : null;
+                // Recorded at the insert: a run refused approval or a folder fails before it has a workdir to show for it.
+                run.runtime = codingHarness ? SubagentSpawnTool.RUNTIME_ACP : null;
+                SubagentSpawnTool.failChildSetupStepIfAskedForTest(SubagentSpawnTool.ChildSetupStep.RUN);
+                // status defaults to RUNNING, startedAt populated by @PrePersist.
+                run.save();
+                return run;
+            });
+        } catch (RuntimeException e) {
+            throw new RunNotRecorded(e);
+        }
         SubagentRegistry.publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_STARTED, inserted);
         return inserted.id;
+    }
+
+    /** {@link #insertSubagentRun}'s row was not recorded: its transaction failed with {@code failure}. */
+    static final class RunNotRecorded extends RuntimeException {
+        final RuntimeException failure;
+
+        RunNotRecorded(RuntimeException failure) {
+            super(failure);
+            this.failure = failure;
+        }
     }
 
     /**

@@ -17,11 +17,13 @@ import services.ConversationService;
 import services.SessionCompactor;
 import services.SubagentRegistry;
 import services.Tx;
+import tools.SubagentSpawnTool.ChildSetupStep;
 import tools.SubagentSpawnTool.SubagentModel;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-677: materialize the child {@link Agent} + child {@link Conversation}
@@ -85,21 +87,27 @@ final class SubagentChildBootstrap {
                     parentAgent, parentConv, parsed.requestedAgentId(),
                     parsed.label(), parsed.modelProvider(), parsed.modelId(),
                     applyInheritGrants, summary.text(), inlineMode));
-        } catch (ChildAgentRefused e) {
-            return Bootstrap.fail(e.refusal);
+        } catch (ChildSetupRefused e) {
+            return Bootstrap.fail(SubagentSpawnTool.setupRefusal(e.action, e.failure));
+        } catch (RuntimeException e) {
+            // The transaction itself failed: its commit, a doomed transaction's rollback, or its connection.
+            return Bootstrap.fail(SubagentSpawnTool.setupRefusal("set the child up", e));
         }
     }
 
     /**
-     * The child's agent could not be created. Thrown out of {@link #bootstrapChildInTx}'s transaction, which the failed
-     * write doomed, and turned into the spawn's refusal once {@code Tx.run} has rolled it back (JF-1094).
+     * A write that sets the child up threw, a database failure or any other. Thrown out of {@link #bootstrapChildInTx}'s
+     * transaction, which a failed write dooms, and turned into the spawn's refusal once {@code Tx.run} has rolled it back
+     * (JF-1094).
      */
-    private static final class ChildAgentRefused extends RuntimeException {
-        final String refusal;
+    private static final class ChildSetupRefused extends RuntimeException {
+        final String action;
+        final RuntimeException failure;
 
-        ChildAgentRefused(RuntimeException cause) {
-            super(cause);
-            refusal = "Error: failed to create child agent: " + cause.getMessage();
+        ChildSetupRefused(String action, RuntimeException failure) {
+            super(failure);
+            this.action = action;
+            this.failure = failure;
         }
     }
 
@@ -125,9 +133,9 @@ final class SubagentChildBootstrap {
         if (requestedAgentId == null) {
             // JCLAW-500: bound the fresh clone's tool surface above by the
             // parent's restrictions before any inherit-mode widening below.
-            copyParentToolRestrictions(parentAgent, childAgent);
-            grantParentShell(parentAgent, childAgent);
-            grantParentMcpGrants(parentAgent, childAgent);
+            runStep(ChildSetupStep.TOOL_RESTRICTIONS, () -> copyParentToolRestrictions(parentAgent, childAgent));
+            runStep(ChildSetupStep.SHELL, () -> grantParentShell(parentAgent, childAgent));
+            runStep(ChildSetupStep.MCP_TOOLS, () -> grantParentMcpGrants(parentAgent, childAgent));
         }
 
         // JCLAW-268: inherit-mode tool union. Snapshot the parent's enabled
@@ -139,14 +147,37 @@ final class SubagentChildBootstrap {
         // the inherit-mode summarization-failure degradation path so the
         // failure-degraded spawn is also tool-conservative.
         if (applyInheritGrants) {
-            unionParentToolGrants(parentAgent, childAgent);
+            runStep(ChildSetupStep.ENABLED_TOOLS, () -> unionParentToolGrants(parentAgent, childAgent));
         }
 
-        var childConv = resolveChildConversation(childAgent, parentConv,
+        var childConv = callStep(ChildSetupStep.CONVERSATION, () -> resolveChildConversation(childAgent, parentConv,
                 modelProviderOverride, modelIdOverride,
-                applyInheritGrants ? parentContextSummary : null, inlineMode, requestedAgentId != null);
+                applyInheritGrants ? parentContextSummary : null, inlineMode, requestedAgentId != null));
+        SubagentSpawnTool.doomChildSetupIfAskedForTest();
 
         return Bootstrap.ok(childAgent.id, childConv.id, childAgent.name);
+    }
+
+    private static void runStep(ChildSetupStep step, Runnable write) {
+        callStep(step, () -> {
+            write.run();
+            return step;
+        });
+    }
+
+    /**
+     * Runs one of the child's setup writes, refusing the child when it throws, whatever the exception. Each write flushes
+     * at once, so a database failure is raised here, inside its step, rather than at commit.
+     *
+     * @throws ChildSetupRefused when the write throws
+     */
+    private static <T> T callStep(ChildSetupStep step, Supplier<T> write) {
+        try {
+            SubagentSpawnTool.failChildSetupStepIfAskedForTest(step);
+            return write.get();
+        } catch (RuntimeException e) {
+            throw new ChildSetupRefused(step.action, e);
+        }
     }
 
     /** {@code error} non-null short-circuits {@link #bootstrapChild}. */
@@ -167,7 +198,7 @@ final class SubagentChildBootstrap {
      * row. The {@code parent_agent_id} FK is only set on freshly-created
      * rows (see in-method commentary for the rationale).
      *
-     * @throws ChildAgentRefused when the fresh row, or anything its creation writes, fails
+     * @throws ChildSetupRefused when the fresh row, or anything its creation writes, fails
      */
     private static ResolvedChildAgent resolveChildAgent(Agent parentAgent,
                                                         @Nullable Long requestedAgentId, @Nullable String label) {
@@ -213,7 +244,7 @@ final class SubagentChildBootstrap {
                     /* createWorkspace */ false,
                     parentAgent);
         } catch (RuntimeException e) {
-            throw new ChildAgentRefused(e);
+            throw new ChildSetupRefused("create child agent", e);
         }
         return ResolvedChildAgent.ok(created);
     }
