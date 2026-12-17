@@ -9,7 +9,7 @@ import {
 // string is NEVER sent to any third-party/external QR service or URL.
 import QRCode from 'qrcode'
 import { FocusScope } from 'reka-ui'
-import type { Agent, WhatsAppBindingSummary, WhatsAppSubscriptionState, WhatsAppUsageState } from '~/types/api'
+import type { Agent, ApiErrorDetails, WhatsAppBindingSummary, WhatsAppSubscriptionState, WhatsAppUsageState } from '~/types/api'
 
 const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<WhatsAppBindingSummary[]>('/api/channels/whatsapp/bindings'),
@@ -34,7 +34,7 @@ const availableAgents = computed(() => {
   return enabledAgents.value.filter(a => !taken.has(a.id))
 })
 
-const { mutate, loading: saving, error: mutationError } = useApiMutation()
+const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
 const { confirm } = useConfirm()
@@ -81,7 +81,8 @@ const emptyForm = (): BindingForm => ({
 
 const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
-const errorMessage = ref('')
+// The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
+const formError = ref<{ details: ApiErrorDetails, headline?: string } | null>(null)
 
 const filteredAgents = computed(() => {
   const q = form.value.agentQuery.toLowerCase().trim()
@@ -115,18 +116,21 @@ const callbackUrl = computed(() =>
 const canSave = computed(() => {
   if (!form.value.agentId) return false
   if (selectedAgentIsMain.value && isCloud.value) return false
-  // Cloud API needs an outbound sender + auth on create; WhatsApp-Web carries no
-  // credentials here (it's QR-paired later). On edit, secrets are blank-to-keep.
-  if (editing.value === null && isCloud.value) {
-    if (form.value.phoneNumberId.trim().length === 0) return false
-    if (form.value.accessToken.trim().length === 0) return false
-  }
-  return true
+  // WhatsApp-Web carries no credentials here (it's QR-paired later). The Cloud API needs an outbound sender and
+  // its token: typed on create; on edit, where a blank field keeps the stored value, the server asks for both
+  // only on a switch to the Cloud API, so a Web binding with none stored would draw a 400.
+  if (!isCloud.value) return true
+  const phoneNumberIdTyped = form.value.phoneNumberId.trim().length > 0
+  const accessTokenTyped = form.value.accessToken.trim().length > 0
+  const binding = editing.value
+  if (binding === null) return phoneNumberIdTyped && accessTokenTyped
+  if (binding.transport === 'CLOUD_API') return true
+  return (phoneNumberIdTyped || binding.phoneNumberId != null) && (accessTokenTyped || binding.hasAccessToken)
 })
 
 function openCreate() {
   form.value = emptyForm()
-  errorMessage.value = ''
+  formError.value = null
   creating.value = true
   editing.value = null
 }
@@ -145,7 +149,7 @@ function openEdit(binding: WhatsAppBindingSummary) {
     agentId: binding.agentId,
     agentQuery: binding.agentName ?? '',
   }
-  errorMessage.value = ''
+  formError.value = null
   editing.value = binding
   creating.value = false
 }
@@ -153,7 +157,7 @@ function openEdit(binding: WhatsAppBindingSummary) {
 function closeModal() {
   creating.value = false
   editing.value = null
-  errorMessage.value = ''
+  formError.value = null
 }
 
 function selectAgent(a: Agent) {
@@ -178,7 +182,7 @@ function putTrimmed(body: Record<string, unknown>, key: string, raw: string) {
 
 async function save() {
   if (!canSave.value) return
-  errorMessage.value = ''
+  formError.value = null
   const url = editing.value
     ? `/api/channels/whatsapp/bindings/${editing.value.id}`
     : '/api/channels/whatsapp/bindings'
@@ -204,15 +208,18 @@ async function save() {
     putTrimmed(body, 'templateLanguage', form.value.templateLanguage)
     putTrimmed(body, 'defaultTarget', form.value.defaultTarget)
   }
-  const result = await mutate(url, { method, body })
-  if (result === null) {
-    // JCLAW-445: a Cloud-API save runs a Graph verify probe server-side and
-    // rejects with 422 when the number isn't a registered WhatsApp Business
-    // number. Surface that specifically; fall back to the generic message
-    // for any other failure (and for WhatsApp-Web, which has no verify probe).
-    errorMessage.value = isCloud.value && mutationError.value?.includes('422')
-      ? 'Couldn\'t verify this Cloud API number — check the phone number id and access token (it must be a registered WhatsApp Business number).'
-      : 'Save failed — check server logs for details.'
+  await mutate(url, { method, body })
+  const refused = saveError.value
+  if (refused) {
+    // JCLAW-445: a Cloud-API save runs a Graph verify probe server-side and refuses with 422 when the number isn't
+    // a registered WhatsApp Business number; Meta's reason is the server's message, shown under this headline. With
+    // no envelope (code null) the message is the transport's own, which the alert drops under a headline.
+    formError.value = {
+      details: refused,
+      headline: refused.status === 422 && refused.code !== null
+        ? 'Couldn\'t verify this Cloud API number — check the phone number id and access token (it must be a registered WhatsApp Business number).'
+        : undefined,
+    }
     return
   }
   closeModal()
@@ -398,6 +405,8 @@ const pairConnected = ref(false)
 const pairError = ref('')
 const lastQrString = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
+// Apart from the form's mutation: save() reads that one's error as its own refusal.
+const { mutate: mutateQr } = useApiMutation()
 
 function stopPoll() {
   if (pollTimer) {
@@ -409,7 +418,7 @@ function stopPoll() {
 async function pollQr() {
   const binding = pairing.value
   if (!binding) return
-  const result = await mutate<QrResponse>(`/api/channels/whatsapp/bindings/${binding.id}/qr`, { method: 'GET' })
+  const result = await mutateQr<QrResponse>(`/api/channels/whatsapp/bindings/${binding.id}/qr`, { method: 'GET' })
   // Guard against a late response after the panel was closed/switched.
   if (!pairing.value || pairing.value.id !== binding.id) return
   if (result === null) {
@@ -1054,12 +1063,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
         </label>
       </div>
 
-      <p
-        v-if="errorMessage"
-        class="mt-3 text-xs text-red-700 dark:text-red-400"
-      >
-        {{ errorMessage }}
-      </p>
+      <ApiErrorAlert
+        :error="formError?.details ?? null"
+        :headline="formError?.headline"
+        class="mt-3"
+      />
 
       <div class="flex gap-2 mt-4">
         <button

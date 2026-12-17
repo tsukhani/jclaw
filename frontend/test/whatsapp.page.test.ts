@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { createFetchError } from 'ofetch'
 import { clearNuxtData, refreshNuxtData } from '#app'
 import { nextTick } from 'vue'
 import type { H3Event } from 'h3'
@@ -17,6 +18,13 @@ import WhatsApp from '~/pages/channels/whatsapp.vue'
 vi.mock('qrcode', () => ({
   default: { toDataURL: vi.fn(async () => 'data:image/png;base64,STUBQR') },
 }))
+
+// A binding save that gets no response at all, as when JClaw is down.
+const unreachable = vi.hoisted(() => ({ save: false }))
+mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string }) =>
+  unreachable.save && url === '/api/channels/whatsapp/bindings' && opts?.method === 'POST'
+    ? Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
+    : (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts))
 
 const AGENT = { id: 1, name: 'shop', enabled: true, isMain: false, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
 const MAIN = { id: 2, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-5' }
@@ -841,5 +849,418 @@ describe('WhatsApp page — the Main Agent uses only WhatsApp-Web (JF-1070)', ()
     expect((c.find('#binding-transport').element as HTMLSelectElement).value).toBe('CLOUD_API')
     expect(c.find('option[value="CLOUD_API"]').attributes('disabled')).toBeUndefined()
     expect(c.find('[data-testid="main-agent-transport-note"]').exists()).toBe(false)
+  })
+})
+
+describe('the binding form says why a save was refused (JF-1163)', () => {
+  const LIST = '/api/channels/whatsapp/bindings'
+  const UNVERIFIED = 'Couldn\'t verify this Cloud API number — check the phone number id and access token (it must be a registered WhatsApp Business number).'
+  // Shaped as ApiErrorTemplates writes each code's envelope.
+  const VERIFY_FAILED = {
+    type: 'error',
+    code: 'cloud_api_verification_failed',
+    message: 'WhatsApp Cloud-API verification failed: (#100) Invalid parameter',
+    template: {
+      whatBroke: 'The channel provider rejected the credentials.',
+      whatToCheck: 'Check the phone number id, access token and app secret against the provider\'s console.',
+      howToRetry: 'Correct the credentials and save again to re-verify.',
+    },
+  }
+  const VERIFY_FAILED_LINES = [
+    UNVERIFIED,
+    'WhatsApp Cloud-API verification failed: (#100) Invalid parameter',
+    'What broke — The channel provider rejected the credentials.',
+    'What to check — Check the phone number id, access token and app secret against the provider\'s console.',
+    'How to retry — Correct the credentials and save again to re-verify.',
+  ]
+  const PHONE_CONFLICT = {
+    type: 'error',
+    code: 'phone_number_conflict',
+    message: 'A binding with this phone number id already exists',
+    template: {
+      whatBroke: 'That phone number is already bound to another agent.',
+      whatToCheck: 'A number drives exactly one binding; check which agent already holds it.',
+      howToRetry: 'Release the existing binding, or use a different number.',
+    },
+  }
+  const PHONE_CONFLICT_LINES = [
+    'A binding with this phone number id already exists',
+    'What broke — That phone number is already bound to another agent.',
+    'What to check — A number drives exactly one binding; check which agent already holds it.',
+    'How to retry — Release the existing binding, or use a different number.',
+  ]
+
+  function stub(url: string, method: 'POST' | 'PUT', reply: (event: H3Event) => unknown) {
+    const sent: Record<string, unknown>[] = []
+    const off = registerEndpoint(url, {
+      method,
+      handler: async (event) => {
+        const { readBody } = await import('h3')
+        sent.push(await readBody(event))
+        return reply(event)
+      },
+    })
+    return { sent, off }
+  }
+
+  function refusing(status: number, body: unknown) {
+    return async (event: H3Event) => {
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, status)
+      return body
+    }
+  }
+
+  const alerts = (c: VueWrapper) => c.findAll('[data-testid="api-error"]')
+  const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
+  const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
+  const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save')!
+
+  async function openCreate(c: VueWrapper) {
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    await c.find('#binding-agent').setValue('shop')
+    await c.find('#binding-agent').trigger('input')
+    await nextTick()
+    await c.findAll('button').find(b => b.text().includes('gpt-4.1'))!.trigger('mousedown')
+    await nextTick()
+  }
+
+  async function openCloudCreate(c: VueWrapper) {
+    await openCreate(c)
+    await c.find('#binding-phone-number-id').setValue('phone-xyz')
+    await c.find('#binding-access-token').setValue('tok')
+  }
+
+  async function openEdit(c: VueWrapper) {
+    await c.find('[aria-label="Edit binding"]').trigger('click')
+    await nextTick()
+  }
+
+  it('cannot save a new Cloud API binding with only one of its two credentials', async () => {
+    const c = await mountSuspended(WhatsApp)
+    await flushPromises()
+    await openCreate(c)
+    await c.find('#binding-phone-number-id').setValue('phone-xyz')
+    expect(saveButton(c).attributes('disabled')).toBeDefined()
+    await c.find('#binding-phone-number-id').setValue('')
+    await c.find('#binding-access-token').setValue('tok')
+    expect(saveButton(c).attributes('disabled')).toBeDefined()
+  })
+
+  it('shows Meta\'s reason under the verify headline when a new Cloud API binding is refused, and keeps the form open', async () => {
+    bindingsResponse = [binding({ id: 9, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const { sent, off } = stub(LIST, 'POST', refusing(422, VERIFY_FAILED))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      // The module-level handler still serves the GET list beside the POST stub.
+      expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(1)
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(VERIFY_FAILED_LINES)
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the same when an edit changing the phone number id is refused', async () => {
+    bindingsResponse = [binding({ id: 21, enabled: false })]
+    const { sent, off } = stub(`${LIST}/21`, 'PUT', refusing(422, VERIFY_FAILED))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openEdit(c)
+      await c.find('#binding-phone-number-id').setValue('phone-999')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      expect(sent[0]!.phoneNumberId).toBe('phone-999')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(VERIFY_FAILED_LINES)
+      expect(formTitle(c)).toBe('Edit binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('drops the refusal once the form is cancelled and opened again', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(422, VERIFY_FAILED))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      await c.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
+      await nextTick()
+      await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+      await nextTick()
+      expect(formTitle(c)).toBe('New binding')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('drops the refusal when a card\'s Edit opens the form', async () => {
+    bindingsResponse = [binding({ id: 9, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const { sent, off } = stub(LIST, 'POST', refusing(422, VERIFY_FAILED))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(VERIFY_FAILED_LINES))
+      await openEdit(c)
+      expect(formTitle(c)).toBe('Edit binding')
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the server\'s message alone for a refusal that is not a verify failure', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(409, PHONE_CONFLICT))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(PHONE_CONFLICT_LINES)
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('replaces a verify refusal with the next save\'s refusal', async () => {
+    const replies = [refusing(422, VERIFY_FAILED), refusing(409, PHONE_CONFLICT)]
+    const { sent, off } = stub(LIST, 'POST', event => replies[sent.length - 1]!(event))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(VERIFY_FAILED_LINES))
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      await vi.waitFor(() => expect(alertLines(c)).toEqual(PHONE_CONFLICT_LINES))
+      expect(alerts(c)).toHaveLength(1)
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the server\'s message when a WhatsApp-Web owner number is refused', async () => {
+    bindingsResponse = [binding({ id: 22, transport: 'WHATSAPP_WEB', phoneNumberId: null, enabled: false })]
+    const { sent, off } = stub(`${LIST}/22`, 'PUT', refusing(400, {
+      type: 'error',
+      code: 'invalid_request',
+      message: 'ownerNumber must be an E.164 phone number, e.g. +15551234567',
+      template: {
+        whatBroke: 'The request was not in a form the server could accept.',
+        whatToCheck: 'The message above names the field or value that was refused.',
+        howToRetry: 'Correct that value and submit again.',
+      },
+    }))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openEdit(c)
+      await c.find('#binding-owner-number').setValue('12345')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual([
+        'ownerNumber must be an E.164 phone number, e.g. +15551234567',
+        'What broke — The request was not in a form the server could accept.',
+        'What to check — The message above names the field or value that was refused.',
+        'How to retry — Correct that value and submit again.',
+      ])
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and status when the answer carries no error envelope', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(500, '<html><body>Internal Server Error</body></html>'))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(['[POST] "/api/channels/whatsapp/bindings": 500'])
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and status, not the verify headline, for a 422 with no error envelope', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(422, '<html><body>Unprocessable</body></html>'))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(['[POST] "/api/channels/whatsapp/bindings": 422'])
+    }
+    finally {
+      off()
+    }
+  })
+
+  it('shows the request and that nothing answered when the save gets no response', async () => {
+    unreachable.save = true
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual(['[POST] "/api/channels/whatsapp/bindings": <no response> fetch failed'])
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      unreachable.save = false
+    }
+  })
+
+  it('closes the form on a successful save though a QR poll failed while it waited', async () => {
+    bindingsResponse = [binding({ id: 40, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const created = binding({ id: 41, enabled: false, phoneNumberId: 'phone-xyz' })
+    const { sent, off } = stub(LIST, 'POST', async () => {
+      await held
+      bindingsResponse = [...bindingsResponse, created]
+      return created
+    })
+    const offQr = registerEndpoint(`${LIST}/40/qr`, { method: 'GET', handler: refusing(502, '<html><body>Bad Gateway</body></html>') })
+    const c = await mountSuspended(WhatsApp)
+    try {
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await c.find('[aria-label="Pair binding"]').trigger('click')
+      await vi.waitFor(() => expect(c.text()).toContain('Couldn\'t reach the pairing service — check server logs.'))
+      release()
+      await vi.waitFor(() => expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(2))
+      expect(formTitle(c)).toBeUndefined()
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      release()
+      off()
+      offQr()
+      c.unmount()
+    }
+  })
+
+  it('closes the form and lists the new binding once the save succeeds', async () => {
+    const created = binding({ id: 31, enabled: false, phoneNumberId: 'phone-xyz' })
+    const { sent, off } = stub(LIST, 'POST', () => {
+      bindingsResponse = [created]
+      return created
+    })
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(1))
+      expect(sent).toEqual([{ agentId: 1, transport: 'CLOUD_API', enabled: true, phoneNumberId: 'phone-xyz', accessToken: 'tok' }])
+      expect(formTitle(c)).toBeUndefined()
+      expect(alerts(c)).toHaveLength(0)
+    }
+    finally {
+      off()
+    }
+  })
+
+  describe('an edit switching a WhatsApp-Web binding to the Cloud API', () => {
+    async function switchToCloud(c: VueWrapper) {
+      await openEdit(c)
+      await c.find('#binding-transport').setValue('CLOUD_API')
+      await nextTick()
+    }
+
+    it('cannot be saved until a phone number id and an access token are given, when none is stored', async () => {
+      bindingsResponse = [binding({ id: 23, transport: 'WHATSAPP_WEB', phoneNumberId: null, hasAccessToken: false, hasAppSecret: false, hasVerifyToken: false, enabled: false })]
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await switchToCloud(c)
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      await c.find('#binding-phone-number-id').setValue('phone-xyz')
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      await c.find('#binding-access-token').setValue('tok')
+      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    })
+
+    it('cannot be saved on a stored access token alone until a phone number id is typed', async () => {
+      bindingsResponse = [binding({ id: 24, transport: 'WHATSAPP_WEB', phoneNumberId: null, hasAccessToken: true, enabled: false })]
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await switchToCloud(c)
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      await c.find('#binding-phone-number-id').setValue('phone-xyz')
+      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    })
+
+    it('saves on the stored credentials without sending the access token', async () => {
+      bindingsResponse = [binding({ id: 25, transport: 'WHATSAPP_WEB', phoneNumberId: 'phone-123', hasAccessToken: true, enabled: false })]
+      const { sent, off } = stub(`${LIST}/25`, 'PUT', () => binding({ id: 25, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await switchToCloud(c)
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(sent).toHaveLength(1))
+        expect(sent[0]).toEqual({ agentId: 1, transport: 'CLOUD_API', phoneNumberId: 'phone-123' })
+        await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
+      }
+      finally {
+        off()
+      }
+    })
+
+    it('stays savable with its phone number id field cleared, since a blank field keeps the stored one', async () => {
+      bindingsResponse = [binding({ id: 27, transport: 'WHATSAPP_WEB', phoneNumberId: 'phone-123', hasAccessToken: true, enabled: false })]
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await switchToCloud(c)
+      await c.find('#binding-phone-number-id').setValue('')
+      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    })
+
+    it('leaves an edit that is no switch savable with nothing stored, as the server does', async () => {
+      bindingsResponse = [binding({ id: 26, phoneNumberId: null, hasAccessToken: false, enabled: false })]
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openEdit(c)
+      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    })
   })
 })
