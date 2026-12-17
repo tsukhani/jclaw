@@ -13,6 +13,7 @@ import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import org.jspecify.annotations.Nullable;
+import services.ConversationService;
 
 import java.time.Instant;
 import java.util.List;
@@ -292,17 +293,24 @@ public class Conversation extends TimestampedModel {
      * most one row per tuple for non-web channels so ordering was moot; now
      * {@code /new} can produce multiple rows and we always want the newest.
      *
-     * <p>Web bypasses this path (see {@code StreamingAgentRunner.resolveConversationAndAcquireQueue}),
-     * so the ordering change only affects Telegram / other inbound-driven channels.
+     * <p>Only a top-level row ({@link ConversationService#TOP_LEVEL}): a child chat copies its parent's channel and
+     * peer, or a task fire's origin with no peer, so an {@code agent_spawn} callee's own messages there would
+     * otherwise resume its hand-off chat (JF-1221).
+     *
+     * <p>Web reaches it from {@code ApiChatController}, for a send with no conversation and for a slash command on any
+     * chat route; a streamed web turn with no conversation opens a new one instead
+     * ({@code StreamingAgentRunner.resolveConversationAndAcquireQueue}).
      */
     public static Conversation findByAgentChannelPeer(Agent agent, String channelType, String peerId) {
         // A side shares its parent's channel and peer, and is no one's current conversation: the newest row would
         // otherwise make each /side the conversation a later message without an id lands in.
         if (peerId == null) {
-            return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId IS NULL AND sideOfId IS NULL"
-                    + " ORDER BY id DESC", agent, channelType).first();
+            return Conversation.find("FROM Conversation c WHERE c.agent = ?1 AND c.channelType = ?2 AND c.peerId IS NULL"
+                    + " AND c.sideOfId IS NULL AND " + ConversationService.TOP_LEVEL + " ORDER BY c.id DESC",
+                    agent, channelType).first();
         }
-        return Conversation.find("agent = ?1 AND channelType = ?2 AND peerId = ?3 AND sideOfId IS NULL ORDER BY id DESC",
+        return Conversation.find("FROM Conversation c WHERE c.agent = ?1 AND c.channelType = ?2 AND c.peerId = ?3"
+                + " AND c.sideOfId IS NULL AND " + ConversationService.TOP_LEVEL + " ORDER BY c.id DESC",
                 agent, channelType, peerId).first();
     }
 

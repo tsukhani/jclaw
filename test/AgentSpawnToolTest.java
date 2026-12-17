@@ -182,6 +182,29 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         assertNull(calleeConv.modelIdOverride);
     }
 
+    // JF-1221: the callee's chat takes the caller's channel and peer, which key the callee's own chat there too.
+    @Test
+    void theCalleesHandOffChatIsNotTheChatItsOwnMessagesOnThatChannelAndPeerFind() throws Exception {
+        var main = createAgent("main");
+        var researcher = createAgent("researcher");
+        var ownerDm = ConversationService.create(main, "telegram", "4242");
+        commitAndReopen();
+        scripts.add(Script.replies("Look it up.", "LOOKED_UP"));
+
+        handOff(main.id, ownerDm.id, true, "{\"agent\":\"researcher\",\"task\":\"Look it up.\"}");
+
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.find("childAgent.id = ?1", researcher.id).first();
+        Conversation handOffChat = Conversation.findById(run.childConversation.id);
+        assertEquals(List.of("telegram", "4242", ownerDm.id), List.of(handOffChat.channelType, handOffChat.peerId,
+                handOffChat.parentConversation.id), "the hand-off chat shares the callee's key, under the caller's chat");
+        Agent callee = Agent.findById(researcher.id);
+        assertNull(ConversationService.find(callee, "telegram", "4242"), "a refused command finds no chat of the callee's");
+        var created = ConversationService.findOrCreate(callee, "telegram", "4242");
+        assertNotEquals(handOffChat.id, created.id, "the callee's own message starts a chat of its own");
+        assertNull(created.parentConversation, "a chat of the callee's own is top-level");
+    }
+
     // ── depth and the hand-off budget ──
 
     @Test

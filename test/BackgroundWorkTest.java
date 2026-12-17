@@ -303,6 +303,28 @@ class BackgroundWorkTest extends UnitTest {
         }
     }
 
+    // JF-1221: an agent_spawn callee's chat takes its caller's channel and peer, the key of the callee's own chat there.
+    @Test
+    void aTaskRunDeliveringToAPeerIsWorkOfItsAgentsOwnChatThereAndNotOfItsHandOffChat() {
+        var caller = agent("bw-hand-off-caller");
+        var callee = agent("bw-hand-off-callee");
+        var own = chat(callee, "telegram", "-100881");
+        var callerChat = chat(caller, "telegram", "-100881");
+        var handOff = Tx.run(() -> {
+            var child = ConversationService.create(Agent.findById(callee.id), "telegram", "-100881");
+            child.parentConversation = Conversation.findById(callerChat);
+            child.save();
+            return child.id;
+        });
+        subagentRun(caller, callee, callerChat, handOff, r -> {});
+        var run = taskRun(task(callee, "to-group", "telegram:-100881", null), r -> {});
+
+        assertEquals(Map.of(own, 1), going(List.of(own, handOff), EVERYONE));
+        assertEquals(List.of(List.of(run), List.of()),
+                List.of(ids(listing(own, EVERYONE).running()), ids(listing(handOff, EVERYONE).running())),
+                "[B's own chat, B's hand-off chat]");
+    }
+
     @Test
     void aPausedScrapeGivesNoReasonAndOneRestartsInterruptedSaysWhereToResumeIt() {
         var agent = agent("bw-scrape-paused");

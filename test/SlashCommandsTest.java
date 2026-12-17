@@ -2,6 +2,8 @@ import models.Agent;
 import models.Message;
 import models.Prompt;
 import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -264,6 +266,80 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var resolvedAfterNew = ConversationService.findOrCreate(agent, "telegram", "user-456");
         assertNotEquals(first.id, resolvedAfterNew.id,
                 "findOrCreate must return the most recent row after /new creates a new one");
+    }
+
+    // JF-1221: an agent_spawn callee chat takes its caller's channel and peer, so it shares the callee's own key.
+    @Test
+    void aHandOffChatIsNeitherFoundNorResumedAsTheCalleesChatInTheGroup() {
+        var handOff = handOffIn("-100881");
+
+        assertNull(ConversationService.find(agent, "telegram", "-100881"), "a refused command finds no chat of B's");
+        var created = ConversationService.findOrCreate(agent, "telegram", "-100881");
+        assertNotEquals(handOff.childConversation.id, created.id, "B's message starts a chat of its own");
+        assertNull(created.parentConversation, "a chat of B's own is top-level");
+        assertEquals(created.id, ConversationService.find(agent, "telegram", "-100881").id, "and is the one found next");
+    }
+
+    @Test
+    void theCalleesOlderChatInTheGroupIsFoundOverItsNewerHandOffChat() {
+        var own = ConversationService.create(agent, "telegram", "-100882");
+        var handOff = handOffIn("-100882");
+
+        assertEquals(List.of(own.id, own.id, handOff.parentConversation.id),
+                List.of(ConversationService.find(agent, "telegram", "-100882").id,
+                        ConversationService.findOrCreate(agent, "telegram", "-100882").id,
+                        ConversationService.findOrCreate(handOff.parentAgent, "telegram", "-100882").id),
+                "[B's find, B's findOrCreate, A's findOrCreate]");
+
+        var fresh = Commands.execute(Commands.Command.NEW, agent, "telegram", "-100882", own).conversation();
+        assertEquals(fresh.id, ConversationService.find(agent, "telegram", "-100882").id,
+                "B's /new after the hand-off is the chat found");
+    }
+
+    @Test
+    void aHandOffChatATaskFireStartedIsNeitherFoundNorResumedAsTheCalleesChat() {
+        var caller = AgentService.create("slash-fire-caller", "openrouter", "gpt-4.1");
+        var task = new Task();
+        task.agent = caller;
+        task.name = "slash-fire";
+        task.description = "Hand it on.";
+        task.type = Task.Type.IMMEDIATE;
+        task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
+        task.save();
+        var fire = new TaskRun();
+        fire.task = task;
+        fire.startedAt = Instant.now();
+        fire.status = TaskRun.Status.RUNNING;
+        fire.save();
+        // As SubagentChildBootstrap.resolveChildConversation builds a fire's callee chat: the fire's origin, no peer.
+        var calleeChat = ConversationService.create(agent, "telegram", null);
+        var run = new SubagentRun();
+        run.parentAgent = caller;
+        run.childAgent = agent;
+        run.parentTaskRun = fire;
+        run.childConversation = calleeChat;
+        run.save();
+
+        assertNull(ConversationService.find(agent, "telegram", null), "a refused command finds no chat of B's");
+        var created = ConversationService.findOrCreate(agent, "telegram", null);
+        assertNotEquals(calleeChat.id, created.id, "B's message starts a chat of its own");
+        assertEquals(created.id, ConversationService.find(agent, "telegram", null).id, "and is the one found next");
+    }
+
+    /** A hand-off from a new agent A's chat in {@code group} to {@link #agent}, its chat built as the spawn builds it. */
+    private SubagentRun handOffIn(String group) {
+        var caller = AgentService.create("slash-caller", "openrouter", "gpt-4.1");
+        var callerChat = ConversationService.create(caller, "telegram", group);
+        var calleeChat = ConversationService.create(agent, callerChat.channelType, callerChat.peerId);
+        calleeChat.parentConversation = callerChat;
+        calleeChat.save();
+        var run = new SubagentRun();
+        run.parentAgent = caller;
+        run.childAgent = agent;
+        run.parentConversation = callerChat;
+        run.childConversation = calleeChat;
+        run.save();
+        return run;
     }
 
     // ── /reset ─────────────────────────────────────────────────────────

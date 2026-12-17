@@ -12,6 +12,7 @@ import com.sun.net.httpserver.HttpServer;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentToolConfig;
+import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
@@ -435,6 +436,32 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
                 "[the owner's chat, another agent's chat in the group] from inside the owner's group turn");
     }
 
+    // JF-1221: an agent_spawn callee chat takes its caller's channel and peer, so it shares B's own group key.
+    @Test
+    void anAgentsGroupMessageLandsInItsOwnChatAndNotInItsNewerHandOffChat() throws Exception {
+        var group = "-100881";
+        var handOff = handOffIn(group, true);
+
+        var turn = ownersGroupTurnOfTheCallee(group, handOff);
+
+        assertEquals(List.of(handOff.ownChat(), List.of(false, false, true)), turn,
+                "[landed in, the tag in [A's chat, the hand-off chat, B's own chat]]");
+    }
+
+    @Test
+    void anAgentWithNoChatOfItsOwnInTheGroupGetsATopLevelOneAndNotItsHandOffChat() throws Exception {
+        var group = "-100882";
+        var handOff = handOffIn(group, false);
+
+        var turn = ownersGroupTurnOfTheCallee(group, handOff);
+
+        var topLevel = Tx.run(() -> JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent"
+                        + " AND c.channelType = 'telegram' AND c.peerId = :peer AND " + ConversationService.TOP_LEVEL, Long.class)
+                .setParameter("agent", agentId).setParameter("peer", group).getResultList());
+        assertEquals(List.of(topLevel, List.of(false, false, true)), List.of(List.of(turn.get(0)), turn.get(1)),
+                "[[landed in], the tag in [A's chat, the hand-off chat, the chat landed in]]");
+    }
+
     // ── JF-1058: a skill that needs the shell leaves a guest's turn only when it needs nothing else ──
 
     @Test
@@ -509,6 +536,70 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
                 ---
                 # %s
                 """.formatted(name, tools, tools, name));
+    }
+
+    /** A hand-off from agent A's chat to the fixture's agent B in {@code group}; {@code ownChat} null when B has none. */
+    private record HandOff(Long callerChat, Long ownChat, Long calleeChat) {}
+
+    /** A's chat, then B's own chat when {@code calleeHasOwnChat}, then B's newer hand-off chat under A's, with its run. */
+    private HandOff handOffIn(String group, boolean calleeHasOwnChat) {
+        var handOff = Tx.run(() -> {
+            var caller = AgentService.create(provider + "-caller", provider, "agent-model");
+            Agent callee = Agent.findById(agentId);
+            var callerChat = ConversationService.create(caller, "telegram", group);
+            var ownChat = calleeHasOwnChat ? ConversationService.create(callee, "telegram", group).id : null;
+            // As SubagentChildBootstrap.resolveChildConversation builds an agent_spawn callee's chat.
+            var calleeChat = ConversationService.create(callee, callerChat.channelType, callerChat.peerId);
+            calleeChat.parentConversation = callerChat;
+            calleeChat.enabledToolNames = callerChat.enabledToolNames;
+            calleeChat.fireTaskRunId = callerChat.fireTaskRunId;
+            calleeChat.save();
+            var run = new SubagentRun();
+            run.parentAgent = caller;
+            run.childAgent = callee;
+            run.parentConversation = callerChat;
+            run.childConversation = calleeChat;
+            run.save();
+            return new HandOff(callerChat.id, ownChat, calleeChat.id);
+        });
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        return handOff;
+    }
+
+    /**
+     * Runs the owner's group message to B and returns [the chat it landed in, the tag in [A's chat, the hand-off chat,
+     * B's own chat, or the chat landed in when B had none]], read from inside the turn.
+     */
+    private List<Object> ownersGroupTurnOfTheCallee(String group, HandOff handOff) throws Exception {
+        var turn = new java.util.concurrent.CompletableFuture<List<Object>>();
+        var unobserve = AgentRunner.observeRequestSavesForTest(id -> {
+            try {
+                // Process-global: it hears every turn in the JVM, so it keeps to B's.
+                var agentOfChat = Tx.run(() -> JPA.em()
+                        .createQuery("SELECT c.agent.id FROM Conversation c WHERE c.id = :id", Long.class)
+                        .setParameter("id", id).getResultList());
+                if (!agentOfChat.equals(List.of(agentId))) return;
+                var own = handOff.ownChat() != null ? handOff.ownChat() : id;
+                turn.complete(List.of(id, List.of(DangerousActionGate.ownerInitiatedIn(handOff.callerChat()),
+                        DangerousActionGate.ownerInitiatedIn(handOff.calleeChat()),
+                        DangerousActionGate.ownerInitiatedIn(own))));
+            } catch (RuntimeException e) {
+                turn.completeExceptionally(e);
+            }
+        });
+        try {
+            var sink = new ChannelTurnStopTest.RecordingSink();
+            onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(true, "telegram", group, () -> {
+                AgentRunner.processInboundForAgentStreaming(Tx.run(() -> (Agent) Agent.findById(agentId)), "telegram",
+                        group, "hello", _ -> sink, List.of(), "supergroup", false);
+                return null;
+            }));
+            sink.awaitEnd();
+        } finally {
+            unobserve.run();
+        }
+        return turn.get(30, TimeUnit.SECONDS);
     }
 
     private Long conversation(String channel, String peerId) {

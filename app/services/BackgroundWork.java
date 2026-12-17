@@ -241,6 +241,7 @@ public final class BackgroundWork {
     }
 
     /** The conversations a task run is background work of; {@link #taskRuns} is the same rule read the other way. */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     static Set<Long> conversationsOf(TaskRun run) {
         var ids = new LinkedHashSet<Long>();
         var task = run.task;
@@ -257,8 +258,9 @@ public final class BackgroundWork {
             return ids;
         }
         if (task.agent == null) return ids;
-        List<Conversation> candidates = JPA.em().createQuery("SELECT c FROM Conversation c "
-                        + "WHERE c.agent = :agent AND c.channelType = :channel AND c.peerId = :peer", Conversation.class)
+        List<Conversation> candidates = JPA.em().createQuery("SELECT c FROM Conversation c WHERE c.agent = :agent"
+                        + " AND c.channelType = :channel AND c.peerId = :peer AND " + ConversationService.TOP_LEVEL,
+                        Conversation.class)
                 .setParameter("agent", task.agent)
                 .setParameter("channel", spec.channel())
                 .setParameter("peer", target.strip())
@@ -325,7 +327,9 @@ public final class BackgroundWork {
 
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     private static List<TaskRun> taskRuns(Conversation conversation, @Nullable Long owner, boolean ended, Instant since) {
-        var spec = DeliveryResolver.specFor(conversation).orElse(null);
+        // conversationsOf's top-level rule: a child chat copies its parent's peer, and a task fire's child has none.
+        var spec = conversation.parentConversation != null && !WEB.equals(conversation.channelType) ? null
+                : DeliveryResolver.specFor(conversation).orElse(null);
         int target = spec == null ? 0 : spec.indexOf(':') + 1;
         var linked = "r.ranFromConversationId = :conversation";
         if (spec != null) {

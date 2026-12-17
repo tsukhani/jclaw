@@ -8,6 +8,7 @@ import com.google.gson.JsonPrimitive;
 import mcp.McpElicitations;
 import models.Agent;
 import models.Message;
+import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -202,6 +203,95 @@ class ApiChatControllerTest extends FunctionalTest {
         assertEquals(java.util.Map.of("conversationId", webChat,
                 "response", slash.Commands.HELP_TEXT, "agentId", Long.parseLong(id), "agentName", "send-slash-help"),
                 flat(answer), "a slash command answers its text and the agent's web chat, with no status");
+    }
+
+    // JF-1221: an agent_spawn callee chat takes its caller's channel and peer, the operator's web chat's included.
+    @Test
+    void aMessageSentWithNoConversationRunsInTheAgentsOwnWebChatAndNotItsNewerHandOffChat() throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var handOff = webHandOff(model, true);
+
+            long landed;
+            try {
+                landed = sendTo(handOff.callee(), "What time is it?");
+            } finally {
+                awaitIdle(handOff.ownChat());
+                awaitIdle(handOff.calleeChat());
+            }
+
+            assertEquals(List.of(handOff.ownChat(), List.of("user What time is it?", "assistant " + TURN_REPLY), List.of()),
+                    List.of(landed, transcript(handOff.ownChat()), transcript(handOff.calleeChat())),
+                    "[the chat the turn ran in, B's own chat's messages, the hand-off chat's messages]");
+        }
+    }
+
+    @Test
+    void aCommandSentWithNoConversationLandsInTheAgentsOwnWebChatAndNotItsNewerHandOffChat() throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var handOff = webHandOff(model, true);
+
+            long landed = sendTo(handOff.callee(), "/help");
+
+            assertEquals(List.of(handOff.ownChat(), List.of(handOff.ownChat()), List.of()),
+                    List.of(landed, topLevelWebChats(handOff.callee()), transcript(handOff.calleeChat())),
+                    "[the chat answered in, B's top-level web chats, the hand-off chat's messages]");
+        }
+    }
+
+    @Test
+    void aCommandSentWithNoConversationToAnAgentWithOnlyAHandOffChatStartsATopLevelOne() throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var handOff = webHandOff(model, false);
+
+            long landed = sendTo(handOff.callee(), "/help");
+
+            assertNotEquals(handOff.calleeChat(), landed, "the command is not answered in the hand-off chat");
+            assertEquals(List.of(List.of(landed), List.of()),
+                    List.of(topLevelWebChats(handOff.callee()), transcript(handOff.calleeChat())),
+                    "[B's top-level web chats, the hand-off chat's messages]");
+        }
+    }
+
+    private record WebHandOff(long callee, Long ownChat, long calleeChat) {}
+
+    /** A's web chat, then B's own when {@code calleeHasOwnChat}, then B's newer hand-off chat under A's, with its run. */
+    private static WebHandOff webHandOff(HeldModel model, boolean calleeHasOwnChat) {
+        return Tx.run(() -> {
+            var caller = AgentService.create("hand-off-caller", model.provider, HeldModel.MODEL);
+            var callee = AgentService.create("hand-off-callee", model.provider, HeldModel.MODEL);
+            callee.enabled = true;
+            callee.save();
+            var callerChat = ConversationService.create(caller, "web", "admin");
+            var ownChat = calleeHasOwnChat ? ConversationService.create(callee, "web", "admin").id : null;
+            var calleeChat = ConversationService.create(callee, callerChat.channelType, callerChat.peerId);
+            calleeChat.parentConversation = callerChat;
+            calleeChat.save();
+            var run = new SubagentRun();
+            run.parentAgent = caller;
+            run.childAgent = callee;
+            run.parentConversation = callerChat;
+            run.childConversation = calleeChat;
+            run.save();
+            return new WebHandOff(callee.id, ownChat, calleeChat.id);
+        });
+    }
+
+    /** {@code /api/chat/send} with no conversation id; the id of the conversation it answered in. */
+    private long sendTo(long agentId, String message) {
+        var response = POST("/api/chat/send", "application/json", """
+                {"agentId": %d, "message": %s}
+                """.formatted(agentId, new com.google.gson.Gson().toJson(message)));
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().get("conversationId").getAsLong();
+    }
+
+    private static List<Long> topLevelWebChats(long agentId) {
+        return Tx.run(() -> play.db.jpa.JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id = :agent"
+                        + " AND c.channelType = 'web' AND c.peerId = 'admin' AND " + ConversationService.TOP_LEVEL, Long.class)
+                .setParameter("agent", agentId).getResultList());
     }
 
     @ParameterizedTest(name = "{0}")
