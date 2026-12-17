@@ -2,6 +2,7 @@ package llm;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
@@ -171,7 +172,8 @@ public final class ProviderRegistry {
         var apiKey = configMap.get(CONFIG_KEY_PREFIX + name + ".apiKey");
         if (baseUrl == null || baseUrl.isBlank() || apiKey == null || apiKey.isBlank()) return null;
 
-        var models = parseModels(configMap.get(CONFIG_KEY_PREFIX + name + ".models"));
+        var local = Boolean.parseBoolean(configMap.get(CONFIG_KEY_PREFIX + name + ProviderLocality.DECLARED_LOCAL_SUFFIX));
+        var models = parseModels(configMap.get(CONFIG_KEY_PREFIX + name + ".models"), local);
 
         // JCLAW-280: payment modality + monthly subscription price.
         // Defaults derive from the provider's supported-modality set,
@@ -189,11 +191,26 @@ public final class ProviderRegistry {
         return new ProviderConfig(name, baseUrl, apiKey, models, modality, subscriptionMonthly);
     }
 
-    private static List<ModelInfo> parseModels(@Nullable String modelsJson) {
+    private static final List<String> BILLED_PRICE_FIELDS = List.of("promptPrice", "completionPrice");
+
+    /**
+     * The provider's models, with a prompt or completion price the operator never entered (absent or null) read as
+     * free on a provider declared local and as unknown ({@code -1}) on any other (JF-1228). Gson would otherwise read
+     * an absent price as 0, so a cloud model with no price counted as free, and a null one fails the whole list.
+     */
+    private static List<ModelInfo> parseModels(@Nullable String modelsJson, boolean local) {
         if (modelsJson == null || modelsJson.isBlank()) return List.of();
         try {
-            return gson.fromJson(modelsJson, new TypeToken<List<ModelInfo>>() {}.getType());
-        } catch (JsonParseException _) {
+            var models = JsonParser.parseString(modelsJson).getAsJsonArray();
+            for (var element : models) {
+                if (!element.isJsonObject()) continue;
+                var model = element.getAsJsonObject();
+                for (var field : BILLED_PRICE_FIELDS) {
+                    if (!model.has(field) || model.get(field).isJsonNull()) model.addProperty(field, local ? 0 : -1);
+                }
+            }
+            return gson.fromJson(models, new TypeToken<List<ModelInfo>>() {}.getType());
+        } catch (JsonParseException | IllegalStateException _) {
             // Skip malformed model JSON
             return List.of();
         }
