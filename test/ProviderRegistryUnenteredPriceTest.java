@@ -9,7 +9,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A price the operator never entered reads as unknown on a remote provider and as free on one declared local (JF-1228).
+ * A price the operator never entered reads as unknown on a remote provider and as free on one declared local (JF-1228),
+ * cache prices included (JF-1231).
  * Unknown is -1, which a turn's usage records as no price, so Chat Cost shows "—" rather than counting the turn as free.
  */
 class ProviderRegistryUnenteredPriceTest extends UnitTest {
@@ -40,6 +41,11 @@ class ProviderRegistryUnenteredPriceTest extends UnitTest {
     private static List<Double> prices(String provider, int model) {
         var m = ProviderRegistry.get(provider).config().models().get(model);
         return List.of(m.promptPrice(), m.completionPrice());
+    }
+
+    private static List<Double> cachePrices(String provider, int model) {
+        var m = ProviderRegistry.get(provider).config().models().get(model);
+        return List.of(m.cachedReadPrice(), m.cacheWritePrice());
     }
 
     @Test
@@ -81,5 +87,28 @@ class ProviderRegistryUnenteredPriceTest extends UnitTest {
         var name = provider("{\"not\":\"an array\"}", false);
 
         assertEquals(List.of(), ProviderRegistry.get(name).config().models());
+    }
+
+    @Test
+    void aRemoteModelWithNoCachePriceEnteredReadsItAsUnknown() {
+        var name = provider("[{\"id\":\"paid\",\"promptPrice\":3,\"completionPrice\":15}]", false);
+
+        assertEquals(List.of(-1.0, -1.0), cachePrices(name, 0));
+    }
+
+    @Test
+    void aLocalModelWithNoCachePriceEnteredReadsItAsFree() {
+        var name = provider("[{\"id\":\"qwen4-35b-a3b\"}]", true);
+
+        assertEquals(List.of(0.0, 0.0), cachePrices(name, 0));
+    }
+
+    @Test
+    void aCachePriceEnteredIsUsedAsEnteredAndANullOneIsUnknownOnARemoteProvider() {
+        var name = provider("[{\"id\":\"a\",\"promptPrice\":3,\"completionPrice\":15,\"cachedReadPrice\":0.3,\"cacheWritePrice\":0},"
+                + "{\"id\":\"b\",\"promptPrice\":3,\"completionPrice\":15,\"cachedReadPrice\":null,\"cacheWritePrice\":3.75}]", false);
+
+        assertEquals(List.of(0.3, 0.0), cachePrices(name, 0));
+        assertEquals(List.of(-1.0, 3.75), cachePrices(name, 1));
     }
 }

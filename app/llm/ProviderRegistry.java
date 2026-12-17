@@ -191,12 +191,14 @@ public final class ProviderRegistry {
         return new ProviderConfig(name, baseUrl, apiKey, models, modality, subscriptionMonthly);
     }
 
-    private static final List<String> BILLED_PRICE_FIELDS = List.of("promptPrice", "completionPrice");
+    private static final List<String> PRICE_FIELDS =
+            List.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice");
 
     /**
-     * The provider's models, with a prompt or completion price the operator never entered (absent or null) read as
-     * free on a provider declared local and as unknown ({@code -1}) on any other (JF-1228). Gson would otherwise read
-     * an absent price as 0, so a cloud model with no price counted as free, and a null one fails the whole list.
+     * The provider's models, with a price the operator never entered (absent or null) read as free on a provider
+     * declared local and as unknown ({@code -1}) on any other (JF-1228, JF-1231). Gson would otherwise read an absent
+     * price as 0, so a cloud model with no price counted as free, and a null one fails the whole list. An unknown cache
+     * price leaves Chat Cost to estimate it from the prompt price.
      */
     private static List<ModelInfo> parseModels(@Nullable String modelsJson, boolean local) {
         if (modelsJson == null || modelsJson.isBlank()) return List.of();
@@ -205,7 +207,7 @@ public final class ProviderRegistry {
             for (var element : models) {
                 if (!element.isJsonObject()) continue;
                 var model = element.getAsJsonObject();
-                for (var field : BILLED_PRICE_FIELDS) {
+                for (var field : PRICE_FIELDS) {
                     if (!model.has(field) || model.get(field).isJsonNull()) model.addProperty(field, local ? 0 : -1);
                 }
             }

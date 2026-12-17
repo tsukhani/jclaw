@@ -446,8 +446,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals(new Commands.Result(null, "Model: openrouter/gpt-5\n(Picked for this New conversation — agent "
                 + "default is openrouter/gpt-4.1)\nDisplay name: GPT-5\nProvider: openrouter\nContext window: 400K\n"
                 + "Max output: 128K\nThinking: not supported\nVision: not supported\nAudio: not supported\n"
-                + "Video: not supported\nTools: supported\nPricing (per 1M tokens): input n/a, output n/a, "
-                + "cache read free, cache write free", Commands.Command.MODEL), result);
+                + "Video: not supported\nTools: supported\nPricing (per 1M tokens): unknown", Commands.Command.MODEL), result);
     }
 
     @Test
