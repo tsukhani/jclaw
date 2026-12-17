@@ -16,7 +16,7 @@ const scope = pathspecs.join(' ')
 const git = (args) => execFileSync('/usr/bin/git', args, { encoding: 'utf8', maxBuffer: 64 << 20 })
 const lines = (out) => out.split('\n').filter(Boolean)
 const loc = (f) => readFileSync(f, 'utf8').split('\n').length - 1
-const auditable = (f) => f.startsWith('app/') && f.endsWith('.java') && !f.startsWith('app/com/aspose/')
+const auditable = (f) => f.startsWith('app/') && f.endsWith('.java')
 
 async function openIssues() {
   const env = JSON.parse(readFileSync(`${homedir()}/.claude.json`, 'utf8')).mcpServers['jira-confluence'].env

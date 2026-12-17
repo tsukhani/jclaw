@@ -65,7 +65,7 @@ The workflow cannot read the filesystem or Jira, so it takes the unit plan, with
 node .claude/audit/plan.mjs <pathspec ...> <max-loc> [--offline] > <scratchpad>/code-audit-plan.json
 ```
 
-Each unit is a list of slices — a line range of one package's `git ls-files` listing — packed in package order up to the size cap, so the reviewer lists exactly the files the plan counted. The vendored `app/com/aspose/**` is excluded. The builder reads Jira with the token the `jira-confluence` MCP server uses and never prints it; if that read fails, rerun with `--offline` and say that the run is not checking filed work up front (the backlog's per-story search still runs).
+Each unit is a list of slices — a line range of one package's `git ls-files` listing — packed in package order up to the size cap, so the reviewer lists exactly the files the plan counted. The builder reads Jira with the token the `jira-confluence` MCP server uses and never prints it; if that read fails, rerun with `--offline` and say that the run is not checking filed work up front (the backlog's per-story search still runs).
 
 State the plan in one line before launching: units, files, lines, open issues checked and attached, the review agent ceiling (two per unit plus two) and the lane count. On 2026-10-17 all of `app/` was 72 units / 899 files / 175,878 lines, with 111 of 260 open issues naming its files.
 
