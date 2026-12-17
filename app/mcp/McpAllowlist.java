@@ -9,6 +9,7 @@ import services.Tx;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Per-agent MCP tool allowlist (JCLAW-32).
@@ -62,7 +63,25 @@ public final class McpAllowlist {
     private static final String DELETE_SKILL_TOP_LEVEL =
             "skillName = ?1 and agent in (select a from Agent a where a.parentAgent is null)";
 
+    private static final AtomicInteger newAgentGrantsToFailForTest = new AtomicInteger();
+
     private McpAllowlist() {}
+
+    /**
+     * Test seam: the next {@code creations} grants a new agent is given, {@link #inheritFromParent} or
+     * {@link #backfillForAgent}, fail inside the database ahead of their writes, as when the database cannot be written;
+     * 0 fails none. Process-wide, so it reaches a creation made on a thread of its own.
+     */
+    public static void failNewAgentGrantsForTest(int creations) {
+        newAgentGrantsToFailForTest.set(creations);
+    }
+
+    private static void failGrantIfAskedForTest() {
+        if (newAgentGrantsToFailForTest.get() > 0
+                && newAgentGrantsToFailForTest.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            JPA.em().createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList();
+        }
+    }
 
     /**
      * Replace this server's allowlist rows for every top-level agent with the
@@ -249,6 +268,7 @@ public final class McpAllowlist {
      */
     public static int inheritFromParent(Agent child) {
         if (child == null || child.id == null || child.parentAgent == null) return 0;
+        failGrantIfAskedForTest();
         List<AgentSkillAllowedTool> parentRows = AgentSkillAllowedTool.find(
                 "agent = ?1 and skillName like ?2", child.parentAgent, SKILL_PREFIX + "%").fetch();
         for (var parentRow : parentRows) {
@@ -272,6 +292,7 @@ public final class McpAllowlist {
      */
     public static int backfillForAgent(Agent agent) {
         if (agent == null || agent.id == null) return 0;
+        failGrantIfAskedForTest();
         int written = 0;
         for (var serverName : McpConnectionManager.connectedServerNames()) {
             var tools = McpConnectionManager.tools(serverName);

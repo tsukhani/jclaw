@@ -175,17 +175,12 @@ public class AgentService {
         // an agent created post-connect would silently see zero MCP tools.
         // A subagent copies its parent's grants instead — it is a delegate, so
         // every-tool-on-every-server would let it reach servers the parent was
-        // denied.
-        try {
-            if (agent.isSubagent()) {
-                McpAllowlist.inheritFromParent(agent);
-            } else {
-                McpAllowlist.backfillForAgent(agent);
-            }
-        } catch (RuntimeException e) {
-            EventLogger.warn("MCP_TOOL_REGISTER",
-                    "MCP allowlist backfill failed for new agent '%s': %s"
-                            .formatted(name, e.getMessage()));
+        // denied. Not caught: a failed grant fails the creation, as the database
+        // error behind one dooms the caller's transaction anyway (JF-1094).
+        if (agent.isSubagent()) {
+            McpAllowlist.inheritFromParent(agent);
+        } else {
+            McpAllowlist.backfillForAgent(agent);
         }
 
         EventLogger.info(LOG_CATEGORY, name, null, "Agent '%s' created (provider: %s, model: %s)"

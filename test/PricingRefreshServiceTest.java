@@ -3,10 +3,14 @@ import com.google.gson.JsonParser;
 import models.Config;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
 import services.PricingRefreshService;
+import services.Tx;
+
+import java.util.List;
 
 /**
  * Unit tests for {@link services.PricingRefreshService}. The service does
@@ -266,6 +270,37 @@ class PricingRefreshServiceTest extends UnitTest {
         ConfigService.set("pricing.refresh.enabled", null);
         var result = PricingRefreshService.refresh();
         assertTrue(result.skipped());
+    }
+
+    @Test
+    void aProviderWhosePricesTheDatabaseCannotStoreIsAWarningAndTheOtherProvidersPricesAreStored() {
+        var unpriced = """
+                [{"id":"gpt-4o","name":"GPT-4o"}]""";
+        seedProviderModels("unwritable", unpriced);
+        seedProviderModels("custom-compat", unpriced);
+        var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM config_unwritable_in_test").getResultList())).getMessage();
+
+        PricingRefreshService.RefreshResult result;
+        ConfigService.failWritesForTest("provider.unwritable.models");
+        try {
+            // Stands in for the refresh route's request transaction, which Play's request threads hold.
+            result = Tx.run(() -> PricingRefreshService.applyCatalog(c));
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 2, 1, List.of("unwritable: " + databaseFailure)),
+                result);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"gpt-4o","name":"GPT-4o","promptPrice":2.5,"completionPrice":10.0}]"""),
+                JsonParser.parseString(storedRow("provider.custom-compat.models")));
+        assertEquals(unpriced, storedRow("provider.unwritable.models"));
+    }
+
+    private static String storedRow(String key) {
+        return Tx.run(() -> Config.findByKey(key).value);
     }
 
     private void seedProviderModels(String name, String modelsJson) {

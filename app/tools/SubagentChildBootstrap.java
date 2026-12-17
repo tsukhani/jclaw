@@ -80,10 +80,27 @@ final class SubagentChildBootstrap {
         // A task fire has no conversation to summarize, but the tool union reads only the two agents.
         final boolean applyInheritGrants = inheritRequested && (summary.text() != null || parentConv == null);
         final boolean inlineMode = SubagentSpawnTool.MODE_INLINE.equals(parsed.mode());
-        return Tx.run(() -> bootstrapChild(
-                parentAgent, parentConv, parsed.requestedAgentId(),
-                parsed.label(), parsed.modelProvider(), parsed.modelId(),
-                applyInheritGrants, summary.text(), inlineMode));
+        try {
+            return Tx.run(() -> bootstrapChild(
+                    parentAgent, parentConv, parsed.requestedAgentId(),
+                    parsed.label(), parsed.modelProvider(), parsed.modelId(),
+                    applyInheritGrants, summary.text(), inlineMode));
+        } catch (ChildAgentRefused e) {
+            return Bootstrap.fail(e.refusal);
+        }
+    }
+
+    /**
+     * The child's agent could not be created. Thrown out of {@link #bootstrapChildInTx}'s transaction, which the failed
+     * write doomed, and turned into the spawn's refusal once {@code Tx.run} has rolled it back (JF-1094).
+     */
+    private static final class ChildAgentRefused extends RuntimeException {
+        final String refusal;
+
+        ChildAgentRefused(RuntimeException cause) {
+            super(cause);
+            refusal = "Error: failed to create child agent: " + cause.getMessage();
+        }
     }
 
     private static Bootstrap bootstrapChild(Agent parentAgent, @Nullable Conversation parentConv,
@@ -149,6 +166,8 @@ final class SubagentChildBootstrap {
      * {@code requestedAgentId} or clone the parent into a fresh subagent
      * row. The {@code parent_agent_id} FK is only set on freshly-created
      * rows (see in-method commentary for the rationale).
+     *
+     * @throws ChildAgentRefused when the fresh row, or anything its creation writes, fails
      */
     private static ResolvedChildAgent resolveChildAgent(Agent parentAgent,
                                                         @Nullable Long requestedAgentId, @Nullable String label) {
@@ -194,8 +213,7 @@ final class SubagentChildBootstrap {
                     /* createWorkspace */ false,
                     parentAgent);
         } catch (RuntimeException e) {
-            return ResolvedChildAgent.fail(
-                    "Error: failed to create child agent: " + e.getMessage());
+            throw new ChildAgentRefused(e);
         }
         return ResolvedChildAgent.ok(created);
     }

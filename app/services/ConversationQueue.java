@@ -1810,14 +1810,32 @@ public class ConversationQueue {
         return dropped;
     }
 
+    private static volatile boolean discardsFailForTest;
+
+    /**
+     * Test seam: whether each {@link #discardPending} fails inside the database ahead of its delete, as when the
+     * database cannot be written. Process-wide, so it reaches a delete made on a thread of its own.
+     */
+    public static void failDiscardsForTest(boolean fail) {
+        discardsFailForTest = fail;
+    }
+
     /**
      * Delete the rows of messages that will never run, so a restart cannot resurrect them. A failure is
-     * logged, not thrown: the message is already gone from the queue.
+     * logged, not thrown: the message is already gone from the queue. In a transaction of its own, so a failed delete
+     * never dooms a caller's, such as the turn whose request row a stop refused (JF-1094); a caller must not have
+     * written these rows in its own transaction, or the delete waits on their lock for H2's lock timeout, under the
+     * queue's state lock where the caller holds it.
      */
     public static void discardPending(Collection<Long> pendingIds) {
         if (pendingIds.isEmpty()) return;
         try {
-            Tx.run(() -> PendingInbound.deleteByIds(pendingIds));
+            Tx.inOwnTransaction(() -> {
+                if (discardsFailForTest) {
+                    JPA.em().createNativeQuery("SELECT * FROM pending_inbound_undeletable_in_test").getResultList();
+                }
+                PendingInbound.deleteByIds(pendingIds);
+            });
         } catch (RuntimeException e) {
             EventLogger.warn(QUEUE, "Stored message(s) %s not deleted; a restart re-queues them: %s"
                     .formatted(pendingIds, e.getMessage()));

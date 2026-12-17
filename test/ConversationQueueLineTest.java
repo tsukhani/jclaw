@@ -1,6 +1,7 @@
 import agents.BackgroundCompletion;
 import models.Agent;
 import models.Conversation;
+import models.Message;
 import models.PendingInbound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -879,6 +880,52 @@ class ConversationQueueLineTest extends UnitTest {
         assertTrue(warnings.getFirst().message().startsWith(prefix), warnings.getFirst().message());
         assertEquals(List.of(false, false), Tx.run(() -> rowsOf(convo.id).stream().map(r -> r.paused).toList()),
                 "nothing was stored: a restart restores B unpaused");
+    }
+
+    @Test
+    void aDroppedRequestsRowsTheDatabaseCannotDeleteAreLoggedAndTheTurnsOwnRowsCommit() {
+        var convo = seedWeb();
+        used.add(convo.id);
+        busyWith(convo.id, "A", "B");
+        var pendingIds = Tx.run(() -> rowsOf(convo.id).stream().map(r -> r.id).toList());
+        assertEquals(1, pendingIds.size(), "test precondition: B's row is stored");
+        var databaseFailure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM pending_inbound_undeletable_in_test").getResultList())).getMessage();
+
+        List<EventLogger.Captured> logged;
+        ConversationQueue.failDiscardsForTest(true);
+        try {
+            // As a turn's transaction does when a stop refused its request row: it has saved rows of its own.
+            logged = EventLogger.captureForTest(() -> Tx.run(() -> {
+                ConversationService.appendUserMessage(ConversationService.findById(convo.id), "Saved by the turn");
+                ConversationQueue.discardPending(pendingIds);
+            }));
+        } finally {
+            ConversationQueue.failDiscardsForTest(false);
+        }
+
+        assertEquals(List.of("WARN queue Stored message(s) " + pendingIds + " not deleted; a restart re-queues them: "
+                + databaseFailure), logged.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+        assertEquals(1L, (long) Tx.run(() -> Message.count("conversation.id = ?1 AND content = ?2", convo.id,
+                "Saved by the turn")), "the failed delete left the turn's transaction to commit");
+        assertEquals(List.of("B"), storedTexts(convo.id), "a restart re-queues the dropped request");
+    }
+
+    @Test
+    void aDroppedRequestsRowsDeletedInsideACallersTransactionStayDeletedWhenItRollsBack() {
+        var convo = seedWeb();
+        used.add(convo.id);
+        busyWith(convo.id, "A", "B");
+        var pendingIds = Tx.run(() -> rowsOf(convo.id).stream().map(r -> r.id).toList());
+        assertEquals(1, pendingIds.size(), "test precondition: B's row is stored");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+            ConversationQueue.discardPending(pendingIds);
+            throw new IllegalStateException("the turn failed after the stop");
+        }));
+
+        assertEquals("the turn failed after the stop", thrown.getMessage());
+        assertEquals(List.of(), storedTexts(convo.id), "a restart cannot re-queue the dropped request");
     }
 
     @Test

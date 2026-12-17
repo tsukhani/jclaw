@@ -420,8 +420,10 @@ public final class McpConnectionManager {
      */
     public static List<McpToolDef> tools(String serverName) {
         var e = connections.get(serverName);
-        if (e == null || e.client == null || e.status != McpServer.Status.CONNECTED) return List.of();
-        return e.client.tools();
+        if (e == null) return List.of();
+        var client = e.client;
+        if (client == null || e.status != McpServer.Status.CONNECTED) return List.of();
+        return client.tools();
     }
 
     /**

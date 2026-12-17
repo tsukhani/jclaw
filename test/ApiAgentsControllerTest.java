@@ -1,16 +1,29 @@
 import agents.SkillLoader;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.Play;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 
+import java.io.IOException;
+import java.net.HttpCookie;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -522,6 +535,70 @@ class ApiAgentsControllerTest extends FunctionalTest {
                 "{\"name\": \"no-provider\", \"modelId\": \"gpt-4.1\"}"));                 // missing modelProvider
         assertStatus(400, POST("/api/agents", "application/json",
                 "{\"name\": \"no-model\", \"modelProvider\": \"openrouter\"}"));           // missing modelId
+    }
+
+    @Test
+    void aCreateWhoseMcpGrantsCannotBeWrittenAnswers500AndLeavesNoAgent() throws Exception {
+        var name = "grants-unwritable-" + UUID.randomUUID().toString().substring(0, 8);
+        var databaseFailure = assertThrows(RuntimeException.class, () -> services.Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM mcp_grant_unwritable_in_test").getResultList())).getMessage();
+
+        HttpResponse<String> response;
+        mcp.McpAllowlist.failNewAgentGrantsForTest(1);
+        try {
+            response = postOverHttp("/api/agents", """
+                    {"name": "%s", "modelProvider": "openrouter", "modelId": "gpt-4.1"}
+                    """.formatted(name));
+        } finally {
+            mcp.McpAllowlist.failNewAgentGrantsForTest(0);
+            // The create wrote its workspace before the grants failed, and the rollback leaves it.
+            deleteTree(AgentService.workspacePath(name));
+        }
+
+        // The body of the dev mode the test server runs in, which names the exception; a prod install's is Play's
+        // generic one (errors/500.json).
+        var expected = new JsonObject();
+        expected.addProperty("type", "play.exceptions.JavaExecutionException");
+        expected.addProperty("message", databaseFailure);
+        assertEquals(500, response.statusCode());
+        assertEquals(expected, JsonParser.parseString(response.body()));
+        assertNull(services.Tx.run(() -> Agent.findByName(name)));
+    }
+
+    /**
+     * {@code body} POSTed to {@code path} over a real connection to this JVM's test server, signed in as the operator: a
+     * test request receives what the action throws, where this caller gets what Play answers it with.
+     */
+    private static HttpResponse<String> postOverHttp(String path, String body) throws IOException, InterruptedException {
+        var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port");
+        try (var client = HttpClient.newHttpClient()) {
+            var login = client.send(jsonPost(base + "/api/auth/login",
+                    "{\"username\": \"admin\", \"password\": \"changeme\"}", null), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, login.statusCode(), login.body());
+            // The session cookie is Secure, which the JDK's cookie store withholds from a plain http connection.
+            var session = login.headers().allValues("Set-Cookie").stream()
+                    .flatMap(header -> HttpCookie.parse(header).stream())
+                    .filter(cookie -> "PLAY_SESSION".equals(cookie.getName()))
+                    .findFirst().orElseThrow();
+            return client.send(jsonPost(base + path, body, session), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) return;
+        try (var walk = Files.walk(root)) {
+            for (var path : walk.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+        }
+    }
+
+    private static HttpRequest jsonPost(String url, String body, @Nullable HttpCookie session) {
+        var request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (session != null) request.header("Cookie", session.getName() + "=" + session.getValue());
+        return request.build();
     }
 
     // =====================

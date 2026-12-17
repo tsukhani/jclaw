@@ -192,9 +192,12 @@ public final class PricingRefreshService {
      * Apply pricing to one provider's models config. Reads the JSON, fills
      * missing prices on each model, writes back if any field was updated.
      * Returns the count of models that received at least one new price.
+     *
+     * <p>In a transaction of its own, so one provider's failed write never dooms the refresh route's, nor the other
+     * providers' writes with it (JF-1094).
      */
     private static int applyToProvider(String providerName, JsonObject catalog) {
-        return ProviderModelLists.locked(providerName, () -> {
+        return ProviderModelLists.locked(providerName, () -> Tx.inOwnTransaction(() -> {
             var configKey = ProviderModelLists.key(providerName);
             var raw = ConfigService.get(configKey);
             if (raw == null || raw.isBlank()) return 0;
@@ -211,7 +214,7 @@ public final class PricingRefreshService {
                 ConfigService.set(configKey, GsonHolder.GSON.toJson(models));
             }
             return modelsUpdated;
-        });
+        }));
     }
 
     private static @Nullable JsonArray parseModelsArray(String raw) {
