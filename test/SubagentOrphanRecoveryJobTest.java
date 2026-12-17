@@ -2,18 +2,24 @@ import jobs.SubagentOrphanRecoveryJob;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
+import models.EventLog;
 import models.McpServer;
 import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 class SubagentOrphanRecoveryJobTest extends UnitTest {
 
@@ -50,7 +56,7 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
         try {
             // event_log.category is 50 characters wide, so the job's flush meets a save that fails.
             EventLogger.warn("c".repeat(51), "an event whose save fails");
-            // Play runs a start job's doJob() inside a transaction (JPA.withinFilter), as this Tx.run does.
+            // Inside a caller's transaction, which the flush's failed save must not doom along with the mark it holds.
             Tx.run(() -> new SubagentOrphanRecoveryJob().doJob());
         } finally {
             EventLogger.clear();
@@ -58,6 +64,56 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
 
         assertEquals(SubagentRun.Status.FAILED,
                 Tx.run(() -> ((SubagentRun) SubagentRun.findById(orphanId)).status));
+    }
+
+    @Test
+    void oneOrphanWhoseMarkFailsLeavesTheOtherMarkedFailed() {
+        var unmarkableIds = seedAgedOrphanedCopy("orphan-unmarkable");
+        var markedIds = seedAgedOrphanedCopy("orphan-marked");
+        Long unmarkable = unmarkableIds[1];
+        Long marked = markedIds[1];
+        var failure = assertThrows(RuntimeException.class, () -> Tx.run(() -> JPA.em()
+                .createNativeQuery("SELECT * FROM subagent_run_unwritable_in_test").getResultList())).getMessage();
+        var endedRunIds = new CopyOnWriteArrayList<Long>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SUBAGENT_RUN_ENDED.equals(type)
+                    && (unmarkable.equals(data.get("runId")) || marked.equals(data.get("runId")))) {
+                endedRunIds.add((Long) data.get("runId"));
+            }
+        });
+
+        List<EventLogger.Captured> logged;
+        EventLogger.clear();
+        SubagentOrphanRecoveryJob.failMarksForTest(unmarkable);
+        try {
+            logged = EventLogger.captureMatchingForTest(
+                    e -> namesRun(e.message(), unmarkable) || namesRun(e.message(), marked), _ -> {
+                        // now(), not doJob(): like boot's run(), it goes through Job.call()'s own invocation, so the
+                        // class's @NoTransaction decides the transaction.
+                        try {
+                            new SubagentOrphanRecoveryJob().now().get(30, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+        } finally {
+            SubagentOrphanRecoveryJob.failMarksForTest(null);
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of(SubagentRun.Status.RUNNING, SubagentRun.Status.FAILED),
+                List.of(status(unmarkable), status(marked)));
+        assertEquals(List.of(2L, 0L), List.of(mcpToolRows(unmarkableIds[0]), mcpToolRows(markedIds[0])),
+                "only a committed mark releases its copy's MCP tool rows");
+        // Sorted: the sweep's query has no order.
+        assertEquals(List.of("WARN Failed to recover orphaned SubagentRun " + unmarkable + ": " + failure,
+                        "WARN Marked orphaned SubagentRun " + marked + " FAILED at boot"),
+                logged.stream().map(e -> e.level() + " " + e.message()).sorted().toList());
+        assertEquals(List.of(marked), endedRunIds);
+        assertEquals(List.of("WARN Failed to recover orphaned SubagentRun " + unmarkable + ": " + failure),
+                Tx.run(() -> EventLog.find("category = ?1 ORDER BY id", "subagent").<EventLog>fetch()
+                        .stream().filter(row -> namesRun(row.message, unmarkable))
+                        .map(row -> row.level + " " + row.message).toList()));
     }
 
     @Test
@@ -90,13 +146,23 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
     @Test
     void anOrphanedCopyLosesItsMcpToolRowsWhenItsRunIsSettled() {
         // The boot sweep spares a copy whose run still reads RUNNING; settling the orphan is what releases it.
-        var ids = Tx.run(() -> {
-            Agent parent = AgentService.create("orphan-copy-parent", "openrouter", "gpt-4.1");
-            Agent copy = AgentService.create("orphan-copy-parent-sub", "openrouter", "gpt-4.1");
+        var ids = seedAgedOrphanedCopy("orphan-copy");
+
+        new SubagentOrphanRecoveryJob().doJob();
+
+        assertEquals(SubagentRun.Status.FAILED, Tx.run(() -> ((SubagentRun) SubagentRun.findById(ids[1])).status));
+        assertEquals(0, mcpToolRows(ids[0]), "a settled orphan's copy holds no MCP tool rows");
+    }
+
+    /** An orphan as the sweep finds it, whose child is a copy holding two MCP tool rows: {copy id, run id}. */
+    private static Long[] seedAgedOrphanedCopy(String name) {
+        return Tx.run(() -> {
+            Agent parent = AgentService.create(name + "-parent", "openrouter", "gpt-4.1");
+            Agent copy = AgentService.create(name + "-parent-sub", "openrouter", "gpt-4.1");
             copy.parentAgent = parent;
             copy.save();
             var server = new McpServer();
-            server.name = "orphan-copy-svc";
+            server.name = name + "-svc";
             server.transport = McpServer.Transport.STDIO;
             server.configJson = "{\"command\":\"true\",\"args\":[]}";
             server.enabled = false;
@@ -119,12 +185,19 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
             run.save();
             return new Long[] {copy.id, run.id};
         });
+    }
 
-        new SubagentOrphanRecoveryJob().doJob();
+    private static long mcpToolRows(Long agentId) {
+        return Tx.run(() -> AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", agentId));
+    }
 
-        assertEquals(SubagentRun.Status.FAILED, Tx.run(() -> ((SubagentRun) SubagentRun.findById(ids[1])).status));
-        assertEquals(0, Tx.run(() -> AgentToolConfig.count("agent.id = ?1 AND mcpServer is not null", ids[0])),
-                "a settled orphan's copy holds no MCP tool rows");
+    private static SubagentRun.Status status(Long runId) {
+        return Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status);
+    }
+
+    private static boolean namesRun(String message, Long runId) {
+        var named = "orphaned SubagentRun " + runId;
+        return message.contains(named + " ") || message.contains(named + ":");
     }
 
     /** A RUNNING run started an hour ago, past the {@code ORPHAN_AGE_SECONDS} cutoff, so the sweep picks it up. */
