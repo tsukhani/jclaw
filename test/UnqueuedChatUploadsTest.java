@@ -62,11 +62,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * them, and a message that runs moves its files as before. A request stopped before its turn saves it keeps its files
  * only when the stop listed it as interrupted, whatever channel it came on (JF-950); a stop that lands once its turn has
  * deleted them, before that turn releases the conversation, lists nothing, and the request a stop handed the
- * conversation to stays the one running (JF-951).
+ * conversation to stays the one running (JF-951). A drained request whose read of its conversation fails before its turn
+ * starts follows the same rule (JF-1017).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
 
     private static final String PEER = "jf950-peer";
+    private static final String READ_FAILURE = "the conversation could not be read (test)";
 
     private final List<Long> conversations = new ArrayList<>();
     private final List<String> agents = new ArrayList<>();
@@ -668,6 +670,113 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
     }
 
+    // ── A drained request whose read of its conversation fails ──
+
+    @Test
+    void aDrainedRequestWhoseConversationReadFailsDeletesItsUploads() {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var ended = new CountDownLatch(1);
+        var handed = handB(convo, running, b, ended);
+        heldThenFailingItsConversationRead(convo).release();
+
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "ERROR".equals(e.level()) && agent.name.equals(e.agentId()), _ -> {
+                    QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+                    awaitQuietly(ended);
+                });
+
+        assertEquals(0, ended.getCount(), "B's sender learns its turn ended");
+        assertEquals(List.of(new EventLogger.Captured("ERROR", "queue", agent.name, "web",
+                "Failed to process queued message: " + READ_FAILURE, null)), errors);
+        awaitIdle(convo);
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+    }
+
+    @Test
+    void aStopBeforeADrainedRequestsConversationReadFailsListsItAndQueueAgainSendsItWithItsUploads()
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var ended = new CountDownLatch(1);
+        var handed = handB(convo, running, b, ended);
+        var read = heldThenFailingItsConversationRead(convo);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        read.awaitReached();
+        var stop = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        read.release();
+
+        assertBody(stopped(), stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+        assertEquals(leaves(running, b), staged(convo));
+        var listed = Tx.run(() -> InterruptedRequests.list(convo.id));
+        assertEquals(List.of(List.of("B", "b.txt")), listed.stream()
+                .map(v -> concat(v.text(), v.attachmentNames())).toList());
+
+        var requeue = POST("/api/conversations/" + convo.id + "/queue/interrupted/" + listed.getFirst().id()
+                + "/requeue", "application/json", "{}");
+
+        var started = new JsonObject();
+        started.addProperty("result", "started");
+        assertBody(started, requeue);
+        awaitIdle(convo);
+        assertEquals(leaves(running), staged(convo));
+        assertEquals(List.of(b.leaf()), files(AgentService.acquireWorkspacePath(agent.name,
+                "attachments/" + convo.id)));
+        assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", b.input().attachmentId())));
+    }
+
+    @Test
+    void aDrainedRequestWhoseConversationIsDeletedBeforeTheDrainReadsItDeletesItsUploads() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var ended = new CountDownLatch(1);
+        var handed = handB(convo, running, b, ended);
+        var read = heldAtItsConversationRead(convo, false);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        read.awaitReached();
+        var delete = DELETE("/api/conversations/" + convo.id);
+        read.release();
+
+        assertIsOk(delete);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+        assertEquals(leaves(running), staged(convo));
+    }
+
+    @Test
+    void aStopAfterADrainedRequestsFailedConversationReadDeletedItsUploadsListsNothing() throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var ended = new CountDownLatch(1);
+        var handed = handB(convo, running, b, ended);
+        heldThenFailingItsConversationRead(convo).release();
+        var hold = heldOnceItsRequestIsLeftUnsaved(convo);
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        hold.awaitReached();
+        var stop = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
+        hold.release();
+
+        assertBody(stopped(), stop);
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        awaitIdle(convo);
+        assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
+        assertEquals(leaves(running), staged(convo));
+    }
+
     // ── A message that runs ──
 
     @Test
@@ -725,6 +834,45 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
             if (id.equals(convo.id)) hold.hold();
         }));
         return hold;
+    }
+
+    /**
+     * Holds the first drain of {@code convo} as it comes to read the conversation it was handed, until the test lets it
+     * go, then fails that read, as a database that cannot be read does.
+     */
+    private Hold heldThenFailingItsConversationRead(Conversation convo) {
+        return heldAtItsConversationRead(convo, true);
+    }
+
+    /** {@link #heldThenFailingItsConversationRead}, whose read, when not {@code failing}, goes ahead once let go. */
+    private Hold heldAtItsConversationRead(Conversation convo, boolean failing) {
+        var hold = new Hold();
+        var reached = new AtomicBoolean();
+        observers.add(QueueDrainOrchestrator.observeConversationReadsForTest(id -> {
+            if (!id.equals(convo.id) || !reached.compareAndSet(false, true)) return;
+            hold.hold();
+            if (failing) throw new IllegalStateException(READ_FAILURE);
+        }));
+        return hold;
+    }
+
+    /**
+     * Has "A", with {@code running}'s file, take {@code convo}, queues "B" with {@code b}'s file behind it, whose sender
+     * learns through {@code ended} that its turn ended, and hands B the conversation, as A's end does.
+     */
+    private static List<QueuedMessage> handB(Conversation convo, Staged running, Staged b, CountDownLatch ended) {
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "A", running.input()),
+                new AtomicBoolean());
+        assertFalse(ConversationQueue.tryAcquire(convo.id, new QueuedMessage("B", "web", "admin", convo.agent, false,
+                List.of(b.input()), new ConversationQueue.Waiter(new AtomicBoolean(), _ -> { }, ended::countDown))));
+        return ConversationQueue.drain(convo.id, generation);
+    }
+
+    private static List<String> concat(String first, List<String> rest) {
+        var all = new ArrayList<String>();
+        all.add(first);
+        all.addAll(rest);
+        return all;
     }
 
     /** Callbacks that count {@code ended} down however the turn ends: complete, failed or canceled. */

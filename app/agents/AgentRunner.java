@@ -1346,8 +1346,9 @@ public class AgentRunner {
     /**
      * Test-only: call {@code observer} with the conversation's id on a streamed turn's thread each time the turn, its
      * request not saved, has settled the files staged for it, before the turn releases the conversation, so a test can
-     * stop the turn in between (JF-951). Process-global: it hears every turn, so it must keep to the caller's own.
-     * Returns the handle that removes it.
+     * stop the turn in between (JF-951); and on a drain thread whose read of its conversation failed, once it has settled
+     * its requests' files, before it releases the conversation (JF-1017). Process-global: it hears every turn, so it must
+     * keep to the caller's own. Returns the handle that removes it.
      */
     public static Runnable observeUnsavedRequestsForTest(Consumer<Long> observer) {
         UNSAVED_REQUEST_OBSERVERS.add(observer);

@@ -107,10 +107,13 @@ conversation in between (JF-952; listener-based, since the turn runs on a thread
 `AgentRunner.observeRequestCommitsForTest` one each time the commit of that request has returned, before the turn
 settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one
 each time a turn that did not save its request has settled that request's files, before it releases the conversation,
-so a test stops the turn in between (JF-951). `ApiChatController.heartbeatChatStreamsEveryForTest` heartbeats each chat
-stream opened after it at the test's interval in place of 15 s, until its handle puts 15 s back, so a test whose client
-drops sees the server notice within a few intervals rather than 30 s (JF-1046; process-global, since the stream opens on
-the request's thread). `McpConnectionManager.failTurnOffWritesForTest` makes each save of an MCP server JClaw turns off
+so a test stops the turn in between (JF-951), a drain whose read of its conversation failed included (JF-1017).
+`QueueDrainOrchestrator.observeConversationReadsForTest` runs a hook on a drain thread each time it is about to read
+the conversation it was handed, so a test stops the request in between or fails the read by throwing (JF-1017;
+listener-based, since the drain runs on a thread of its own). `ApiChatController.heartbeatChatStreamsEveryForTest`
+heartbeats each chat stream opened after it at the test's interval in place of 15 s, until its handle puts 15 s back, so
+a test whose client drops sees the server notice within a few intervals rather than 30 s (JF-1046; process-global, since
+the stream opens on the request's thread). `McpConnectionManager.failTurnOffWritesForTest` makes each save of an MCP server JClaw turns off
 fail in the database, so a test sees what such a turn-off logs (JF-1198; a process-global setter, listed since no hook
 in `app/` calls it). `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches
 fail with an I/O error, so a test sees a create whose own write fails after its folder exists (JF-1216; a

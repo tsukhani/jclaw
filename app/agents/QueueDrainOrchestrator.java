@@ -8,7 +8,9 @@ import services.Tx;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Post-turn conversation-queue draining + ownership-release machinery. The two
@@ -50,6 +52,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class QueueDrainOrchestrator {
 
     private QueueDrainOrchestrator() {}
+
+    /** What {@link #observeConversationReadsForTest} registered; empty outside a test. */
+    private static final List<Consumer<Long>> CONVERSATION_READ_OBSERVERS = new CopyOnWriteArrayList<>();
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id on a drain thread each time it is about to read the
+     * conversation it was handed, so a test can stop the request in between, or fail the read by throwing (JF-1017).
+     * Process-global: it hears every drain, so it must keep to the caller's own. Returns the handle that removes it.
+     */
+    public static Runnable observeConversationReadsForTest(Consumer<Long> observer) {
+        CONVERSATION_READ_OBSERVERS.add(observer);
+        return () -> CONVERSATION_READ_OBSERVERS.remove(observer);
+    }
 
     /**
      * Idempotent queue release helper. The
@@ -164,9 +179,12 @@ public final class QueueDrainOrchestrator {
         boolean runStarted = false;
         var waiter = msg.waiter();
         try {
+            CONVERSATION_READ_OBSERVERS.forEach(observer -> observer.accept(conversationId));
             var conversation = Tx.run(() -> ConversationService.findById(conversationId));
             if (conversation == null) {
                 ConversationQueue.releaseOwnership(conversationId, generation);
+                // Gone, it takes its requests' files whatever a stop listed: nothing can send them there again.
+                drained.forEach(ConversationQueue::discardStaged);
                 return;
             }
             runStarted = true;
@@ -185,6 +203,13 @@ public final class QueueDrainOrchestrator {
             // Dropped rather than retried at every boot; a row the USER append consumed is already gone.
             ConversationQueue.discardPending(pendingIds);
             if (!runStarted) {
+                // A turn that never started moved none of its messages' staged files, and nothing else will, so they
+                // go unless a stop listed the request for Queue again (JF-950). Settled under the stop's lock before
+                // the release, so a stop after it lists nothing (JF-951).
+                if (ConversationQueue.dropUnsavedRequest(conversationId, generation)) {
+                    drained.forEach(ConversationQueue::discardStaged);
+                }
+                AgentRunner.requestLeftUnsaved(conversationId);
                 // Exception before run() — release so we don't wedge the queue.
                 // If runWithOwnedQueue started and threw, its own finally ran
                 // processQueueDrain which will observe pending and release
@@ -192,8 +217,6 @@ public final class QueueDrainOrchestrator {
                 ConversationQueue.releaseOwnership(conversationId, generation);
             }
         } finally {
-            // A turn that never started moved none of its messages' staged files, and nothing else will.
-            if (!runStarted) drained.forEach(ConversationQueue::discardStaged);
             // A turn that yielded, failed or found its conversation gone sends no reply, and the waiter still waits.
             if (waiter != null) waiter.ended();
             // A no-op once the turn took it; a wake whose turn never started would otherwise leave it hidden until a

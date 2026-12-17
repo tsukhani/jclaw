@@ -707,6 +707,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("agents.BackgroundCompletion", Set.of("callWithTakeHookForTest")),
             Map.entry("agents.AgentRunner", Set.of("observeRequestSavesForTest", "observeRequestCommitsForTest",
                     "observeUnsavedRequestsForTest")),
+            Map.entry("agents.QueueDrainOrchestrator", Set.of("observeConversationReadsForTest")),
             Map.entry("controllers.ApiChatController", Set.of("heartbeatChatStreamsEveryForTest")),
             Map.entry("mcp.McpConnectionManager", Set.of("failTurnOffWritesForTest")),
             Map.entry("services.WorkspaceFiles", Set.of("failPersonaWritesForTest")),
