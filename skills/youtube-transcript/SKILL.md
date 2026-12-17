@@ -3,7 +3,7 @@ name: youtube-transcript
 description: >-
   Retrieve the transcript text from a YouTube video given a URL or video ID.
 metadata:
-  version: "1.0.4"
+  version: "1.0.5"
   author: main
   jclaw-icon: "📝"
   jclaw-tools: exec filesystem
@@ -18,29 +18,37 @@ When asked to retrieve a transcript from a YouTube video:
    - If the user provides a full URL (e.g. `https://www.youtube.com/watch?v=VIDEO_ID` or `https://youtu.be/VIDEO_ID`), parse out the 11-character video ID.
    - If the user provides just the raw video ID, use it directly.
 
-2. **Fetch the transcript**
-   - Use the `exec` tool to run a one-liner Python script that calls the `youtube_transcript_api` library:
-     ```python3 -c "from youtube_transcript_api import YouTubeTranscriptApi; api=YouTubeTranscriptApi(); t=api.fetch('VIDEO_ID'); print('TOTAL:{}'.format(len(t))); [print('{:06.2f}|{}'.format(s.start, s.text)) for s in t]"```
-     - The output is a series of lines: `TOTAL:508` followed by entries like `72.50|Hello world`
+2. **Fetch the transcript with one `exec` call**
+   - Run this command with the `exec` tool. Replace `VIDEO_ID` on the first line and change nothing else:
+     ```
+     python3 - 'VIDEO_ID' <<'PY'
+     import html, os, sys
+     from youtube_transcript_api import YouTubeTranscriptApi
+     vid = sys.argv[1]
+     t = YouTubeTranscriptApi().fetch(vid)
+     lines = ["[%02d:%02d] %s" % (int(s.start) // 60, int(s.start) % 60, " ".join(html.unescape(s.text).split())) for s in t]
+     text = "\n".join(lines)
+     if len(text) > 4000:
+         os.makedirs("youtube-transcript", exist_ok=True)
+         path = "youtube-transcript/%s-transcript.txt" % vid
+         with open(path, "w", encoding="utf-8") as f:
+             f.write(text + "\n")
+         print("SAVED:%s LINES:%d CHARS:%d" % (path, len(lines), len(text)))
+     else:
+         print("TOTAL:%d" % len(lines))
+         print(text)
+     PY
+     ```
+   - The script formats every caption as one `[MM:SS] text` line with HTML entities decoded. A transcript over 4,000 characters is written to `youtube-transcript/VIDEO_ID-transcript.txt` and only a `SAVED:<path> LINES:<n> CHARS:<n>` line is printed, so a long transcript never has to pass through your context. A shorter one is printed as `TOTAL:<n>` followed by its lines.
    - If it fails with `ModuleNotFoundError`, the library is missing: run `python3 -m pip install "youtube-transcript-api==1.2.4" --quiet` once with `exec`, then run the fetch again. Install only then, and only this version, which is the one the skill is tested with.
    - If the library raises any other error (e.g. `TranscriptsDisabled`, `NoTranscriptFound`, or connectivity issues), report the error text concisely and stop.
 
-3. **Parse the response**
-   - Split the output by lines.
-   - Skip the `TOTAL:` line (used only for verification).
-   - For each remaining line: split on the first `|` — the left side is the timestamp in seconds (float), the right side is the caption text. Decode HTML entities on the caption text (e.g. `&amp;` → `&`, `&quot;` → `"`, `&#39;` → `'`, `&lt;` → `<`, `&gt;` → `>`).
-   - Format each timestamp as `[MM:SS]` from the float seconds (e.g. `72.50` → `[01:12]`).
-   - Combine each caption into a single line: `[MM:SS] {decoded_text}`.
-   - Join all lines with a newline into the final transcript string.
+3. **Deliver the result**
+   - After `SAVED:`, the file is complete. Reply with a markdown link, `[VIDEO_ID-transcript.txt](<youtube-transcript/VIDEO_ID-transcript.txt>)`, and the line count. Do not read the file back, open it in parts or write any other file.
+   - After `TOTAL:`, return the lines that follow it in chat, wrapped in a markdown code block.
+   - The transcript is the captions as fetched. Do not correct, clean up, re-time or summarize it unless the user asks for that.
 
-4. **Deliver the result**
-   - If the combined transcript exceeds 4000 characters, save it to a file:
-     - Create the directory `youtube-transcript/` at the root of the workspace if it doesn't exist.
-     - Write the content to `youtube-transcript/{VIDEO_ID}-transcript.txt` using the `filesystem` tool.
-     - Report back with a markdown file link: `[{VIDEO_ID}-transcript.txt](<youtube-transcript/{VIDEO_ID}-transcript.txt>)`
-   - If the transcript is short, return it directly in chat wrapped in a markdown code block for readability.
-
-5. **Error handling**
+4. **Error handling**
    - If the library or transcript fetch fails, report the error text concisely.
    - If the video has no captions/transcript available, report this plainly to the user.
    - Be concise and factual when reporting errors.
