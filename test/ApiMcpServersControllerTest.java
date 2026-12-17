@@ -188,19 +188,21 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     /**
-     * Three create-rejection shapes that share the login + POST + 400 skeleton:
+     * Three create-rejection shapes, each refused with the reason the Settings form shows and storing nothing:
      * bad slug, HTTP transport with no url, STDIO transport with no command.
      */
     @ParameterizedTest(name = "createRejects[{0}]")
     @CsvSource(delimiter = '|', value = {
-            "BadName              | {\"name\":\"bad name\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://x/mcp\"}",
-            "HttpWithoutUrl       | {\"name\":\"noUrl\",\"enabled\":false,\"transport\":\"HTTP\"}",
-            "StdioWithoutCommand  | {\"name\":\"noCmd\",\"enabled\":false,\"transport\":\"STDIO\"}"
+            "BadName              | {\"name\":\"bad name\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://x/mcp\"} | name must match ^\\w[\\w-]{0,63}$",
+            "HttpWithoutUrl       | {\"name\":\"noUrl\",\"enabled\":false,\"transport\":\"HTTP\"}                                | HTTP transport requires url",
+            "StdioWithoutCommand  | {\"name\":\"noCmd\",\"enabled\":false,\"transport\":\"STDIO\"}                               | STDIO transport requires command"
     })
-    void createRejectsInvalidPayload(String label, String body) {
+    void createRejectsInvalidPayload(String label, String body, String message) {
         login();
         var resp = POST("/api/mcp-servers", "application/json", body);
-        assertEquals(400, resp.status.intValue());
+        assertRefused("400 invalid_request " + message, resp);
+        var name = JsonParser.parseString(body).getAsJsonObject().get("name").getAsString();
+        assertNull(Tx.run(() -> McpServer.findByName(name)), label);
     }
 
     @Test
@@ -343,8 +345,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var content = getContent(resp);
         assertTrue(content.contains("\"transport\":\"STDIO\""));
         assertTrue(content.contains("\"command\":\"node\""));
-        assertFalse(content.contains("\"url\":\"http://127.0.0.1:1/mcp\""),
-                "old transport's fields must be dropped: " + content);
+        assertEquals("{\"command\":\"node\",\"args\":[\"x.js\"]}", storedConfig(Long.parseLong(id), "morph"),
+                "the old transport's fields are dropped from the stored row");
     }
 
     @Test
@@ -354,6 +356,65 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var idB = createHttpServer("b", "http://y/mcp", false);
         var resp = PUT("/api/mcp-servers/" + idB, "application/json", "{\"name\":\"a\"}");
         assertEquals(409, resp.status.intValue());
+    }
+
+    @Test
+    void anUpdateIsValidatedAsACreateIsAndARefusedOneStoresNothing() {
+        login();
+        var id = Long.parseLong(createHttpServer("checked", "http://127.0.0.1:1/mcp", false));
+        var config = Tx.run(() -> McpServer.<McpServer>findById(id).configJson);
+
+        assertRefused("400 invalid_request name must match ^\\w[\\w-]{0,63}$",
+                PUT("/api/mcp-servers/" + id, "application/json", "{\"name\":\"bad name\"}"));
+        assertRefused("400 invalid_request HTTP transport url rejected: SSRF guard: host is a blocked IP literal: "
+                + "169.254.169.254",
+                PUT("/api/mcp-servers/" + id, "application/json", "{\"url\":\"http://169.254.169.254/latest\"}"));
+
+        assertEquals("checked " + config, Tx.run(() -> {
+            McpServer row = McpServer.findById(id);
+            return row.name + " " + row.configJson;
+        }));
+    }
+
+    @Test
+    void renamingAConnectedServerStopsItUnderItsOldNameAndConnectsItUnderTheNew() throws Exception {
+        login();
+        withViewServer(server -> {
+            var renamed = server + "-renamed";
+            var id = Tx.run(() -> McpServer.findByName(server).id);
+            assertEquals(VIEW_TOOL_NAMES, toolNames(server), "control: connected with its tools");
+            assertEquals(published(server), registered(server), "control: its tools are in the registry");
+            try {
+                assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"name\":\"" + renamed + "\"}"));
+
+                assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status(server));
+                assertEquals(List.of(), toolNames(server));
+                assertEquals(List.of(), registered(server));
+                awaitConnected(renamed);
+                assertEquals(VIEW_TOOL_NAMES, toolNames(renamed));
+                assertEquals(published(renamed), registered(renamed));
+            } finally {
+                McpConnectionManager.stop(renamed);
+                CircuitBreakers.remove("mcp:" + renamed);
+            }
+        });
+    }
+
+    private static List<String> toolNames(String server) {
+        return McpConnectionManager.tools(server).stream().map(mcp.McpToolDef::name).toList();
+    }
+
+    /** The ToolRegistry entries a connected view server publishes: its handle and one per tool. */
+    private static List<String> published(String server) {
+        return java.util.stream.Stream.concat(java.util.stream.Stream.of(McpServer.toolName(server, null)),
+                VIEW_TOOL_NAMES.stream().map(tool -> McpServer.toolName(server, tool))).sorted().toList();
+    }
+
+    /** What the ToolRegistry holds under {@code server}'s name. */
+    private static List<String> registered(String server) {
+        var handle = McpServer.toolName(server, null);
+        return agents.ToolRegistry.listTools().stream().map(agents.ToolRegistry.Tool::name)
+                .filter(name -> name.equals(handle) || name.startsWith(handle + "_")).sorted().toList();
     }
 
     @Test
@@ -382,18 +443,13 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     // ==================== delete ====================
 
     @Test
-    void deleteRemovesRowAndCallsStop() {
+    void aDeleteAnswersOkAndTheRowLeavesTheList() {
         login();
         var id = createHttpServer("doomed", "http://127.0.0.1:1/mcp", false);
         var resp = DELETE("/api/mcp-servers/" + id);
         assertIsOk(resp);
-        var deleteBody = getContent(resp);
-        assertTrue(deleteBody.contains("\"status\":\"ok\""), "canonical ack: " + deleteBody);
-        assertTrue(deleteBody.contains("\"deleted\":true"), "delete flag: " + deleteBody);
-        // Verify the row really is gone via the list endpoint.
-        var listing = getContent(GET("/api/mcp-servers"));
-        assertFalse(listing.contains("\"name\":\"doomed\""),
-                "deleted row must not appear in list: " + listing);
+        assertEquals("{\"status\":\"ok\",\"deleted\":true}", getContent(resp));
+        assertEquals("[]", getContent(GET("/api/mcp-servers")).trim());
     }
 
     @Test
@@ -688,6 +744,38 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     @Test
+    void theMainAgentCannotOfferAServersViewToolsEverywhere() {
+        login();
+        var id = Long.parseLong(createHttpServer("mainflag", "http://127.0.0.1:1/mcp", false));
+        clearCookies();
+        var main = new MainCaller(mainAgentId(), AuthFixture.seedBearerToken());
+        var refused = "offerViewToolsEverywhere is operator-only. A server's view tools are already offered in the"
+                + " operator's web chat; this setting only extends them to other channels, tasks and subagents.";
+
+        assertOperatorOnly(refused, main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json",
+                "{\"offerViewToolsEverywhere\":true}")));
+        assertOperatorOnly(refused, main.call(r -> POST(r, "/api/mcp-servers", "application/json",
+                "{\"name\":\"main-views\",\"enabled\":false,\"offerViewToolsEverywhere\":true,"
+                        + "\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}")));
+        assertFalse(Tx.run(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere));
+        assertNull(Tx.run(() -> McpServer.findByName("main-views")));
+
+        // Control: an echo of the current value is no change, so it is main's to send.
+        assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json",
+                "{\"offerViewToolsEverywhere\":false}")));
+
+        login();
+        assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"offerViewToolsEverywhere\":true}"));
+        awaitCommitted(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere, "the operator's change never saved");
+        clearCookies();
+        assertOperatorOnly(refused, main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json",
+                "{\"offerViewToolsEverywhere\":false}")));
+        assertTrue(Tx.run(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere), "main cannot switch it off");
+        assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json",
+                "{\"offerViewToolsEverywhere\":true}")));
+    }
+
+    @Test
     void aViewToolsSettingThatIsNotABooleanIsRefused() {
         login();
         var refused = "offerViewToolsEverywhere must be true or false";
@@ -832,6 +920,10 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             + "\"_meta\":{\"ui\":{\"visibility\":[\"app\"]}}},"
             + "{\"name\":\"broken\",\"description\":\"Fails.\",\"inputSchema\":{\"type\":\"object\"},"
             + "\"_meta\":{\"ui\":{\"visibility\":[\"app\"]}}}]}";
+    private static final List<String> VIEW_TOOL_NAMES =
+            List.of("search_table", "refresh", "summarize", "plain", "erroring", "broken");
+    /** Shaped like an OpenAI key, so SecretRedactor masks it; split at its prefix so no push scanner reads it as one. */
+    private static final String UPSTREAM_KEY = "sk-" + "proj4fJ2mQ8rT1vX6yZ0bN3kL7wC";
 
     /**
      * As {@link #withViewServer(boolean, ViewCheck)}, the row's {@code requiresApproval} set as given, and every
@@ -858,7 +950,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                             yield switch (params.get("name").getAsString()) {
                                 case "broken" -> new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
                                         .body("{\"jsonrpc\":\"2.0\",\"id\":" + r.id() + ",\"error\":{\"code\":-32603,"
-                                                + "\"message\":\"upstream said: token sk-test-123 expired\"}}").build();
+                                                + "\"message\":\"upstream said: token " + UPSTREAM_KEY + " expired\"}}").build();
                                 case "erroring" -> rpc(r.id(), "{\"content\":[{\"type\":\"text\",\"text\":\"Quota used up\"}],"
                                         + "\"isError\":true}");
                                 default -> rpc(r.id(), "{\"content\":[{\"type\":\"text\",\"text\":\"Page 2\"}],"
@@ -890,16 +982,20 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 return srv;
             });
             McpConnectionManager.connect(row);
-            var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-            while (McpConnectionManager.status(name) != McpServer.Status.CONNECTED) {
-                if (System.nanoTime() > deadline) fail("never connected: " + McpConnectionManager.lastError(name));
-                Thread.sleep(20);
-            }
+            awaitConnected(name);
             check.run(name);
         } finally {
             McpConnectionManager.stop(name);
             CircuitBreakers.remove("mcp:" + name);
             ToolRegistryFixture.release();
+        }
+    }
+
+    private static void awaitConnected(String name) throws InterruptedException {
+        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+        while (McpConnectionManager.status(name) != McpServer.Status.CONNECTED) {
+            if (System.nanoTime() > deadline) fail("never connected: " + McpConnectionManager.lastError(name));
+            Thread.sleep(20);
         }
     }
 
@@ -1296,8 +1392,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                         seen.forEach(e -> warnings.add(e.message()));
                     });
             assertEquals(1, calls.size());
-            assertEquals(1, warnings.size(), warnings.toString());
-            assertTrue(warnings.get(0).startsWith("MCP server '" + server + "' tool 'broken' failed for its view: "), warnings.get(0));
+            assertEquals(List.of("MCP server '" + server + "' tool 'broken' failed for its view: [code=-32603] upstream said:"
+                    + " token [redacted] expired"), warnings);
         });
     }
 
@@ -1398,11 +1494,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 return srv;
             });
             McpConnectionManager.connect(row);
-            var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-            while (McpConnectionManager.status(name) != McpServer.Status.CONNECTED) {
-                if (System.nanoTime() > deadline) fail("never connected: " + McpConnectionManager.lastError(name));
-                Thread.sleep(20);
-            }
+            awaitConnected(name);
             check.run(name);
         } finally {
             McpConnectionManager.stop(name);

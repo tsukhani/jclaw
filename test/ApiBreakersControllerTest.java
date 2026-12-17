@@ -17,9 +17,10 @@ import java.util.List;
 
 /**
  * GET /api/breakers, the hand isolation and the hand restore: what the dashboard reads back about why a breaker is
- * where it is, beside what the operator is told. Each test drives an MCP breaker of its own name with an alert
- * destination set that no conversation has, and after it the breaker, its outage and its record go as in
- * {@code OperatorAlertsTest}: the registry and the alerts' memory outlive the class.
+ * where it is, beside what the operator is told, and the refusal of a move that names no breaker or an unknown one.
+ * A test that drives a breaker drives an MCP breaker of its own name with an alert destination set that no
+ * conversation has, and after it the breaker, its outage and its record go as in {@code OperatorAlertsTest}: the
+ * registry and the alerts' memory outlive the class.
  */
 class ApiBreakersControllerTest extends FunctionalTest {
 
@@ -109,6 +110,49 @@ class ApiBreakersControllerTest extends FunctionalTest {
         assertEquals(isolated, listed());
         assertEquals(List.of(outageAlert()), sent);
         assertEquals("MCP server '" + server + "'", record(), "neither the isolation nor the reconnect ended it");
+    }
+
+    @Test
+    void aMoveOfAnUnknownBreakerIs404NamingTheKnownOnesAndMintsNone() {
+        login();
+        McpConnectionManager.breaker(server);
+        var unknown = McpConnectionManager.BREAKER_PREFIX + "no-such-" + System.nanoTime();
+        var prefix = "404 not_found No circuit breaker named '" + unknown + "'. Known breakers: ";
+
+        for (var path : List.of("/api/breakers/trip", "/api/breakers/reset")) {
+            var refused = outcome(POST(path, "application/json", "{\"name\":\"" + unknown + "\"}"));
+            assertTrue(refused.startsWith(prefix), refused);
+            // Other threads may mint breakers meanwhile, so the list is read for these two names, not as a whole.
+            var known = List.of(refused.substring(prefix.length()).split(", "));
+            assertTrue(known.contains(name()), refused);
+            assertFalse(known.contains(unknown), refused);
+        }
+        assertTrue(CircuitBreakers.find(unknown).isEmpty(), "a refused move mints no breaker");
+    }
+
+    @Test
+    void aMoveWithoutABreakerNameIs400() {
+        login();
+        for (var path : List.of("/api/breakers/trip", "/api/breakers/reset")) {
+            for (var body : List.of("{}", "{\"name\":\"  \"}", "{\"name\":null}", "not json")) {
+                assertEquals("400 invalid_request A breaker name is required.",
+                        outcome(POST(path, "application/json", body)), path + " " + body);
+            }
+        }
+    }
+
+    /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
+    private static String outcome(play.mvc.Http.Response response) {
+        var content = getContent(response);
+        try {
+            var body = JsonParser.parseString(content).getAsJsonObject();
+            if (body.has("code")) {
+                return response.status + " " + body.get("code").getAsString() + " " + body.get("message").getAsString();
+            }
+        } catch (RuntimeException _) {
+            // Not a JSON object: reported below as it came.
+        }
+        return response.status + " " + content;
     }
 
     private String name() {

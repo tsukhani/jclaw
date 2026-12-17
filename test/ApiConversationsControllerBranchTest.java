@@ -49,26 +49,6 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     // ── list filters ──────────────────────────────────────────────────
 
     @Test
-    void listFilteredByNameMatchesPreviewSubstringCaseInsensitively() {
-        login();
-        var ids = Tx.run(() -> {
-            var agent = newAgent("name-filter-agent");
-            var deploy = newConv(agent, "web", "u-a", "Deployment logs for prod", 0);
-            var grocery = newConv(agent, "web", "u-b", "grocery shopping list", 0);
-            return new long[]{deploy, grocery};
-        });
-
-        // Substring, lower-cased on both sides: "deploy" matches "Deployment".
-        var resp = GET("/api/conversations?name=deploy");
-        assertIsOk(resp);
-        var body = getContent(resp);
-        assertTrue(body.contains("\"id\":" + ids[0]),
-                "preview matching 'deploy' must be present: " + body);
-        assertFalse(body.contains("\"id\":" + ids[1]),
-                "non-matching preview must be excluded: " + body);
-    }
-
-    @Test
     void listFilteredByAgentIdExcludesOtherAgents() {
         login();
         var data = Tx.run(() -> {
@@ -89,18 +69,21 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     }
 
     @Test
-    void listFilterByNameIgnoresTheCaseOfTheSearchTerm() {
+    void listFilterByNameMatchesEveryPreviewContainingTheTermInAnyCase() {
         login();
         var ids = Tx.run(() -> {
             var agent = newAgent("name-case-agent");
             return new long[]{
                 newConv(agent, "web", "u-a", "Deployment logs for prod", 0),
-                newConv(agent, "web", "u-b", "grocery shopping list", 0)};
+                newConv(agent, "web", "u-b", "grocery shopping list", 0),
+                newConv(agent, "web", "u-c", "Notes from the deploy review", 0)};
         });
 
         var resp = GET("/api/conversations?name=DEPLOY");
         assertIsOk(resp);
-        assertEquals(List.of(ids[0]), listedIds(getContent(resp)));
+        var listed = listedIds(getContent(resp));
+        assertEquals(2, listed.size(), listed.toString());
+        assertEquals(Set.of(ids[0], ids[2]), Set.copyOf(listed));
     }
 
     @Test
@@ -111,13 +94,16 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
             return new long[]{
                 newConv(agent, "web", "alice", "one", 0),
                 newConv(agent, "web", "alice-admin", "two", 0),
-                newConv(agent, "web", "bob", "three", 0),
-                newConv(agent, "web", "carol", "four", 0)};
+                newConv(agent, "web", "bob-Alice-2", "three", 0),
+                newConv(agent, "web", "bob", "four", 0),
+                newConv(agent, "web", "carol", "five", 0)};
         });
 
         var resp = GET("/api/conversations?peer=ALICE");
         assertIsOk(resp);
-        assertEquals(Set.of(ids[0], ids[1]), Set.copyOf(listedIds(getContent(resp))));
+        var listed = listedIds(getContent(resp));
+        assertEquals(3, listed.size(), listed.toString());
+        assertEquals(Set.of(ids[0], ids[1], ids[2]), Set.copyOf(listed));
     }
 
     @Test

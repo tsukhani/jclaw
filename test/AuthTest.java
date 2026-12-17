@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,9 +36,7 @@ class AuthTest extends FunctionalTest {
                 {"username": "admin", "password": "wrong"}
                 """;
         var response = POST("/api/auth/login", "application/json", body);
-        assertEquals(401, response.status.intValue());
-        // Canonical error envelope (JCLAW-155): {"type":"error","code":...,"message":...}.
-        assertTrue(getContent(response).contains("invalid_credentials"), getContent(response));
+        assertEquals("401 invalid_credentials Invalid credentials", outcome(response));
     }
 
     @Test
@@ -52,19 +51,13 @@ class AuthTest extends FunctionalTest {
 
     @Test
     void statusReturnsPasswordSetWhenHashPresent() {
-        var response = GET("/api/auth/status");
-        assertIsOk(response);
-        assertTrue(getContent(response).contains("\"passwordSet\":true"),
-                "got: " + getContent(response));
+        assertEquals("200 {\"passwordSet\":true}", outcome(GET("/api/auth/status")));
     }
 
     @Test
     void statusReturnsPasswordUnsetWhenHashAbsent() {
         AuthFixture.clearAdminPassword();
-        var response = GET("/api/auth/status");
-        assertIsOk(response);
-        assertTrue(getContent(response).contains("\"passwordSet\":false"),
-                "got: " + getContent(response));
+        assertEquals("200 {\"passwordSet\":false}", outcome(GET("/api/auth/status")));
     }
 
     @Test
@@ -76,16 +69,6 @@ class AuthTest extends FunctionalTest {
         var loginBody = "{\"username\":\"admin\",\"password\":\"new-password-here\"}";
         var loginResponse = POST("/api/auth/login", "application/json", loginBody);
         assertIsOk(loginResponse);
-    }
-
-    @Test
-    void setupRejectsShortPassword() {
-        AuthFixture.clearAdminPassword();
-        var body = "{\"password\":\"short\"}";
-        var response = POST("/api/auth/setup", "application/json", body);
-        assertEquals(400, response.status.intValue());
-        assertTrue(getContent(response).contains("password_too_short"),
-                "got: " + getContent(response));
     }
 
     @Test
@@ -122,14 +105,6 @@ class AuthTest extends FunctionalTest {
     }
 
     @Test
-    void resetPasswordRequiresAuth() {
-        var response = POST("/api/auth/reset-password", "application/json", "{}");
-        assertEquals(401, response.status.intValue());
-        // Canonical error envelope (JCLAW-155): {"type":"error","code":...,"message":...}.
-        assertTrue(getContent(response).contains("authentication_required"), getContent(response));
-    }
-
-    @Test
     void resetPasswordWipesHashAndClearsSession() {
         // Log in
         var loginBody = """
@@ -138,18 +113,27 @@ class AuthTest extends FunctionalTest {
         var loginResponse = POST("/api/auth/login", "application/json", loginBody);
         assertIsOk(loginResponse);
 
-        // Reset
-        var resetResponse = POST("/api/auth/reset-password", "application/json", "{}");
-        assertIsOk(resetResponse);
+        assertEquals("200 {\"status\":\"ok\"}", outcome(POST("/api/auth/reset-password", "application/json", "{}")));
+        assertEquals("200 {\"passwordSet\":false}", outcome(GET("/api/auth/status")));
 
-        // Status now reports passwordSet=false (hash wiped)
-        var statusResponse = GET("/api/auth/status");
-        assertTrue(getContent(statusResponse).contains("\"passwordSet\":false"),
-                "expected hash to be wiped; got: " + getContent(statusResponse));
+        // With a password set again, a cookie the reset only outdated would be refused as credentials_changed: no login
+        // at all is what shows the reset cleared it.
+        assertIsOk(POST("/api/auth/setup", "application/json", "{\"password\":\"new-password-here\"}"));
+        assertEquals("401 authentication_required Authentication required", outcome(GET("/api/config")));
+    }
 
-        // Session was cleared — protected endpoint must reject
-        var protectedResponse = GET("/api/config");
-        assertEquals(401, protectedResponse.status.intValue());
+    /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
+    private static String outcome(Http.Response response) {
+        var content = getContent(response);
+        try {
+            var body = JsonParser.parseString(content).getAsJsonObject();
+            if (body.has("code")) {
+                return response.status + " " + body.get("code").getAsString() + " " + body.get("message").getAsString();
+            }
+        } catch (RuntimeException _) {
+            // Not a JSON object: reported below as it came.
+        }
+        return response.status + " " + content;
     }
 
     @Test

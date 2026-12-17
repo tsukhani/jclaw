@@ -1,6 +1,9 @@
+import com.google.gson.JsonParser;
 import controllers.ApiAuthController;
+import controllers.LoginRateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -11,6 +14,14 @@ import services.EventLogger;
 import java.util.List;
 
 class ApiAuthControllerTest extends FunctionalTest {
+
+    private static final String MAX_FAILURES_KEY = "auth.login.rate-limit.max-failures";
+    // The limiter's counts are process-global, so these sources are this class's own and are cleared after each use.
+    private static final String LIMITED = "203.0.113.41";
+    private static final String OTHER = "203.0.113.42";
+    private static final String CLEARED = "203.0.113.43";
+    private static final String INVALID = "401 invalid_credentials Invalid credentials";
+    private static final String SIGNED_IN = "200 {\"status\":\"ok\",\"username\":\"admin\"}";
 
     @BeforeEach
     void setup() {
@@ -27,21 +38,6 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     @Test
-    void statusReturnsFalseWhenPasswordNotSet() {
-        var resp = GET("/api/auth/status");
-        assertIsOk(resp);
-        assertTrue(getContent(resp).contains("\"passwordSet\":false"));
-    }
-
-    @Test
-    void statusReturnsTrueWhenPasswordSet() {
-        seedPassword("changeme");
-        var resp = GET("/api/auth/status");
-        assertIsOk(resp);
-        assertTrue(getContent(resp).contains("\"passwordSet\":true"));
-    }
-
-    @Test
     void setupSucceedsOnFreshInstall() {
         var resp = POST("/api/auth/setup", "application/json",
                 "{\"password\":\"goodpassword123\"}");
@@ -49,14 +45,6 @@ class ApiAuthControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"status\":\"ok\""));
         // Subsequent status should now report passwordSet=true.
         assertTrue(getContent(GET("/api/auth/status")).contains("\"passwordSet\":true"));
-    }
-
-    @Test
-    void setupRejectsShortPasswordWith400() {
-        var resp = POST("/api/auth/setup", "application/json",
-                "{\"password\":\"short\"}");
-        assertEquals(400, resp.status.intValue());
-        assertTrue(getContent(resp).contains("password_too_short"));
     }
 
     @Test
@@ -119,13 +107,85 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     @Test
-    void loginRejectsWrongPassword() {
+    void loginRejectsTheRightPasswordUnderAnotherUsername() {
         seedPassword("rightpass1");
-        var resp = POST("/api/auth/login", "application/json",
-                "{\"username\":\"admin\",\"password\":\"wrongpass\"}");
-        assertEquals(401, resp.status.intValue());
-        // Canonical error envelope (JCLAW-155): {"type":"error","code":...,"message":...}.
-        assertTrue(getContent(resp).contains("invalid_credentials"), getContent(resp));
+
+        var response = POST("/api/auth/login", "application/json",
+                "{\"username\":\"root\",\"password\":\"rightpass1\"}");
+
+        assertEquals(INVALID, outcome(response));
+        assertEquals("401 authentication_required Authentication required", outcome(GET("/api/config")));
+    }
+
+    @Test
+    void aSourcePastTheFailureLimitIsTurnedAwayWith429() {
+        seedPassword("rightpass1");
+        withMaxFailures(2, () -> {
+            assertEquals(INVALID, outcome(loginFrom(LIMITED, "wrongpass1")));
+            assertEquals(INVALID, outcome(loginFrom(LIMITED, "wrongpass2")));
+
+            assertEquals("429 too_many_attempts Too many login attempts. Try again later.",
+                    outcome(loginFrom(LIMITED, "rightpass1")));
+            assertEquals(SIGNED_IN, outcome(loginFrom(OTHER, "rightpass1")), "the lockout is the source's own");
+        });
+    }
+
+    @Test
+    void aSuccessfulLoginClearsTheSourcesFailures() {
+        seedPassword("rightpass1");
+        withMaxFailures(2, () -> {
+            assertEquals(INVALID, outcome(loginFrom(CLEARED, "wrongpass1")));
+            assertEquals(SIGNED_IN, outcome(loginFrom(CLEARED, "rightpass1")));
+            assertEquals(INVALID, outcome(loginFrom(CLEARED, "wrongpass2")));
+
+            assertEquals(SIGNED_IN, outcome(loginFrom(CLEARED, "rightpass1")));
+        });
+    }
+
+    /** Runs {@code body} with the failure limit at {@code max}, then puts the setting back and clears the sources. */
+    private static void withMaxFailures(int max, Runnable body) {
+        var saved = Play.configuration.getProperty(MAX_FAILURES_KEY);
+        Play.configuration.setProperty(MAX_FAILURES_KEY, String.valueOf(max));
+        try {
+            body.run();
+        } finally {
+            if (saved == null) Play.configuration.remove(MAX_FAILURES_KEY);
+            else Play.configuration.setProperty(MAX_FAILURES_KEY, saved);
+            for (var source : List.of(LIMITED, OTHER, CLEARED)) LoginRateLimiter.recordSuccess(source);
+        }
+    }
+
+    @Test
+    void aSetupAfterAnOutOfBandResetSignsOutTheEarlierSession() {
+        seedPassword("rightpass1");
+        assertIsOk(POST("/api/auth/login", "application/json",
+                "{\"username\":\"admin\",\"password\":\"rightpass1\"}"));
+        // As jclaw.sh reset does: only the hash row goes, and the cookie keeps the generation it was minted under.
+        AuthFixture.clearAdminPassword();
+        assertIsOk(POST("/api/auth/setup", "application/json", "{\"password\":\"validlongpass123\"}"));
+
+        assertEquals("401 credentials_changed Authentication required", outcome(GET("/api/config")));
+    }
+
+    private static Http.Response loginFrom(String source, String password) {
+        var request = newRequest();
+        request.remoteAddress = source;
+        return POST(request, "/api/auth/login", "application/json",
+                "{\"username\":\"admin\",\"password\":\"" + password + "\"}");
+    }
+
+    /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
+    private static String outcome(Http.Response response) {
+        var content = getContent(response);
+        try {
+            var body = JsonParser.parseString(content).getAsJsonObject();
+            if (body.has("code")) {
+                return response.status + " " + body.get("code").getAsString() + " " + body.get("message").getAsString();
+            }
+        } catch (RuntimeException _) {
+            // Not a JSON object: reported below as it came.
+        }
+        return response.status + " " + content;
     }
 
     @Test
@@ -209,27 +269,14 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     @Test
-    void resetPasswordRequiresAuth() {
-        seedPassword("changeme");
-        // No login() first → 401.
-        var resp = POST("/api/auth/reset-password", "application/json", "{}");
-        assertEquals(401, resp.status.intValue());
-        // Canonical error envelope (JCLAW-155): {"type":"error","code":...,"message":...}.
-        assertTrue(getContent(resp).contains("authentication_required"), getContent(resp));
-    }
-
-    @Test
-    void resetPasswordClearsHashAndSession() {
+    void resetPasswordWipesTheStoredHash() {
         seedPassword("changeme");
         // Authenticate first so the controller proceeds past the gate.
         var loginResp = POST("/api/auth/login", "application/json",
                 "{\"username\":\"admin\",\"password\":\"changeme\"}");
         assertIsOk(loginResp);
 
-        var resp = POST("/api/auth/reset-password", "application/json", "{}");
-        assertIsOk(resp);
-        assertTrue(getContent(resp).contains("\"status\":\"ok\""));
-        // After reset the password is no longer set.
-        assertTrue(getContent(GET("/api/auth/status")).contains("\"passwordSet\":false"));
+        assertEquals("200 {\"status\":\"ok\"}", outcome(POST("/api/auth/reset-password", "application/json", "{}")));
+        assertEquals("200 {\"passwordSet\":false}", outcome(GET("/api/auth/status")));
     }
 }

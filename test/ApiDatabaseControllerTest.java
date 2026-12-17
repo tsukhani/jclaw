@@ -1,3 +1,4 @@
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
@@ -16,11 +17,14 @@ import services.database.CredentialCopies;
 import services.database.DatabaseService;
 import services.database.DatabaseSize;
 import services.database.H2Maintenance;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -138,6 +142,32 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         assertFalse(json.get("cleanupAvailable").getAsBoolean());
         assertTrue(json.get("cleanupUnavailableReason").getAsString().contains("No repair"));
         assertTrue(json.get("maintenanceAvailable").getAsBoolean());
+    }
+
+    @Test
+    void statusReportsTheNewestOfSeveralBackupsAndItsAge() throws Exception {
+        login();
+        var none = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();
+        assertEquals(JsonNull.INSTANCE, none.get("lastBackupAt"));
+        assertEquals(JsonNull.INSTANCE, none.get("lastBackupAgeSeconds"));
+
+        var newest = Instant.parse("2026-09-09T12:00:00Z");
+        // The newer file has the older name, so only an order by time lists it first.
+        Files.setLastModifiedTime(seedBackup("jclaw-20260908T120000Z.zip"), FileTime.from(newest));
+        Files.setLastModifiedTime(seedBackup("jclaw-20260909T120000Z.zip"),
+                FileTime.from(newest.minus(Duration.ofDays(1))));
+
+        // The request runs on the functional-test thread, which an AppClock binding does not reach: bracket the age.
+        var before = Duration.between(newest, AppClock.now()).getSeconds();
+        var json = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();
+        var after = Duration.between(newest, AppClock.now()).getSeconds();
+
+        assertEquals("2026-09-09T12:00:00Z", json.get("lastBackupAt").getAsString());
+        var age = json.get("lastBackupAgeSeconds").getAsLong();
+        assertTrue(before <= age && age <= after, "age " + age + " outside [" + before + ", " + after + "]");
+        assertEquals(List.of("jclaw-20260908T120000Z.zip", "jclaw-20260909T120000Z.zip"),
+                json.getAsJsonArray("backups").asList().stream()
+                        .map(b -> b.getAsJsonObject().get("id").getAsString()).toList());
     }
 
     @Test
