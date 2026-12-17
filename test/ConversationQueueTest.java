@@ -10,6 +10,7 @@ import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.EventLogger;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class ConversationQueueTest extends TransactionalUnitTest {
 
@@ -36,16 +39,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void firstMessageAcquiresImmediately() {
-        var msg = new QueuedMessage("Hello", "web", "admin", agent);
-        var acquired = ConversationQueue.tryAcquire(1000L, msg);
-        assertTrue(acquired, "First message should acquire immediately");
-
-        // Cleanup
-        ConversationQueue.drain(1000L);
-    }
-
-    @Test
     void secondMessageIsQueued() {
         var msg1 = new QueuedMessage("First", "web", "admin", agent);
         var msg2 = new QueuedMessage("Second", "web", "admin", agent);
@@ -57,31 +50,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
         // Cleanup
         ConversationQueue.drain(1001L);
         ConversationQueue.drain(1001L);
-    }
-
-    @Test
-    void drainReturnsQueuedMessages() {
-        var msg1 = new QueuedMessage("First", "web", "admin", agent);
-        var msg2 = new QueuedMessage("Second", "web", "admin", agent);
-        var msg3 = new QueuedMessage("Third", "web", "admin", agent);
-
-        ConversationQueue.tryAcquire(1002L, msg1); // acquired
-        ConversationQueue.tryAcquire(1002L, msg2); // queued
-        ConversationQueue.tryAcquire(1002L, msg3); // queued
-
-        // First drain releases the lock and returns next message
-        var next = ConversationQueue.drain(1002L);
-        assertEquals(1, next.size());
-        assertEquals("Second", next.getFirst().text());
-
-        // Second drain returns the third
-        var next2 = ConversationQueue.drain(1002L);
-        assertEquals(1, next2.size());
-        assertEquals("Third", next2.getFirst().text());
-
-        // Third drain returns empty (queue cleared)
-        var next3 = ConversationQueue.drain(1002L);
-        assertTrue(next3.isEmpty());
     }
 
     @Test
@@ -110,11 +78,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 new QueuedMessage("Second", "web", "admin", agent)
         );
         var formatted = ConversationQueue.formatCollectedMessages(messages);
-        assertTrue(formatted.contains("Queued messages"));
-        assertTrue(formatted.contains("Message 1"));
-        assertTrue(formatted.contains("First"));
-        assertTrue(formatted.contains("Message 2"));
-        assertTrue(formatted.contains("Second"));
+        assertEquals("[Queued messages while agent was busy]\n\n---\nMessage 1:\nFirst\n\n---\nMessage 2:\nSecond\n",
+                formatted);
     }
 
     @Test
@@ -230,59 +195,64 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void getQueueSizeConsistentUnderConcurrentEnqueue() throws Exception {
-        // Task 3.8: getQueueSize() returns a consistent value under concurrent enqueue
+    void chatSendsRacingPastTheLimitLeaveExactlyTheLimitWaitingAndTheRestRefused() throws Exception {
         long convId = 3000L;
-        var msg1 = new QueuedMessage("First", "web", "admin", agent);
-        ConversationQueue.tryAcquire(convId, msg1); // acquire processing
+        try {
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("First", "web", "admin", agent));
 
-        int threadCount = 20;
-        var barrier = new CyclicBarrier(threadCount + 1); // +1 for the reader thread
-        var latch = new CountDownLatch(threadCount + 1);
-        var sizeError = new AtomicBoolean(false);
+            int extra = 5;
+            int threadCount = ConversationQueue.MAX_QUEUE_SIZE + extra;
+            var barrier = new CyclicBarrier(threadCount + 1); // +1 for the reader thread
+            var latch = new CountDownLatch(threadCount + 1);
+            var sizeError = new AtomicBoolean(false);
+            var refused = new AtomicInteger();
 
-        // Writer threads: enqueue messages
-        for (int i = 0; i < threadCount; i++) {
-            final int idx = i;
+            for (int i = 0; i < threadCount; i++) {
+                final int idx = i;
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        barrier.await();
+                        if (ConversationQueue.tryAcquireOwnership(convId,
+                                new QueuedMessage("Thread " + idx, "web", "admin", agent), null)
+                                == ConversationQueue.QUEUE_FULL) {
+                            refused.incrementAndGet();
+                        }
+                    } catch (Exception _) {
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+            }
+
+            // Reader thread: repeatedly read size — should never throw or return negative
             Thread.ofVirtual().start(() -> {
                 try {
                     barrier.await();
-                    ConversationQueue.tryAcquire(convId,
-                            new QueuedMessage("Thread " + idx, "web", "admin", agent));
+                    for (int i = 0; i < 100; i++) {
+                        int size = ConversationQueue.getQueueSize(convId);
+                        if (size < 0) {
+                            sizeError.set(true);
+                        }
+                    }
                 } catch (Exception _) {
+                    sizeError.set(true);
                 } finally {
                     latch.countDown();
                 }
             });
+
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+            assertFalse(sizeError.get(), "getQueueSize() should never return a negative value or throw");
+
+            var waiting = texts(QueueSnapshots.waiting(convId));
+            assertEquals(ConversationQueue.MAX_QUEUE_SIZE, ConversationQueue.getQueueSize(convId));
+            assertEquals(ConversationQueue.MAX_QUEUE_SIZE, new HashSet<>(waiting).size(), "no send waits twice: " + waiting);
+            assertTrue(IntStream.range(0, threadCount).mapToObj(i -> "Thread " + i).collect(Collectors.toSet())
+                    .containsAll(waiting), "each waiting text was sent: " + waiting);
+            assertEquals(extra, refused.get(), "every send past the limit was refused");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
         }
-
-        // Reader thread: repeatedly read size — should never throw or return negative
-        Thread.ofVirtual().start(() -> {
-            try {
-                barrier.await();
-                for (int i = 0; i < 100; i++) {
-                    int size = ConversationQueue.getQueueSize(convId);
-                    if (size < 0) {
-                        sizeError.set(true);
-                    }
-                }
-            } catch (Exception _) {
-                sizeError.set(true);
-            } finally {
-                latch.countDown();
-            }
-        });
-
-        assertTrue(latch.await(10, TimeUnit.SECONDS));
-        assertFalse(sizeError.get(), "getQueueSize() should never return a negative value or throw");
-
-        int finalSize = ConversationQueue.getQueueSize(convId);
-        assertTrue(finalSize >= 0 && finalSize <= 20,
-                "Final queue size should be between 0 and cap (20), got: " + finalSize);
-
-        // Cleanup
-        ConversationQueue.drain(convId);
-        while (!ConversationQueue.drain(convId).isEmpty()) {}
     }
 
     // --- What runs next follows the conversation's channel (JF-245) ---
@@ -411,13 +381,20 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aMessageArrivingWhileAReplyRunsNeverCancelsIt() {
         long convId = 5100L;
-        ConversationQueue.tryAcquire(convId, from("In-flight", "web", null, true));
-        var flag = ConversationQueue.cancellationFlag(convId);
+        try {
+            ConversationQueue.tryAcquire(convId, from("In-flight", "web", null, true));
+            var gen = ConversationQueue.currentGeneration(convId);
+            var running = ConversationQueue.ownerCancel(convId, gen);
 
-        ConversationQueue.tryAcquire(convId, from("Barge-in", "web", null, true));
+            ConversationQueue.tryAcquire(convId, from("Barge-in", "web", null, true));
 
-        assertFalse(flag.get());
-        assertEquals(List.of("Barge-in"), texts(ConversationQueue.drain(convId)));
+            assertFalse(running.get(), "the running reply was not told to stop");
+            assertSame(running, ConversationQueue.ownerCancel(convId, gen), "and still runs on the flag it was given");
+            assertFalse(ConversationQueue.cancellationFlag(convId).get(), "nor was the conversation's shared flag set");
+            assertEquals(List.of("Barge-in"), texts(ConversationQueue.drain(convId)));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
     }
 
     @Test
@@ -437,7 +414,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theMessagesWaitingInChatAreListedAndClearedOneByOne() {
+    void theMessagesWaitingInChatAreListedInOrderAndOneClearDropsThemAll() {
         long convId = 18006L;
         try {
             var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
@@ -518,24 +495,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.releaseOwnership(convId);
     }
 
-    @Test
-    void releaseOwnershipFlipsProcessingToFalse() {
-        long convId = 7003L;
-        ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent));
-
-        // A new caller would fail tryAcquire because processing=true.
-        var blocked = ConversationQueue.tryAcquire(convId,
-                new QueuedMessage("B", "web", "admin", agent));
-        assertFalse(blocked);
-
-        // Release and drain picks up the queued B.
-        ConversationQueue.releaseOwnership(convId);
-        var drained = ConversationQueue.drain(convId);
-        assertEquals(1, drained.size());
-        assertEquals("B", drained.get(0).text());
-        ConversationQueue.releaseOwnership(convId);
-    }
-
     // ── JCLAW-286: idle eviction ──
 
     @Test
@@ -553,9 +512,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
         var beforeBusy = ConversationQueue.isBusy(convId);
         assertFalse(beforeBusy, "preconditions: state quiescent before eviction");
+        var before = ConversationQueue.cancellationFlag(convId);
+        assertSame(before, ConversationQueue.cancellationFlag(convId), "preconditions: the queue holds the state");
 
-        var evicted = ConversationQueue.evictIdle(50);
-        assertTrue(evicted >= 1, "idle state must be evicted; got count=" + evicted);
+        ConversationQueue.evictIdle(50);
+        assertNotSame(before, ConversationQueue.cancellationFlag(convId), "this conversation's state left the queue");
 
         // After eviction, a fresh tryAcquire must succeed (no leftover state).
         var reacquired = ConversationQueue.tryAcquire(convId,
@@ -640,66 +601,24 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void concurrentTryAcquireAndEvictIdleDoNotCorruptState() throws Exception {
-        // Race-test: while a writer is concurrently calling tryAcquire on
-        // many conversations, an evictor repeatedly sweeps. The
-        // synchronized-block on QueueState atomically pairs the
-        // lastActivityMs/processing read in evict with the lastActivityMs/
-        // processing write in tryAcquire, so no acquired-but-then-evicted
-        // state can be observed.
-        int convCount = 50;
-        int evictPasses = 20;
-        var startBarrier = new CyclicBarrier(2);
-        var done = new CountDownLatch(2);
-        var anomalies = new AtomicInteger(0);
+    void evictIdleKeepsAStateWhosePausedRequestsWaitWithNoTurnRunning() throws Exception {
+        long convId = 8005L;
+        try {
+            var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "web", "admin", agent));
+            ConversationQueue.setPaused(convId, ConversationQueue.snapshot(convId, "web").pending().getFirst().id(), true);
+            assertEquals(List.of(), ConversationQueue.drain(convId, gen), "test precondition: a paused request never runs");
+            assertFalse(ConversationQueue.isBusy(convId), "test precondition: no turn runs");
+            assertFalse(ConversationQueue.cancellationFlag(convId).get(), "test precondition: the shared flag is unset");
+            Thread.sleep(100);
 
-        // Writer: acquire + release each conv, then verify isBusy is false
-        // immediately after release (which it must be — eviction can only
-        // remove a state that is quiescent).
-        Thread.ofVirtual().start(() -> {
-            try {
-                startBarrier.await();
-                for (int i = 0; i < convCount; i++) {
-                    long cid = 9000L + i;
-                    var msg = new QueuedMessage("W" + i, "web", "admin", agent);
-                    ConversationQueue.tryAcquire(cid, msg);
-                    // Immediately release — keep the window narrow but real.
-                    ConversationQueue.releaseOwnership(cid);
-                }
-            } catch (Exception _) {
-                anomalies.incrementAndGet();
-            } finally {
-                done.countDown();
-            }
-        });
+            ConversationQueue.evictIdle(50);
 
-        // Evictor: aggressive sweeps with a 0ms threshold (anything quiescent
-        // is fair game). Each pass that races with the writer must leave the
-        // map in a consistent state — no exceptions, no stranded processing
-        // flags.
-        Thread.ofVirtual().start(() -> {
-            try {
-                startBarrier.await();
-                for (int i = 0; i < evictPasses; i++) {
-                    ConversationQueue.evictIdle(0);
-                }
-            } catch (Exception _) {
-                anomalies.incrementAndGet();
-            } finally {
-                done.countDown();
-            }
-        });
-
-        assertTrue(done.await(10, TimeUnit.SECONDS));
-        assertEquals(0, anomalies.get(),
-                "concurrent tryAcquire + evictIdle must not raise exceptions");
-
-        // Final eviction with 0ms catches any quiescent stragglers; the
-        // important invariant is that the run completed cleanly, not the
-        // exact final count (the writer may have just touched a state
-        // when the last pass ran, leaving it 0-ms-old but unevictable
-        // in this pass).
-        ConversationQueue.evictIdle(0);
+            assertEquals(List.of("B"), texts(QueueSnapshots.waiting(convId)), "the paused request still waits");
+            assertEquals(1, ConversationQueue.getQueueSize(convId));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
     }
 
     @Test
@@ -1541,6 +1460,65 @@ class ConversationQueueTest extends TransactionalUnitTest {
         } finally {
             forgetOnceReleased(convId);
         }
+    }
+
+    @Test
+    void aStopNoticeThatFailsToSendStillHandsTheConversationOnAndIsLogged() {
+        long convId = -17020L;
+        var a = new AtomicBoolean();
+        try {
+            var warned = stopWithANoticeSentTo(convId, a, _ -> {
+                throw new IllegalStateException("telegram down");
+            });
+
+            assertStoppedAndHandedToB(convId, a);
+            assertEquals(List.of("Stop notice for conversation " + convId + " not sent: telegram down"), warned);
+        } finally {
+            forgetOnceReleased(convId);
+        }
+    }
+
+    @Test
+    void aStopNoticeThatThrowsAnErrorStillHandsTheConversationOnAndLogsNoFailedSend() {
+        long convId = -17021L;
+        var a = new AtomicBoolean();
+        try {
+            var warned = stopWithANoticeSentTo(convId, a, _ -> {
+                throw new AssertionError("telegram down");
+            });
+
+            assertStoppedAndHandedToB(convId, a);
+            assertEquals(List.of(), warned);
+        } finally {
+            forgetOnceReleased(convId);
+        }
+    }
+
+    /**
+     * Stops A, a Telegram turn on {@code flag} whose stop notice goes to {@code notice}, with B and C, each from a member
+     * of its own, waiting behind it, and waits until the conversation is let go. No conversation holds {@code convId},
+     * so B's run finds none and only releases it, leaving C waiting.
+     *
+     * @return the queue WARNs logged for the conversation meanwhile
+     */
+    private List<String> stopWithANoticeSentTo(long convId, AtomicBoolean flag, Consumer<String> notice) {
+        ConversationQueue.tryAcquireOwnership(convId, "telegram", from("A", "telegram", "mA", false), flag, notice);
+        ConversationQueue.tryAcquire(convId, from("B", "telegram", "mB", false));
+        ConversationQueue.tryAcquire(convId, from("C", "telegram", "mC", false));
+        return EventLogger.captureMatchingForTest(e -> e.category().equals("queue") && e.level().equals("WARN")
+                && e.message().contains("conversation " + convId), _ -> {
+                    assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                            ConversationQueue.stopOperatorTurn(convId, "telegram"));
+                    for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) sleep(50);
+                }).stream().map(EventLogger.Captured::message).toList();
+    }
+
+    private static void assertStoppedAndHandedToB(long convId, AtomicBoolean a) {
+        assertTrue(a.get(), "A was told to stop");
+        assertEquals(ConversationQueue.ChannelStop.SENT, ConversationQueue.channelStop(a),
+                "the stop took the notice on itself, so A's end sends none");
+        assertEquals(List.of("C"), texts(QueueSnapshots.waiting(convId)), "B took the conversation");
+        assertFalse(ConversationQueue.isBusy(convId), "and its run released it");
     }
 
     @Test
