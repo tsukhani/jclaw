@@ -115,10 +115,18 @@ test.describe('UAT-8 conversations', () => {
     const layout = () => running.evaluate((section) => {
       const box = section.querySelector('[data-slot="table-container"]')!
       const cells = [...section.querySelectorAll<HTMLElement>('[data-testid="agent-name"]')]
+      // These rows squeeze the Name column hardest. A badge cannot shrink, and one that spills out of its cell sits over
+      // the Channel text without widening the table, so overflowPx alone would miss it.
+      const badgesInCell = [...section.querySelectorAll<HTMLElement>('[data-testid="background-badge"]')].map((b) => {
+        const td = b.closest('td')!
+        const contentRight = td.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(td).paddingRight)
+        return Math.round(b.getBoundingClientRect().right) <= Math.round(contentRight)
+      })
       return {
         overflowPx: box.scrollWidth - box.clientWidth,
         titles: cells.map(c => c.title),
         cut: cells.map(c => c.scrollWidth > c.clientWidth),
+        badgesInCell,
       }
     })
 
@@ -126,7 +134,8 @@ test.describe('UAT-8 conversations', () => {
       await page.setViewportSize({ width, height: 900 })
       await gotoPage(page, '/conversations')
       await expect(running.getByTestId('background-badge')).toHaveCount(3)
-      expect(await layout(), `${width} px window`).toEqual({ overflowPx: 0, titles: agents, cut })
+      expect(await layout(), `${width} px window`)
+        .toEqual({ overflowPx: 0, titles: agents, cut, badgesInCell: [true, true, true] })
     }
   })
 
