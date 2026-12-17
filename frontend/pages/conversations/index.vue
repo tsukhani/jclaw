@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Agent, Conversation, ConversationGroup, ConversationTagCount, Message } from '~/types/api'
 import type { Filter, ValueSuggestion } from '~/components/FilterBar.vue'
-import { h } from 'vue'
+import { h, type VNode } from 'vue'
 import type { SortingState } from '@tanstack/vue-table'
 import type { DataTableColumn } from '~/utils/data-table'
 import { fetchConversationMessages } from '~/utils/conversation-messages'
@@ -707,14 +707,14 @@ const columns: DataTableColumn<Conversation>[] = [
           },
         }, [h(starred ? StarSolidIcon : StarOutlineIcon, { class: 'w-4 h-4' })]),
         v
-          ? h('span', { class: 'text-fg-primary truncate max-w-56 block', title: v }, v)
+          ? h('span', { 'class': 'text-fg-primary truncate max-w-56 block', 'title': v, 'data-testid': 'conversation-title' }, v)
           : h('span', { class: 'text-fg-muted' }, '—'),
       ]
       // D23: a side conversation names the one it started from, which it outlives. Only the title truncates, so
       // "(deleted)" shows at every width.
       if (convo.sideOf) {
         const named = `Side of “${convo.sideOf.title}”`
-        children.push(h('span', { 'class': 'flex max-w-56 gap-1 text-xs text-fg-muted', 'data-testid': 'side-of' }, [
+        children.push(h('span', { 'class': 'flex min-w-0 max-w-56 gap-1 text-xs text-fg-muted', 'data-testid': 'side-of' }, [
           h('span', { class: 'truncate', title: named }, named),
           ...(convo.sideOf.deleted ? [h('span', { class: 'shrink-0' }, ' (deleted)')] : []),
         ]))
@@ -731,16 +731,19 @@ const columns: DataTableColumn<Conversation>[] = [
         ...(convo.running ? [h(ConversationRunningBadge, { since: convo.runningSince })] : []),
         ...(convo.backgroundGoing ? [h(ConversationBackgroundBadge, { count: convo.backgroundGoing })] : []),
       ]
-      const name = h('span', { class: 'inline-flex items-center gap-1.5' }, children)
+      const name = h('span', { class: 'inline-flex min-w-0 max-w-full items-center gap-1.5' }, children)
       // The badges wrap under the name rather than widen the column: the table sizes columns to their content, and a
       // row with both badges pushed Actions past the edge of a 1400 px window.
       const nameLine = badges.length
-        ? h('span', { class: 'inline-flex flex-wrap items-center gap-x-1.5 gap-y-1' },
+        ? h('span', { class: 'inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1' },
             [name, h('span', { class: 'inline-flex items-center gap-1.5' }, badges)])
         : name
+      // As in the Agent cell, grid-cols-1 lets the title shrink below its max-w-56: at 1280, with a select column and a
+      // WhatsApp row's channel and peer, the other columns leave it about 210 px, and a side conversation's line shares it.
+      const shrinkable = (cell: VNode) => h('span', { class: 'grid grid-cols-1' }, [cell])
       const editing = taggingId.value === convo.id
-      if (!convo.tags?.length && !editing) return nameLine
-      return h('div', { class: 'flex flex-col gap-1' }, [nameLine, h(ConversationTags, {
+      if (!convo.tags?.length && !editing) return shrinkable(nameLine)
+      return shrinkable(h('div', { class: 'flex min-w-0 flex-col gap-1' }, [nameLine, h(ConversationTags, {
         'conversationId': convo.id,
         'tags': convo.tags ?? [],
         editing,
@@ -749,7 +752,7 @@ const columns: DataTableColumn<Conversation>[] = [
         'onUpdate:tags': (tags: string[]) => onTagsSaved(convo.id, tags),
         'onDone': () => { taggingId.value = null },
         'onFilter': (tag: string) => filterBar.value?.addFilter('tag', tag),
-      })])
+      })]))
     },
   },
   {

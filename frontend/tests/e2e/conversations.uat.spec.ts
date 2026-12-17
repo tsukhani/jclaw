@@ -130,6 +130,57 @@ test.describe('UAT-8 conversations', () => {
     }
   })
 
+  // Last Activity follows the browser's locale, and a US date ("12/17/2026, 10:39:28 AM") is the wider one.
+  for (const locale of ['en-GB', 'en-US']) {
+    test.describe(`with ${locale} dates`, () => {
+      test.use({ locale })
+
+      test('a long conversation title gives way before the Actions column does in the list', async ({ page }) => {
+        const at = new Date(Date.now() - 3_600_000).toISOString()
+        const title = 'A long first message that the name column has to truncate'
+        const row = (id: number, extra: object) => ({
+          id, agentId: 1, agentName: 'main', channelType: 'web', peerId: 'admin', messageCount: 4,
+          preview: title, createdAt: at, updatedAt: at, tags: [], running: false, ...extra,
+        })
+        const rows = [
+          row(990101, {}),
+          row(990102, { agentName: 'a-twenty-five-char-agent1', channelType: 'whatsapp', peerId: '601234567890' }),
+          row(990103, { sideOf: { id: 990101, title: 'An even longer parent conversation title that has to truncate', deleted: true } }),
+          row(990104, { tags: ['a-tag-name'] }),
+        ]
+        await page.route(u => u.pathname === '/api/conversations', (route) => {
+          if (route.request().method() !== 'GET') return route.continue()
+          const q = new URL(route.request().url()).searchParams
+          const body = q.get('pinned') === 'false' && q.get('active') === 'false' ? rows : []
+          return route.fulfill({ status: 200, contentType: 'application/json',
+            headers: { 'x-total-count': String(body.length) }, body: JSON.stringify(body) })
+        })
+        const cap = 224 // the title's max-w-56
+        const list = page.getByTestId('conversation-list')
+        const layout = () => list.evaluate((section, cap) => {
+          const box = section.querySelector('[data-slot="table-container"]')!
+          const cells = [...section.querySelectorAll<HTMLElement>('[data-testid="conversation-title"]')]
+          return {
+            overflowPx: box.scrollWidth - box.clientWidth,
+            titles: cells.map(c => c.title),
+            atCap: cells.map(c => c.clientWidth === cap),
+          }
+        }, cap)
+
+        // Between the two ends, whether a title is cut depends on the rows beside it: at 1400 only the side
+        // conversation's is, since its "Side of" line shares the title's row.
+        for (const [width, atCap] of [[1280, false], [1400, undefined], [1920, true]] as const) {
+          await page.setViewportSize({ width, height: 900 })
+          await gotoPage(page, '/conversations')
+          await expect(list.getByTestId('conversation-title')).toHaveCount(rows.length)
+          const { atCap: shown, ...fit } = await layout()
+          expect(fit, `${width} px window`).toEqual({ overflowPx: 0, titles: rows.map(() => title) })
+          if (atCap !== undefined) expect(shown, `${width} px window`).toEqual(rows.map(() => atCap))
+        }
+      })
+    })
+  }
+
   test('channel facet is accepted by the filter parser', async ({ page }) => {
     await gotoPage(page, '/conversations')
     await applyFilter(page, 'channel:web')
