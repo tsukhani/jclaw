@@ -122,6 +122,13 @@ describe('Conversation detail page', () => {
     route.hash = ''
   })
 
+  // Restored here, not at a test's end: one red export test would leave URL stubbed and fail every later test with
+  // "URL is not a constructor".
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
   it('shows an empty state when the conversation cannot be loaded', async () => {
     setupApi({ missing: true })
     const c = await mountPage()
@@ -176,11 +183,16 @@ describe('Conversation detail page', () => {
     }
   })
 
-  it('renders a placeholder for a conversation with no peer', async () => {
-    setupApi({ convo: { ...CONVO, peerId: null, preview: null } })
+  it('titles a conversation with no preview "Conversation"', async () => {
+    setupApi({ convo: { ...CONVO, preview: '' } })
     const c = await mountPage()
-    expect(c.text()).toContain('Conversation')
-    expect(c.text()).toContain('—')
+    expect(c.get('h1').text()).toBe('Conversation')
+  })
+
+  it('shows a dash under Peer for a conversation with no peer', async () => {
+    setupApi({ convo: { ...CONVO, peerId: null } })
+    const c = await mountPage()
+    expect(stats(c).Peer).toBe('—')
   })
 
   // ─────── aggregated usage ─────────────────────────────────────────────────
@@ -420,14 +432,13 @@ describe('Conversation detail page', () => {
       setupApi({ messages: FOUR_MESSAGES, compactions: THREE })
       const scrolled: Element[] = []
       const scrolledWith: unknown[] = []
-      const original = Element.prototype.scrollIntoView
-      Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options?: unknown) {
         scrolled.push(this)
         scrolledWith.push(options)
-      }
+      })
       const c = await mountSuspended(ConversationDetail, { attachTo: document.body })
       await flushPromises()
-      Element.prototype.scrollIntoView = original
+      scroll.mockRestore()
       const expanded = c.findAll('[data-testid="summary-marker"]').map(m => m.get('button').attributes('aria-expanded'))
       return { c, scrolled, scrolledWith, expanded }
     }
@@ -485,7 +496,7 @@ describe('Conversation detail page', () => {
       }),
       revokeObjectURL: vi.fn(),
     })
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
     await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!.trigger('click')
     await flushPromises()
@@ -495,9 +506,6 @@ describe('Conversation detail page', () => {
     expect(marker).toBeGreaterThan(markdown.indexOf('Day one.'))
     expect(marker).toBeLessThan(markdown.indexOf('Plan day two'))
     expect(markdown).toContain('> ### Goals\n> SUMMARY 11')
-
-    clickSpy.mockRestore()
-    vi.unstubAllGlobals()
   })
 
   // ─────── export ───────────────────────────────────────────────────────────
@@ -525,36 +533,60 @@ describe('Conversation detail page', () => {
       href = this.href
     })
 
-    // A red assertion must not leave URL stubbed for the tests after this one.
-    try {
-      await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
-        .trigger('click')
-      await flushPromises()
+    await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
+      .trigger('click')
+    await flushPromises()
 
-      expect(createUrl).toHaveBeenCalledOnce()
-      expect(downloaded).toBe('conversation-7.md')
-      expect(href).toBe('blob:mock')
-      expect(revokeUrl).toHaveBeenCalledWith('blob:mock')
-      const markdown = await captured!.text()
-      expect(markdown.slice(0, markdown.indexOf('---\n'))).toBe([
-        '# Quarterly report draft',
-        '',
-        '- **Channel:** telegram',
-        '- **Agent:** main-agent',
-        '- **Peer:** 12345',
-        `- **Created:** ${new Date(CONVO.createdAt).toLocaleString()}`,
-        `- **Updated:** ${new Date(CONVO.updatedAt).toLocaleString()}`,
-        '',
-        '',
-      ].join('\n'))
-      const turns = markdown.split('---\n')[1]!.split(/^## /m).slice(1).map(t => t.replace(/ — .*\n\n/, '|').trim())
-      expect(turns).toEqual(['user|Draft the report', 'assistant|Here is the draft.'])
-      expect(clickSpy).toHaveBeenCalledOnce()
-    }
-    finally {
-      clickSpy.mockRestore()
-      vi.unstubAllGlobals()
-    }
+    expect(createUrl).toHaveBeenCalledOnce()
+    expect(downloaded).toBe('conversation-7.md')
+    expect(href).toBe('blob:mock')
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock')
+    const markdown = await captured!.text()
+    expect(markdown.slice(0, markdown.indexOf('---\n'))).toBe([
+      '# Quarterly report draft',
+      '',
+      '- **Channel:** telegram',
+      '- **Agent:** main-agent',
+      '- **Peer:** 12345',
+      `- **Created:** ${new Date(CONVO.createdAt).toLocaleString()}`,
+      `- **Updated:** ${new Date(CONVO.updatedAt).toLocaleString()}`,
+      '',
+      '',
+    ].join('\n'))
+    const turns = markdown.split('---\n')[1]!.split(/^## /m).slice(1).map(t => t.replace(/ — .*\n\n/, '|').trim())
+    expect(turns).toEqual(['user|Draft the report', 'assistant|Here is the draft.'])
+    expect(clickSpy).toHaveBeenCalledOnce()
+  })
+
+  it('exports a conversation with no preview or peer under "Conversation", with a dash on its Peer line', async () => {
+    setupApi({ convo: { ...CONVO, peerId: null, preview: '' } })
+    const c = await mountPage()
+
+    let captured: Blob | null = null
+    const createUrl = vi.fn((b: Blob) => {
+      captured = b
+      return 'blob:mock'
+    })
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(createUrl).toHaveBeenCalledOnce()
+    const markdown = await captured!.text()
+    expect(markdown.slice(0, markdown.indexOf('---\n'))).toBe([
+      '# Conversation',
+      '',
+      '- **Channel:** telegram',
+      '- **Agent:** main-agent',
+      '- **Peer:** —',
+      `- **Created:** ${new Date(CONVO.createdAt).toLocaleString()}`,
+      `- **Updated:** ${new Date(CONVO.updatedAt).toLocaleString()}`,
+      '',
+      '',
+    ].join('\n'))
   })
 
   it('shows a request steered into a reply in the operator\'s words under its form, as the chat does, and exports it so',
@@ -584,7 +616,7 @@ describe('Conversation detail page', () => {
         }),
         revokeObjectURL: vi.fn(),
       })
-      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
       await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
         .trigger('click')
       await flushPromises()
@@ -593,9 +625,6 @@ describe('Conversation detail page', () => {
         .map(t => t.replace(/ — .*\n\n/, '|').trim())
       expect(turns).toEqual(['user|Check the three configs.', 'user (Asked during the reply)|Which runner does it use?',
         'user (Redirected the reply)|Only staging.', 'assistant|Staging is fine.'])
-
-      clickSpy.mockRestore()
-      vi.unstubAllGlobals()
     })
 
   it('shows a side\'s included answer under its side\'s label, queued or steered in, and exports it so (JF-692)',
@@ -625,7 +654,7 @@ describe('Conversation detail page', () => {
         }),
         revokeObjectURL: vi.fn(),
       })
-      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
       await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
         .trigger('click')
       await flushPromises()
@@ -636,9 +665,6 @@ describe('Conversation detail page', () => {
         'user (Redirected the reply · Included from side conversation “Find the hook”)|The deploy hook reloads nginx.',
         'assistant|Staging is fine.',
         'user (Included from side conversation “Find the hook”)|The deploy hook reloads nginx.'])
-
-      clickSpy.mockRestore()
-      vi.unstubAllGlobals()
     })
 
   it('labels a tool call in the export rather than exporting an empty turn', async () => {
@@ -654,16 +680,13 @@ describe('Conversation detail page', () => {
       }),
       revokeObjectURL: vi.fn(),
     })
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
     await c.findAll('button').find(b => b.attributes('title') === 'Export conversation as Markdown')!
       .trigger('click')
     await flushPromises()
 
     expect(await captured!.text()).toContain('(tool call)')
-
-    clickSpy.mockRestore()
-    vi.unstubAllGlobals()
   })
 })
 
