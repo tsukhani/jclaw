@@ -111,7 +111,7 @@ final class AgentPromptPreparer {
             trace.mark(LatencyTrace.PROLOGUE_CONV_RESOLVED);
             trace.agentId(AgentRunner.agentIdOf(agent));
 
-            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
+            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv);
             var assembled = SystemPromptAssembler.assemble(agent, userMessage, turnDisabled(agent, conv, ownerReadsAlone),
                     conv.channelType, queryEmbedding, conv, memories);
             var tools = turnTools(agent, conv, ownerReadsAlone);
@@ -212,7 +212,7 @@ final class AgentPromptPreparer {
             var convo = Objects.requireNonNull(ConversationService.findById(conversation.id),
                     "conversation disappeared mid-turn");
             // A conversation that carries a tool list is described by it, in the prompt as in the request.
-            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(convo.id, convo.channelType, convo.peerId);
+            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(convo);
             var turnDisabled = turnDisabled(agent, convo, ownerReadsAlone);
             var disabledTools = turnDisabled != null ? turnDisabled : ToolRegistry.loadDisabledTools(agent);
             var promptChannel = channelType != null ? channelType : convo.channelType;
@@ -321,7 +321,7 @@ final class AgentPromptPreparer {
      * {@link SessionCompactor#verbatimUserBudget}, and a paste is quoted as the preview every later turn sends of it.
      */
     static SessionCompactor.UserQuote userQuote(Conversation conv) {
-        if (!DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId)) {
+        if (!DangerousActionGate.ownerReadsAlone(conv)) {
             return SessionCompactor.UserQuote.NONE;
         }
         var providerName = ModelResolver.effectiveModelProvider(conv.agent, conv);
@@ -339,7 +339,7 @@ final class AgentPromptPreparer {
     static boolean offersConversationSearch(Conversation conv) {
         if (ToolRegistry.lookupTool(ConversationSearchTool.TOOL_NAME) == null) return false;
         var disabled = turnDisabled(conv.agent, conv,
-                DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId));
+                DangerousActionGate.ownerReadsAlone(conv));
         return !(disabled != null ? disabled : ToolRegistry.loadDisabledTools(conv.agent))
                 .contains(ConversationSearchTool.TOOL_NAME);
     }

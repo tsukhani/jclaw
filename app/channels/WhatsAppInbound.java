@@ -227,6 +227,7 @@ public final class WhatsAppInbound {
             if (current == null) return MediaAccess.ALL;
             var conversation = ConversationService.findOrCreate(current, CHANNEL_WHATSAPP, conversationPeerId(msg),
                     msg.chatType());
+            DangerousActionGate.proveInboundTagIn(conversation);
             return MediaAccess.forConversation(current, conversation);
         });
     }

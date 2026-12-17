@@ -291,7 +291,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
             var flag = new AtomicBoolean(false);
             assertTrue(ConversationQueue.tryAcquireOwnership(convo.id, guestsRequest(convo, RUNNING), flag) >= 0);
             assertFalse(ConversationQueue.tryAcquire(convo.id,
-                    QueuedMessage.wake(convo.channelType, convo.peerId, convo.agent, notice)));
+                    QueuedMessage.wake(convo, convo.agent, notice)));
             assertFalse(ConversationQueue.tryAcquire(convo.id, guestsRequest(convo, WAITING)));
             var line = lineIds(convo);
             assertEquals(2, line.size(), "test precondition: the wake waits ahead of the request");
@@ -424,7 +424,7 @@ class ApiConversationQueueSteerTest extends FunctionalTest {
         Long notice = Tx.run(() -> BackgroundCompletion.post(Conversation.findById(convo.id), "The digest ran.",
                 TaskRunReports.MESSAGE_KIND_RESULT, "{\"taskName\":\"Hourly occupancy digest\",\"runId\":7}").id);
         try {
-            busyWith(convo, QueuedMessage.wake("web", convo.peerId, convo.agent, notice), guestsRequest(convo, WAITING));
+            busyWith(convo, QueuedMessage.wake(convo, convo.agent, notice), guestsRequest(convo, WAITING));
 
             var running = running(convo);
             assertTrue(running.get("text").isJsonNull());

@@ -66,12 +66,7 @@ public final class PersonaFileEdits {
         if (agent.parentAgent != null || ToolContext.taskRunId() != null) return false;
         var conversationId = ToolContext.conversationId();
         if (conversationId == null || ConversationService.hasReadOutsideContent(conversationId)) return false;
-        var channel = Tx.run(() -> {
-            Conversation conversation = Conversation.findById(conversationId);
-            return conversation == null ? null : new Channel(conversation.channelType, conversation.peerId);
-        });
-        return channel != null && DangerousActionGate.ownerReadsAlone(conversationId, channel.type(), channel.peerId());
+        var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
+        return conversation != null && DangerousActionGate.ownerReadsAlone(conversation);
     }
-
-    private record Channel(String type, @Nullable String peerId) {}
 }

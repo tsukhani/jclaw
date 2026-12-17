@@ -357,6 +357,35 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anOwnersMessageQueuedOnTheSyncPathIsStillTheOwnersWhenDrained() throws Exception {
+        grantJclawApi();
+        var peerId = "4242";
+        var conversationId = conversation("telegram", peerId);
+        var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
+        long held = ConversationQueue.tryAcquireOwnership(conversationId,
+                new ConversationQueue.QueuedMessage("running turn", "telegram", peerId, agent), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "the running turn holds the conversation");
+        try {
+            // As a Telegram reaction's turn takes it in: the synchronous dispatch, under the inbound bind.
+            onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(true, "telegram", peerId, () -> {
+                AgentRunner.processInboundForAgent(agent, "telegram", peerId, "mine", (_, _) -> {});
+                return null;
+            }));
+            assertEquals(0, requests.get(), "the message was queued, not run");
+
+            var drained = ConversationQueue.drain(conversationId, held);
+            assertEquals(1, drained.size(), "the message waits behind the turn");
+            QueueDrainOrchestrator.runOwned(conversationId, held, drained);
+            awaitUntil(() -> requests.get() == 1, "the drained message ran one turn");
+        } finally {
+            awaitReleased(conversationId);
+        }
+
+        var drained = lastTurn();
+        assertTrue(drained.offered().containsAll(OPERATOR_ONLY), drained.offered().toString());
+    }
+
+    @Test
     void anOwnersBackgroundWorkWakesItsChatAsTheOwners() throws Exception {
         grantJclawApi();
 
@@ -372,6 +401,38 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         var woken = wokenTurn(false);
 
         assertEquals(Set.of(), intersection(woken.offered(), OPERATOR_ONLY));
+    }
+
+    // JF-1169: another agent's chat in the same group shares the channel and peer the inbound turn was bound for.
+    @Test
+    void theOwnersGroupTurnIsTheirsInItsOwnChatAndNotInAnotherAgentsChatInTheGroup() throws Exception {
+        var group = "-100777";
+        var ownersChat = conversation("telegram", group);
+        var othersChat = Tx.run(() -> ConversationService.create(
+                AgentService.create(provider + "-other", provider, "agent-model"), "telegram", group).id);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        var rulings = new java.util.concurrent.CompletableFuture<List<Boolean>>();
+        var unobserve = AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(ownersChat)) {
+                rulings.complete(List.of(DangerousActionGate.ownerInitiatedIn(ownersChat),
+                        DangerousActionGate.ownerInitiatedIn(othersChat)));
+            }
+        });
+        try {
+            var sink = new ChannelTurnStopTest.RecordingSink();
+            onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(true, "telegram", group, () -> {
+                AgentRunner.processInboundForAgentStreaming(Tx.run(() -> (Agent) Agent.findById(agentId)), "telegram",
+                        group, "hello", _ -> sink, List.of(), "supergroup", false);
+                return null;
+            }));
+            sink.awaitEnd();
+        } finally {
+            unobserve.run();
+        }
+
+        assertEquals(List.of(true, false), rulings.get(30, TimeUnit.SECONDS),
+                "[the owner's chat, another agent's chat in the group] from inside the owner's group turn");
     }
 
     // ── JF-1058: a skill that needs the shell leaves a guest's turn only when it needs nothing else ──
@@ -471,7 +532,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
     /** A turn on the streaming path, as a channel's inbound dispatch runs it for its sender. */
     private Turn streamedTurn(String channel, String peerId, boolean ownerInitiated) throws Exception {
         var conversationId = conversation(channel, peerId);
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> {
+        onVirtualThread(() -> OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> {
             stream(conversationId, channel, peerId, "hello");
             return null;
         }));
@@ -521,7 +582,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         var reply = new AtomicReference<String>();
         onVirtualThread(() -> {
             var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
-            reply.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> ToolContext.withConversation(
+            reply.set(OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> ToolContext.withConversation(
                     conversationId, () -> new TaskTool().execute("""
                             {"action":"createTask","name":"%s","description":"Summarize the day.","schedule":"30m"}"""
                             .formatted(name), agent))));
@@ -565,7 +626,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "the running turn holds the conversation");
         try {
             for (var owner : senders) {
-                onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(owner, "telegram", peerId, () -> {
+                onVirtualThread(() -> OwnerTagFixture.inChat(owner, conversationId, () -> {
                     stream(conversationId, "telegram", peerId, owner ? "mine" : "theirs");
                     return null;
                 }));

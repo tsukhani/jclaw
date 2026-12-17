@@ -711,7 +711,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             return runSyncSpawn(spawn, parentConv.id, ASYNC_RAN_IN_FOREGROUND_IN_SUBAGENT, Map.of());
         }
         // JCLAW-1604: an announce reaches the chat unedited, so only a chat the owner reads alone gets one.
-        if (DangerousActionGate.ownerReadsAlone(parentConv.id, parentConv.channelType, parentConv.peerId)) {
+        if (DangerousActionGate.ownerReadsAlone(parentConv)) {
             return SubagentAsyncRunner.launchAsyncSpawn(runId, child.childAgentId(), child.childConvId(), parentConv.id,
                     parentAgentName, parsed, runIdStr);
         }

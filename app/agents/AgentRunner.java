@@ -474,8 +474,8 @@ public class AgentRunner {
     static RunResult run(Agent agent, Conversation conversation, String userMessage,
                          @Nullable List<AttachmentService.Input> attachments, AtomicBoolean turnCancel,
                          @Nullable Consumer<String> reply) {
-        var queueMsg = new ConversationQueue.QueuedMessage(
-                userMessage, conversation.channelType, conversation.peerId, agent, attachments);
+        var queueMsg = new ConversationQueue.QueuedMessage(userMessage, conversation.channelType, conversation.peerId,
+                agent, false, attachments == null ? List.of() : attachments, null, conversation);
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, conversation.channelType, queueMsg,
                 turnCancel, reply, conversation.alwaysInterrupt);
         if (generation < 0) {

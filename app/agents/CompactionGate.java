@@ -187,7 +187,7 @@ public final class CompactionGate {
             var conv = ConversationService.findById(conversationId);
             if (conv == null) return current;
             var promptDisabled = disabledTools != null ? disabledTools : AgentPromptPreparer.turnDisabled(agent, conv,
-                    DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId));
+                    DangerousActionGate.ownerReadsAlone(conv));
             var assembled = SystemPromptAssembler.assemble(agent, null, promptDisabled, conv.channelType, null, conv);
             return MessageHydrator.buildMessages(AgentPromptPreparer.turnSystemPrompt(assembled.systemPrompt(), conv), conv,
                     MediaAccess.forTurn(agent, tools));
@@ -413,7 +413,7 @@ public final class CompactionGate {
         var built = Tx.run(() -> {
             var conv = ConversationService.findById(conversationId);
             if (conv == null) return null;
-            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv.id, conv.channelType, conv.peerId);
+            var ownerReadsAlone = DangerousActionGate.ownerReadsAlone(conv);
             var assembled = SystemPromptAssembler.assemble(agent, null,
                     AgentPromptPreparer.turnDisabled(agent, conv, ownerReadsAlone), conv.channelType, null, conv);
             var tools = AgentPromptPreparer.turnTools(agent, conv, ownerReadsAlone);

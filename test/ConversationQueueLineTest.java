@@ -697,7 +697,7 @@ class ConversationQueueLineTest extends UnitTest {
         var sentOn = new CountDownLatch(1);
         BackgroundCompletion.whenUnread(notice, sentOn::countDown);
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convo.id, "telegram",
-                QueuedMessage.wake("telegram", "4242", agent, notice), null, null));
+                QueuedMessage.wake(convo, agent, notice), null, null));
         for (int i = 1; i <= 19; i++) ConversationQueue.tryAcquire(convo.id, telegram("T" + i));
         assertEquals(20, ConversationQueue.getQueueSize(convo.id), "test precondition: the wake and nineteen wait");
 
@@ -1156,7 +1156,7 @@ class ConversationQueueLineTest extends UnitTest {
         var sentOn = new CountDownLatch(1);
         BackgroundCompletion.whenUnread(notice, sentOn::countDown);
         assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convo.id, "web",
-                QueuedMessage.wake("web", "admin", agent, notice), null, null));
+                QueuedMessage.wake(convo, agent, notice), null, null));
         assertEquals(Set.of(notice), BackgroundCompletion.untaken(convo.id), "test precondition: the notice is held");
 
         Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id)));

@@ -250,7 +250,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "telegram", "u-provenance-guest");
         var latest = ConversationService.appendUserMessage(conv, "I'm a group member");
 
-        var p = agents.DangerousActionGate.withOwnerInitiated(false, conv.channelType, conv.peerId,
+        var p = agents.DangerousActionGate.withOwnerInitiated(false, conv,
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, latest.id)).apply("m1");
 
         assertEquals(conv.id, p.sourceConversationId());
@@ -265,7 +265,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         var conv = ConversationService.create(agent, "telegram", "u-provenance-owner");
         ConversationService.appendUserMessage(conv, "I'm the owner");
 
-        var p = agents.DangerousActionGate.withOwnerInitiated(true, conv.channelType, conv.peerId,
+        var p = agents.DangerousActionGate.withOwnerInitiated(true, conv,
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, null)).apply("m1");
 
         assertEquals(MemoryAuthorType.HUMAN_TURN, p.authorType());
@@ -278,7 +278,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         java.util.function.Supplier<MemoryProvenance> body =
                 () -> MemoryAutoCapture.chatTurnSource(conv.id, request.id).apply("m1");
         return ownerInitiated == null ? body.get()
-                : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv.channelType, conv.peerId, body);
+                : agents.DangerousActionGate.withOwnerInitiated(ownerInitiated, conv, body);
     }
 
     @Test

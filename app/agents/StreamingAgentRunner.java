@@ -699,7 +699,7 @@ final class StreamingAgentRunner {
 
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
-                    conversation.channelType, queuedMessage(turn, acquire), isCancelled, turn.stopNotice(),
+                    conversation.channelType, queuedMessage(turn, acquire, conversation), isCancelled, turn.stopNotice(),
                     conversation.alwaysInterrupt);
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
@@ -810,14 +810,15 @@ final class StreamingAgentRunner {
         ConversationQueue.discardStaged(turn.agent().name, turn.channelType(), attachments);
     }
 
-    private static ConversationQueue.QueuedMessage queuedMessage(TurnRequest turn, TurnOwnership.Acquire acquire) {
+    private static ConversationQueue.QueuedMessage queuedMessage(TurnRequest turn, TurnOwnership.Acquire acquire,
+                                                                 Conversation conversation) {
         var notice = acquire.notice();
         if (notice != null) {
-            return ConversationQueue.QueuedMessage.wake(turn.channelType(), turn.peerId(), turn.agent(), notice);
+            return ConversationQueue.QueuedMessage.wake(conversation, turn.agent(), notice);
         }
         var attachments = turn.attachments();
         return new ConversationQueue.QueuedMessage(turn.userMessage(), turn.channelType(), turn.peerId(), turn.agent(),
-                acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter());
+                acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter(), conversation);
     }
 
     private static @Nullable Long noticeOf(TurnOwnership ownership) {

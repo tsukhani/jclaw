@@ -192,6 +192,19 @@ class SideQuestionTest extends UnitTest {
                 + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
     }
 
+    // JF-1169: the owner's inbound tag counts for the next turn's tools only once the command's chat proves it.
+    @Test
+    void anOwnersSideQuestionInTheirTelegramDmKeepsTheDocumentPathTheirNextTurnSends() throws Exception {
+        var convo = seed("telegram");
+        var upload = seedPictureAndDocument(convo);
+        onlyExecOpensFiles(convo);
+
+        onTelegram(convo, "/btw " + ASK);
+
+        assertEquals(CONTRACT_QUESTION + "\n[Attached file: terms.pdf — workspace:" + upload.document() + "]"
+                + captionBlock(upload.picture()), firstUserText(requests.getFirst()));
+    }
+
     @Test
     void aDocumentAloneKeepsTheLabelItsNextTurnsRequestWasBuiltWith() {
         var convo = seed("whatsapp");

@@ -6,8 +6,8 @@ import services.Tx;
 import java.util.function.Supplier;
 
 /**
- * Binds the owner's tag for the chat a test's turn runs on, read off its stored conversation, as each inbound turn binds
- * it for the chat it was proven in: the tag counts only for a chat with that channel and peer (JF-1166).
+ * Binds the owner's tag for the chat a test's turn runs on, read off its stored conversation, as a turn's tag is proven
+ * in the chat it runs in: the tag counts only in that chat's tree (JF-1166, JF-1169).
  */
 public final class OwnerTagFixture {
 
@@ -18,9 +18,9 @@ public final class OwnerTagFixture {
         var chat = Tx.run(() -> {
             Conversation c = Conversation.findById(conversationId);
             if (c == null) throw new IllegalStateException("no conversation " + conversationId + " to bind the tag for");
-            return new String[] {c.channelType, c.peerId};
+            return c;
         });
-        return DangerousActionGate.withOwnerInitiated(ownerInitiated, chat[0], chat[1], body);
+        return DangerousActionGate.withOwnerInitiated(ownerInitiated, chat, body);
     }
 
     /**

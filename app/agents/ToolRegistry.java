@@ -737,7 +737,7 @@ public class ToolRegistry {
      * which leaves the assembler on the agent's own set. Pair it with {@link #forTurn} on the turn's tool
      * definitions, so the prompt and the request name the same tools.
      *
-     * @param ownerReadsAlone {@link DangerousActionGate#ownerReadsAlone(Long, String, String)} for a chat turn,
+     * @param ownerReadsAlone {@link DangerousActionGate#ownerReadsAlone(Conversation)} for a chat turn,
      *                        {@link AgentRunner#fireOffersOwnerTools} for a task fire
      * @param guestOfMain     {@link DangerousActionGate#guestTurnOfMain} for the agent whose workspace the turn
      *                        reads, its root for a subagent ({@code WorkspaceFiles.workspaceOwner})

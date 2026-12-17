@@ -604,10 +604,10 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         try {
-            var guestTurn = agents.DangerousActionGate.withOwnerInitiated(false, guestChat.channelType, guestChat.peerId,
+            var guestTurn = agents.DangerousActionGate.withOwnerInitiated(false, guestChat,
                     () -> startWithAMessageQueuedBehind(agent, guestChat, "I keep a kayak by the lake.", "And a canoe."));
             awaitCapture(guestTurn, guestChat, "I keep a kayak by the lake.", "And a canoe.");
-            var ownerTurn = agents.DangerousActionGate.withOwnerInitiated(true, ownerChat.channelType, ownerChat.peerId,
+            var ownerTurn = agents.DangerousActionGate.withOwnerInitiated(true, ownerChat,
                     () -> startWithAMessageQueuedBehind(agent, ownerChat, "I keep the NAS in the basement.", "And the router?"));
             awaitCapture(ownerTurn, ownerChat, "I keep the NAS in the basement.", "And the router?");
 

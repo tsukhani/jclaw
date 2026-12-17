@@ -68,7 +68,7 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolea
     /** {@link #forTurn} for the next turn on {@code conversation}, offered its tools as that turn is: inside a transaction. */
     public static MediaAccess forConversation(Agent agent, Conversation conversation) {
         return forTurn(agent, AgentPromptPreparer.turnTools(agent, conversation,
-                DangerousActionGate.ownerReadsAlone(conversation.id, conversation.channelType, conversation.peerId)));
+                DangerousActionGate.ownerReadsAlone(conversation)));
     }
 
     public MediaAccess withFilesOpenable(boolean openable) {

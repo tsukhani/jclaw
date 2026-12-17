@@ -166,11 +166,11 @@ final class SubagentResponses {
             var posted = delivery.get();
             if (posted == null) return null;
             var text = status == SubagentRun.Status.COMPLETED
-                    || DangerousActionGate.ownerReadsAlone(parentConvId, posted.channelType(), posted.peerId())
+                    || DangerousActionGate.ownerReadsAlone(posted.chat())
                     ? posted.text()
                     : FAILURE_NOTICE;
-            Runnable send = () -> AgentRunner.dispatchToChannel(posted.agent(), posted.channelType(), posted.peerId(),
-                    text);
+            var chat = posted.chat();
+            Runnable send = () -> AgentRunner.dispatchToChannel(chat.agent, chat.channelType, chat.peerId, text);
             var notice = posted.notice();
             if (notice != null) {
                 BackgroundCompletion.whenUnread(notice, send);
@@ -193,8 +193,7 @@ final class SubagentResponses {
      * Where a saved announce row can be sent, read inside the transaction that saved it: {@code notice} when it
      * wakes the parent, and {@code sendsText} when it is sent as plain text at once instead.
      */
-    private record PostedAnnounce(Agent agent, String channelType, @Nullable String peerId, String text,
-                                  @Nullable Long notice, boolean sendsText) {}
+    private record PostedAnnounce(Conversation chat, String text, @Nullable Long notice, boolean sendsText) {}
 
     /**
      * JCLAW-273: wake the parent to read {@code notice}, the announce {@link #postAnnounce} saved for it, through
@@ -216,8 +215,7 @@ final class SubagentResponses {
             BackgroundCompletion.release(parentConvId, notice);
             return;
         }
-        BackgroundCompletion.wake(parentAgent, conv, notice,
-                DangerousActionGate.ownerInitiatedIn(conv.channelType, conv.peerId));
+        BackgroundCompletion.wake(parentAgent, conv, notice, DangerousActionGate.ownerInitiatedIn(conv));
     }
 
     private static @Nullable Agent agentOf(Long conversationId) {
@@ -317,8 +315,7 @@ final class SubagentResponses {
                 notice.truncated = true;
                 notice.save();
             }
-            return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback,
-                    notice.id, false);
+            return new PostedAnnounce(parentConv, fallback, notice.id, false);
         }
         var msg = new Message();
         msg.conversation = parentConv;
@@ -335,7 +332,6 @@ final class SubagentResponses {
         ConversationService.touch(parentConv);
         // No wake follows, so no turn's frames tell an open chat of this row.
         ConversationTurnStream.rowsSaved(parentConv.id);
-        return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback, null,
-                sendsText);
+        return new PostedAnnounce(parentConv, fallback, null, sendsText);
     }
 }

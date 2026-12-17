@@ -340,7 +340,7 @@ class ApprovalPromptTest extends UnitTest {
         var convId = conversation(agent, "telegram", TG_USER);
         DangerousActionGate.grantSessionForTest(agent.id, DANGEROUS_TOOL);
 
-        var decision = DangerousActionGate.withOwnerInitiated(true, "telegram", TG_USER,
+        var decision = OwnerTagFixture.inChat(true, convId,
                 () -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, numbered(12_001)));
 
         assertEquals(Decision.PROCEED, decision);

@@ -1,5 +1,4 @@
 import agents.AgentRunner;
-import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.SkillLoader;
 import agents.SystemPromptAssembler;
@@ -637,7 +636,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
     /** A turn on the streaming path, as a channel's inbound dispatch runs it for its sender. */
     private Sent streamedTurn(Long agentId, String channel, String peerId, boolean ownerInitiated) throws Exception {
         var conversationId = conversation(agentId, channel, peerId);
-        onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> {
+        onVirtualThread(() -> OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> {
             stream(agentId, conversationId, channel, peerId);
             return null;
         }));
@@ -674,7 +673,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
                 new ConversationQueue.QueuedMessage("running turn", "telegram", peerId, agent), null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "the running turn holds the conversation");
         try {
-            onVirtualThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated, "telegram", peerId, () -> {
+            onVirtualThread(() -> OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> {
                 stream(agentId, conversationId, "telegram", peerId);
                 return null;
             }));
@@ -715,7 +714,7 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         var reply = new AtomicReference<String>();
         onVirtualThread(() -> {
             var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
-            reply.set(DangerousActionGate.withOwnerInitiated(ownerInitiated, channel, peerId, () -> ToolContext.withConversation(
+            reply.set(OwnerTagFixture.inChat(ownerInitiated, conversationId, () -> ToolContext.withConversation(
                     conversationId, () -> new TaskTool().execute("""
                             {"action":"createTask","name":"%s","description":"Summarize the day.","schedule":"30m"}"""
                             .formatted(name), agent))));

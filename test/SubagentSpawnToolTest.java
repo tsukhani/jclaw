@@ -2825,6 +2825,49 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertEquals(1, awaitAnnounces(conv.id, 1, 5_000).size(), "the owner's chat gets the announce");
     }
 
+    // JF-1169: the announce thread inherits the spawning turn's tag, which counts for the parent's chat it wakes.
+    @Test
+    void anOwnersAsyncRunWakesTheirPrivateChatAsTheOwners() throws Exception {
+        var offered = new CopyOnWriteArrayList<Set<String>>();
+        startLlmServer(exchange -> {
+            var body = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            var tools = new java.util.TreeSet<String>();
+            if (body.has("tools")) {
+                for (var tool : body.getAsJsonArray("tools")) {
+                    tools.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString());
+                }
+            }
+            offered.add(tools);
+            LlmReplyFixture.send(exchange, simpleResponse("Subagent reply: owner."));
+        });
+        configureProvider();
+        ConfigService.set(agents.BackgroundCompletion.WAKE_KEY, "true");
+        var parent = createAgent("p-1169-owner", "spawn-provider", "test-model");
+        var grant = new AgentToolConfig();
+        grant.agent = parent;
+        grant.toolName = tools.JClawApiTool.TOOL_NAME;
+        grant.enabled = true;
+        grant.save();
+        var conv = ConversationService.create(parent, "telegram", "11691");
+        commitAndReopen();
+        ToolRegistry.invalidateDisabledToolsCache(parent);
+        try {
+            var parsed = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, conv.id,
+                    "{\"task\":\"go\",\"async\":true}", true)).getAsJsonObject();
+            awaitTerminalStatus(Long.parseLong(parsed.get("run_id").getAsString()), SubagentRun.Status.COMPLETED, 10_000);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while ((offered.size() < 2 || ConversationQueue.isBusy(conv.id)) && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertEquals(2, offered.size(), "the child's call, then the parent's woken turn: " + offered);
+            assertTrue(offered.get(1).contains(tools.JClawApiTool.TOOL_NAME),
+                    "the woken turn is offered the operator-only tool: " + offered.get(1));
+        } finally {
+            SeparateTx.run(() -> ConfigService.delete(agents.BackgroundCompletion.WAKE_KEY));
+        }
+    }
+
     @Test
     void asyncAnnounceReachesTheModelAsTheAgentsOwnReply() throws Exception {
         // JCLAW-1602: the user saw the result arrive from the agent, so the agent's next turn

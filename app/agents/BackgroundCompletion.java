@@ -121,7 +121,7 @@ public final class BackgroundCompletion {
     public static void wake(Agent agent, Conversation conversation, Long noticeId, boolean ownerInitiated) {
         if (!untaken(conversation.id).contains(noticeId)) return;
         try {
-            DangerousActionGate.withOwnerInitiated(ownerInitiated, conversation.channelType, conversation.peerId, () -> {
+            DangerousActionGate.withOwnerInitiated(ownerInitiated, conversation, () -> {
                 AgentRunner.resumeAndDeliver(agent, conversation, noticeId);
                 return null;
             });

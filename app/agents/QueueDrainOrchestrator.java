@@ -165,8 +165,8 @@ public final class QueueDrainOrchestrator {
             runStarted = true;
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
-            var result = DangerousActionGate.withOwnerInitiated(ownerInitiated(drained), conversation.channelType,
-                    conversation.peerId, () -> AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
+            var result = DangerousActionGate.withOwnerInitiated(ownerInitiated(drained), conversation,
+                    () -> AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
                             attachments, skipUserAppend, notice, generation, pendingIds, kind,
                             ConversationQueue.replyTarget(conversationId, msg,
                                     ConversationQueue.ownerCancel(conversationId, generation))));

@@ -737,7 +737,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             var messages = new ArrayList<ChatMessage>();
             var agent = (Agent) Agent.findById(ids[0]);
             var conv = (Conversation) Tx.run(() -> ConversationService.findById(ids[1]));
-            DangerousActionGate.withOwnerInitiated(true, conv.channelType, conv.peerId, () -> {
+            DangerousActionGate.withOwnerInitiated(true, conv, () -> {
                 ParallelToolExecutor.executeToolsParallel(calls, agent, ids[1], messages,
                         null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
                 return null;

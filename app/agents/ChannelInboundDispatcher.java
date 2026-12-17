@@ -56,6 +56,7 @@ final class ChannelInboundDispatcher {
 
         var conversation = Tx.run(() ->
                 ConversationService.findOrCreate(route.agent(), channelType, peerId));
+        DangerousActionGate.proveInboundTagIn(conversation);
         AgentRunner.run(route.agent(), conversation, text, null, new AtomicBoolean(false),
                 reply -> sendResponse.accept(peerId, reply));
     }
@@ -85,6 +86,7 @@ final class ChannelInboundDispatcher {
             Conversation current = cmd == Commands.Command.NEW
                     ? null
                     : Tx.run(() -> ConversationService.findOrCreate(agent, channelType, peerId));
+            if (current != null) DangerousActionGate.proveInboundTagIn(current);
             // JCLAW-1228: the ingress bound this around the whole turn — the dispatcher is
             // handed a peerId and never sees the sender id it would need to re-derive it.
             var result = Commands.execute(cmd, agent, channelType, peerId, current,
@@ -94,6 +96,7 @@ final class ChannelInboundDispatcher {
         }
         var conversation = Tx.run(() ->
                 ConversationService.findOrCreate(agent, channelType, peerId));
+        DangerousActionGate.proveInboundTagIn(conversation);
         AgentRunner.run(agent, conversation, text, null, new AtomicBoolean(false),
                 reply -> sendResponse.accept(peerId, reply));
     }
@@ -196,6 +199,7 @@ final class ChannelInboundDispatcher {
             // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.
             boolean refused = Commands.refuses(cmd, args, channelType, peerId, ownerInitiated);
             var current = slashConversation(cmd, refused, agent, channelType, peerId, chatType);
+            if (current != null) DangerousActionGate.proveInboundTagIn(current);
             // JF-717: a command's arguments can be someone else's forwarded words, which /prompt stores in its reply
             // and /btw hands to a model.
             if (carriesOutsideText && current != null) ConversationService.markReadOutsideContent(current.id);
@@ -250,6 +254,7 @@ final class ChannelInboundDispatcher {
         var conversation = Tx.run(() -> isStart
                 ? ConversationService.create(agent, channelType, peerId)
                 : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
+        DangerousActionGate.proveInboundTagIn(conversation);
         // JF-717: the turn holds words quoted or forwarded from someone other than its sender, a task's result among
         // them, which can carry whatever their writer read.
         if (carriesOutsideText) ConversationService.markReadOutsideContent(conversation.id);
