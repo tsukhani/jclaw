@@ -103,8 +103,12 @@ beside it (JF-907).
 `BackgroundCompletion.callWithTakeHookForTest` runs a hook in each take of a background notice, once the notice is taken
 and before its move to the end commits, and `SessionCompactor.callWithPlanHookForTest` one in each compaction plan, once
 it has read the newest rows and before it reads which notices are held, so a test lands a compaction or a take in
-either gap (JF-821). `AgentRunner.observeRequestSavesForTest` runs a hook on a streamed turn's thread each time the turn
-is about to save its request, once it has found its conversation and holds its queue, so a test deletes the
+either gap (JF-821). `ConversationSink.callWithReplyCommitHookForTest` runs a hook as each reply's commit on the binding
+thread begins, so a test holds the write a turn's trace times as `persist`, and
+`TurnCancellation.callWithThreadsRefusedForTest` refuses each thread a cancel action would start on the binding thread,
+as the OS refuses one when the process is out of threads, so `register` throws on a flag already set (JF-805).
+`AgentRunner.observeRequestSavesForTest` runs a hook on a streamed turn's thread each time the turn is about to save
+its request, once it has found its conversation and holds its queue, so a test deletes the
 conversation in between (JF-952; listener-based, since the turn runs on a thread of its own),
 `AgentRunner.observeRequestCommitsForTest` one each time the commit of that request has returned, before the turn
 settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one

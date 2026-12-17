@@ -4,6 +4,7 @@ import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 
+import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -20,7 +21,22 @@ public final class TurnCancellation {
 
     private static final ConcurrentHashMap<AtomicBoolean, Set<Registration>> ACTIONS = new ConcurrentHashMap<>();
 
+    // The JDK's own message when the OS refuses a platform thread.
+    private static final String THREAD_REFUSED =
+            "unable to create native thread: possibly out of memory or process/resource limits reached";
+
+    private static final ScopedValue<Boolean> THREADS_REFUSED_FOR_TEST = ScopedValue.newInstance();
+
     private TurnCancellation() {}
+
+    /**
+     * Test seam: run {@code body} with every thread a cancel action would start on this thread refused, as the OS
+     * refuses one when the process is out of threads. {@code CapabilityRulesTest} fails the build if {@code app/} calls
+     * it.
+     */
+    public static <T, X extends Throwable> T callWithThreadsRefusedForTest(CallableOp<T, X> body) throws X {
+        return ScopedValue.where(THREADS_REFUSED_FOR_TEST, Boolean.TRUE).call(body);
+    }
 
     /** One registered action; {@link #close} deregisters it, after which it never runs. */
     public static final class Registration implements AutoCloseable {
@@ -93,6 +109,7 @@ public final class TurnCancellation {
     // so a slow kill (an ACP harness's graceful close) cannot hold back exec's half-second one.
     private static void runOffThread(List<Registration> regs) {
         for (var reg : regs) {
+            if (THREADS_REFUSED_FOR_TEST.isBound()) throw new OutOfMemoryError(THREAD_REFUSED);
             Thread.ofPlatform().daemon().name("turn-cancel").start(() -> {
                 try {
                     reg.action.run();

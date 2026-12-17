@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.BackgroundCompletion;
+import agents.ConversationSink;
 import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
 import agents.RunCancelledException;
@@ -25,6 +26,7 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.EventLogger;
 import services.SubagentRegistry;
 import services.TaskRunReports;
 import services.Tx;
@@ -87,6 +89,10 @@ class BackgroundTurnStreamingTest extends UnitTest {
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     private static final Long MISSING_CHILD = 999_999_999L;
+    /** Past the 1 ms below which the persist is not timed. */
+    private static final long PERSIST_HOLD_MS = 20;
+    /** Well past the broken attempt's first token, which comes at once. */
+    private static final long RETRY_FIRST_TOKEN_MS = 1_000;
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -256,6 +262,58 @@ class BackgroundTurnStreamingTest extends UnitTest {
         assertEquals(1, segment(resumeChannel, "tool_round_count", "sum_ms"), "one tool round");
     }
 
+    @Test
+    void aResumeWhoseReplyWriteIsHeldPastAMillisecondTimesItsPersistOnce() {
+        script.add(json(reply("Done.")));
+        var channel = "jf805-persist-" + Long.toString(System.nanoTime() % 10_000_000_000L);
+        var convo = seedConversation(channel);
+        seedRequest(convo, ANNOUNCE);
+
+        ConversationSink.callWithReplyCommitHookForTest(() -> pause(PERSIST_HOLD_MS), () -> {
+            AgentRunner.resumeAndDeliver(convo.agent, convo);
+            return null;
+        });
+
+        assertEquals(List.of("user: " + ANNOUNCE, "assistant: Done."), rows(convo.id));
+        assertEquals(1L, segmentCounts(channel).get("persist"), "a write of 1 ms or more is timed, once");
+        long persisted = segment(channel, "persist", "sum_ms");
+        assertTrue(persisted >= PERSIST_HOLD_MS, "the write was held " + PERSIST_HOLD_MS + " ms, timed " + persisted);
+    }
+
+    @Test
+    void aResumeLogsItsPromptAndItsModelCallInTheStreamingEnginesWording() {
+        script.add(json(reply("Done.")));
+        var convo = seedConversation("web");
+        seedRequest(convo, ANNOUNCE);
+
+        var events = EventLogger.captureForTest(() -> AgentRunner.resumeAndDeliver(convo.agent, convo));
+
+        assertEquals(List.of("Streaming: assembling prompt for conversation id: " + convo.id,
+                        "Streaming: calling %s / %s (3 messages, 2 tools, 0 skills)".formatted(provider, MODEL),
+                        "Streaming complete (5 chars) [120 prompt, 4 completion, 124 total tokens, N s]"),
+                events.stream().filter(e -> "llm".equals(e.category()))
+                        .map(e -> e.message().replaceAll("\\d+\\.\\ds]$", "N s]")).toList());
+    }
+
+    @Test
+    void aResumesTtftAfterAnAttemptTakenBackIsThatAttemptsFirstToken() {
+        script.addAll(List.of(brokenAfter("Recov"), firstTokenAfter(RETRY_FIRST_TOKEN_MS, "Recovered.")));
+        var channel = "jf805-ttft-" + Long.toString(System.nanoTime() % 10_000_000_000L);
+        var convo = seedConversation(channel);
+        seedRequest(convo, ANNOUNCE);
+
+        AgentRunner.resumeAndDeliver(convo.agent, convo);
+
+        assertEquals(List.of("user: " + ANNOUNCE, "assistant: Recovered."), rows(convo.id));
+        assertEquals(2, bodies.size(), "test precondition: the broken attempt was taken back and asked again");
+        assertEquals(1L, segmentCounts(channel).get("ttft"));
+        long ttft = segment(channel, "ttft", "sum_ms");
+        long body = segment(channel, "stream_body", "sum_ms");
+        assertTrue(ttft < RETRY_FIRST_TOKEN_MS, "ttft is " + ttft + " ms, so it ends at the broken attempt's token, "
+                + "not at the retry's, which came " + RETRY_FIRST_TOKEN_MS + " ms into its call");
+        assertTrue(body >= RETRY_FIRST_TOKEN_MS, "the stream body runs from that token, through the retry: " + body);
+    }
+
     // --- a provider's failure, with no reader attached ---
 
     @Test
@@ -351,6 +409,47 @@ class BackgroundTurnStreamingTest extends UnitTest {
             assertEquals(List.of("user: " + ANNOUNCE, "assistant: Recovered."), rows(convo.id));
         } finally {
             heard.countDown();
+            unsubscribe.run();
+        }
+    }
+
+    @Test
+    void aViewOpenedAfterAnUnreadSynthesisRetryWasTakenBackGetsNoneOfItsTokens() throws Exception {
+        var reached = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                brokenAfter("Partly synthes"), brokenAfter("Partly synthes"), brokenAfter("Partly synthes"),
+                heldUntil(reached, go, reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        seedRequest(convo, ASK);
+        var error = new AtomicReference<Throwable>();
+        var turn = Thread.ofVirtual().start(() -> {
+            try {
+                AgentRunner.resumeAndDeliver(convo.agent, convo);
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        Runnable unsubscribe = () -> { };
+        try {
+            assertTrue(reached.await(60, TimeUnit.SECONDS), "test precondition: the turn asked the fallback");
+            unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+            go.countDown();
+            turn.join(30_000);
+            assertFalse(turn.isAlive(), "the turn ends within 30 s");
+            if (error.get() != null) throw new AssertionError(error.get());
+
+            var events = sink.awaitUntil(all -> types(all).contains("complete"), "heard the turn end");
+            assertEquals(List.of("From the fallback."), tokens(events),
+                    "each broken retry's tokens were taken back, so a view opened since never gets them");
+            assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                    bodies.stream().map(BackgroundTurnStreamingTest::model).toList());
+            assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
+                    rows(convo.id));
+        } finally {
+            go.countDown();
             unsubscribe.run();
         }
     }
@@ -623,6 +722,54 @@ class BackgroundTurnStreamingTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(missing.id));
     }
 
+    @Test
+    void aTaskReportWhoseChatIsDeletedBeforeItsTurnStartsEndsWithoutAnUncaughtErrorAndFreesItsNotice() {
+        var convo = seedConversation("web");
+        var runId = seedReportedTaskRun(convo);
+
+        var events = EventLogger.captureForTest(() -> assertTrue(TaskRunReports.report(runId,
+                (agent, chat, notice, ownerInitiated) -> {
+                    deleteConversation(chat);
+                    BackgroundCompletion.wake(agent, chat, notice, ownerInitiated);
+                }), "the result was posted"));
+
+        assertEquals(List.of("Task run %d: the turn that reports it failed: Conversation not found".formatted(runId)),
+                events.stream().filter(e -> "task".equals(e.category())).map(EventLogger.Captured::message).toList());
+        assertEquals(0, bodies.size(), "no model was asked");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(convo.id), "the wake released the notice it never took");
+        assertFalse(ConversationQueue.isBusy(convo.id));
+    }
+
+    @Test
+    void aScrapeFollowUpWhoseChatIsDeletedBeforeItsTurnStartsEndsWithoutAnUncaughtErrorAndFreesItsNotice()
+            throws Exception {
+        var convo = seedConversation("web");
+        var job = new AtomicReference<Long>();
+        String failed = "the completion turn failed: Conversation not found";
+        try {
+            var events = EventLogger.captureMatchingForTest(
+                    e -> "scrape".equals(e.category()) && e.message().endsWith(failed), seen -> {
+                        job.set(ScrapeJobService.submitForTest(convo.agent, convo.id, ScrapeJobRequest.forOperator(
+                                JsonParser.parseString("{\"url\":\"https://jobs.test/\",\"maxPages\":10,\"maxDepth\":1}")
+                                        .getAsJsonObject()), true,
+                                (_, _, _) -> new WebScrapeTool.JobCrawl("Read nothing.\n", null, null),
+                                (agent, chat, notice, ownerInitiated) -> {
+                                    deleteConversation(chat);
+                                    BackgroundCompletion.wake(agent, chat, notice, ownerInitiated);
+                                }).id);
+                        awaitUnchecked(() -> !seen.isEmpty(), "logged the completion turn's failure");
+                    });
+
+            assertEquals(List.of("Scrape job %d: %s".formatted(job.get(), failed)),
+                    events.stream().map(EventLogger.Captured::message).toList());
+            assertEquals(0, bodies.size(), "no model was asked");
+            assertEquals(Set.of(), BackgroundCompletion.untaken(convo.id), "the wake released the notice it never took");
+            assertFalse(ConversationQueue.isBusy(convo.id));
+        } finally {
+            deleteTree(AgentService.workspacePath(convo.agent.name));
+        }
+    }
+
     // --- helpers ---
 
     /**
@@ -807,6 +954,22 @@ class BackgroundTurnStreamingTest extends UnitTest {
 
     private static String model(String body) {
         return JsonParser.parseString(body).getAsJsonObject().get("model").getAsString();
+    }
+
+    /** {@link #await}, for a lambda that cannot throw. */
+    private static void awaitUnchecked(BooleanSupplier done, String what) {
+        try {
+            await(done, what);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Deleted as the Conversations page deletes it. */
+    private static void deleteConversation(Conversation convo) {
+        assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id))),
+                "test precondition: the conversation was deleted");
     }
 
     private static void await(BooleanSupplier done, String what) throws InterruptedException {
@@ -995,6 +1158,31 @@ class BackgroundTurnStreamingTest extends UnitTest {
                     + "data: [DONE]\n\n").getBytes(StandardCharsets.UTF_8));
             out.flush();
             exchange.close();
+        };
+    }
+
+    /** A streamed reply whose first token comes {@code millis} into the call, with its end. */
+    private static Responder firstTokenAfter(long millis, String content) {
+        return exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            Thread.sleep(millis);
+            var out = exchange.getResponseBody();
+            out.write(contentChunk(content));
+            out.write(("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+                    + "\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":4,\"total_tokens\":124}}\n\n"
+                    + "data: [DONE]\n\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            exchange.close();
+        };
+    }
+
+    /** {@code completion}, sent once {@code go} opens; {@code reached} opens as the call arrives. */
+    private static Responder heldUntil(CountDownLatch reached, CountDownLatch go, String completion) {
+        return exchange -> {
+            reached.countDown();
+            go.await(60, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, completion);
         };
     }
 

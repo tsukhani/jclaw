@@ -14,6 +14,7 @@ import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
 
+import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -59,6 +60,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ConversationSink implements AgentExecutionSink {
 
     private static final String ASSISTANT = "assistant";
+
+    private static final ScopedValue<Runnable> BEFORE_REPLY_COMMIT_FOR_TEST = ScopedValue.newInstance();
 
     private final Conversation conversation;
     private final boolean fenced;
@@ -148,7 +151,17 @@ public class ConversationSink implements AgentExecutionSink {
     /** {@link #commit}, recorded as the owning turn's reply; an inline child's reply is not its parent's. */
     @Override
     public boolean commitReply(Runnable writes) {
+        if (BEFORE_REPLY_COMMIT_FOR_TEST.isBound()) BEFORE_REPLY_COMMIT_FOR_TEST.get().run();
         return commit(writes, ownsTurn);
+    }
+
+    /**
+     * Test seam: run {@code body} with {@code beforeCommit} called on this thread as each reply's commit begins, so a
+     * test can hold the write a turn's trace times. {@code CapabilityRulesTest} fails the build if {@code app/} calls it.
+     */
+    public static <T, X extends Throwable> T callWithReplyCommitHookForTest(Runnable beforeCommit,
+                                                                           CallableOp<T, X> body) throws X {
+        return ScopedValue.where(BEFORE_REPLY_COMMIT_FOR_TEST, beforeCommit).call(body);
     }
 
     private boolean commit(Runnable writes, boolean reply) {

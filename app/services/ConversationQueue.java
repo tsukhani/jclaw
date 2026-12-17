@@ -1615,6 +1615,7 @@ public class ConversationQueue {
                 state.listedStops.remove(generation);
                 return Drained.NONE;
             }
+            // Guards a shared flag left set, which no path leaves today: only stop() sets it, renewing it under this lock.
             // A fresh flag, not a reset: a stopped channel turn still holds the old one and must stay canceled.
             if (state.cancelled.get()) state.cancelled = new AtomicBoolean(false);
             state.lastActivityMs = System.currentTimeMillis();
@@ -2891,6 +2892,7 @@ public class ConversationQueue {
                 if (state.lastActivityMs <= threshold
                         && state.pending.isEmpty()
                         && !state.processing
+                        // An idle state whose shared flag is still set, which no path leaves: stop() renews it at once.
                         && !state.cancelled.get()
                         && queues.remove(entry.getKey(), state)) {
                     evicted++;

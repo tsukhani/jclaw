@@ -3,6 +3,7 @@ import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.ToolContext;
 import agents.ToolRegistry;
+import agents.TurnCancellation;
 import channels.ChannelStreamingSink;
 import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
@@ -62,6 +63,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -1935,6 +1937,50 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anUtteranceWhoseStopCannotBeWatchedStillGivesBackItsPlaceSoAWaitingCompletionIsSpoken() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        var handed = new ConcurrentLinkedQueue<Runnable>();
+        var speech = Speech.on(convo, current, overlay, new ConcurrentLinkedQueue<>(), (turn, _) -> handed.add(turn));
+        speech.starts();
+        var completion = resumeInBackground(convo);
+        awaitRows(convo.id, 2);
+        assertFalse(overlay.heardMoreThan(1, 500), "the completion spoke over the operator: " + overlay.frames());
+        speech.endsAsAnUtteranceUnstarted();
+        // The operator's cancel lands before the turn registers its stop, which then starts that stop's action at once.
+        assertTrue(abandonTurn(convo, current, overlay), "test precondition: the cancel found the utterance's turn");
+
+        var failure = new AtomicReference<Throwable>();
+        var turn = Thread.ofVirtual().start(() -> {
+            try {
+                TurnCancellation.callWithThreadsRefusedForTest(() -> {
+                    Objects.requireNonNull(handed.poll(), "the utterance handed over no turn").run();
+                    return null;
+                });
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        assertTrue(turn.join(Duration.ofSeconds(30)), "the utterance's turn ends");
+        completion.awaitEnd();
+        awaitIdle(convo.id);
+
+        var thrown = failure.get();
+        assertEquals(OutOfMemoryError.class, thrown == null ? null : thrown.getClass(),
+                "test precondition: endOnStop threw where the OS refused its action a thread");
+        assertEquals("unable to create native thread: possibly out of memory or process/resource limits reached",
+                thrown.getMessage());
+        assertEquals(wireOf(List.of(CAPTURING, THINKING), completionSpoken(NEXT_TURN)), overlay.frames(),
+                "the turn gave its place on the floor back, so the completion waiting on it was spoken");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertNull(current.get());
+    }
+
+    @Test
     void aSpeechStartWhileTheOverlaySpeaksASubagentsCompletionCutsItAndTheNextOneWaitsUntilTheSpeechIsDiscarded()
             throws Exception {
         var convo = seedConversation("voice");
@@ -3000,7 +3046,6 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         static Speech on(Conversation convo, AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
                 throws ReflectiveOperationException {
-            var session = overlay.openOn(convo, current);
             var turns = new ConcurrentLinkedQueue<VoiceTurn>();
             ObjIntConsumer<Runnable> startTurn = (turn, _) -> {
                 var failure = new AtomicReference<Throwable>();
@@ -3017,6 +3062,17 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 turns.add(new VoiceTurn(thread, failure));
                 thread.start();
             };
+            return on(convo, current, overlay, turns, startTurn);
+        }
+
+        /**
+         * {@link #on(Conversation, AtomicReference, RecordingOverlay)}, each turn an utterance starts given to
+         * {@code startTurn} to run.
+         */
+        static Speech on(Conversation convo, AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
+                         Queue<VoiceTurn> turns, ObjIntConsumer<Runnable> startTurn)
+                throws ReflectiveOperationException {
+            var session = overlay.openOn(convo, current);
             var listenerFor = VoiceController.class.getDeclaredMethod("listenerFor", RecordingOverlay.OVERLAY_TYPE,
                     AsrSidecarClient.class, AtomicReference.class, ObjIntConsumer.class);
             listenerFor.setAccessible(true);
@@ -3044,13 +3100,18 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         /** The endpointer ended the speech as an utterance; the turn it started. */
         VoiceTurn endsAsAnUtterance() throws Exception {
+            endsAsAnUtteranceUnstarted();
+            var turn = turns.poll();
+            assertNotNull(turn, "the utterance started no turn");
+            return turn;
+        }
+
+        /** The endpointer ended the speech as an utterance, whose turn goes where {@code startTurn} puts it. */
+        void endsAsAnUtteranceUnstarted() throws Exception {
             onSocketThread(() -> {
                 listener.onUtterance(new byte[0]);
                 return null;
             });
-            var turn = turns.poll();
-            assertNotNull(turn, "the utterance started no turn");
-            return turn;
         }
     }
 
