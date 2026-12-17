@@ -19,6 +19,7 @@ import models.MemoryAuthorType;
 import models.MemoryScope;
 import models.Message;
 import models.MessageRole;
+import models.Prompt;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.ConfigService;
@@ -320,6 +321,13 @@ public final class MemoryAutoCapture {
                 // during the LLM call below.
                 var ctx = Tx.run(() -> resolveExtractContext(agent, conversationId, agentName));
                 if (ctx == null) return;
+                var prompt = Tx.run(() -> savedPromptBehind(userMessage));
+                if (prompt != null) {
+                    EventLogger.info(EVENT_CATEGORY, agentName, ctx.channelType(),
+                            "Auto-capture skipped: the turn is the text of saved prompt %d (%s), which keeps its instructions"
+                                    .formatted(prompt.id(), prompt.title()));
+                    return;
+                }
                 if (providerIsProbing(ctx.provider())) {
                     EventLogger.info(EVENT_CATEGORY, agentName, ctx.channelType(),
                             "Auto-capture skipped: provider %s is probing its circuit breaker; the next turn is the probe"
@@ -405,6 +413,18 @@ public final class MemoryAutoCapture {
                 ? MemoryAuthorType.HUMAN_TURN
                 : MemoryAuthorType.GUEST_TURN;
         return modelId -> MemoryProvenance.extractor(modelId, authorType).withSource(conversationId, messageId);
+    }
+
+    /**
+     * The saved prompt whose text {@code userMessage} is ({@link SavedPromptText}), or null. A prompt's instructions
+     * belong to the task it runs, and the prompt keeps them; stored as memories, they read as the operator's standing
+     * preferences and steer every later request on the subject. Must run inside a transaction.
+     */
+    public static SavedPromptText.@Nullable Saved savedPromptBehind(String userMessage) {
+        List<Prompt> rows = Prompt.findAll();
+        var prompts = new ArrayList<SavedPromptText.Saved>(rows.size());
+        for (Prompt p : rows) prompts.add(new SavedPromptText.Saved(p.id, p.title, p.content));
+        return SavedPromptText.sentFrom(userMessage, prompts).orElse(null);
     }
 
     /**
@@ -1646,6 +1666,12 @@ public final class MemoryAutoCapture {
 
             Do NOT extract: anything the assistant said — including its confident factual claims about products, systems or capabilities, which are frequently wrong — nor speculation, one-off task instructions, pleasantries, or sensitive secrets (passwords, full card numbers, API keys).
 
+            A preference or a decision counts only when the user states it as standing: "always", "never", "from now on", "I prefer", "whenever you", or plainly as how they want things done in general. The requirements of the task the turn asks for are never a preference or a decision, however detailed, numbered or often the same request recurs: the length, format, sections, tone, timestamps or steps a request specifies belong to that request alone. "Transcribe this video with timestamp markers every 2-3 minutes, a 300-500 word summary and 5-8 key takeaways" and "Write a 200-word post with three hashtags" give nothing.
+
+            A lesson counts only when the turn corrects something the assistant got wrong, or says what went wrong, and what to do differently: "You deleted the wrong folder; always confirm the path first" is a lesson.
+
+            Facts and entities the user states about themselves, their people, projects, places and systems qualify as before: "My NAS is at 192.168.0.50" is a fact to keep.
+
             A request or a question takes its subject for granted rather than stating it. "Forget my dentist's name" does not tell you the user has a dentist, and "what did I say about my accountant" does not tell you they have one. Extract what the user claims, never what their wording assumes.
 
             Write each memory as one concise, self-contained sentence in the third person ("The user ...", "The project ..."), resolving pronouns so it stands alone out of context. Preserve exact identifiers (names, paths, IDs, URLs) verbatim.
@@ -1666,10 +1692,10 @@ public final class MemoryAutoCapture {
 
             Classify each into exactly one category:
             - fact: a stable factual statement
-            - preference: how the user likes things done
-            - decision: a choice made and (if given) its rationale
+            - preference: how the user wants things done from now on, stated as standing; never one task's requirements
+            - decision: a choice the user made that holds beyond this turn, and (if given) its rationale
             - entity: attributes of a specific named person, place, project, system, or account
-            - lesson: something learned, often from a correction or mistake
+            - lesson: what to do differently, from a turn that corrects a failure
 
             Assign each an importance from 0.0 to 1.0 (higher = more broadly and lastingly useful).
 
