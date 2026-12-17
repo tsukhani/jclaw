@@ -1404,8 +1404,9 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         Long runId = 90002L;
         var future = new CompletableFuture<AgentRunner.RunResult>();
         SubagentRegistry.register(runId, future);
-        // Worker: touch every 250ms for ~2.5s (>> the 2s idle budget), then finish.
-        Thread.ofVirtual().start(() -> {
+        // Worker: touch every 250ms for ~2.5s (>> the 2s idle budget), then finish. On a platform thread, as
+        // awaitNestedRun's helpers are: a 2.6 s carrier stall cut this wait in 2 of 50 trials with a virtual one.
+        Thread.ofPlatform().daemon().start(() -> {
             try {
                 for (int i = 0; i < 10; i++) {
                     Thread.sleep(250);
@@ -1441,7 +1442,11 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         assertTrue(outcome.terminalOutcome().contains("idle"), outcome.terminalOutcome());
     }
 
-    /** Awaits a run on a 1 s idle budget while that run spends ~2.5 s waiting on a child of its own. */
+    /**
+     * Awaits a run on a 1 s idle budget while that run waits on a child of its own, which works for ~2.5 s or stays
+     * silent until the wait ends. The helpers are platform threads: with every virtual-thread carrier held for 2 s, a
+     * copy of this wait was cut in 2 of 50 trials with virtual helpers and in none with platform ones (JF-805).
+     */
     private static SubagentSpawnTool.SyncRunOutcome awaitNestedRun(boolean childWorks) {
         var rnd = java.util.concurrent.ThreadLocalRandom.current();
         Long waiting = -rnd.nextLong(1, Long.MAX_VALUE);
@@ -1450,24 +1455,27 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var childFuture = new CompletableFuture<AgentRunner.RunResult>();
         SubagentRegistry.register(waiting, waitingFuture);
         SubagentRegistry.register(child, childFuture);
+        var helpers = Thread.ofPlatform().daemon();
         try {
-            Thread.ofVirtual().start(() -> {
+            helpers.start(() -> {
                 var inner = SubagentRegistry.callAsRun(waiting,
                         () -> SubagentSpawnTool.awaitFuture(childFuture, 3600, 3600, child));
                 waitingFuture.complete(new AgentRunner.RunResult("waited on a " + inner.reply(), null));
             });
-            Thread.ofVirtual().start(() -> {
+            // A silent child gets no worker: one that only completed it ended the run COMPLETED under such a stall.
+            if (childWorks) helpers.start(() -> {
                 try {
                     for (int i = 0; i < 10; i++) {
                         Thread.sleep(250);
-                        if (childWorks) SubagentRegistry.touch(child);
+                        SubagentRegistry.touch(child);
                     }
                     childFuture.complete(new AgentRunner.RunResult("working child", null));
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
             });
-            return SubagentSpawnTool.awaitFuture(waitingFuture, 1, 1800, waiting);
+            // The ceiling ends a wait whose idle budget never fires, so the silent child's test fails rather than hangs.
+            return SubagentSpawnTool.awaitFuture(waitingFuture, 1, 30, waiting);
         } finally {
             childFuture.complete(new AgentRunner.RunResult("released", null));
             SubagentRegistry.unregister(waiting);
