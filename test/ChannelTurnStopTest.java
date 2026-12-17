@@ -862,6 +862,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             awaitQueueSize(convo.id, 1);
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
             turn.get().awaitEnd();
+            overlay.awaitFrames(3);
         } finally {
             release.countDown();
         }
@@ -967,6 +968,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             awaitQueueSize(convo.id, 1);
             assertEquals(1, ConversationQueue.clearWaiting(convo.id, null, null));
             turn.get().awaitEnd();
+            overlay.awaitFrames(3);
         } finally {
             release.countDown();
         }
@@ -3235,6 +3237,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             return List.copyOf(frames);
         }
 
+        /**
+         * A stop's flush and turn_complete come from TurnCancellation's own thread, which a turn's end never waits for.
+         */
         synchronized void awaitFrames(int count) throws InterruptedException {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             while (frames.size() < count) {
