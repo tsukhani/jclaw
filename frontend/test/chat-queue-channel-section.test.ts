@@ -18,6 +18,7 @@ const BASE = `/api/conversations/${CONVO}/queue`
 let line: QueuedMessageView[]
 let running: RunningRequestView | null
 let channel: string
+let bot: string | null
 let deletes: string[]
 let announced: string[]
 let unregister: Array<() => void> = []
@@ -35,7 +36,7 @@ function own(id: number, text: string, batch: number, queuedAt = '2026-12-05T07:
 
 function status(): ConversationQueueStatus {
   return { busy: running != null, queueSize: line.length, stoppable: true, stopDropsQueue: false,
-    pending: line.map((q, i) => ({ ...q, position: i + 1 })), clears: 0, running, limit: 20, channel,
+    pending: line.map((q, i) => ({ ...q, position: i + 1 })), clears: 0, running, limit: 20, channel, bot,
     timezone: 'Asia/Kuala_Lumpur' }
 }
 
@@ -82,6 +83,7 @@ const Host = defineComponent({
     return () => h(TooltipProvider, null, () => h(ChatQueueChannelSection, {
       actions,
       channel: shown.value.channel!,
+      bot: shown.value.bot ?? null,
       running: shown.value.running ?? null,
       timezone: shown.value.timezone ?? null,
     }))
@@ -124,6 +126,7 @@ beforeEach(() => {
   announced = []
   refuseCancel = {}
   channel = 'telegram'
+  bot = null
   running = { turn: 70, text: 'Yes please, hold it under Mei Lin Tan', attachmentNames: [], startedAt: '2026-12-05T07:35:40Z' }
   mockupLine()
 })
@@ -267,6 +270,81 @@ describe('ChatQueueChannelSection: what it shows', () => {
 
     expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text()))
       .toEqual(['Answering “Yes please, hold it under Mei Lin Tan”', 'Next: Hi, is the pool open on Sunday?'])
+  })
+})
+
+describe('ChatQueueChannelSection: who sent each group, and the bot they wait on (JF-889)', () => {
+  /** The mockup's line with the names the channel sent: Mei Lin Tan's three, then Arjun Nair's one. */
+  function namedLine() {
+    mockupLine()
+    line = line.map(q => (q.fromChat ? q : { ...q, senderName: q.batch === 1 ? 'Mei Lin Tan' : 'Arjun Nair' }))
+  }
+  const labels = (w: Wrapper) => w.findAll('[data-testid="queue-channel-group"]').map(s => s.attributes('aria-label'))
+
+  it('heads each group with the sender every message in it names, and the operator\'s own group as before', async () => {
+    namedLine()
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 3 messages from Mei Lin Tan', 'Then · 1 message from Arjun Nair',
+      'You, from Chat · runs as its own turn'])
+    expect(labels(w)).toEqual(['Next reply: 3 messages from Mei Lin Tan', 'Then: 1 message from Arjun Nair'])
+  })
+
+  it('names no one over a group whose messages carry two names', async () => {
+    line = [
+      message(91, 'Hi, is the pool open on Sunday?', 1, { senderName: 'Mei Lin Tan' }),
+      message(92, 'Also can we get a baby cot in the room', 1, { senderName: 'Arjun Nair' }),
+    ]
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 2 messages'])
+    expect(labels(w)).toEqual(['Next reply: 2 messages'])
+  })
+
+  it.each([
+    ['none of them', [null, null]],
+    ['one of them', ['Mei Lin Tan', null]],
+  ])('names no one over a group when the channel sent a name for %s', async (_, names) => {
+    line = names.map((senderName, i) => message(91 + i, `Message ${i + 1}`, 1, { senderName }))
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 2 messages'])
+  })
+
+  it('shows a name as the text its sender chose, never as markup', async () => {
+    line = [message(91, 'Hi', 1, { senderName: '<img src=x onerror=alert(1)>' })]
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 1 message from <img src=x onerror=alert(1)>'])
+    expect(w.find('[data-testid="queue-channel"] img').exists()).toBe(false)
+  })
+
+  it('says which bot the line waits on when its binding knows it', async () => {
+    namedLine()
+    bot = 'HarbourBookingsBot'
+    const w = await mountQueue()
+
+    const waiting = w.find('[data-testid="queue-channel"] > p')
+    expect(waiting.text()).toBe('Waiting on Telegram for @HarbourBookingsBot')
+    expect(waiting.find('span').text()).toBe('@HarbourBookingsBot')
+    expect(waiting.find('span').classes()).toEqual(['font-medium', 'text-fg-primary'])
+  })
+
+  it.each([['slack', 'Slack', 'Harbour Bookings'], ['whatsapp', 'WhatsApp', 'Harbour Hotel']])(
+    'says which bot a %s line waits on when its binding knows it', async (ch, name, botName) => {
+      channel = ch
+      bot = botName
+      const w = await mountQueue()
+
+      expect(w.find('[data-testid="queue-channel"] > p').text()).toBe(`Waiting on ${name} for @${botName}`)
+    })
+
+  it('names no bot while its binding has not learned one', async () => {
+    bot = null
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-channel"] > p').text()).toBe('Waiting on Telegram')
+    expect(w.find('[data-testid="queue-channel"] > p span').exists()).toBe(false)
   })
 })
 

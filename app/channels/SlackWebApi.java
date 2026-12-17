@@ -4,6 +4,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.slack.api.Slack;
 import com.slack.api.methods.SlackApiException;
+import com.slack.api.methods.response.auth.AuthTestResponse;
 import com.slack.api.model.Conversation;
 import com.slack.api.model.ConversationType;
 import com.slack.api.model.block.LayoutBlock;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Thin Slack Web API helper shared across the Slack epic (JCLAW-441 foundation).
@@ -383,9 +385,12 @@ public final class SlackWebApi {
      * and team identity (cached on the {@link models.SlackBinding} for the
      * bot-loop guard, JCLAW-357, and surfaced in the Channels UI), or the Slack
      * error string when the token is bad/revoked.
+     *
+     * @param botName the bot's name, which the Queue panel shows (JF-889): {@code app_name} where Slack sends it, else
+     *                {@code user}, the bot user's name; null when the probe failed
      */
     public record AuthTestResult(boolean ok, @Nullable String botUserId, @Nullable String teamId,
-                                 @Nullable String teamName, @Nullable String error) {}
+                                 @Nullable String teamName, @Nullable String botName, @Nullable String error) {}
 
     /**
      * Validate a bot token against Slack's {@code auth.test}. A bad or revoked
@@ -395,7 +400,7 @@ public final class SlackWebApi {
      */
     public static AuthTestResult authTest(String botToken) {
         if (botToken == null || botToken.isBlank()) {
-            return new AuthTestResult(false, null, null, null, "missing bot token");
+            return new AuthTestResult(false, null, null, null, null, "missing bot token");
         }
         return authTester.authTest(botToken);
     }
@@ -411,14 +416,17 @@ public final class SlackWebApi {
 
     private static AuthTestResult authTestLive(String botToken) {
         try {
-            var resp = slack.methods(botToken).authTest(r -> r);
-            if (resp.isOk()) {
-                return new AuthTestResult(true, resp.getUserId(), resp.getTeamId(),
-                        resp.getTeam(), null);
-            }
-            return new AuthTestResult(false, null, null, null, resp.getError());
+            return authTestResult(slack.methods(botToken).authTest(r -> r));
         } catch (IOException | SlackApiException e) {
-            return new AuthTestResult(false, null, null, null, e.getMessage());
+            return new AuthTestResult(false, null, null, null, null, e.getMessage());
         }
+    }
+
+    /** What {@code auth.test} answered, as {@link #authTest} returns it. */
+    public static AuthTestResult authTestResult(AuthTestResponse resp) {
+        if (!resp.isOk()) return new AuthTestResult(false, null, null, null, null, resp.getError());
+        var name = Stream.of(resp.getAppName(), resp.getUser())
+                .filter(n -> n != null && !n.isBlank()).findFirst().orElse(null);
+        return new AuthTestResult(true, resp.getUserId(), resp.getTeamId(), resp.getTeam(), name, null);
     }
 }

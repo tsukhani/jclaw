@@ -137,6 +137,62 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
                 "probe should call getMe exactly once");
     }
 
+    private static @org.jspecify.annotations.Nullable String storedUsername(Long bindingId) {
+        return Tx.run(() -> TelegramBinding.<TelegramBinding>findById(bindingId).botUsername);
+    }
+
+    private static void storeUsername(Long bindingId, String username) {
+        Tx.run(() -> {
+            TelegramBinding b = TelegramBinding.findById(bindingId);
+            b.botUsername = username;
+            b.save();
+        });
+    }
+
+    @Test
+    void aSuccessfulProbeKeepsTheBotsUsernameOnTheBindingForTheQueuePanel() {
+        server.respondWith("getMe", 200, GET_ME_OK);
+        var bindingId = seedBinding(seedAgent("probe-agent"), OK_BOT_TOKEN, ChannelTransport.POLLING);
+        storeUsername(bindingId, "renamed_since");
+        login();
+
+        assertIsOk(POST("/api/channels/telegram/bindings/" + bindingId + "/test", "application/json", ""));
+
+        assertEquals("jclaw_test_bot", storedUsername(bindingId));
+    }
+
+    @Test
+    void aFailedProbeKeepsTheUsernameTheBindingAlreadyHad() {
+        server.respondWith("getMe", 401, UNAUTHORIZED);
+        var bindingId = seedBinding(seedAgent("probe-agent"), BAD_BOT_TOKEN, ChannelTransport.POLLING);
+        storeUsername(bindingId, "jclaw_test_bot");
+        login();
+
+        assertIsOk(POST("/api/channels/telegram/bindings/" + bindingId + "/test", "application/json", ""));
+
+        assertEquals("jclaw_test_bot", storedUsername(bindingId));
+    }
+
+    @Test
+    void changingTheBotTokenForgetsTheUsernameOfTheBotItReplaced() {
+        var bindingId = seedBinding(seedAgent("probe-agent"), OK_BOT_TOKEN, ChannelTransport.POLLING);
+        Tx.run(() -> {
+            TelegramBinding b = TelegramBinding.findById(bindingId);
+            b.botUsername = "jclaw_test_bot";
+            b.enabled = false;
+            b.save();
+        });
+        login();
+
+        assertIsOk(PUT("/api/channels/telegram/bindings/" + bindingId, "application/json",
+                "{\"enabled\": false}"));
+        assertEquals("jclaw_test_bot", storedUsername(bindingId), "a save that keeps the token keeps the name");
+
+        assertIsOk(PUT("/api/channels/telegram/bindings/" + bindingId, "application/json",
+                "{\"botToken\": \"%s\", \"enabled\": false}".formatted(BAD_BOT_TOKEN)));
+        assertNull(storedUsername(bindingId));
+    }
+
     @Test
     void probeReportsErrorOnBadToken() {
         server.respondWith("getMe", 401, UNAUTHORIZED);

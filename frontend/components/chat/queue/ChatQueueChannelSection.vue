@@ -9,7 +9,7 @@ import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
 import type { RunningRequestView } from '~/composables/useChatQueue'
 import { displayWords, requestWords, subjectOf, type QueueLineItem, type UseChatQueueActions } from '~/composables/useChatQueueActions'
-import { channelName, channelQueueGroups } from '~/utils/channel-queue'
+import { channelName, channelQueueGroups, groupSender } from '~/utils/channel-queue'
 import { compactTime } from '~/utils/compact-time'
 
 const props = withDefaults(defineProps<{
@@ -17,17 +17,24 @@ const props = withDefaults(defineProps<{
   actions: UseChatQueueActions
   /** The conversation's channel: telegram, slack or whatsapp. */
   channel: string
+  /** The bot its messages wait on, as its binding names it; null while not known. */
+  bot?: string | null
   running: RunningRequestView | null
   /** The zone Settings shows times in; null, the browser's. */
   timezone?: string | null
   /** Bumped each time a message joins the line, for the section's unseen dot. */
   arrivals?: number
-}>(), { arrivals: 0, timezone: null })
+}>(), { arrivals: 0, timezone: null, bot: null })
 
 const { items, notes, bulkNote } = props.actions
 const groups = computed(() => channelQueueGroups(items.value))
 const lastSendersGroup = computed(() => groups.value.findLastIndex(g => g.kind === 'senders'))
 const plural = (n: number) => `${n} ${n === 1 ? 'message' : 'messages'}`
+/** M1-32's count, and who sent the group where every message names the same sender. */
+const countFrom = (items: readonly QueueLineItem[]) => {
+  const sender = groupSender(items)
+  return sender ? `${plural(items.length)} from ${sender}` : plural(items.length)
+}
 const attachmentCount = (n: number) => `${n} ${n === 1 ? 'attachment' : 'attachments'}`
 
 /** A message's words, a quote it replies to on one line, and its files named once for a screen reader. */
@@ -144,7 +151,9 @@ watch([items, notes, bulkNote], () => {
       >
         <!-- M1-30 -->
         <p class="pb-1.5 text-xs text-fg-muted">
-          Waiting on {{ channelName(channel) }}
+          Waiting on {{ channelName(channel) }}<template v-if="bot">
+            for <span class="font-medium text-fg-primary">@{{ bot }}</span>
+          </template>
         </p>
         <template
           v-for="(group, gi) in groups"
@@ -154,12 +163,12 @@ watch([items, notes, bulkNote], () => {
           <section
             v-if="group.kind === 'senders'"
             data-testid="queue-channel-group"
-            :aria-label="`${group.label}: ${plural(group.items.length)}`"
+            :aria-label="`${group.label}: ${countFrom(group.items)}`"
             :class="[groupBox, 'mb-2']"
           >
             <h4 :class="headRow">
               <!-- The space is the heading's words, read and copied; the flex gap draws it. -->
-              <span class="font-semibold text-fg-strong">{{ group.label }}</span>{{ ' ' }}<span class="text-fg-muted">· {{ plural(group.items.length) }}</span>
+              <span class="font-semibold text-fg-strong">{{ group.label }}</span>{{ ' ' }}<span class="text-fg-muted">· {{ countFrom(group.items) }}</span>
             </h4>
             <ul class="px-2.5 pb-1.5">
               <li

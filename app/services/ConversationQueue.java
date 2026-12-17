@@ -100,6 +100,9 @@ public class ConversationQueue {
      * @param senderId       JF-237: the channel's id of the member who sent it, {@link DangerousActionGate#senderId}
      *                       where it was enqueued; null where none was bound, and for a row stored before the column
      *                       existed. In a group chat it is what makes the message one member's.
+     * @param senderName     JF-889: that member's display name as the channel sent it,
+     *                       {@link DangerousActionGate#senderName} where it was enqueued, which the Queue panel heads
+     *                       its group with; null where the channel sent none
      * @param waiter         JF-702: the sender waiting on the message's reply, which its turn runs for; null when its
      *                       reply goes to its channel, or nowhere
      * @param notice         JF-206: the {@link BackgroundCompletion} notice a wake's turn reads; null for any other
@@ -110,9 +113,18 @@ public class ConversationQueue {
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
                                 @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
-                                @Nullable Waiter waiter, @Nullable Long notice, Message.@Nullable Kind kind) {
+                                @Nullable String senderName, @Nullable Waiter waiter, @Nullable Long notice,
+                                Message.@Nullable Kind kind) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
+        }
+
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId, @Nullable Waiter waiter,
+                             @Nullable Long notice, Message.@Nullable Kind kind) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    null, waiter, notice, kind);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
@@ -140,7 +152,8 @@ public class ConversationQueue {
         /** The wake that starts the turn reading {@code notice}, which is already a saved row of {@code chat}. */
         public static QueuedMessage wake(Conversation chat, Agent agent, Long notice) {
             return new QueuedMessage("", chat.channelType, chat.peerId, agent, true, List.of(), null,
-                    DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(), null, notice);
+                    DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(),
+                    DangerousActionGate.senderName(), null, notice, null);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
@@ -159,7 +172,8 @@ public class ConversationQueue {
                              boolean skipUserAppend, List<AttachmentService.Input> attachments,
                              @Nullable Waiter waiter, @Nullable Conversation chat) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, null,
-                    chat != null && DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(), waiter);
+                    chat != null && DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(),
+                    DangerousActionGate.senderName(), waiter, null, null);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent) {
@@ -177,7 +191,7 @@ public class ConversationQueue {
 
         private QueuedMessage withPendingId(@Nullable Long id) {
             return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
-                    senderId, waiter, notice, kind);
+                    senderId, senderName, waiter, notice, kind);
         }
 
         public List<String> attachmentNames() {
@@ -1905,7 +1919,8 @@ public class ConversationQueue {
         List<AttachmentService.Input> attachments = row.attachments == null
                 ? List.of() : GsonHolder.GSON.fromJson(row.attachments, ATTACHMENT_LIST);
         return new QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false, attachments, row.id, false,
-                row.senderId, null, null, row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata));
+                row.senderId, row.senderName, null, null,
+                row.messageKind == null ? null : new Message.Kind(row.messageKind, row.metadata));
     }
 
     /**
@@ -1974,6 +1989,7 @@ public class ConversationQueue {
             row.channelType = message.channelType();
             row.peerId = message.peerId();
             row.senderId = message.senderId();
+            row.senderName = message.senderName();
             row.text = message.text();
             row.attachments = message.attachments().isEmpty() ? null : GsonHolder.GSON.toJson(message.attachments());
             if (message.kind() != null) {
@@ -2014,6 +2030,8 @@ public class ConversationQueue {
      *                        run: the messages that share one are answered together, as one reply (JF-690); null on any
      *                        other conversation, where each runs as its own
      * @param fromChat        the operator sent it from Chat ({@link QueuedMessage#fromChat})
+     * @param senderName      on a message a sender sent, their display name as the channel sent it (JF-889); null when
+     *                        the channel sent none, and on one sent from Chat
      * @param steer           {@code redirect} or {@code ask} while it waits to join the running turn at that turn's
      *                        next model call, {@code missed} once the turn has saved its reply and makes no further
      *                        call, so it runs as its own turn (JF-205 D17); null when not steered into the running turn
@@ -2024,8 +2042,8 @@ public class ConversationQueue {
      * @param metadata        the metadata object its row is saved with beside {@code messageKind}
      */
     public record PendingView(long id, String text, List<String> attachmentNames, int position, boolean paused,
-                              String queuedAt, @Nullable Integer batch, boolean fromChat, @Nullable String steer,
-                              @Nullable String steerRefusal, @Nullable String messageKind,
+                              String queuedAt, @Nullable Integer batch, boolean fromChat, @Nullable String senderName,
+                              @Nullable String steer, @Nullable String steerRefusal, @Nullable String messageKind,
                               @Nullable JsonElement metadata) {}
 
     /**
@@ -2125,7 +2143,8 @@ public class ConversationQueue {
             var kind = message.kind();
             views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), at + 1,
                     waiting.paused, waiting.queuedAt.toString(), batches ? turn : null, message.fromChat(),
-                    state.steerWire(waiting), refusal == null ? null : refusal.wire,
+                    message.fromChat() ? null : message.senderName(), state.steerWire(waiting),
+                    refusal == null ? null : refusal.wire,
                     kind == null ? null : kind.messageKind(),
                     kind == null || kind.metadata() == null ? null : JsonParser.parseString(kind.metadata())));
         }

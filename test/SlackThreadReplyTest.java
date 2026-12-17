@@ -16,7 +16,7 @@ class SlackThreadReplyTest extends UnitTest {
     private static final long OTHER_BINDING = 8L;
 
     private static SlackChannel.InboundMessage reply(String channel, String threadTs, String user, String text) {
-        return new SlackChannel.InboundMessage(channel, user, text, threadTs, List.of(), "channel", false);
+        return new SlackChannel.InboundMessage(channel, user, text, threadTs, List.of(), "channel", false, null);
     }
 
     /** A delivered post in a fresh channel; returns that channel's id, the post's ts is "1700.000100". */

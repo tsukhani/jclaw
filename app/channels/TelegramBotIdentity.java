@@ -1,10 +1,12 @@
 package channels;
 
+import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.methods.GetMe;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.User;
 import services.EventLogger;
+import services.Tx;
 
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -72,12 +74,35 @@ public final class TelegramBotIdentity {
         // Only cache a fully-resolved identity permanently. A null username means getMe
         // failed (bots always have a username), so hold it for the backoff window only —
         // a blip must not permanently disable mention-by-handle for this token.
-        if (fresh.username() == null) {
+        var username = fresh.username();
+        if (username == null) {
             RETRY_AFTER.put(botToken, System.currentTimeMillis() + FAILURE_BACKOFF_MS);
             return fresh;
         }
         Identity prior = CACHE.putIfAbsent(botToken, fresh);
-        return prior != null ? prior : fresh;
+        if (prior != null) return prior;
+        recordUsername(botToken, username);
+        return fresh;
+    }
+
+    /**
+     * Keep the username on the token's binding, where the Queue panel reads it (JF-889): once per token per JVM, on the
+     * {@code getMe} this class already made. Best effort in a transaction of its own, so a failure costs the inbound
+     * turn nothing.
+     */
+    private static void recordUsername(String botToken, String username) {
+        try {
+            Tx.inOwnTransaction(() -> {
+                var binding = TelegramBinding.findByBotToken(botToken);
+                if (binding != null && !username.equals(binding.botUsername)) {
+                    binding.botUsername = username;
+                    binding.save();
+                }
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
+                    "Bot username not stored on its binding: %s".formatted(e.getMessage()));
+        }
     }
 
     /** Test-only: drop the cached identity and failure backoff for {@code botToken} so the next resolve re-fetches. */

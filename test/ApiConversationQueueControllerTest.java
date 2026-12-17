@@ -1,10 +1,19 @@
+import agents.DangerousActionGate;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
+import models.PendingInbound;
+import models.SlackBinding;
+import models.TelegramBinding;
+import models.TelegramTopicBinding;
+import models.WhatsAppBinding;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +27,7 @@ import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -130,13 +140,13 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 {"busy":true,"queueSize":2,"stoppable":true,"stopDropsQueue":false,"pending":[
                   {"id":%d,"text":"Compare these two configs","attachmentNames":[],"position":1,"paused":false,
-                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Then open a ticket","attachmentNames":[],"position":2,"paused":true,
-                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
+                   "queuedAt":"2026-12-05T07:38:48Z","batch":null,"fromChat":true,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Add the timeline as a table","attachmentNames":[],
                    "startedAt":"2026-12-05T07:38:48Z","startedBy":null},
-                 "limit":20,"channel":"web","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
+                 "limit":20,"channel":"web","bot":null,"timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
                  "answeredClearsInMs":null,"interrupted":[]}
                 """.formatted(id(convo, "Compare these two configs"), id(convo, "Then open a ticket"),
                 ConversationQueue.ownerTurnOf(convo.id, running))), read(convo));
@@ -353,22 +363,225 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 {"busy":true,"queueSize":4,"stoppable":true,"stopDropsQueue":false,"pending":[
                   {"id":%d,"text":"Hi, is the pool open on Sunday?","attachmentNames":[],"position":1,"paused":false,
-                   "queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Also can we get a baby cot in the room","attachmentNames":[],"position":2,
-                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":1,"fromChat":false,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Can I move my booking to the 14th?","attachmentNames":[],"position":3,"paused":false,
-                   "queuedAt":"2026-12-05T07:36:10Z","batch":2,"fromChat":false,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
+                   "queuedAt":"2026-12-05T07:36:10Z","batch":2,"fromChat":false,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null},
                   {"id":%d,"text":"Tell Mei Lin the pool closes at 9 pm on Sundays","attachmentNames":[],"position":4,
-                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
+                   "paused":false,"queuedAt":"2026-12-05T07:36:10Z","batch":3,"fromChat":true,"senderName":null,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}],
                  "clears":0,
                  "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
                    "startedAt":"2026-12-05T07:36:10Z","startedBy":null},
-                 "limit":20,"channel":"telegram","timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
+                 "limit":20,"channel":"telegram","bot":null,"timezone":"Asia/Kuala_Lumpur","alwaysInterrupt":false,"answered":[],
                  "answeredClearsInMs":null,"interrupted":[]}
                 """.formatted(id(convo, "Hi, is the pool open on Sunday?"),
                 id(convo, "Also can we get a baby cot in the room"), id(convo, "Can I move my booking to the 14th?"),
                 id(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"),
                 ConversationQueue.ownerTurnOf(convo.id, running))), read(convo));
+    }
+
+    // ── Who sent each message, and the bot they wait on (JF-889) ──
+
+    /** Queued as a channel's inbound path queues it: under the sender its turn binds. */
+    private static QueuedMessage sentBy(Conversation convo, String senderId, @Nullable String name, String text) {
+        return DangerousActionGate.withSender(senderId, name,
+                () -> new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent));
+    }
+
+    private static void bindTelegram(Agent agent, String token, @Nullable String botUsername) {
+        Tx.run(() -> {
+            var b = new TelegramBinding();
+            b.agent = Agent.findById(agent.id);
+            b.botToken = token;
+            b.telegramUserId = "7708412290";
+            b.botUsername = botUsername;
+            b.save();
+        });
+    }
+
+    private static String pendingOf(long id, String text, int position, int batch, boolean fromChat,
+                                    @Nullable String senderName) {
+        return """
+                {"id":%d,"text":"%s","attachmentNames":[],"position":%d,"paused":false,"queuedAt":"2026-12-05T07:36:10Z",
+                 "batch":%d,"fromChat":%s,"senderName":%s,"steer":null,"steerRefusal":null,"messageKind":null,"metadata":null}
+                """.formatted(id, text, position, batch, fromChat, senderName == null ? "null" : "\"" + senderName + "\"");
+    }
+
+    @Test
+    void aTelegramConversationsReadNamesEachSenderAsTheChannelSentItAndTheBotItsBindingLearned() {
+        var convo = seed("jf889-names", "telegram");
+        bindTelegram(convo.agent, "889001:names-token", "HarbourBookingsBot");
+        ConfigService.set("app.timezone", "Asia/Kuala_Lumpur");
+        var running = AppClock.callWith(Clock.fixed(Instant.parse("2026-12-05T07:36:10Z"), ZoneOffset.UTC), () -> {
+            var flag = new AtomicBoolean(false);
+            assertTrue(ConversationQueue.tryAcquireOwnership(convo.id,
+                    sentBy(convo, "501", "Mei Lin Tan", "Yes please, hold it under Mei Lin Tan"), flag) >= 0);
+            for (var message : List.of(sentBy(convo, "501", "Mei Lin Tan", "Hi, is the pool open on Sunday?"),
+                    sentBy(convo, "501", "Mei Lin Tan", "Also can we get a baby cot in the room"),
+                    sentBy(convo, "502", "Arjun Nair", "Can I move my booking to the 14th?"),
+                    fromChat(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"))) {
+                ConversationQueue.tryAcquire(convo.id, message);
+            }
+            return flag;
+        });
+
+        assertEquals(JsonParser.parseString("""
+                {"busy":true,"queueSize":4,"stoppable":true,"stopDropsQueue":false,"pending":[%s,%s,%s,%s],
+                 "clears":0,
+                 "running":{"turn":%d,"text":"Yes please, hold it under Mei Lin Tan","attachmentNames":[],
+                   "startedAt":"2026-12-05T07:36:10Z","startedBy":null},
+                 "limit":20,"channel":"telegram","bot":"HarbourBookingsBot","timezone":"Asia/Kuala_Lumpur",
+                 "alwaysInterrupt":false,"answered":[],"answeredClearsInMs":null,"interrupted":[]}
+                """.formatted(
+                pendingOf(id(convo, "Hi, is the pool open on Sunday?"), "Hi, is the pool open on Sunday?", 1, 1,
+                        false, "Mei Lin Tan"),
+                pendingOf(id(convo, "Also can we get a baby cot in the room"), "Also can we get a baby cot in the room",
+                        2, 1, false, "Mei Lin Tan"),
+                pendingOf(id(convo, "Can I move my booking to the 14th?"), "Can I move my booking to the 14th?", 3, 2,
+                        false, "Arjun Nair"),
+                pendingOf(id(convo, "Tell Mei Lin the pool closes at 9 pm on Sundays"),
+                        "Tell Mei Lin the pool closes at 9 pm on Sundays", 4, 3, true, null),
+                ConversationQueue.ownerTurnOf(convo.id, running))), read(convo));
+    }
+
+    @Test
+    void aSenderTheChannelNamedBlankAndABotItsBindingHasNotLearnedReadAsNull() {
+        var convo = seed("jf889-unnamed", "telegram");
+        bindTelegram(convo.agent, "889002:unnamed-token", null);
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, sentBy(convo, "503", "   ", "B"));
+        ConversationQueue.tryAcquire(convo.id, sentBy(convo, "504", null, "C"));
+
+        var body = read(convo);
+        assertEquals(JsonNull.INSTANCE, body.get("bot"));
+        var names = new ArrayList<JsonElement>();
+        body.getAsJsonArray("pending").forEach(p -> names.add(p.getAsJsonObject().get("senderName")));
+        assertEquals(List.of(JsonNull.INSTANCE, JsonNull.INSTANCE), names);
+    }
+
+    @Test
+    void aMessageFromChatNamesNoSenderEvenWhenItsThreadCarriesOne() {
+        var convo = seed("jf889-chat-under-sender", "telegram");
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id,
+                DangerousActionGate.withSender("501", "Mei Lin Tan", () -> fromChat(convo, "mine")));
+
+        var item = read(convo).getAsJsonArray("pending").get(0).getAsJsonObject();
+        assertEquals("mine", item.get("text").getAsString());
+        assertEquals(JsonNull.INSTANCE, item.get("senderName"));
+    }
+
+    @Test
+    void aMessageARestartRestoresKeepsItsSendersIdAndName() {
+        var convo = seed("jf889-restore", "telegram");
+        ConfigService.set("app.timezone", "Asia/Kuala_Lumpur");
+        // Linux's clock carries nanoseconds and H2 keeps microseconds, rounding half up: seeding 600 ns past the clock
+        // makes this Mac's in-memory times disagree with the stored ones as Jenkins's do.
+        AppClock.callWith(Clock.offset(Clock.systemUTC(), Duration.ofNanos(600)), () -> {
+            busyWith(convo, "Before the restart");
+            ConversationQueue.tryAcquire(convo.id, sentBy(convo, "501", "Mei Lin Tan", "Hi, is the pool open on Sunday?"));
+            ConversationQueue.tryAcquire(convo.id, sentBy(convo, "502", "Arjun Nair", "Can I move my booking to the 14th?"));
+            return null;
+        });
+        var rows = Tx.run(() -> {
+            List<PendingInbound> found = PendingInbound.find("conversation.id = ?1 ORDER BY id", convo.id).fetch();
+            return found.stream().map(r -> List.of(r.senderId, r.senderName, r.createdAt.toString())).toList();
+        });
+        assertEquals(List.of(List.of("501", "Mei Lin Tan"), List.of("502", "Arjun Nair")),
+                rows.stream().map(r -> r.subList(0, 2)).toList(), "each stored row keeps its sender's id and name");
+
+        ConversationQueue.forgetForTest(convo.id);
+        busyWith(convo, "Sent since the restart");
+        var restored = Tx.run(() -> ConversationQueue.restoreLine(
+                PendingInbound.find("conversation.id = ?1 ORDER BY id", convo.id).fetch()));
+        assertEquals(List.of("501 Mei Lin Tan", "502 Arjun Nair"),
+                restored.stream().map(r -> r.message().senderId() + " " + r.message().senderName()).toList());
+        assertNull(ConversationQueue.tryAcquireRestoredLine(convo.id, "telegram", restored),
+                "the turn since the restart holds the conversation, so the restored messages wait");
+
+        var pending = read(convo).getAsJsonArray("pending");
+        assertEquals(JsonParser.parseString("""
+                [{"id":%d,"text":"Hi, is the pool open on Sunday?","attachmentNames":[],"position":1,"paused":false,
+                  "queuedAt":"%s","batch":1,"fromChat":false,"senderName":"Mei Lin Tan","steer":null,"steerRefusal":null,
+                  "messageKind":null,"metadata":null},
+                 {"id":%d,"text":"Can I move my booking to the 14th?","attachmentNames":[],"position":2,"paused":false,
+                  "queuedAt":"%s","batch":2,"fromChat":false,"senderName":"Arjun Nair","steer":null,"steerRefusal":null,
+                  "messageKind":null,"metadata":null}]
+                """.formatted(id(convo, "Hi, is the pool open on Sunday?"), rows.get(0).get(2),
+                id(convo, "Can I move my booking to the 14th?"), rows.get(1).get(2))), pending);
+    }
+
+    @Test
+    void aSlackConversationNamesTheBotByTheNameAuthTestGaveItsBinding() {
+        var convo = seed("jf889-slack", "slack");
+        Tx.run(() -> {
+            var b = new SlackBinding();
+            b.agent = Agent.findById(convo.agent.id);
+            b.botToken = "jf889-slack-bot-token";
+            b.signingSecret = "jf889-signing-secret";
+            b.botName = "Harbour Bookings";
+            b.save();
+        });
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, sentBy(convo, "U501", "Mei Lin Tan", "Is breakfast included?"));
+
+        var body = read(convo);
+        assertEquals("Harbour Bookings", body.get("bot").getAsString());
+        assertEquals("Mei Lin Tan",
+                body.getAsJsonArray("pending").get(0).getAsJsonObject().get("senderName").getAsString());
+    }
+
+    @Test
+    void aWhatsAppConversationNamesItsSenderButNoBotSinceWhatsAppGivesNoUsername() {
+        var convo = seed("jf889-whatsapp", "whatsapp");
+        Tx.run(() -> {
+            var b = new WhatsAppBinding();
+            b.agent = Agent.findById(convo.agent.id);
+            b.phoneNumberId = "jf889-phone-number-id";
+            b.verifiedName = "Harbour Hotel";
+            b.save();
+        });
+        busyWith(convo, "A");
+        ConversationQueue.tryAcquire(convo.id, sentBy(convo, "60123456789", "Mei Lin Tan", "Is breakfast included?"));
+
+        var body = read(convo);
+        assertEquals(JsonNull.INSTANCE, body.get("bot"));
+        assertEquals("Mei Lin Tan",
+                body.getAsJsonArray("pending").get(0).getAsJsonObject().get("senderName").getAsString());
+    }
+
+    @Test
+    void aForumTopicRoutedToAnotherAgentNamesTheBotTheTopicBelongsTo() {
+        var group = seed("jf889-topic-group", "telegram");
+        bindTelegram(group.agent, "889003:group-token", "HarbourBookingsBot");
+        var topic = seed("jf889-topic-agent", "telegram");
+        // The override agent has a bot of its own, which this group's topic does not run on.
+        bindTelegram(topic.agent, "889004:own-token", "ConciergeBot");
+        Tx.run(() -> {
+            var override = new TelegramTopicBinding();
+            override.binding = TelegramBinding.findByAgent(Agent.findById(group.agent.id));
+            override.chatId = "-1001234";
+            override.threadId = 7;
+            override.agent = Agent.findById(topic.agent.id);
+            override.save();
+            Conversation c = Conversation.findById(topic.id);
+            c.peerId = "-1001234:topic:7";
+            c.save();
+        });
+        var topicConvo = Tx.run(() -> Conversation.<Conversation>findById(topic.id));
+        busyWith(topicConvo, "A", "B");
+
+        assertEquals("HarbourBookingsBot", read(topicConvo).get("bot").getAsString());
+    }
+
+    @Test
+    void aWebConversationNamesNoBotEvenWhenItsAgentHasATelegramBinding() {
+        var convo = seed("jf889-web", "web");
+        bindTelegram(convo.agent, "889005:web-agent-token", "HarbourBookingsBot");
+        busyWith(convo, "A", "B");
+
+        assertEquals(JsonNull.INSTANCE, read(convo).get("bot"));
     }
 
     @Test

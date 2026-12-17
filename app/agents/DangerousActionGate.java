@@ -260,6 +260,9 @@ public final class DangerousActionGate {
      */
     private static final InheritableThreadLocal<String> SENDER_ID = new InheritableThreadLocal<>();
 
+    /** That member's display name as the channel sent it, bound with {@link #SENDER_ID}; the Queue panel shows it. */
+    private static final InheritableThreadLocal<String> SENDER_NAME = new InheritableThreadLocal<>();
+
     /** The gate's verdict for a single dispatch. */
     public enum Decision { PROCEED, ABORT }
 
@@ -340,26 +343,43 @@ public final class DangerousActionGate {
      * member's {@code /queue} and {@code /stop} act on their own messages only; null binds none.
      */
     public static <T> T withSender(@Nullable String senderId, Supplier<T> body) {
-        var previous = SENDER_ID.get();
-        if (senderId == null) {
-            SENDER_ID.remove();
-        } else {
-            SENDER_ID.set(senderId);
-        }
+        return withSender(senderId, null, body);
+    }
+
+    /**
+     * {@link #withSender(String, Supplier)} with the member's display name as the channel sent it (Telegram's first
+     * and last name, WhatsApp's push name, Slack's {@code user_profile}), which the queue records beside the id for
+     * the Queue panel (JF-889); null binds none. A name is text the member chose: never markup, never a trust input.
+     */
+    public static <T> T withSender(@Nullable String senderId, @Nullable String senderName, Supplier<T> body) {
+        var previousId = SENDER_ID.get();
+        var previousName = SENDER_NAME.get();
+        bind(SENDER_ID, senderId);
+        bind(SENDER_NAME, senderName == null || senderName.isBlank() ? null : senderName);
         try {
             return body.get();
         } finally {
-            if (previous == null) {
-                SENDER_ID.remove();
-            } else {
-                SENDER_ID.set(previous);
-            }
+            bind(SENDER_ID, previousId);
+            bind(SENDER_NAME, previousName);
+        }
+    }
+
+    private static void bind(InheritableThreadLocal<String> local, @Nullable String value) {
+        if (value == null) {
+            local.remove();
+        } else {
+            local.set(value);
         }
     }
 
     /** The member this turn answers, or null when none is bound (Chat, a task, a restored message). */
     public static @Nullable String senderId() {
         return SENDER_ID.get();
+    }
+
+    /** {@link #senderId}'s display name, or null when the channel sent none or no sender is bound. */
+    public static @Nullable String senderName() {
+        return SENDER_NAME.get();
     }
 
     /**

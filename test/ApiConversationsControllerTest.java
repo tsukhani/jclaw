@@ -703,8 +703,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // With no zone set in Settings, times show in the server's.
         assertEquals(JsonParser.parseString(("{\"busy\":false,\"queueSize\":0,\"stoppable\":false,"
                         + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0,\"running\":null,\"limit\":20,\"channel\":\"web\","
-                        + "\"timezone\":\"%s\",\"alwaysInterrupt\":false,\"answered\":[],\"answeredClearsInMs\":null,"
-                        + "\"interrupted\":[]}").formatted(ZoneId.systemDefault().getId())),
+                        + "\"bot\":null,\"timezone\":\"%s\",\"alwaysInterrupt\":false,\"answered\":[],"
+                        + "\"answeredClearsInMs\":null,\"interrupted\":[]}").formatted(ZoneId.systemDefault().getId())),
                 JsonParser.parseString(getContent(response)));
     }
 
@@ -720,7 +720,8 @@ class ApiConversationsControllerTest extends FunctionalTest {
      * request's id, queued time, batch and whether it came from Chat, an unpaused request's pause, the running request,
      * the zone, the limit and the channel, the last two checked here; less what they leave to
      * ApiConversationQueueInterruptTest (JF-689): Always interrupt and the answered and interrupted requests; and less
-     * what they leave to ApiConversationQueueSteerTest (JF-205): each request's steer and its refusal.
+     * what they leave to ApiConversationQueueSteerTest (JF-205): each request's steer and its refusal; and each
+     * request's sender name and the bot, null on every conversation here, which no binding names (JF-889).
      */
     private static void assertQueue(String expected, Long convId) {
         var response = GET("/api/conversations/" + convId + "/queue");
@@ -731,6 +732,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 body.remove("channel").getAsString());
         body.remove("running");
         body.remove("timezone");
+        assertEquals(JsonNull.INSTANCE, body.remove("bot"));
         List.of("alwaysInterrupt", "answered", "answeredClearsInMs", "interrupted").forEach(body::remove);
         for (var item : body.getAsJsonArray("pending")) {
             var request = item.getAsJsonObject();
@@ -739,6 +741,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             request.remove("fromChat");
             request.remove("steer");
             request.remove("steerRefusal");
+            assertEquals(JsonNull.INSTANCE, request.remove("senderName"));
             assertEquals(List.of(JsonNull.INSTANCE, JsonNull.INSTANCE),
                     List.of(request.remove("messageKind"), request.remove("metadata")), "a plain request has no kind");
             Instant.parse(request.remove("queuedAt").getAsString());

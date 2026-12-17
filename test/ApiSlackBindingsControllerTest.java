@@ -294,7 +294,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         var calls = new AtomicInteger();
         var live = swapAuthTester(token -> {
             calls.incrementAndGet();
-            return new SlackWebApi.AuthTestResult(false, null, null, null, "invalid_auth");
+            return new SlackWebApi.AuthTestResult(false, null, null, null, null, "invalid_auth");
         });
         try {
             return new Sent(request.get(), calls.get());

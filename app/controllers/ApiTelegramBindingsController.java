@@ -202,6 +202,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
             ApiResponses.error(409, ApiResponses.BOT_TOKEN_CONFLICT, "A binding with this bot token already exists");
         }
         binding.botToken = newToken;
+        binding.botUsername = null;
     }
 
     @SuppressWarnings("java:S2259")
@@ -332,6 +333,10 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         var binding = TelegramBinding.<TelegramBinding>findById(id);
         if (binding == null) notFound();
         var result = TelegramWebhookRegistrar.probe(binding);
+        if (result.botUsername() != null && !result.botUsername().equals(binding.botUsername)) {
+            binding.botUsername = result.botUsername();
+            binding.save();
+        }
         EventLogger.info(EVENT_CATEGORY_CHANNEL,
                 binding.agent != null ? binding.agent.name : null, CHANNEL_TELEGRAM,
                 "Binding %d health probe: %s".formatted(id, result.ok() ? "ok" : "error"));

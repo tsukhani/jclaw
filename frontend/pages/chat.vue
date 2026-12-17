@@ -403,6 +403,7 @@ const {
   running: queueRunning,
   limit: queueLimit,
   channel: queueChannel,
+  bot: queueBot,
   timezone: queueTimezone,
   loadedFor: queueLoadedFor,
   alwaysInterrupt: queueAlwaysInterrupt,
@@ -2530,6 +2531,7 @@ function exportConversation() {
               v-else-if="selectedConvoId != null && queueIsReadOnly && queueChannel"
               :actions="queueActions"
               :channel="queueChannel"
+              :bot="queueBot"
               :running="queueRunning"
               :timezone="queueTimezone"
               :arrivals="queueArrivals"

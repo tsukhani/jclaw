@@ -19,6 +19,15 @@ export type ChannelQueueGroup<T extends QueuedMessageView>
   = | { kind: 'senders', label: 'Next reply' | 'Then', items: T[] }
     | { kind: 'chat', items: T[] }
 
+/**
+ * Who sent a senders' group (JF-889): the name every message in it carries, null when one carries none or another. A
+ * batch is one sender's run, but a heading naming one sender over another's words would mislead.
+ */
+export function groupSender(items: readonly QueuedMessageView[]): string | null {
+  const name = items[0]?.senderName ?? null
+  return name != null && items.every(item => item.senderName === name) ? name : null
+}
+
 function groupKey(item: QueuedMessageView): string {
   if (item.fromChat) return 'chat'
   // A batch the server did not number runs alone.

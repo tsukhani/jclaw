@@ -66,6 +66,15 @@ public class TelegramBinding extends AgentBoundBinding {
     @Column(name = "telegram_user_id", nullable = false)
     public String telegramUserId;
 
+    /**
+     * The bot's {@code @}-handle without the {@code @}, learned from a {@code getMe} JClaw already makes: the first
+     * inbound message's {@link channels.TelegramBotIdentity#resolve} and the binding's health probe. The Queue panel
+     * names the bot with it (JF-889). Null until one succeeds, and again once the token changes. Nullable, so the
+     * ALTER on a populated table needs no {@code @ColumnDefault}.
+     */
+    @Column(name = "bot_username")
+    public String botUsername;
+
     @Column(nullable = false)
     public ChannelTransport transport = ChannelTransport.POLLING;
 

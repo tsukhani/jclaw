@@ -69,7 +69,7 @@ public final class TelegramInboundTurn {
             // resolved the conversation id. JCLAW-387 B4: the chat.type stamps the new
             // conversation (plain DM vs group history caps).
             return DangerousActionGate.withOwnerInitiated(ownerInitiated, CHANNEL_NAME, peerId,
-                    () -> DangerousActionGate.withSender(message.fromId(),
+                    () -> DangerousActionGate.withSender(message.fromId(), message.fromDisplayName(),
                             () -> AgentRunner.processInboundForAgentStreaming(
                                     runAgent, CHANNEL_NAME, peerId, turn.text(),
                                     convId -> new TelegramStreamingSink(

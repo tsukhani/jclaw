@@ -380,9 +380,10 @@ public class SlackChannel implements Channel {
 
     // --- Inbound event parsing (SDK model) ---
 
+    /** @param userName the sender's display name from the event's {@code user_profile}; null when Slack sent none */
     public record InboundMessage(String channelId, String userId, String text, @Nullable String threadTs,
                                  List<SlackPendingFile> files, String channelType,
-                                 boolean botMentioned) {}
+                                 boolean botMentioned, @Nullable String userName) {}
 
     /**
      * Parse an Events API envelope into an {@link InboundMessage}, or null for
@@ -437,7 +438,24 @@ public class SlackChannel implements Channel {
                 event.getThreadTs(),
                 parseFiles(eventObj),
                 channelType,
-                botMentioned);
+                botMentioned,
+                profileName(eventObj));
+    }
+
+    /**
+     * The sender's name from the event's {@code user_profile}, its display name before its real name. Slack's message
+     * event schema and the SDK's {@code MessageEvent} leave the object out, so a payload without it names no one.
+     */
+    private static @Nullable String profileName(JsonObject eventObj) {
+        if (!eventObj.has("user_profile") || !eventObj.get("user_profile").isJsonObject()) return null;
+        var profile = eventObj.getAsJsonObject("user_profile");
+        for (var key : List.of("display_name", "real_name")) {
+            if (profile.has(key) && profile.get(key).isJsonPrimitive()) {
+                var name = profile.get(key).getAsString().strip();
+                if (!name.isEmpty()) return name;
+            }
+        }
+        return null;
     }
 
     /** Extract the event's {@code files[]} array into pending downloads (JCLAW-344).

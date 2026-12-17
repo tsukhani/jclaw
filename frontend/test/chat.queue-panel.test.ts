@@ -488,6 +488,21 @@ describe('Chat page — a Telegram, Slack or WhatsApp conversation\'s Queue (JF-
     expect(page.find('[data-testid="chat-rail-badge"]').text()).toBe('3')
   })
 
+  it('names the bot and each group\'s sender the queue read gives (JF-889)', async () => {
+    serveQueue(6, { ...telegramLine, bot: 'HarbourBookingsBot', pending: [
+      { ...telegramLine.pending[0]!, senderName: 'Mei Lin Tan' },
+      { ...telegramLine.pending[1]!, senderName: 'Arjun Nair' },
+      { ...telegramLine.pending[2]!, senderName: null },
+    ] })
+
+    const page = await openConversation(6, 1440)
+
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+    expect(page.find('[data-testid="queue-channel"] > p').text()).toBe('Waiting on Telegram for @HarbourBookingsBot')
+    expect(page.findAll('[data-testid="queue-channel"] section h4').map(h4 => h4.text())).toEqual([
+      'Next reply · 1 message from Mei Lin Tan', 'Then · 1 message from Arjun Nair', 'You, from Chat · runs as its own turn'])
+  })
+
   it('shows only the operator\'s own waiting message in the transcript, saying it runs after the guests\' replies', async () => {
     serveQueue(6, telegramLine)
 

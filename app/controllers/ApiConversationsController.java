@@ -3,6 +3,7 @@ package controllers;
 import agents.SideConversations;
 import agents.SideConversations.Continuation;
 import agents.ToolRegistry;
+import channels.ChannelBotName;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -238,6 +239,8 @@ public class ApiConversationsController extends Controller {
      * @param limit          how many requests may wait; a Chat send past it is refused (JF-228 D6)
      * @param channel        the conversation's channel: only a web conversation's waiting requests are the operator's
      *                       to run, pause, move or cancel from the Queue panel
+     * @param bot            the bot a Telegram or Slack conversation's messages wait on, by the name its binding
+     *                       learned ({@link ChannelBotName#of}); null elsewhere, or while it is not known (JF-889)
      * @param timezone       the zone Settings shows times in ({@link TimezoneResolver#appZone}), which the Queue panel
      *                       shows each request's sent time in (M1 D39)
      * @param alwaysInterrupt    the Queue panel's Always interrupt for this conversation (JF-689)
@@ -250,7 +253,7 @@ public class ApiConversationsController extends Controller {
     public record QueueStatusResponse(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                                       List<ConversationQueue.PendingView> pending, int clears,
                                       ConversationQueue.@Nullable RunningView running, int limit, String channel,
-                                      String timezone, boolean alwaysInterrupt,
+                                      @Nullable String bot, String timezone, boolean alwaysInterrupt,
                                       List<ConversationQueue.AnsweredView> answered, @Nullable Long answeredClearsInMs,
                                       List<InterruptedRequests.View> interrupted) {}
 
@@ -1142,7 +1145,8 @@ public class ApiConversationsController extends Controller {
         var web = ChannelType.WEB.value.equals(conversation.channelType);
         renderJSON(gson.toJson(new QueueStatusResponse(queue.busy(), queue.queueSize(), queue.stoppable(),
                 queue.stopDropsQueue(), queue.pending(), queue.clears(), queue.running(), queue.limit(),
-                conversation.channelType, TimezoneResolver.appZone().getId(), web && conversation.alwaysInterrupt,
+                conversation.channelType, ChannelBotName.of(conversation), TimezoneResolver.appZone().getId(),
+                web && conversation.alwaysInterrupt,
                 web ? queue.answered() : List.of(), web ? queue.answeredClearsInMs() : null,
                 web ? InterruptedRequests.list(id) : List.of())));
     }

@@ -1,10 +1,14 @@
 import channels.TelegramBotIdentity;
 import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
+import models.Agent;
+import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
+import services.Tx;
 
 /**
  * Coverage for {@link TelegramBotIdentity} (JCLAW-371). The bot user id is
@@ -48,6 +52,72 @@ class TelegramBotIdentityTest extends FunctionalTest {
         TelegramChannel.clearForTest(FAIL_TOKEN);
         TelegramBotIdentityTestHooks.clear(OK_TOKEN);
         TelegramBotIdentityTestHooks.clear(FAIL_TOKEN);
+    }
+
+    private final java.util.List<Long> seededAgents = new java.util.ArrayList<>();
+
+    private Long bindToken(String token) {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf889-identity-" + java.util.UUID.randomUUID();
+            agent.modelProvider = "jf889-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.save();
+            seededAgents.add(agent.id);
+            var b = new TelegramBinding();
+            b.agent = agent;
+            b.botToken = token;
+            b.telegramUserId = "42";
+            b.enabled = false;
+            b.save();
+            return b.id;
+        });
+    }
+
+    private static @Nullable String storedUsername(Long bindingId) {
+        return Tx.run(() -> TelegramBinding.<TelegramBinding>findById(bindingId).botUsername);
+    }
+
+    /** Each test binds the same tokens, which a binding holds uniquely; the agents, uniquely named, may stay. */
+    @AfterEach
+    void forgetSeeded() {
+        Tx.run(() -> seededAgents.forEach(id -> TelegramBinding.delete("agent.id = ?1", id)));
+    }
+
+    @Test
+    void theFirstResolveKeepsTheUsernameOnTheTokensBindingForTheQueuePanel() {
+        server.respondWith("getMe", 200, GET_ME_OK);
+        var bindingId = bindToken(OK_TOKEN);
+
+        TelegramBotIdentity.resolve(OK_TOKEN);
+
+        assertEquals("jclaw_id_bot", storedUsername(bindingId));
+    }
+
+    @Test
+    void aResolveTheCacheAnswersWritesNothing() {
+        server.respondWith("getMe", 200, GET_ME_OK);
+        var bindingId = bindToken(OK_TOKEN);
+        TelegramBotIdentity.resolve(OK_TOKEN);
+        Tx.run(() -> {
+            TelegramBinding b = TelegramBinding.findById(bindingId);
+            b.botUsername = "set_elsewhere";
+            b.save();
+        });
+
+        TelegramBotIdentity.resolve(OK_TOKEN);
+
+        assertEquals("set_elsewhere", storedUsername(bindingId), "only a getMe this class makes writes the name");
+    }
+
+    @Test
+    void aFailedResolveLeavesTheBindingWithoutAUsername() {
+        server.respondWith("getMe", 401, UNAUTHORIZED);
+        var bindingId = bindToken(FAIL_TOKEN);
+
+        TelegramBotIdentity.resolve(FAIL_TOKEN);
+
+        assertNull(storedUsername(bindingId));
     }
 
     @Test

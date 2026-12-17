@@ -118,7 +118,9 @@ public final class QueueDrainOrchestrator {
      */
     public static void runOwned(Long conversationId, long generation, List<ConversationQueue.QueuedMessage> messages) {
         var drained = List.copyOf(messages);
-        startDrainThread(() -> DangerousActionGate.withSender(singleSender(drained), () -> {
+        var sender = singleSender(drained);
+        startDrainThread(() -> DangerousActionGate.withSender(sender == null ? null : sender.senderId(),
+                sender == null ? null : sender.senderName(), () -> {
             runDrained(conversationId, generation, drained);
             return null;
         }));
@@ -132,10 +134,14 @@ public final class QueueDrainOrchestrator {
         return !drained.isEmpty() && drained.stream().allMatch(ConversationQueue.QueuedMessage::ownerInitiated);
     }
 
-    /** The member every drained message came from, so what the run queues in turn is theirs; null when none or several. */
-    private static @Nullable String singleSender(List<ConversationQueue.QueuedMessage> drained) {
-        var sender = drained.getFirst().senderId();
-        return drained.stream().allMatch(m -> Objects.equals(sender, m.senderId())) ? sender : null;
+    /**
+     * The first drained message, when every one came from its member, so what the run queues in turn is theirs; null
+     * when none or several. Its name is the first message's: a member renamed mid-batch is still one member.
+     */
+    private static ConversationQueue.@Nullable QueuedMessage singleSender(List<ConversationQueue.QueuedMessage> drained) {
+        var first = drained.getFirst();
+        if (first.senderId() == null) return null;
+        return drained.stream().allMatch(m -> Objects.equals(first.senderId(), m.senderId())) ? first : null;
     }
 
     private static void runDrained(Long conversationId, long generation, List<ConversationQueue.QueuedMessage> drained) {

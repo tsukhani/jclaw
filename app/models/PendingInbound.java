@@ -49,6 +49,14 @@ public class PendingInbound extends Model {
     @Column(name = "sender_id")
     public String senderId;
 
+    /**
+     * That member's display name as the channel sent it, which the Queue panel heads a restored message's group with;
+     * null when the channel sent none, and for a row stored before the column existed. Nullable, so the ALTER on a
+     * populated table needs no {@code @ColumnDefault}.
+     */
+    @Column(name = "sender_name")
+    public String senderName;
+
     @Column(nullable = false, columnDefinition = "TEXT")
     public String text;
 

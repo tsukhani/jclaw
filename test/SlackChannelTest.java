@@ -4,11 +4,13 @@ import channels.SlackChannel.DeliveryOutcome;
 import channels.SlackWebApi;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.slack.api.methods.response.auth.AuthTestResponse;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Objects;
 
 /**
  * Unit tests for {@link SlackChannel}'s network-free surface: bot-token guards on
@@ -181,6 +183,62 @@ class SlackChannelTest extends UnitTest {
 
         assertNull(SlackChannel.parseEvent(
                 envelope("{\"type\":\"app_mention\",\"user\":\"U1\",\"text\":\"hi\"}"), null));
+    }
+
+    @Test
+    void parseEventNamesTheSenderByTheProfileDisplayNameBeforeTheRealName() {
+        var both = SlackChannel.parseEvent(envelope("""
+                {"type":"message","user":"U501","text":"hi","channel":"C1",
+                 "user_profile":{"display_name":"Mei Lin","real_name":"Mei Lin Tan"}}"""), "UBOT");
+        var realOnly = SlackChannel.parseEvent(envelope("""
+                {"type":"message","user":"U501","text":"hi","channel":"C1",
+                 "user_profile":{"display_name":"  ","real_name":"Mei Lin Tan"}}"""), "UBOT");
+
+        assertEquals("Mei Lin", Objects.requireNonNull(both).userName());
+        assertEquals("Mei Lin Tan", Objects.requireNonNull(realOnly).userName());
+    }
+
+    @Test
+    void parseEventNamesNoSenderWhenSlackSendsNoProfileName() {
+        var none = SlackChannel.parseEvent(envelope(
+                "{\"type\":\"message\",\"user\":\"U501\",\"text\":\"hi\",\"channel\":\"C1\"}"), "UBOT");
+        var blank = SlackChannel.parseEvent(envelope("""
+                {"type":"message","user":"U501","text":"hi","channel":"C1",
+                 "user_profile":{"display_name":"","real_name":" "}}"""), "UBOT");
+        var notAnObject = SlackChannel.parseEvent(envelope(
+                "{\"type\":\"message\",\"user\":\"U501\",\"text\":\"hi\",\"channel\":\"C1\",\"user_profile\":\"x\"}"),
+                "UBOT");
+
+        assertNull(Objects.requireNonNull(none).userName());
+        assertNull(Objects.requireNonNull(blank).userName());
+        assertNull(Objects.requireNonNull(notAnObject).userName());
+    }
+
+    @Test
+    void authTestNamesTheBotByItsAppNameElseItsUserNameAndNoneOnFailure() {
+        var withApp = new AuthTestResponse();
+        withApp.setOk(true);
+        withApp.setUserId("UBOT");
+        withApp.setTeamId("T1");
+        withApp.setTeam("Harbour");
+        withApp.setUser("harbour_bookings");
+        withApp.setAppName("Harbour Bookings");
+        var userOnly = new AuthTestResponse();
+        userOnly.setOk(true);
+        userOnly.setUserId("UBOT");
+        userOnly.setUser("harbour_bookings");
+        userOnly.setAppName(" ");
+        var failed = new AuthTestResponse();
+        failed.setOk(false);
+        failed.setError("invalid_auth");
+        failed.setUser("harbour_bookings");
+
+        assertEquals(new SlackWebApi.AuthTestResult(true, "UBOT", "T1", "Harbour", "Harbour Bookings", null),
+                SlackWebApi.authTestResult(withApp));
+        assertEquals(new SlackWebApi.AuthTestResult(true, "UBOT", null, null, "harbour_bookings", null),
+                SlackWebApi.authTestResult(userOnly));
+        assertEquals(new SlackWebApi.AuthTestResult(false, null, null, null, null, "invalid_auth"),
+                SlackWebApi.authTestResult(failed));
     }
 
     @Test

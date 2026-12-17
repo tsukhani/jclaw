@@ -597,6 +597,44 @@ class TelegramInboundTurnTest extends UnitTest {
                 """.formatted(authorId, authorIsBot, repliedText);
     }
 
+    // ── JF-889: the Queue panel names who sent each waiting message ──
+
+    @Test
+    void aGroupMessageThatWaitsBehindABusyTurnKeepsItsSendersNameAsTelegramSentIt() throws Exception {
+        var agent = Tx.run(() -> {
+            var created = AgentService.create("jf889-tg-" + System.nanoTime(), "jf889-no-provider", "gpt-4.1");
+            created.enabled = true;
+            created.save();
+            return created;
+        });
+        var convo = Tx.run(() -> ConversationService.findOrCreate(agent, "telegram", "-100889", "supergroup"));
+        try {
+            assertTrue(ConversationQueue.tryAcquireOwnership(convo.id,
+                    new ConversationQueue.QueuedMessage("running", "telegram", "-100889", agent),
+                    new java.util.concurrent.atomic.AtomicBoolean()) >= 0);
+            var named = TelegramChannel.parseUpdate(new ObjectMapper().readValue("""
+                    {"update_id":1,"message":{"message_id":2,
+                      "from":{"id":501,"is_bot":false,"first_name":"Mei Lin","last_name":"Tan"},
+                      "chat":{"id":-100889,"type":"supergroup"},"date":2,"text":"@jclaw_bot is the pool open?"}}
+                    """, Update.class), "jclaw_bot", 555L);
+            var unnamed = TelegramChannel.parseUpdate(new ObjectMapper().readValue("""
+                    {"update_id":2,"message":{"message_id":3,"from":{"id":502,"is_bot":false,"first_name":" "},
+                      "chat":{"id":-100889,"type":"supergroup"},"date":3,"text":"@jclaw_bot and the gym?"}}
+                    """, Update.class), "jclaw_bot", 555L);
+
+            TelegramInboundTurn.run(BINDING_ID, TOKEN, "42", agent, named);
+            TelegramInboundTurn.run(BINDING_ID, TOKEN, "42", agent, unnamed);
+
+            assertTrue(await(() -> ConversationQueue.snapshot(convo.id, "telegram").pending().size() == 2),
+                    "both messages wait behind the running turn");
+            var waiting = ConversationQueue.snapshot(convo.id, "telegram").pending();
+            assertEquals(java.util.Arrays.asList("Mei Lin Tan", null),
+                    waiting.stream().map(ConversationQueue.PendingView::senderName).toList());
+        } finally {
+            ConversationQueue.forgetForTest(convo.id);
+        }
+    }
+
     /**
      * Runs {@code updateJson} as owner 42's DM turn to an agent of its own, and returns the turn's conversation, whose
      * mark the model was called under is the one the turn left.

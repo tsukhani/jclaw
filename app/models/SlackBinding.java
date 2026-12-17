@@ -115,6 +115,15 @@ public class SlackBinding extends AgentBoundBinding {
     public String botUserId;
 
     /**
+     * The name {@code auth.test} answers for the bot, cached beside {@link #botUserId}: its app's name where Slack
+     * sends one, else the bot user's name. The Queue panel names the bot with it (JF-889). Null until the first
+     * successful {@code auth.test}, and once a changed token's fails. Nullable, so the ALTER on a populated table
+     * needs no {@code @ColumnDefault}.
+     */
+    @Column(name = "bot_name")
+    public String botName;
+
+    /**
      * Slack team/workspace id ({@code T...}), cached from {@code auth.test}.
      * Lets the receiver sanity-check the {@code team_id} in an inbound payload
      * against the binding it resolved.

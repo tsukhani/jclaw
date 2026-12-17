@@ -167,7 +167,8 @@ public final class WhatsAppInbound {
                 var inbound = inboundTurn(binding, msg, agent);
                 var turn = inbound.turn();
                 // In a group the sender is what makes a queued message one member's (JF-237).
-                return DangerousActionGate.withSender(msg.from(), () -> AgentRunner.processInboundForAgentStreaming(
+                return DangerousActionGate.withSender(msg.from(), msg.senderDisplayName(),
+                        () -> AgentRunner.processInboundForAgentStreaming(
                         agent, CHANNEL_WHATSAPP, peerId, turn.text(),
                         _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
                         inbound.attachments(), msg.chatType(), turn.carriesOutsideText()));

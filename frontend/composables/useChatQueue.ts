@@ -20,6 +20,8 @@ export interface QueuedMessageView {
   batch?: number | null
   /** The operator sent it from Chat; on a channel conversation the rest are its senders'. */
   fromChat?: boolean
+  /** On a sender's message, their display name as the channel sent it (JF-889); null when it sent none. */
+  senderName?: string | null
   /**
    * Its Steer into the running reply (JF-205): the form while it waits for that reply's next model call, `missed` once
    * the reply made its last one, so it runs as its own turn. Null when not steered into the reply running now.
@@ -89,6 +91,8 @@ export interface ConversationQueueStatus {
   limit?: number
   /** The conversation's channel: only a web conversation's line is the operator's to change. */
   channel?: string
+  /** The Telegram bot's username or the Slack bot's name the line waits on (JF-889); null when not known. */
+  bot?: string | null
   /** The zone Settings shows times in (app.timezone, else the server's): the Queue panel's sent times use it (M1 D39). */
   timezone?: string
   /** Each Chat send stops the running reply and runs next (JF-689 D9); only ever true on a web conversation. */
@@ -127,6 +131,8 @@ export interface UseChatQueue {
   limit: Ref<number>
   /** The open conversation's channel, from the last read; null until one lands. */
   channel: Ref<string | null>
+  /** The bot its messages wait on, from the last read; null while not known. */
+  bot: Ref<string | null>
   /** The zone Settings shows times in, from the last read; null, the browser's, until one lands. */
   timezone: Ref<string | null>
   /** The open conversation once a read of its queue has answered; null until one has. */
@@ -161,6 +167,7 @@ export function useChatQueue(deps: UseChatQueueDeps): UseChatQueue {
   const running = ref<RunningRequestView | null>(null)
   const limit = ref(20)
   const channel = ref<string | null>(null)
+  const bot = ref<string | null>(null)
   const timezone = ref<string | null>(null)
   const loadedFor = ref<number | null>(null)
   const alwaysInterrupt = ref(false)
@@ -227,6 +234,7 @@ export function useChatQueue(deps: UseChatQueueDeps): UseChatQueue {
       running.value = status.running ?? null
       limit.value = status.limit ?? 20
       channel.value = status.channel ?? null
+      bot.value = status.bot ?? null
       timezone.value = status.timezone ?? null
       alwaysInterrupt.value = status.alwaysInterrupt === true
       answered.value = status.answered ?? []
@@ -241,6 +249,7 @@ export function useChatQueue(deps: UseChatQueueDeps): UseChatQueue {
     line.value = []
     running.value = null
     channel.value = null
+    bot.value = null
     alwaysInterrupt.value = false
     answered.value = []
     interrupted.value = []
@@ -282,6 +291,7 @@ export function useChatQueue(deps: UseChatQueueDeps): UseChatQueue {
     running,
     limit,
     channel,
+    bot,
     timezone,
     loadedFor,
     alwaysInterrupt,

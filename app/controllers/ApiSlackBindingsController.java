@@ -239,6 +239,7 @@ public class ApiSlackBindingsController extends ApiBindingController {
         if (result.ok()) {
             binding.botUserId = result.botUserId();
             binding.teamId = result.teamId();
+            binding.botName = result.botName();
             binding.save();
         }
         EventLogger.info(EVENT_CATEGORY_CHANNEL,
@@ -290,9 +291,11 @@ public class ApiSlackBindingsController extends ApiBindingController {
     }
 
     /** Probe the bot token and cache its {@code botUserId}/{@code teamId} when ok;
-     *  leaves them untouched on failure (the binding still saves). */
+     *  leaves them untouched on failure (the binding still saves). The bot's name is cleared on failure, as it
+     *  names the token this one replaced. */
     private static void cacheIdentity(SlackBinding binding) {
         var probe = SlackWebApi.authTest(binding.botToken);
+        binding.botName = probe.botName();
         if (probe.ok()) {
             binding.botUserId = probe.botUserId();
             binding.teamId = probe.teamId();
