@@ -223,6 +223,10 @@ public final class ApiErrorTemplates {
                     "Switch each one to another model, then delete the model again."),
 
             // --- channel bindings ---
+            e(ApiResponses.AGENT_ALREADY_BOUND, "That agent already backs another binding on this channel.",
+                    "An agent backs one binding per channel, so two bots or numbers never share its memory. "
+                            + "Check which binding uses it.",
+                    "Pick another agent, or first move that binding to another agent or delete it."),
             e(ApiResponses.BOT_TOKEN_CONFLICT, "That bot token is already bound to another agent.",
                     "A token drives exactly one binding; check which agent already holds it.",
                     "Release the existing binding, or use a different bot token."),
@@ -230,7 +234,7 @@ public final class ApiErrorTemplates {
                     "A number drives exactly one binding; check which agent already holds it.",
                     "Release the existing binding, or use a different number."),
             e(ApiResponses.CLOUD_API_VERIFICATION_FAILED, "The channel provider rejected the credentials.",
-                    "Check the phone number id, access token and app secret against the provider's console.",
+                    "Check the phone number id and access token against the provider's console.",
                     "Correct the credentials and save again to re-verify."),
             e(ApiResponses.CLOUD_API_SUBSCRIBE_FAILED, "Meta refused to subscribe the app to the business account.",
                     "Check that the access token holds the whatsapp_business_management permission.",

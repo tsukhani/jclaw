@@ -367,22 +367,21 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
     'What to check — The message above names the field or value that was refused.',
     'How to retry — Correct that value and submit again.',
   ]
-  // agent_already_bound has no row of its own until JF-1214, so the server sends the fallback template.
   const AGENT_BOUND = {
     type: 'error',
     code: 'agent_already_bound',
     message: 'Agent \'main\' is already bound to another Telegram binding',
     template: {
-      whatBroke: 'The operation did not complete.',
-      whatToCheck: 'Open Logs and find the matching entry — it carries the technical detail this message deliberately omits.',
-      howToRetry: 'Retry the operation.',
+      whatBroke: 'That agent already backs another binding on this channel.',
+      whatToCheck: 'An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+      howToRetry: 'Pick another agent, or first move that binding to another agent or delete it.',
     },
   }
   const AGENT_BOUND_LINES = [
     'Agent \'main\' is already bound to another Telegram binding',
-    'What broke — The operation did not complete.',
-    'What to check — Open Logs and find the matching entry — it carries the technical detail this message deliberately omits.',
-    'How to retry — Retry the operation.',
+    'What broke — That agent already backs another binding on this channel.',
+    'What to check — An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+    'How to retry — Pick another agent, or first move that binding to another agent or delete it.',
   ]
   const CREATE_BODY = {
     agentId: 1,

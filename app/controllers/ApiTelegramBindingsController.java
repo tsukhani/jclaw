@@ -139,7 +139,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         }
         // JCLAW-723: 1:1 agent<->binding privacy invariant — agent memory is
         // scoped per agent, so a second binding would share memory across users.
-        rejectAgentAlreadyBound(agent, TelegramBinding::findByAgent, "Telegram", "agent_already_bound");
+        rejectAgentAlreadyBound(agent, TelegramBinding::findByAgent, "Telegram", ApiResponses.AGENT_ALREADY_BOUND);
 
         var binding = new TelegramBinding();
         binding.botToken = botToken;
@@ -178,7 +178,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         }
 
         applyBotTokenUpdate(binding, body);
-        applyAgentUpdate(binding, body, TelegramBinding::findByAgent, "Telegram", "agent_already_bound");
+        applyAgentUpdate(binding, body, TelegramBinding::findByAgent, "Telegram", ApiResponses.AGENT_ALREADY_BOUND);
         applyTelegramUserIdUpdate(binding, body);
         applyOptionalFieldUpdates(binding, body);
         ensureWebhookSecret(binding);

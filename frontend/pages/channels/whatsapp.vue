@@ -120,19 +120,28 @@ const { defaultPublicBase } = usePublicBaseUrl()
 const callbackUrl = computed(() =>
   defaultPublicBase.value ? `${defaultPublicBase.value.replace(/\/$/, '')}/api/webhooks/whatsapp` : '')
 
+// WhatsApp-Web carries no credentials here (it's QR-paired later). The Cloud API needs an outbound sender and its token.
+// The id field is pre-filled on edit, so a blank one is refused rather than read as "keep the stored id". The token's
+// blank field keeps the stored one, and with none stored the server accepts an edit that is no switch unchecked.
+const needsPhoneNumberId = computed(() => isCloud.value && form.value.phoneNumberId.trim() === '')
+const needsAccessToken = computed(() =>
+  isCloud.value && form.value.accessToken.trim() === '' && !editing.value?.hasAccessToken)
+
+function missingFieldAttrs(missing: boolean) {
+  return missing ? { 'aria-describedby': 'missing-credentials-hint', 'aria-invalid': 'true' } : {}
+}
+
+const missingCredentialsHint = computed(() => {
+  if (needsPhoneNumberId.value && needsAccessToken.value) return 'Enter a phoneNumberId and an accessToken to save.'
+  if (needsPhoneNumberId.value) return 'Enter a phoneNumberId to save.'
+  if (needsAccessToken.value) return 'Enter an accessToken to save.'
+  return ''
+})
+
 const canSave = computed(() => {
   if (!form.value.agentId) return false
   if (selectedAgentIsMain.value && isCloud.value) return false
-  // WhatsApp-Web carries no credentials here (it's QR-paired later). The Cloud API needs an outbound sender and
-  // its token: typed on create; on edit, where a blank field keeps the stored value, the server asks for both
-  // only on a switch to the Cloud API, so a Web binding with none stored would draw a 400.
-  if (!isCloud.value) return true
-  const phoneNumberIdTyped = form.value.phoneNumberId.trim().length > 0
-  const accessTokenTyped = form.value.accessToken.trim().length > 0
-  const binding = editing.value
-  if (binding === null) return phoneNumberIdTyped && accessTokenTyped
-  if (binding.transport === 'CLOUD_API') return true
-  return (phoneNumberIdTyped || binding.phoneNumberId != null) && (accessTokenTyped || binding.hasAccessToken)
+  return !needsPhoneNumberId.value && !needsAccessToken.value
 })
 
 function openCreate() {
@@ -183,11 +192,17 @@ function onAgentQueryInput() {
   form.value.agentId = null
 }
 
-/** Copy a form field onto the request body only when it's non-blank (trimmed) —
- *  the "send only when provided" rule shared by every optional Cloud-API field. */
+/** Copy a form field onto the request body only when it's non-blank (trimmed). */
 function putTrimmed(body: Record<string, unknown>, key: string, raw: string) {
   const value = raw.trim()
   if (value) body[key] = value
+}
+
+/** An optional Cloud API setting. A blank field sends "", which the server stores as null, only to clear a stored
+ *  value, so the body of an edit that leaves these alone keeps its shape. */
+function putOptional(body: Record<string, unknown>, key: 'templateName' | 'templateLanguage' | 'defaultTarget', raw: string) {
+  putTrimmed(body, key, raw)
+  if (!(key in body) && editing.value?.[key]) body[key] = ''
 }
 
 async function save() {
@@ -204,19 +219,16 @@ async function save() {
   // New bindings default to enabled=true; existing state is preserved on edit
   // (the card toggle is the only control for it).
   if (!editing.value) body.enabled = true
-  // Cloud-API fields: send only when provided. phoneNumberId/defaultTarget are
-  // identifiers (sent as-is); secrets blank-to-keep.
-  // (JCLAW-445 template + JCLAW-425 default recipient are optional too.)
-  // WhatsApp-Web sends only its owner number, null to clear it.
+  // Cloud-API secrets are blank-to-keep. WhatsApp-Web sends only its owner number, null to clear it.
   if (!isCloud.value) body.ownerNumber = form.value.ownerNumber.trim() || null
   if (isCloud.value) {
     putTrimmed(body, 'phoneNumberId', form.value.phoneNumberId)
     putTrimmed(body, 'accessToken', form.value.accessToken)
     putTrimmed(body, 'appSecret', form.value.appSecret)
     putTrimmed(body, 'verifyToken', form.value.verifyToken)
-    putTrimmed(body, 'templateName', form.value.templateName)
-    putTrimmed(body, 'templateLanguage', form.value.templateLanguage)
-    putTrimmed(body, 'defaultTarget', form.value.defaultTarget)
+    putOptional(body, 'templateName', form.value.templateName)
+    putOptional(body, 'templateLanguage', form.value.templateLanguage)
+    putOptional(body, 'defaultTarget', form.value.defaultTarget)
   }
   // As its card names it; a new binding has no card yet, so the agent picked in its form.
   const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
@@ -424,10 +436,14 @@ const pairing = ref<WhatsAppBindingSummary | null>(null)
 const pairImageUrl = ref('')
 const pairConnected = ref(false)
 const pairError = ref('')
+const pairPollError = ref<ApiErrorDetails | null>(null)
 const lastQrString = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
-// Apart from the form's mutation: save() reads that one's error as its own refusal.
-const { mutate: mutateQr } = useApiMutation()
+// Each poll, open and close begins a request, so only the newest poll of the panel open now may change it.
+const qrPolls = useLatestRequest()
+// The poll still out, whose interval ticks skip: were each overtaken by the next, a link slower than the interval
+// would never show a QR.
+let qrPollOut: number | null = null
 
 function stopPoll() {
   if (pollTimer) {
@@ -439,13 +455,32 @@ function stopPoll() {
 async function pollQr() {
   const binding = pairing.value
   if (!binding) return
-  const result = await mutateQr<QrResponse>(`/api/channels/whatsapp/bindings/${binding.id}/qr`, { method: 'GET' })
-  // Guard against a late response after the panel was closed/switched.
-  if (!pairing.value || pairing.value.id !== binding.id) return
-  if (result === null) {
-    pairError.value = 'Couldn\'t reach the pairing service — check server logs.'
+  if (qrPollOut !== null && qrPolls.isCurrent(qrPollOut)) return
+  const token = qrPolls.begin()
+  qrPollOut = token
+  let result: QrResponse
+  try {
+    result = await $fetch<QrResponse>(`/api/channels/whatsapp/bindings/${binding.id}/qr`)
+  }
+  catch (e: unknown) {
+    if (!qrPolls.isCurrent(token)) return
+    qrPollOut = null
+    const details = apiErrorDetails(e)
+    // Only a binding that no longer exists answers 404, and no later poll brings it back.
+    if (details.status === 404) {
+      stopPoll()
+      pairImageUrl.value = ''
+      pairPollError.value = null
+      pairError.value = 'This binding no longer exists.'
+      refresh()
+      return
+    }
+    pairPollError.value = details
     return
   }
+  if (!qrPolls.isCurrent(token)) return
+  qrPollOut = null
+  pairPollError.value = null
   pairError.value = ''
   if (result.paired) {
     stopPoll()
@@ -470,10 +505,12 @@ async function pollQr() {
 
 function openPairing(binding: WhatsAppBindingSummary) {
   stopPoll()
+  qrPolls.begin()
   pairing.value = binding
   pairImageUrl.value = ''
   pairConnected.value = false
   pairError.value = ''
+  pairPollError.value = null
   lastQrString.value = ''
   pollQr() // immediate first fetch, then on an interval
   pollTimer = setInterval(pollQr, 2000)
@@ -481,10 +518,12 @@ function openPairing(binding: WhatsAppBindingSummary) {
 
 function closePairing() {
   stopPoll()
+  qrPolls.begin()
   pairing.value = null
   pairImageUrl.value = ''
   pairConnected.value = false
   pairError.value = ''
+  pairPollError.value = null
   lastQrString.value = ''
 }
 
@@ -941,6 +980,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               v-model="form.phoneNumberId"
               type="text"
               placeholder="e.g. 123456789012345"
+              v-bind="missingFieldAttrs(needsPhoneNumberId)"
               class="w-full px-3 py-2 bg-muted border border-input text-sm text-fg-strong
                      focus:outline-hidden focus:border-ring transition-colors"
             >
@@ -958,6 +998,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               input-id="binding-access-token"
               label="accessToken"
               placeholder="Graph API access token"
+              :input-attrs="missingFieldAttrs(needsAccessToken)"
               input-class="w-full px-3 py-2 bg-muted border border-input text-sm text-fg-strong focus:outline-hidden focus:border-ring transition-colors"
             />
           </div>
@@ -1109,7 +1150,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
         class="mt-3"
       />
 
-      <div class="flex gap-2 mt-4">
+      <div class="flex items-center gap-2 mt-4">
         <button
           :disabled="saving || !canSave"
           class="px-4 py-1.5 bg-emerald-700 text-white text-sm font-medium
@@ -1124,6 +1165,15 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
         >
           Cancel
         </button>
+        <!-- Always rendered: a status region announces a change to its text, not its own arrival. -->
+        <p
+          id="missing-credentials-hint"
+          data-testid="missing-credentials-hint"
+          role="status"
+          class="text-xs text-amber-700 dark:text-amber-400"
+        >
+          {{ missingCredentialsHint }}
+        </p>
       </div>
     </div>
 
@@ -1162,6 +1212,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             </p>
             <p
               v-else-if="pairError"
+              data-testid="pair-error"
               class="text-xs text-red-700 dark:text-red-400 text-center"
             >
               {{ pairError }}
@@ -1178,6 +1229,13 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             >
               Waiting for a pairing code…
             </p>
+            <!-- Under the last QR, which may still scan. No headline: under one, the alert drops a failure's only line
+                 when no error envelope came back. -->
+            <ApiErrorAlert
+              v-if="pairPollError"
+              :error="pairPollError"
+              class="text-center"
+            />
           </div>
 
           <div class="flex justify-end mt-4">

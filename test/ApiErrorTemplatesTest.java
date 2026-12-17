@@ -35,6 +35,31 @@ class ApiErrorTemplatesTest extends UnitTest {
     }
 
     @Test
+    void aCloudApiVerifyRefusalNamesOnlyTheCredentialsTheProbeSends() {
+        // WhatsAppCloudApiProbe.probe takes the phone number id and the access token; the app secret plays no part.
+        var template = ErrorTemplates.forCode(ApiResponses.CLOUD_API_VERIFICATION_FAILED);
+
+        assertEquals(List.of(
+                "The channel provider rejected the credentials.",
+                "Check the phone number id and access token against the provider's console.",
+                "Correct the credentials and save again to re-verify."),
+                List.of(template.whatBroke(), template.whatToCheck(), String.valueOf(template.howToRetry())));
+    }
+
+    @Test
+    void anAgentAlreadyBoundRefusalSaysWhyAnAgentBacksOneBindingPerChannel() {
+        // The literal, not the constant: the Telegram and WhatsApp controllers send this code on the wire.
+        var template = ErrorTemplates.forCode("agent_already_bound");
+
+        assertEquals(List.of(
+                "That agent already backs another binding on this channel.",
+                "An agent backs one binding per channel, so two bots or numbers never share its memory. "
+                        + "Check which binding uses it.",
+                "Pick another agent, or first move that binding to another agent or delete it."),
+                List.of(template.whatBroke(), template.whatToCheck(), String.valueOf(template.howToRetry())));
+    }
+
+    @Test
     void aPasswordLengthRefusalNamesTheLimit() {
         var tooShort = ApiErrorTemplates.passwordTooShort(12);
         assertEquals(ApiResponses.PASSWORD_TOO_SHORT, tooShort.code());

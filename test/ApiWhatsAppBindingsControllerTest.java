@@ -443,7 +443,15 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         var response = POST("/api/channels/whatsapp/bindings", "application/json",
                 "{\"transport\": \"CLOUD_API\", \"phoneNumberId\": \"phone-second\", \"accessToken\": \"t\", \"agentId\": %d}"
                         .formatted(agentId));
+        assertAgentAlreadyBound(response);
+    }
+
+    /** The 409 an agent already backing a binding on this channel gets, with that code's own template row. */
+    private static void assertAgentAlreadyBound(Http.Response response) {
         assertEquals(409, response.status.intValue());
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("agent_already_bound", "That agent already backs another binding on this channel."),
+                List.of(body.get("code").getAsString(), body.getAsJsonObject("template").get("whatBroke").getAsString()));
     }
 
     // ===== Update =====
@@ -787,7 +795,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         var bindingB = seedCloudBinding(agentB, "phone-rb");
         var response = PUT("/api/channels/whatsapp/bindings/" + bindingB,
                 "application/json", "{\"agentId\": %d}".formatted(agentA));
-        assertEquals(409, response.status.intValue());
+        assertAgentAlreadyBound(response);
     }
 
     @Test

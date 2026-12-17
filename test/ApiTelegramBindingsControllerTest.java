@@ -2,6 +2,7 @@ import channels.ChannelTransport;
 import channels.TelegramChannel;
 import channels.TelegramPollingRunner;
 import channels.TelegramPollingRunnerTestHooks;
+import com.google.gson.JsonParser;
 import jobs.TelegramCommandsRegistrationJob;
 import models.Agent;
 import models.TelegramBinding;
@@ -10,10 +11,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.Tx;
 
+import java.util.List;
 
 /**
  * Functional HTTP tests for {@code ApiTelegramBindingsController} (JCLAW-313).
@@ -248,7 +251,15 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 """.formatted(agentId);
         var response = POST("/api/channels/telegram/bindings",
                 "application/json", body);
+        assertAgentAlreadyBound(response);
+    }
+
+    /** The 409 an agent already backing a binding on this channel gets, with that code's own template row. */
+    private static void assertAgentAlreadyBound(Http.Response response) {
         assertEquals(409, response.status.intValue());
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("agent_already_bound", "That agent already backs another binding on this channel."),
+                List.of(body.get("code").getAsString(), body.getAsJsonObject("template").get("whatBroke").getAsString()));
     }
 
     @Test
@@ -472,7 +483,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         var body = "{\"agentId\": %d}".formatted(aId);
         var response = PUT("/api/channels/telegram/bindings/" + bBindingId,
                 "application/json", body);
-        assertEquals(409, response.status.intValue());
+        assertAgentAlreadyBound(response);
     }
 
     @Test

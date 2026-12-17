@@ -148,7 +148,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         }
         // JCLAW-723: 1:1 agent<->binding privacy invariant — a second binding on
         // one agent would share its memory across WhatsApp numbers/owners.
-        rejectAgentAlreadyBound(agent, WhatsAppBinding::findByAgent, "WhatsApp", "agent_already_bound");
+        rejectAgentAlreadyBound(agent, WhatsAppBinding::findByAgent, "WhatsApp", ApiResponses.AGENT_ALREADY_BOUND);
 
         var binding = new WhatsAppBinding();
         binding.transport = transport;
@@ -208,7 +208,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         String ownerNumber = readOwnerNumber(body);
 
         applyPhoneNumberIdUpdate(binding, body);
-        applyAgentUpdate(binding, body, WhatsAppBinding::findByAgent, "WhatsApp", "agent_already_bound");
+        applyAgentUpdate(binding, body, WhatsAppBinding::findByAgent, "WhatsApp", ApiResponses.AGENT_ALREADY_BOUND);
         applyOptionalFieldUpdates(binding, body);
         if (body.has(KEY_OWNER_NUMBER)) binding.ownerNumber = ownerNumber;
         refuseCloudApiOnMain(binding.agent, binding.transport);

@@ -20,8 +20,13 @@ vi.mock('qrcode', () => ({
 }))
 
 // A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
-const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve() }))
+// With `qr` set, a QR poll sent then gets no response either, once the `qrGate` of that moment resolves; `qrPolls` counts them.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve(), qr: false, qrPolls: 0, qrGate: Promise.resolve() }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
+  if (unreachable.qr && url.endsWith('/qr')) {
+    unreachable.qrPolls++
+    return unreachable.qrGate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
+  }
   if (unreachable.save && url === '/api/channels/whatsapp/bindings' && opts?.method === 'POST') {
     unreachable.sent.push(opts.body)
     return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
@@ -61,6 +66,10 @@ let qrResponse: Record<string, unknown> = { bindingId: 7, transport: 'WHATSAPP_W
 // Counts QR poll hits so the "stops once paired" test can prove the interval
 // was torn down (no further polls after paired=true).
 let qrPollCount = 0
+// A status set here answers the QR poll with an error page instead of qrResponse; a poll sent while `qrHeld` is set
+// answers once it resolves. Each poll takes both as they were when it arrived.
+let qrFailure: number | null = null
+let qrHeld: Promise<void> | null = null
 let tailscaleResponse: Record<string, unknown> = {}
 let wireguardResponse: Record<string, unknown> = {}
 
@@ -69,9 +78,15 @@ registerEndpoint('/api/tailscale', () => tailscaleResponse)
 registerEndpoint('/api/wireguard', () => wireguardResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => bindingsResponse)
 // JCLAW-448: the QR-pairing poll endpoint. Path id varies; match the suffix.
-registerEndpoint('/api/channels/whatsapp/bindings/7/qr', () => {
+registerEndpoint('/api/channels/whatsapp/bindings/7/qr', async (event) => {
   qrPollCount++
-  return qrResponse
+  const failure = qrFailure
+  const answer = qrResponse
+  if (qrHeld) await qrHeld
+  if (failure === null) return answer
+  const { setResponseStatus } = await import('h3')
+  setResponseStatus(event, failure)
+  return '<html><body>Error</body></html>'
 })
 
 beforeEach(() => {
@@ -80,6 +95,11 @@ beforeEach(() => {
   bindingsResponse = []
   qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-abc' }
   qrPollCount = 0
+  qrFailure = null
+  qrHeld = null
+  unreachable.qr = false
+  unreachable.qrPolls = 0
+  unreachable.qrGate = Promise.resolve()
   tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
 })
@@ -365,6 +385,198 @@ describe('whatsapp WhatsApp-Web QR pairing (JCLAW-448)', () => {
     await nextTick()
     expect(c.find('[role="dialog"]').exists()).toBe(false)
     c.unmount()
+  })
+})
+
+describe('a QR poll that fails shows its request in the pairing panel (JF-1214)', () => {
+  const QR = '/api/channels/whatsapp/bindings/7/qr'
+  const IMG = 'img[alt="WhatsApp-Web pairing QR code"]'
+  const WEB = binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })
+  const panelAlerts = (c: VueWrapper) => c.findAll('[role="dialog"] [data-testid="api-error"]')
+  const panelAlertLines = (c: VueWrapper) => panelAlerts(c).map(a => a.findAll('p').map(p => p.text()))
+  const image = (c: VueWrapper) => c.find(IMG)
+  const pairButtons = (c: VueWrapper) => c.findAll('[aria-label="Pair binding"]')
+  // Requests, not polls: ofetch retries a GET once on a 500.
+  const requests = () => qrPollCount + unreachable.qrPolls
+
+  function held() {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { gate, release }
+  }
+
+  // The panel polls on an interval faked here, so vi.waitFor, which advances fake time as it retries, would add polls.
+  async function until(done: () => boolean) {
+    for (let i = 0; i < 50 && !done(); i++) await flushPromises()
+    await nextTick()
+  }
+
+  const mounted: VueWrapper[] = []
+  async function mount() {
+    const c = await mountSuspended(WhatsApp)
+    mounted.push(c)
+    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    return c
+  }
+
+  async function tick() {
+    await vi.advanceTimersByTimeAsync(2000)
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    mounted.splice(0).forEach(c => c.unmount())
+  })
+
+  it.each([
+    { label: 'gets no response', failure: 'unreachable', line: `[GET] "${QR}": <no response> fetch failed`, perPoll: 1 },
+    { label: 'is answered with a 500 page', failure: 500, line: `[GET] "${QR}": 500`, perPoll: 2 },
+  ] as const)('shows one line when the poll $label, keeps polling, and drops it once a poll succeeds', async ({ failure, line, perPoll }) => {
+    bindingsResponse = [WEB]
+    const c = await mount()
+    if (failure === 'unreachable') unreachable.qr = true
+    else qrFailure = failure
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => panelAlerts(c).length > 0)
+    expect(panelAlertLines(c)).toEqual([[line]])
+    expect(c.findAll('[data-testid="api-error"]')).toHaveLength(1)
+    expect(image(c).exists()).toBe(false)
+    expect(requests()).toBe(perPoll)
+
+    await tick()
+    await until(() => requests() === 2 * perPoll)
+    await flushPromises()
+    expect(requests()).toBe(2 * perPoll)
+    expect(panelAlertLines(c)).toEqual([[line]])
+
+    unreachable.qr = false
+    qrFailure = null
+    await tick()
+    await until(() => image(c).exists())
+    expect(requests()).toBe(2 * perPoll + 1)
+    expect(panelAlerts(c)).toHaveLength(0)
+    expect(image(c).attributes('src')).toBe('data:image/png;base64,STUBQR')
+  })
+
+  it('stops polling on a 404, says the binding no longer exists, and refreshes the list', async () => {
+    bindingsResponse = [WEB]
+    const c = await mount()
+    bindingsResponse = []
+    qrFailure = 404
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => c.find('[data-testid="pair-error"]').exists() && pairButtons(c).length === 0)
+    expect(c.find('[data-testid="pair-error"]').text()).toBe('This binding no longer exists.')
+    expect(panelAlerts(c)).toHaveLength(0)
+    expect(pairButtons(c)).toHaveLength(0)
+    expect(requests()).toBe(1)
+
+    await tick()
+    await tick()
+    await flushPromises()
+    expect(requests()).toBe(1)
+  })
+
+  it('keeps the last QR above the alert when a poll fails, and drops the alert when the same string comes back', async () => {
+    bindingsResponse = [WEB]
+    const c = await mount()
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => image(c).exists())
+
+    qrFailure = 500
+    await tick()
+    await until(() => panelAlerts(c).length > 0)
+    expect(panelAlertLines(c)).toEqual([[`[GET] "${QR}": 500`]])
+    expect(image(c).attributes('src')).toBe('data:image/png;base64,STUBQR')
+    expect(image(c).element.compareDocumentPosition(panelAlerts(c)[0]!.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    qrFailure = null
+    await tick()
+    await until(() => panelAlerts(c).length === 0)
+    expect(panelAlerts(c)).toHaveLength(0)
+    expect(image(c).attributes('src')).toBe('data:image/png;base64,STUBQR')
+  })
+
+  it('drops the alert when the panel is closed, and shows none on reopening before the new poll answers', async () => {
+    bindingsResponse = [WEB]
+    const c = await mount()
+    qrFailure = 500
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => panelAlerts(c).length > 0)
+    await c.findAll('[role="dialog"] button').find(b => b.text() === 'Cancel')!.trigger('click')
+    await nextTick()
+    expect(c.find('[role="dialog"]').exists()).toBe(false)
+
+    qrFailure = null
+    const answer = held()
+    qrHeld = answer.gate
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => requests() === 3)
+    expect(c.find('[role="dialog"]').exists()).toBe(true)
+    expect(panelAlerts(c)).toHaveLength(0)
+    expect(c.find('[role="dialog"]').text()).toContain('Waiting for a pairing code…')
+
+    answer.release()
+    await until(() => image(c).exists())
+    expect(panelAlerts(c)).toHaveLength(0)
+  })
+
+  it('drops the alert on a switch to another binding, and ignores the late failure of the first one\'s poll', async () => {
+    bindingsResponse = [WEB, binding({ id: 8, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const offOther = registerEndpoint('/api/channels/whatsapp/bindings/8/qr', () => ({ bindingId: 8, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-8' }))
+    try {
+      const c = await mount()
+      unreachable.qr = true
+      await pairButtons(c)[0]!.trigger('click')
+      await until(() => panelAlerts(c).length > 0)
+
+      const late = held()
+      unreachable.qrGate = late.gate
+      await tick()
+      expect(requests()).toBe(2)
+      unreachable.qr = false
+      unreachable.qrGate = Promise.resolve()
+      await pairButtons(c)[1]!.trigger('click')
+      await nextTick()
+      expect(c.find('[role="dialog"] h2').text()).toBe('Pair main')
+      expect(panelAlerts(c)).toHaveLength(0)
+      await until(() => image(c).exists())
+
+      late.release()
+      await flushPromises()
+      await flushPromises()
+      await nextTick()
+      expect(panelAlerts(c)).toHaveLength(0)
+      expect(image(c).exists()).toBe(true)
+    }
+    finally {
+      offOther()
+    }
+  })
+
+  it('sends no second request while a poll is held past the next tick, shows its QR when it answers, then polls again', async () => {
+    bindingsResponse = [WEB]
+    const c = await mount()
+    const slow = held()
+    qrHeld = slow.gate
+    await pairButtons(c)[0]!.trigger('click')
+    await until(() => requests() === 1)
+    await tick()
+    await tick()
+    await flushPromises()
+    expect(requests()).toBe(1)
+
+    qrHeld = null
+    slow.release()
+    await until(() => image(c).exists())
+    expect(image(c).attributes('src')).toBe('data:image/png;base64,STUBQR')
+    expect(panelAlerts(c)).toHaveLength(0)
+
+    await tick()
+    await until(() => requests() === 2)
+    expect(requests()).toBe(2)
   })
 })
 
@@ -865,7 +1077,7 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
     message: 'WhatsApp Cloud-API verification failed: (#100) Invalid parameter',
     template: {
       whatBroke: 'The channel provider rejected the credentials.',
-      whatToCheck: 'Check the phone number id, access token and app secret against the provider\'s console.',
+      whatToCheck: 'Check the phone number id and access token against the provider\'s console.',
       howToRetry: 'Correct the credentials and save again to re-verify.',
     },
   }
@@ -873,7 +1085,7 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
     UNVERIFIED,
     'WhatsApp Cloud-API verification failed: (#100) Invalid parameter',
     'What broke — The channel provider rejected the credentials.',
-    'What to check — Check the phone number id, access token and app secret against the provider\'s console.',
+    'What to check — Check the phone number id and access token against the provider\'s console.',
     'How to retry — Correct the credentials and save again to re-verify.',
   ]
   const PHONE_CONFLICT = {
@@ -918,6 +1130,11 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
   const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
   const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
   const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save' || b.text() === 'Saving…')!
+  const hint = (c: VueWrapper) => c.find('[data-testid="missing-credentials-hint"]')
+  const hintText = (c: VueWrapper) => (hint(c).exists() ? hint(c).text() || null : null)
+  const NEEDS_BOTH = 'Enter a phoneNumberId and an accessToken to save.'
+  const NEEDS_ID = 'Enter a phoneNumberId to save.'
+  const NEEDS_TOKEN = 'Enter an accessToken to save.'
 
   async function openCreate(c: VueWrapper) {
     await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
@@ -1048,6 +1265,37 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
     }
   })
 
+  it('says why the agent picked was refused when it already backs another binding', async () => {
+    const { sent, off } = stub(LIST, 'POST', refusing(409, {
+      type: 'error',
+      code: 'agent_already_bound',
+      message: 'Agent \'shop\' is already bound to another WhatsApp binding',
+      template: {
+        whatBroke: 'That agent already backs another binding on this channel.',
+        whatToCheck: 'An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+        howToRetry: 'Pick another agent, or first move that binding to another agent or delete it.',
+      },
+    }))
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCloudCreate(c)
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
+      expect(alertLines(c)).toEqual([
+        'Agent \'shop\' is already bound to another WhatsApp binding',
+        'What broke — That agent already backs another binding on this channel.',
+        'What to check — An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+        'How to retry — Pick another agent, or first move that binding to another agent or delete it.',
+      ])
+      expect(formTitle(c)).toBe('New binding')
+    }
+    finally {
+      off()
+    }
+  })
+
   it('replaces a verify refusal with the next save\'s refusal', async () => {
     const replies = [refusing(422, VERIFY_FAILED), refusing(409, PHONE_CONFLICT)]
     const { sent, off } = stub(LIST, 'POST', event => replies[sent.length - 1]!(event))
@@ -1167,11 +1415,14 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
       await saveButton(c).trigger('click')
       await vi.waitFor(() => expect(sent).toHaveLength(1))
       await c.find('[aria-label="Pair binding"]').trigger('click')
-      await vi.waitFor(() => expect(c.text()).toContain('Couldn\'t reach the pairing service — check server logs.'))
+      const panelAlert = () => c.findAll('[role="dialog"] [data-testid="api-error"]')
+      await vi.waitFor(() => expect(panelAlert()).toHaveLength(1))
+      expect(panelAlert()[0]!.findAll('p').map(p => p.text())).toEqual([`[GET] "${LIST}/40/qr": 502`])
       release()
       await vi.waitFor(() => expect(c.findAll('[aria-label="Edit binding"]')).toHaveLength(2))
       expect(formTitle(c)).toBeUndefined()
-      expect(alerts(c)).toHaveLength(0)
+      expect(alerts(c)).toHaveLength(1)
+      expect(panelAlert()).toHaveLength(1)
     }
     finally {
       release()
@@ -1209,16 +1460,28 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
       await nextTick()
     }
 
-    it('cannot be saved until a phone number id and an access token are given, when none is stored', async () => {
+    it('cannot be saved until a phone number id and an access token are given, when none is stored, and names each one missing', async () => {
       bindingsResponse = [binding({ id: 23, transport: 'WHATSAPP_WEB', phoneNumberId: null, hasAccessToken: false, hasAppSecret: false, hasVerifyToken: false, enabled: false })]
-      const c = await mountSuspended(WhatsApp)
-      await flushPromises()
-      await switchToCloud(c)
-      expect(saveButton(c).attributes('disabled')).toBeDefined()
-      await c.find('#binding-phone-number-id').setValue('phone-xyz')
-      expect(saveButton(c).attributes('disabled')).toBeDefined()
-      await c.find('#binding-access-token').setValue('tok')
-      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+      const { sent, off } = stub(`${LIST}/23`, 'PUT', () => binding({ id: 23, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await switchToCloud(c)
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_BOTH)
+        await c.find('#binding-phone-number-id').setValue('phone-xyz')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_TOKEN)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+        await c.find('#binding-access-token').setValue('tok')
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        expect(hintText(c)).toBeNull()
+      }
+      finally {
+        off()
+      }
     })
 
     it('cannot be saved on a stored access token alone until a phone number id is typed', async () => {
@@ -1227,8 +1490,10 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
       await flushPromises()
       await switchToCloud(c)
       expect(saveButton(c).attributes('disabled')).toBeDefined()
+      expect(hintText(c)).toBe(NEEDS_ID)
       await c.find('#binding-phone-number-id').setValue('phone-xyz')
       expect(saveButton(c).attributes('disabled')).toBeUndefined()
+      expect(hintText(c)).toBeNull()
     })
 
     it('saves on the stored credentials without sending the access token', async () => {
@@ -1249,21 +1514,210 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
       }
     })
 
-    it('stays savable with its phone number id field cleared, since a blank field keeps the stored one', async () => {
+    it('cannot be saved with its phone number id field cleared, though one is stored', async () => {
       bindingsResponse = [binding({ id: 27, transport: 'WHATSAPP_WEB', phoneNumberId: 'phone-123', hasAccessToken: true, enabled: false })]
-      const c = await mountSuspended(WhatsApp)
-      await flushPromises()
-      await switchToCloud(c)
-      await c.find('#binding-phone-number-id').setValue('')
-      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+      const { sent, off } = stub(`${LIST}/27`, 'PUT', () => binding({ id: 27, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await switchToCloud(c)
+        await c.find('#binding-phone-number-id').setValue('')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_ID)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+      }
+      finally {
+        off()
+      }
     })
 
-    it('leaves an edit that is no switch savable with nothing stored, as the server does', async () => {
+    it('cannot save an edit that is no switch while no phone number id or access token is stored or typed, and names both', async () => {
       bindingsResponse = [binding({ id: 26, phoneNumberId: null, hasAccessToken: false, enabled: false })]
+      const { sent, off } = stub(`${LIST}/26`, 'PUT', () => binding({ id: 26, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openEdit(c)
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_BOTH)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+        await c.find('#binding-phone-number-id').setValue('phone-xyz')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_TOKEN)
+        await c.find('#binding-access-token').setValue('tok')
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        expect(hintText(c)).toBeNull()
+      }
+      finally {
+        off()
+      }
+    })
+  })
+
+  describe('Save names the Cloud API credential it still needs (JF-1214)', () => {
+    it.each([
+      { label: 'neither credential', id: '', token: '', expected: NEEDS_BOTH },
+      { label: 'the access token alone', id: '', token: 'tok', expected: NEEDS_ID },
+      { label: 'the phone number id alone', id: 'phone-xyz', token: '', expected: NEEDS_TOKEN },
+      { label: 'a blank phone number id', id: '   ', token: 'tok', expected: NEEDS_ID },
+    ])('keeps Save disabled on a new binding with $label typed, says what is missing, and sends nothing', async ({ id, token, expected }) => {
+      const { sent, off } = stub(LIST, 'POST', () => binding({ id: 71, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openCreate(c)
+        await c.find('#binding-phone-number-id').setValue(id)
+        await c.find('#binding-access-token').setValue(token)
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(expected)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+      }
+      finally {
+        off()
+      }
+    })
+
+    it('names the missing credentials before an agent is picked, and drops the hint once both are typed', async () => {
       const c = await mountSuspended(WhatsApp)
       await flushPromises()
-      await openEdit(c)
-      expect(saveButton(c).attributes('disabled')).toBeUndefined()
+      await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+      await nextTick()
+      expect(hintText(c)).toBe(NEEDS_BOTH)
+      await c.find('#binding-phone-number-id').setValue('phone-xyz')
+      await c.find('#binding-access-token').setValue('tok')
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      expect(hintText(c)).toBeNull()
+    })
+
+    it('shows no hint on a WhatsApp-Web binding whose Save waits only for an agent', async () => {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+      await nextTick()
+      await c.find('#binding-transport').setValue('WHATSAPP_WEB')
+      expect(saveButton(c).attributes('disabled')).toBeDefined()
+      expect(hintText(c)).toBeNull()
+    })
+
+    it('cannot save a Cloud API edit with no access token stored until one is typed, then sends it', async () => {
+      bindingsResponse = [binding({ id: 29, hasAccessToken: false, enabled: false })]
+      const { sent, off } = stub(`${LIST}/29`, 'PUT', () => binding({ id: 29, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openEdit(c)
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_TOKEN)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+        await c.find('#binding-access-token').setValue('tok')
+        expect(hintText(c)).toBeNull()
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(sent).toHaveLength(1))
+        expect(sent).toEqual([{ agentId: 1, transport: 'CLOUD_API', phoneNumberId: 'phone-123', accessToken: 'tok' }])
+      }
+      finally {
+        off()
+      }
+    })
+
+    it('points each missing credential\'s input at the hint, a status region, and drops that once it is typed', async () => {
+      const ID_INPUT = '#binding-phone-number-id'
+      const TOKEN_INPUT = '#binding-access-token'
+      const describedBy = (c: VueWrapper, selector: string) => {
+        const ids = c.find(selector).attributes('aria-describedby')
+        return ids === undefined ? undefined : ids.split(' ').map(id => c.find(`#${id}`).text()).join(' ')
+      }
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await openCreate(c)
+      expect(hint(c).attributes('role')).toBe('status')
+      expect(describedBy(c, ID_INPUT)).toBe(NEEDS_BOTH)
+      expect(describedBy(c, TOKEN_INPUT)).toBe(NEEDS_BOTH)
+      expect(c.find(ID_INPUT).attributes('aria-invalid')).toBe('true')
+      expect(c.find(TOKEN_INPUT).attributes('aria-invalid')).toBe('true')
+
+      await c.find(ID_INPUT).setValue('phone-xyz')
+      expect(describedBy(c, ID_INPUT)).toBeUndefined()
+      expect(c.find(ID_INPUT).attributes('aria-invalid')).toBeUndefined()
+      expect(describedBy(c, TOKEN_INPUT)).toBe(NEEDS_TOKEN)
+      expect(c.find(TOKEN_INPUT).attributes('aria-invalid')).toBe('true')
+
+      await c.find(TOKEN_INPUT).setValue('tok')
+      expect(describedBy(c, ID_INPUT)).toBeUndefined()
+      expect(c.find(ID_INPUT).attributes('aria-invalid')).toBeUndefined()
+      expect(describedBy(c, TOKEN_INPUT)).toBeUndefined()
+      expect(c.find(TOKEN_INPUT).attributes('aria-invalid')).toBeUndefined()
+      expect(saveButton(c).attributes('aria-describedby')).toBeUndefined()
+    })
+
+    it('cannot save a Cloud API edit whose phone number id field is cleared, and sends nothing', async () => {
+      bindingsResponse = [binding({ id: 28, enabled: false })]
+      const { sent, off } = stub(`${LIST}/28`, 'PUT', () => binding({ id: 28, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openEdit(c)
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        expect(hintText(c)).toBeNull()
+        await c.find('#binding-phone-number-id').setValue('')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        expect(hintText(c)).toBe(NEEDS_ID)
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([])
+      }
+      finally {
+        off()
+      }
+    })
+  })
+
+  describe('an optional Cloud API setting cleared on edit (JF-1214)', () => {
+    const STORED = { templateName: 'assistant_reply', templateLanguage: 'en_US', defaultTarget: '+15551234567' }
+
+    it.each([
+      ['templateName', '#binding-template-name', ''],
+      ['templateLanguage', '#binding-template-language', ''],
+      ['defaultTarget', '#binding-default-target', '  '],
+    ])('sends "" for a stored %s whose field is cleared, and the others as stored', async (key, field, cleared) => {
+      bindingsResponse = [binding({ id: 61, ...STORED, enabled: false })]
+      const { sent, off } = stub(`${LIST}/61`, 'PUT', () => binding({ id: 61, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openEdit(c)
+        await c.find(field).setValue(cleared)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(sent).toHaveLength(1))
+        expect(sent).toEqual([{ agentId: 1, transport: 'CLOUD_API', phoneNumberId: 'phone-123', ...STORED, [key]: '' }])
+      }
+      finally {
+        off()
+      }
+    })
+
+    it('leaves a setting that was never stored out of the PUT', async () => {
+      bindingsResponse = [binding({ id: 62, enabled: false })]
+      const { sent, off } = stub(`${LIST}/62`, 'PUT', () => binding({ id: 62, enabled: false }))
+      try {
+        const c = await mountSuspended(WhatsApp)
+        await flushPromises()
+        await openEdit(c)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(sent).toHaveLength(1))
+        expect(sent).toEqual([{ agentId: 1, transport: 'CLOUD_API', phoneNumberId: 'phone-123' }])
+      }
+      finally {
+        off()
+      }
     })
   })
 
