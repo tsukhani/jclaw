@@ -28,7 +28,7 @@ beforeEach(() => {
   bus.handlers.length = 0
 })
 
-const asRow = (item: BackgroundItem): BackgroundRow => ({ ...item, key: `${item.kind}#${item.id}` })
+const asRow = (item: BackgroundItem): BackgroundRow => ({ ...item, address: null, key: `${item.kind}#${item.id}` })
 
 async function mountDetail(item: BackgroundItem) {
   const row = asRow(item)

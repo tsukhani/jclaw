@@ -37,6 +37,8 @@ export type BackgroundItem = z.infer<typeof BackgroundItemSchema>
 export interface BackgroundRow extends BackgroundItem {
   /** `<kind>#<id>`: ids are per kind. */
   key: string
+  /** A scrape's URL as the server names it, where `name` drops its scheme and "www."; null for every other kind. */
+  address: string | null
 }
 
 /** How long an ended row shows once it is in view, the pointer and focus elsewhere (M1 D48, F5). */
@@ -185,6 +187,19 @@ function displayName(item: BackgroundItem): string {
   return rest.replace(/^www\./i, '').replace(/^([^/?#]+)\/$/, '$1')
 }
 
+/**
+ * Where a scrape's shown name is cut (JF-798): the site, which never gives way, then the rest split at its middle, so
+ * the row can cut the first half at its end and the second at its start, and two scrapes of one site that differ at the
+ * end of their query read apart.
+ */
+export function scrapeNameParts(name: string): { site: string, head: string, tail: string } {
+  const siteEnd = name.search(/[/?#]/)
+  const site = siteEnd < 0 ? name : name.slice(0, siteEnd)
+  const rest = Array.from(name.slice(site.length))
+  const half = Math.ceil(rest.length / 2)
+  return { site, head: rest.slice(0, half).join(''), tail: rest.slice(half).join('') }
+}
+
 function endedLine(row: BackgroundRow): string {
   const word = ENDED_WORD[row.status] ?? row.status.toLowerCase()
   return row.status === 'FAILED' && row.outcome ? `${row.name} ${word}: ${row.outcome}` : `${row.name} ${word}`
@@ -280,7 +295,12 @@ export function useChatBackgroundWork(
       console.error('Failed to load background work:', e)
     }
     if (!listing || !latest.isCurrent(token) || conversationId.value !== convo) return
-    const withKey = (item: BackgroundItem): BackgroundRow => ({ ...item, name: displayName(item), key: `${item.kind}#${item.id}` })
+    const withKey = (item: BackgroundItem): BackgroundRow => ({
+      ...item,
+      name: displayName(item),
+      address: item.kind === 'SCRAPE' ? item.name : null,
+      key: `${item.kind}#${item.id}`,
+    })
     const nextRunning = listing.running.map(withKey)
     const nextEnded = listing.ended.map(withKey)
 

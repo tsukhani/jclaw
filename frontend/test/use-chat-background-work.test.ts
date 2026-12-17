@@ -9,6 +9,7 @@ import {
   ENDED_ROW_SHOWN_MS,
   formatElapsed,
   resetBackgroundWorkMemory,
+  scrapeNameParts,
   useChatBackgroundWork,
   type BackgroundItem,
   type ChatBackgroundWork,
@@ -132,6 +133,20 @@ describe('useChatBackgroundWork — the list', () => {
       'not a url',
       'https://research.test/',
     ])
+  })
+
+  it('keeps a scrape\'s whole address, scheme and "www." included, beside its shown name, and none for any other kind', async () => {
+    const agoda = 'https://www.agoda.com/search?city=penang&checkIn=2026-12-12'
+    serve(601, [{ ...crawl, name: agoda }, research, digest, hook], [bgEnded({ ...crawl, id: 6, name: 'http://held.test/' }, 'FAILED', 'FAILED', 'Blocked')])
+    const { api } = await mountWork(ref(601))
+
+    expect(api.running.value.map(r => [r.key, r.name, r.address])).toEqual([
+      ['SCRAPE#7', 'agoda.com/search?city=penang&checkIn=2026-12-12', agoda],
+      ['SUBAGENT#41', 'research', null],
+      ['TASK#12', 'nightly-digest', null],
+      ['CODING#418', 'Fix the cert-renewal hook', null],
+    ])
+    expect(api.ended.value.map(r => [r.key, r.name, r.address])).toEqual([['SCRAPE#6', 'held.test', 'http://held.test/']])
   })
 
   it('lists nothing and reads nothing while no conversation is open', async () => {
@@ -742,5 +757,32 @@ describe('useChatBackgroundWork — how an ended row leaves', () => {
     const { api } = await mountWork(ref(601))
 
     expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+  })
+})
+
+describe('scrapeNameParts — where a scrape\'s shown name is cut', () => {
+  it('keeps the site whole and splits the rest at its middle, the first half taking the odd character', () => {
+    expect(scrapeNameParts('agoda.com/search?city=penang&checkIn=2026-12-12&checkOut=2026-12-14')).toEqual({
+      site: 'agoda.com',
+      head: '/search?city=penang&checkIn=2',
+      tail: '026-12-12&checkOut=2026-12-14',
+    })
+    expect(scrapeNameParts('held.test/ab')).toEqual({ site: 'held.test', head: '/a', tail: 'b' })
+    expect(scrapeNameParts('held.test/abc')).toEqual({ site: 'held.test', head: '/a', tail: 'bc' })
+  })
+
+  it('ends the site at a query or a fragment as well as at a path', () => {
+    expect(scrapeNameParts('held.test?q=12')).toEqual({ site: 'held.test', head: '?q=', tail: '12' })
+    expect(scrapeNameParts('held.test#top')).toEqual({ site: 'held.test', head: '#t', tail: 'op' })
+  })
+
+  it('leaves nothing to cut for a site alone, and puts a one-character rest before the cut', () => {
+    expect(scrapeNameParts('held.test')).toEqual({ site: 'held.test', head: '', tail: '' })
+    expect(scrapeNameParts('held.test/')).toEqual({ site: 'held.test', head: '/', tail: '' })
+    expect(scrapeNameParts('')).toEqual({ site: '', head: '', tail: '' })
+  })
+
+  it('never splits a character that takes two UTF-16 units', () => {
+    expect(scrapeNameParts('held.test/\u{1D11E}a')).toEqual({ site: 'held.test', head: '/\u{1D11E}', tail: 'a' })
   })
 })

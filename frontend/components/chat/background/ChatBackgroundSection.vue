@@ -17,6 +17,7 @@ import { CheckCircleIcon, ClockIcon, ExclamationTriangleIcon, StopCircleIcon, St
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import ChatBackgroundDetail from '~/components/chat/background/ChatBackgroundDetail.vue'
+import ChatBackgroundName from '~/components/chat/background/ChatBackgroundName.vue'
 import {
   formatElapsed,
   KIND_WORD,
@@ -232,10 +233,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             class="w-4 h-4 shrink-0 text-fg-muted"
             aria-hidden="true"
           />
-          <span
-            data-testid="chat-background-name"
-            class="min-w-0 flex-1 truncate text-sm leading-5 text-fg-primary"
-          >{{ row.name }}</span>
+          <ChatBackgroundName :row="row" />
           <ChatShellTip
             v-if="expandable(row)"
             :text="toggleLabel(row)"
@@ -351,10 +349,10 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
               class="w-4 h-4 shrink-0 text-fg-muted"
               aria-hidden="true"
             />
-            <span
-              data-testid="chat-background-name"
-              class="min-w-0 flex-1 truncate text-sm leading-5 text-fg-primary"
-            ><span class="sr-only">{{ KIND_WORD[row.kind] }}: </span>{{ row.name }}</span>
+            <ChatBackgroundName
+              :row="row"
+              says-kind
+            />
           </div>
           <p
             v-if="OUTCOME[row.status]"

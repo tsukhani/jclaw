@@ -592,3 +592,118 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     expect(w.findAll('[data-testid="chat-background-expand"]')).toHaveLength(0)
   })
 })
+
+describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
+  const PENANG = 'https://www.agoda.com/search?city=penang&checkIn=2026-12-12&checkOut=2026-12-14'
+  const penang = bgItem({ kind: 'SCRAPE', id: 7, name: PENANG, agentName: 'bwapi', elapsedMs: 2_000 })
+  const nameOf = (w: VueWrapper, key: string) => row(w, key).find('[data-testid="chat-background-name"]')
+  const nameParts = (w: VueWrapper, key: string) => nameOf(w, key).findAll('[data-part]').map(p => [p.attributes('data-part'), p.text()])
+  const tips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+  async function settleTip() {
+    await new Promise(resolve => setTimeout(resolve, 150))
+    for (let i = 0; i < 20; i++) await flushPromises()
+  }
+
+  // jsdom lays nothing out, so this pins the parts and the classes that cut them; the review's browser run measures
+  // what shows in the 288 px and 320 px rails and the 390 px drawer.
+  it('cuts a scrape\'s name in the middle: its site whole, the rest\'s first half giving way at its end and its second half at its start', async () => {
+    serve([penang])
+    const w = await mountSection()
+    const name = nameOf(w, 'SCRAPE#7')
+
+    expect(name.text()).toBe('agoda.com/search?city=penang&checkIn=2026-12-12&checkOut=2026-12-14')
+    expect(nameParts(w, 'SCRAPE#7')).toEqual([
+      ['site', 'agoda.com'],
+      ['head', '/search?city=penang&checkIn=2'],
+      ['tail', '026-12-12&checkOut=2026-12-14'],
+    ])
+    expect(name.classes()).toEqual(expect.arrayContaining(['flex', 'min-w-0']))
+    expect(name.find('[data-part="site"]').classes()).toEqual(expect.arrayContaining(['shrink-0', 'max-w-full', 'truncate']))
+    expect(name.find('[data-part="head"]').classes()).toEqual(expect.arrayContaining(['min-w-0', 'truncate']))
+    expect(name.find('[data-part="tail"]').classes()).toEqual(expect.arrayContaining(['flex', 'min-w-0', 'justify-end', 'overflow-hidden']))
+    expect(name.find('[data-part="tail"] > span').classes()).toEqual(expect.arrayContaining(['shrink-0', 'whitespace-nowrap']))
+    expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').attributes('aria-label'))
+      .toBe('Stop agoda.com/search?city=penang&checkIn=2026-12-12&checkOut=2026-12-14')
+  })
+
+  it('keeps the end of each query, so two scrapes of one site that differ only there read apart', async () => {
+    serve([penang, bgItem({ kind: 'SCRAPE', id: 8, name: PENANG.replace('2026-12-14', '2026-12-16'), elapsedMs: 1_000 })])
+    const w = await mountSection()
+
+    expect([nameParts(w, 'SCRAPE#7')[2], nameParts(w, 'SCRAPE#8')[2]])
+      .toEqual([['tail', '026-12-12&checkOut=2026-12-14'], ['tail', '026-12-12&checkOut=2026-12-16']])
+  })
+
+  it('makes a scrape\'s name a tab stop whose tooltip gives its whole address on keyboard focus', async () => {
+    serve([penang])
+    const w = await mountSection()
+    const name = nameOf(w, 'SCRAPE#7')
+    expect([name.attributes('tabindex'), name.attributes('title')]).toEqual(['0', undefined])
+
+    ;(name.element as HTMLElement).focus()
+    await name.trigger('focus')
+
+    await vi.waitFor(() => expect(tips()).toEqual([PENANG]))
+  })
+
+  it('gives the whole address on mouse hover', async () => {
+    serve([penang])
+    const w = await mountSection()
+
+    nameOf(w, 'SCRAPE#7').element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await settleTip()
+
+    expect(tips()).toEqual([PENANG])
+  })
+
+  it('gives the whole address on a tap, since a touch neither hovers nor focuses', async () => {
+    serve([penang])
+    const w = await mountSection()
+
+    nameOf(w, 'SCRAPE#7').element.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
+    await settleTip()
+
+    expect(tips()).toEqual([PENANG])
+  })
+
+  it('does the same for a scrape that just ended, its kind still read first', async () => {
+    serve([], [bgEnded(penang, 'FAILED', 'FAILED', 'Blocked by a captcha after 3 pages')])
+    const w = await mountSection()
+    const name = nameOf(w, 'SCRAPE#7')
+
+    expect(name.text()).toBe('Scrape: agoda.com/search?city=penang&checkIn=2026-12-12&checkOut=2026-12-14')
+    expect(nameParts(w, 'SCRAPE#7')).toEqual([
+      ['site', 'agoda.com'],
+      ['head', '/search?city=penang&checkIn=2'],
+      ['tail', '026-12-12&checkOut=2026-12-14'],
+    ])
+    expect(name.attributes('tabindex')).toBe('0')
+
+    ;(name.element as HTMLElement).focus()
+    await name.trigger('focus')
+
+    await vi.waitFor(() => expect(tips()).toEqual([PENANG]))
+  })
+
+  it('shows a scrape named by its site alone whole, with nothing after it to cut', async () => {
+    serve([crawl])
+    const w = await mountSection()
+
+    expect(nameParts(w, 'SCRAPE#7')).toEqual([['site', 'held.test']])
+    expect(nameOf(w, 'SCRAPE#7').attributes('tabindex')).toBe('0')
+  })
+
+  it('leaves every other kind\'s name as it was: cut at its end, no tab stop and no tip', async () => {
+    serve([research, digest], [bgEnded(hook, 'STOPPED', 'KILLED', 'Stopped from the chat')])
+    const w = await mountSection()
+
+    for (const key of ['SUBAGENT#41', 'TASK#12', 'CODING#418']) {
+      const name = nameOf(w, key)
+      expect([key, name.attributes('tabindex'), name.findAll('[data-part]').length, name.classes('truncate')])
+        .toEqual([key, undefined, 0, true])
+    }
+    nameOf(w, 'TASK#12').element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await settleTip()
+    expect(tips()).toEqual([])
+  })
+})
