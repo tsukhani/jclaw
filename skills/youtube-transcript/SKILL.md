@@ -3,7 +3,7 @@ name: youtube-transcript
 description: >-
   Retrieve the transcript text from a YouTube video given a URL or video ID.
 metadata:
-  version: "1.0.5"
+  version: "1.0.6"
   author: main
   jclaw-icon: "📝"
   jclaw-tools: exec filesystem
@@ -46,7 +46,7 @@ When asked to retrieve a transcript from a YouTube video:
 3. **Deliver the result**
    - After `SAVED:`, the file is complete. Reply with a markdown link, `[VIDEO_ID-transcript.txt](<youtube-transcript/VIDEO_ID-transcript.txt>)`, and the line count. Do not read the file back, open it in parts or write any other file.
    - After `TOTAL:`, return the lines that follow it in chat, wrapped in a markdown code block.
-   - The transcript is the captions as fetched. Do not correct, clean up, re-time or summarize it unless the user asks for that.
+   - The transcript is the captions as fetched. Correct, clean up, re-time or summarize it only when the request in this conversation asks for that, as a prompt asking for a summary and key takeaways does. Preferences remembered from earlier conversations do not count as asking, so do not search earlier conversations or memories for a transcript format.
 
 4. **Error handling**
    - If the library or transcript fetch fails, report the error text concisely.
