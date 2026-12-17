@@ -48,7 +48,7 @@ class ApiErrorTemplatesTest extends UnitTest {
 
     @Test
     void anAgentAlreadyBoundRefusalSaysWhyAnAgentBacksOneBindingPerChannel() {
-        // The literal, not the constant: the Telegram and WhatsApp controllers send this code on the wire.
+        // The literal, not the constant: the Telegram, Slack and WhatsApp controllers send this code on the wire.
         var template = ErrorTemplates.forCode("agent_already_bound");
 
         assertEquals(List.of(

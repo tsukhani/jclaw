@@ -92,7 +92,7 @@ public final class ApiResponses {
     public static final String MODEL_IN_USE = "model_in_use";
 
     // Channel bindings.
-    /** 409 — the agent already backs another Telegram or WhatsApp binding; Slack sends {@link #CONFLICT}. */
+    /** 409 — the agent already backs another binding on the same channel (Telegram, Slack or WhatsApp). */
     public static final String AGENT_ALREADY_BOUND = "agent_already_bound";
     public static final String BOT_TOKEN_CONFLICT = "bot_token_conflict";
     public static final String PHONE_NUMBER_CONFLICT = "phone_number_conflict";

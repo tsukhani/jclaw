@@ -397,6 +397,19 @@ public final class SlackWebApi {
         if (botToken == null || botToken.isBlank()) {
             return new AuthTestResult(false, null, null, null, "missing bot token");
         }
+        return authTester.authTest(botToken);
+    }
+
+    /** Test seam: the {@code auth.test} call, swappable so tests count probes without the network —
+     *  mirrors {@link ScopeProber}. */
+    @FunctionalInterface
+    public interface AuthTester {
+        AuthTestResult authTest(String botToken);
+    }
+
+    static AuthTester authTester = SlackWebApi::authTestLive;
+
+    private static AuthTestResult authTestLive(String botToken) {
         try {
             var resp = slack.methods(botToken).authTest(r -> r);
             if (resp.isOk()) {

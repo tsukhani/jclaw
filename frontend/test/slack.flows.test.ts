@@ -408,6 +408,17 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
     'How to retry — Choose a different name, or edit the existing record instead of creating one.',
   ]
   const TOKEN_CONFLICT_MESSAGE = 'A binding with this bot token already exists'
+  const AGENT_BOUND_TEMPLATE = {
+    whatBroke: 'That agent already backs another binding on this channel.',
+    whatToCheck: 'An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+    howToRetry: 'Pick another agent, or first move that binding to another agent or delete it.',
+  }
+  const agentBoundLines = (message: string) => [
+    message,
+    'What broke — That agent already backs another binding on this channel.',
+    'What to check — An agent backs one binding per channel, so two bots or numbers never share its memory. Check which binding uses it.',
+    'How to retry — Pick another agent, or first move that binding to another agent or delete it.',
+  ]
   const CREATE_BODY = {
     agentId: 2,
     transport: 'HTTP',
@@ -525,14 +536,14 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
 
   it('shows the agent conflict when the agent was bound meanwhile', async () => {
     const message = 'Agent \'helper\' is already bound to another Slack binding'
-    const { sent, off } = stub(LIST, 'POST', refusing(409, { type: 'error', code: 'conflict', message, template: CONFLICT_TEMPLATE }))
+    const { sent, off } = stub(LIST, 'POST', refusing(409, { type: 'error', code: 'agent_already_bound', message, template: AGENT_BOUND_TEMPLATE }))
     try {
       const c = await mountPage()
       await openCreate(c)
       await saveButton(c).trigger('click')
       await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
       expect(sent).toEqual([CREATE_BODY])
-      expect(alertLines(c)).toEqual(conflictLines(message))
+      expect(alertLines(c)).toEqual(agentBoundLines(message))
       expect(formTitle(c)).toBe('New binding')
     }
     finally {
@@ -825,7 +836,7 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
       refusing(409, { type: 'error', code: 'conflict', message: TOKEN_CONFLICT_MESSAGE, template: CONFLICT_TEMPLATE }),
       async (event: H3Event) => {
         await second.gate
-        return refusing(409, { type: 'error', code: 'conflict', message: agentConflict, template: CONFLICT_TEMPLATE })(event)
+        return refusing(409, { type: 'error', code: 'agent_already_bound', message: agentConflict, template: AGENT_BOUND_TEMPLATE })(event)
       },
       () => {
         bindingsResponse = [created]
@@ -843,7 +854,7 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
       expect(alerts(c)).toHaveLength(0)
       second.release()
       await vi.waitFor(() => expect(alerts(c)).toHaveLength(1))
-      expect(alertLines(c)).toEqual(conflictLines(agentConflict))
+      expect(alertLines(c)).toEqual(agentBoundLines(agentConflict))
       await saveButton(c).trigger('click')
       await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
       expect(sent).toEqual([CREATE_BODY, CREATE_BODY, CREATE_BODY])

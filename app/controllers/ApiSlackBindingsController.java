@@ -154,7 +154,7 @@ public class ApiSlackBindingsController extends ApiBindingController {
         }
         // JCLAW-723: 1:1 agent<->binding privacy invariant — a second binding on
         // one agent would share its memory across Slack workspaces/owners.
-        rejectAgentAlreadyBound(agent, SlackBinding::findByAgent, "Slack", ApiResponses.CONFLICT);
+        rejectAgentAlreadyBound(agent, SlackBinding::findByAgent, "Slack", ApiResponses.AGENT_ALREADY_BOUND);
 
         var binding = new SlackBinding();
         binding.botToken = botToken;
@@ -197,7 +197,7 @@ public class ApiSlackBindingsController extends ApiBindingController {
         }
 
         boolean tokenChanged = applyBotTokenUpdate(binding, body);
-        applyAgentUpdate(binding, body, SlackBinding::findByAgent, "Slack", ApiResponses.CONFLICT);
+        applyAgentUpdate(binding, body, SlackBinding::findByAgent, "Slack", ApiResponses.AGENT_ALREADY_BOUND);
         applyOptionalFieldUpdates(binding, body);
         requireOwnerForMain(binding.agent, binding.ownerUserId);
         if (tokenChanged) cacheIdentity(binding);

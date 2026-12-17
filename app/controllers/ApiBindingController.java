@@ -26,11 +26,6 @@ import static controllers.BindingKeys.KEY_AGENT_ID;
  * identities (two bots / numbers / workspaces). Enforcing it in one place —
  * {@link #rejectAgentAlreadyBound} on create and {@link #applyAgentUpdate} on
  * update — keeps the guard from drifting between the three controllers.
- *
- * <p>The channel-specific error <em>code</em> and display <em>label</em> are
- * passed in so each controller's JSON error body stays byte-identical to what it
- * emitted before (Telegram/WhatsApp use {@code agent_already_bound}; Slack uses
- * the generic {@code conflict}).
  */
 public abstract class ApiBindingController extends Controller {
 
@@ -55,7 +50,8 @@ public abstract class ApiBindingController extends Controller {
      *
      * @param findByAgent  the channel's own {@code findByAgent} finder
      * @param channelLabel display name in the message, e.g. {@code "Telegram"}
-     * @param conflictCode the channel's error code for this conflict
+     * @param conflictCode {@link ApiResponses#AGENT_ALREADY_BOUND} from every channel; it stays a
+     *                     parameter until JF-889's edits to the callers land
      */
     protected static void rejectAgentAlreadyBound(Agent agent,
             Function<Agent, ? extends AgentBoundBinding> findByAgent,

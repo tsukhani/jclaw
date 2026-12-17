@@ -1,4 +1,5 @@
 import channels.ChannelTransport;
+import channels.SlackWebApi;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.SlackBinding;
@@ -6,10 +7,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.Tx;
 
+import java.lang.reflect.Field;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Functional HTTP tests for {@code ApiSlackBindingsController} (JCLAW-441).
@@ -28,6 +36,16 @@ import services.Tx;
  * at most once.
  */
 class ApiSlackBindingsControllerTest extends FunctionalTest {
+
+    private static final Field AUTH_TESTER_FIELD;
+    static {
+        try {
+            AUTH_TESTER_FIELD = SlackWebApi.class.getDeclaredField("authTester");
+            AUTH_TESTER_FIELD.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     @BeforeEach
     void setup() {
@@ -239,13 +257,60 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         // Privacy invariant: one agent → one binding (memory is scoped per agent
         // so re-binding would leak memories across workspaces).
         var agentId = seedAgent("shared-agent");
-        seedBinding(agentId, "xoxb-first");
+        var firstId = seedBinding(agentId, "xoxb-first");
         login();
         var body = """
                 {"botToken": "xoxb-second", "signingSecret": "s", "agentId": %d}
                 """.formatted(agentId);
-        assertEquals(409, POST("/api/channels/slack/bindings",
-                "application/json", body).status.intValue());
+        var sent = sendCountingAuthTests(() -> POST("/api/channels/slack/bindings", "application/json", body));
+        assertAgentAlreadyBound(sent.response(), "shared-agent");
+        assertEquals(List.of(Map.of(firstId, agentId), 0), List.of(agentIdByBindingId(), sent.authTests()),
+                "the refusal must save nothing and probe auth.test never");
+    }
+
+    /** The 409 an agent already backing a Slack binding gets, with that code's own template row. */
+    private static void assertAgentAlreadyBound(Http.Response response, String agentName) {
+        assertEquals(409, response.status.intValue());
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("agent_already_bound",
+                        "Agent '" + agentName + "' is already bound to another Slack binding",
+                        "That agent already backs another binding on this channel."),
+                List.of(body.get("code").getAsString(), body.get("message").getAsString(),
+                        body.getAsJsonObject("template").get("whatBroke").getAsString()));
+    }
+
+    /** Every Slack binding's agent id, by binding id. */
+    private static Map<Long, Long> agentIdByBindingId() {
+        return Tx.run(() -> {
+            List<SlackBinding> bindings = SlackBinding.findAll();
+            return bindings.stream().collect(Collectors.toMap(b -> b.id, b -> b.agent.id));
+        });
+    }
+
+    private record Sent(Http.Response response, int authTests) {}
+
+    /** Sends {@code request} with Slack's {@code auth.test} stubbed, counting the probes it made. */
+    private static Sent sendCountingAuthTests(Supplier<Http.Response> request) {
+        var calls = new AtomicInteger();
+        var live = swapAuthTester(token -> {
+            calls.incrementAndGet();
+            return new SlackWebApi.AuthTestResult(false, null, null, null, "invalid_auth");
+        });
+        try {
+            return new Sent(request.get(), calls.get());
+        } finally {
+            swapAuthTester(live);
+        }
+    }
+
+    private static SlackWebApi.AuthTester swapAuthTester(SlackWebApi.AuthTester next) {
+        try {
+            var previous = (SlackWebApi.AuthTester) AUTH_TESTER_FIELD.get(null);
+            AUTH_TESTER_FIELD.set(null, next);
+            return previous;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
@@ -337,13 +402,16 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     void updateConflictsOnReassignToAgentAlreadyBound() {
         var aId = seedAgent("a");
         var bId = seedAgent("b");
-        seedBinding(aId, "xoxb-AAA");
+        var aBindingId = seedBinding(aId, "xoxb-AAA");
         var bBindingId = seedBinding(bId, "xoxb-BBB");
         login();
         // Attempt to reassign binding B to agent A — A is already bound.
-        var response = PUT("/api/channels/slack/bindings/" + bBindingId,
-                "application/json", "{\"agentId\": %d}".formatted(aId));
-        assertEquals(409, response.status.intValue());
+        var sent = sendCountingAuthTests(() -> PUT("/api/channels/slack/bindings/" + bBindingId,
+                "application/json", "{\"agentId\": %d}".formatted(aId)));
+        assertAgentAlreadyBound(sent.response(), "a");
+        assertEquals(List.of(Map.of(aBindingId, aId, bBindingId, bId), 0),
+                List.of(agentIdByBindingId(), sent.authTests()),
+                "the refusal must leave binding B on its agent and probe auth.test never");
     }
 
     @Test
