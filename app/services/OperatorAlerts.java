@@ -229,9 +229,9 @@ public final class OperatorAlerts {
             restoreOnce();
             subject = RESTORED.get(name);
             if (subject == null) return;
-            // Deleted first: a delete that throws keeps the outage in memory, to end at its next sign of life, where a
-            // record left behind on its own would be restored and ended a second time after the next restart.
-            deleteRecord(name);
+            // Deleted first: a delete that fails keeps the outage, to end at its next sign of life, where a record left
+            // behind on its own would be restored and ended a second time after the next restart.
+            if (!deleteRecordOrLog(name, "its recovery waits for the next sign that it works")) return;
             RESTORED.remove(name);
             OUTAGES.remove(name);
         }
@@ -358,14 +358,19 @@ public final class OperatorAlerts {
 
     /**
      * Delete breaker {@code name}'s record, logging a delete that fails with {@code cost}, what the record left
-     * standing may do: thrown, it would cost a recovery message or a caller's MCP stop (JF-1088). The catch sits outside
-     * the delete's own transaction, so a database error dooms none of the caller's.
+     * standing may do: thrown, it would cost a recovery message, a caller's MCP stop (JF-1088) or the dependency checks
+     * after it (JF-1096). The catch sits outside the delete's own transaction, so a database error dooms none of the
+     * caller's.
+     *
+     * @return whether the record was deleted
      */
-    private static void deleteRecordOrLog(String name, String cost) {
+    private static boolean deleteRecordOrLog(String name, String cost) {
         try {
             deleteRecord(name);
+            return true;
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "The outage record of %s was not deleted, so %s: %s".formatted(name, cost, e));
+            return false;
         }
     }
 

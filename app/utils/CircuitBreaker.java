@@ -2,7 +2,8 @@ package utils;
 
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
-import play.Logger;
+import services.BreakerAlarms;
+import services.EventLogger;
 
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -493,8 +494,8 @@ public final class CircuitBreaker {
         try {
             target.accept(transition);
         } catch (RuntimeException e) {
-            Logger.warn(e, "Circuit breaker transition listener failed (%s -> %s)",
-                    transition.from(), transition.to());
+            EventLogger.warn(BreakerAlarms.CATEGORY, "Circuit breaker transition listener failed (%s -> %s): %s"
+                    .formatted(transition.from(), transition.to(), e), EventLogger.stackTrace(e));
         }
     }
 
@@ -504,7 +505,8 @@ public final class CircuitBreaker {
         try {
             target.run();
         } catch (RuntimeException e) {
-            Logger.warn(e, "Circuit breaker success listener failed");
+            EventLogger.warn(BreakerAlarms.CATEGORY, "Circuit breaker success listener failed: " + e,
+                    EventLogger.stackTrace(e));
         }
     }
 }

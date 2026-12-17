@@ -1,5 +1,6 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
@@ -342,13 +343,19 @@ class CircuitBreakerTest extends UnitTest {
     }
 
     @Test
-    void aThrowingListenerDoesNotBreakTheProtectedPath() {
+    void aThrowingListenerDoesNotBreakTheProtectedPathAndIsLoggedToTheEventLog() {
         var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
+        var blewUp = new IllegalStateException("listener blew up");
         cb.setTransitionListener(t -> {
-            throw new IllegalStateException("listener blew up");
+            throw blewUp;
         });
-        cb.recordFailure();
+
+        var events = EventLogger.captureForTest(cb::recordFailure);
+
         assertEquals(CircuitBreaker.State.OPEN, cb.state());
+        assertEquals(List.of("WARN CIRCUIT_BREAKER Circuit breaker transition listener failed (CLOSED -> OPEN):"
+                + " java.lang.IllegalStateException: listener blew up"), lines(events));
+        assertEquals(EventLogger.stackTrace(blewUp), events.getFirst().details(), "the failing frame is kept");
     }
 
     // --- success listener (JF-1074) -----------------------------------------
@@ -418,16 +425,25 @@ class CircuitBreakerTest extends UnitTest {
     }
 
     @Test
-    void aThrowingSuccessListenerDoesNotBreakTheProtectedPath() {
+    void aThrowingSuccessListenerDoesNotBreakTheProtectedPathAndIsLoggedToTheEventLog() {
         var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000));
+        var blewUp = new IllegalStateException("listener blew up");
         cb.setSuccessListener(() -> {
-            throw new IllegalStateException("listener blew up");
+            throw blewUp;
         });
 
-        cb.recordSuccess();
+        var events = EventLogger.captureForTest(cb::recordSuccess);
 
         assertEquals(CircuitBreaker.State.CLOSED, cb.state());
         assertEquals(1, cb.stats().samples());
+        assertEquals(List.of("WARN CIRCUIT_BREAKER Circuit breaker success listener failed:"
+                + " java.lang.IllegalStateException: listener blew up"), lines(events));
+        assertEquals(EventLogger.stackTrace(blewUp), events.getFirst().details(), "the failing frame is kept");
+    }
+
+    /** Each of {@code events} as level, category and message. */
+    private static List<String> lines(List<EventLogger.Captured> events) {
+        return events.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList();
     }
 
     // --- ops trip / reset ----------------------------------------------------

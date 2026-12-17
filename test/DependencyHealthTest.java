@@ -1,4 +1,5 @@
 import agents.ToolRegistry;
+import jakarta.persistence.PersistenceException;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import llm.routing.RouterPolicy;
@@ -788,6 +789,107 @@ class DependencyHealthTest extends UnitTest {
         assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + provider));
     }
 
+    // ----- JF-1096: a failure in one check costs only that check -----
+
+    @Test
+    void aRestoredOutageWhoseRecordCannotBeDeletedStandsLogsOnceAndTheNextCheckStillRunsThenTheNextRoundEndsIt() {
+        var provider = localProvider();
+        register(provider);
+        customAgent("dep-health-undeletable", provider, false);
+        var after = localProvider();
+        customAgent("dep-health-after-undeletable", after, false);
+        var breaker = LlmResilience.breakerName(provider);
+        breakers.add(breaker);
+        var subject = "LLM provider '" + provider + "'";
+        var http = client(chain -> reply(chain, 200, "{\"data\":[]}"));
+
+        var announced = sent(() -> HttpFactories.callWith(http, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            return null;
+        }));
+        restart(breaker);
+        var order = providerIds(List.of(provider, after));
+        var whileUndeletable = new ArrayList<OperatorAlerts.Sent>();
+        List<EventLogger.Captured> events;
+        OperatorAlerts.failRecordWritesForTest(true);
+        try {
+            events = EventLogger.captureForTest(() -> whileUndeletable.addAll(sent(() -> HttpFactories.callWith(http,
+                    () -> {
+                        round();
+                        return null;
+                    }))));
+        } finally {
+            OperatorAlerts.failRecordWritesForTest(false);
+        }
+        var recordWhileUndeletable = record(breaker);
+        var outageWhileUndeletable = OperatorAlerts.outageAnnounced(breaker);
+        var afterwards = sent(() -> HttpFactories.callWith(http, () -> {
+            round();
+            return null;
+        }));
+
+        assertEquals(1, announced.size(), "control: the breaker announced the outage before the restart: " + announced);
+        assertEquals(List.of("provider-" + provider, "provider-" + after), order,
+                "control: the restored provider's check runs first");
+        assertEquals(List.of("WARN OPERATOR_ALERT The outage record of " + breaker + " was not deleted, so its recovery"
+                + " waits for the next sign that it works: java.lang.IllegalStateException: the record was not deleted"
+                + " (test)"), checkLines(events));
+        assertEquals(List.of(), whileUndeletable);
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("provider-" + after), "the next check ran");
+        assertEquals(subject, recordWhileUndeletable);
+        assertTrue(outageWhileUndeletable, "the outage the delete could not end stands");
+        assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), afterwards);
+        assertNull(record(breaker));
+        assertFalse(OperatorAlerts.outageAnnounced(breaker));
+    }
+
+    @Test
+    void aCheckWhoseAlertCannotBeSentIsLoggedAndTheNextCheckStillRuns() {
+        ConfigService.set(DependencyHealth.STATE_KEY_PREFIX + "ffmpeg" + DependencyHealth.STATE_KEY_SUFFIX,
+                DependencyHealth.DOWN);
+        var order = ids();
+        PersistenceException unreadable;
+        List<EventLogger.Captured> events;
+        OperatorAlerts.failDestinationReadsForTest(true);
+        try {
+            unreadable = assertThrows(PersistenceException.class,
+                    () -> OperatorAlerts.onDependencyChanged("ffmpeg", DependencyHealth.FFMPEG_FEATURE, null));
+            events = EventLogger.captureForTest(this::round);
+        } finally {
+            OperatorAlerts.failDestinationReadsForTest(false);
+        }
+
+        assertEquals(List.of("ffmpeg", "ffprobe"), order.subList(0, 2), "control: ffprobe is checked after ffmpeg");
+        assertEquals(List.of("WARN dependency The check of ffmpeg did not finish: " + unreadable), checkLines(events));
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("ffprobe"), "the next check ran");
+    }
+
+    @Test
+    void aCheckWhoseStateCannotBeWrittenIsLoggedWithItsTraceAndTheNextCheckStillRuns() {
+        var stateKey = DependencyHealth.STATE_KEY_PREFIX + "ffmpeg" + DependencyHealth.STATE_KEY_SUFFIX;
+        var order = ids();
+        PersistenceException unwritable;
+        List<EventLogger.Captured> events;
+        ConfigService.failWritesForTest(stateKey);
+        try {
+            unwritable = assertThrows(PersistenceException.class,
+                    () -> ConfigService.set(stateKey, DependencyHealth.WORKING));
+            events = EventLogger.captureForTest(this::round);
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+
+        assertEquals(List.of("ffmpeg", "ffprobe"), order.subList(0, 2), "control: ffprobe is checked after ffmpeg");
+        assertEquals(List.of("WARN dependency The check of ffmpeg did not finish: " + unwritable), checkLines(events));
+        var details = events.stream().filter(e -> e.category().equals("dependency")).findFirst().orElseThrow().details();
+        var header = unwritable.toString();
+        assertEquals(header, details.lines().limit(header.lines().count()).collect(Collectors.joining("\n")),
+                "the details open with the exception the line names");
+        assertTrue(details.contains("\tat services.DependencyHealth.record("), "the failing frame is kept: " + details);
+        assertNull(DependencyHealth.state("ffmpeg"));
+        assertEquals(DependencyHealth.WORKING, DependencyHealth.state("ffprobe"), "the next check ran");
+    }
+
     // ----- every use of a local provider -----
 
     @Test
@@ -1238,6 +1340,12 @@ class DependencyHealthTest extends UnitTest {
 
     private static void failThrice(CircuitBreaker breaker) {
         for (int i = 0; i < 3; i++) breaker.recordFailure();
+    }
+
+    /** The lines among {@code events} a check that failed past its probe logs, each as level, category and message. */
+    private static List<String> checkLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> e.category().equals(OperatorAlerts.CATEGORY) || e.category().equals("dependency"))
+                .map(e -> e.level() + " " + e.category() + " " + e.message()).toList();
     }
 
     /** The stored record of breaker {@code name}'s announced outage: its subject, or null. */

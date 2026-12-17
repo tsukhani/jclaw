@@ -107,9 +107,20 @@ public final class DependencyHealth {
     private static final String PROVIDER_CHECK_PREFIX = "provider-";
     private static final Map<String, Integer> FAILURES_IN_A_ROW = new ConcurrentHashMap<>();
 
-    /** The job's work: probe each dependency whose feature is on, one after another, and record what each answers. */
+    /**
+     * The job's work: probe each dependency whose feature is on, one after another, and record what each answers. A
+     * check that fails past its probe, in recording its answer or sending its alert, is logged and costs no other
+     * check.
+     */
     public static void checkAll() {
-        for (var check : onChecks()) run(check);
+        for (var check : onChecks()) {
+            try {
+                run(check);
+            } catch (RuntimeException e) {
+                EventLogger.warn("dependency", "The check of %s did not finish: %s".formatted(check.name(), e),
+                        EventLogger.stackTrace(e));
+            }
+        }
     }
 
     /**

@@ -351,12 +351,16 @@ public class EventLogger {
      */
     public static void error(String category, @Nullable String agentId, @Nullable String channel, String message,
                              Throwable t) {
+        record(LEVEL_ERROR, category, agentId, channel, message, stackTrace(t));
+    }
+
+    /** The first {@link #MAX_TRACE_LINES} lines of {@code t}'s stack trace, as an event's details. */
+    public static String stackTrace(Throwable t) {
         var trace = new StringWriter();
         t.printStackTrace(new PrintWriter(trace));
         var lines = trace.toString().lines().toList();
-        var details = lines.size() <= MAX_TRACE_LINES ? String.join("\n", lines)
+        return lines.size() <= MAX_TRACE_LINES ? String.join("\n", lines)
                 : String.join("\n", lines.subList(0, MAX_TRACE_LINES)) + "\n\t... " + (lines.size() - MAX_TRACE_LINES) + " more";
-        record(LEVEL_ERROR, category, agentId, channel, message, details);
     }
 
     /** A StackOverflowError's trace runs to a thousand frames. */

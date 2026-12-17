@@ -53,6 +53,8 @@ class OperatorAlertsTest extends UnitTest {
 
     private static final String SUBJECT = "LLM provider 'flaky'";
     private static final Instant T0 = Instant.parse("2026-09-22T03:00:00Z");
+    /** What a restored outage whose record was not deleted costs while it stands (JF-1096). */
+    private static final String RECOVERY_WAITS = "its recovery waits for the next sign that it works";
 
     private final List<String> breakers = new ArrayList<>();
 
@@ -602,24 +604,51 @@ class OperatorAlertsTest extends UnitTest {
         var name = McpConnectionManager.BREAKER_PREFIX + server;
         var subject = "MCP server '" + server + "'";
 
+        var events = new ArrayList<EventLogger.Captured>();
+
         var sent = sentNaming(server, () -> {
             failThrice(McpConnectionManager.breaker(server));
             restart(name);
             new BreakerOutageRestoreJob().doJob();
-            OperatorAlerts.failRecordWritesForTest(true);
-            try {
-                var thrown = assertThrows(IllegalStateException.class, () -> McpConnectionManager.onConnected(server));
-                assertEquals("the record was not deleted (test)", thrown.getMessage());
-            } finally {
-                OperatorAlerts.failRecordWritesForTest(false);
-            }
+            withRecordWritesFailing(() -> events.addAll(EventLogger.captureForTest(
+                    () -> McpConnectionManager.onConnected(server))));
             assertEquals(subject, record(name));
             assertTrue(OperatorAlerts.outageAnnounced(name), "memory keeps the outage the delete could not end");
             McpConnectionManager.onConnected(server);
         });
 
+        assertEquals(List.of(notDeleted(name, RECOVERY_WAITS)), alertLines(events));
         assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), true),
                 new OperatorAlerts.Sent(reconnectedAfterRestart(server), true)), sent);
+        assertNull(record(name));
+    }
+
+    @Test
+    void aCallThatWorksWhileARestoredOutagesRecordCannotBeDeletedThrowsNothingSendsNothingAndTheNextOneEndsIt() {
+        var provider = provider();
+        var name = LlmResilience.breakerName(provider);
+        var subject = "LLM provider '" + provider + "'";
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var sent = sentNaming(provider, () -> {
+            failThrice(LlmResilience.breakerFor(provider));
+            restart(name);
+            new BreakerOutageRestoreJob().doJob();
+            withRecordWritesFailing(() -> events.addAll(EventLogger.captureForTest(() -> {
+                OperatorAlerts.onBreakerSucceeded(name);
+                LlmResilience.breakerFor(provider).recordSuccess();
+            })));
+            assertEquals(subject, record(name), "the record the delete left stands");
+            assertTrue(OperatorAlerts.outageAnnounced(name), "memory keeps the outage the delete could not end");
+            LlmResilience.breakerFor(provider).recordSuccess();
+        });
+
+        assertEquals(List.of(notDeleted(name, RECOVERY_WAITS), notDeleted(name, RECOVERY_WAITS)), alertLines(events),
+                "one line per attempt, the call through the breaker's success listener included");
+        assertEquals(List.of(), events.stream().filter(e -> e.category().equals(BreakerAlarms.CATEGORY)).toList(),
+                "nothing reached the breaker's listener catch");
+        assertEquals(List.of(new OperatorAlerts.Sent(outage(subject), false),
+                new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), false)), sent);
         assertNull(record(name));
     }
 

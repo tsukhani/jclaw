@@ -3,6 +3,7 @@ import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import jakarta.persistence.PersistenceException;
 import mcp.McpAllowlist;
 import mcp.McpClient;
 import mcp.McpConnectionManager;
@@ -375,15 +376,16 @@ class McpConnectionManagerTest extends UnitTest {
                 List<EventLogger.Captured> events;
                 try {
                     events = EventLogger.captureMatchingForTest(
-                            e -> e.message().startsWith("MCP server '" + name + "' connected, but"),
+                            e -> e.message().startsWith("The outage record of " + breaker + " ")
+                                    || e.message().startsWith("MCP server '" + name + "' connected, but"),
                             _ -> awaitFirstConnect(server));
                 } finally {
                     OperatorAlerts.failRecordWritesForTest(false);
                 }
 
-                assertEquals(List.of("WARN MCP_CONNECT MCP server '" + name + "' connected, but clearing its breaker"
-                                + " or ending its outage failed: java.lang.IllegalStateException: the record was not"
-                                + " deleted (test)"),
+                assertEquals(List.of("WARN OPERATOR_ALERT The outage record of " + breaker + " was not deleted, so its"
+                                + " recovery waits for the next sign that it works: java.lang.IllegalStateException:"
+                                + " the record was not deleted (test)"),
                         events.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
                 assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
                 assertNull(McpConnectionManager.lastError(name));
@@ -395,6 +397,43 @@ class McpConnectionManagerTest extends UnitTest {
             assertEquals(List.of(
                     new OperatorAlerts.Sent("JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true),
                     new OperatorAlerts.Sent(OperatorAlerts.restartRecoveryAlert(subject), true)), sent);
+        } finally {
+            McpConnectionManager.stop(name);
+        }
+    }
+
+    @Test
+    void aBootConnectWhoseRecoveryAlertCannotBeSentStaysConnectedAndLogsWhy() throws Exception {
+        var name = "unsendable-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var server = seedStdioServer(name, FIXTURE_SCRIPT);
+        // A connect torn down by the failure retries later than the test looks, so it cannot pass by reconnecting.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+
+        try {
+            alertsNaming(name, () -> {
+                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                CircuitBreakers.remove(breaker);
+                OperatorAlerts.restartForTest();
+                PersistenceException unreadable;
+                List<EventLogger.Captured> events;
+                OperatorAlerts.failDestinationReadsForTest(true);
+                try {
+                    unreadable = assertThrows(PersistenceException.class,
+                            () -> OperatorAlerts.onUnreadableCredentials(1), "control: the destination cannot be read");
+                    events = EventLogger.captureMatchingForTest(
+                            e -> e.message().startsWith("MCP server '" + name + "' connected, but"),
+                            _ -> awaitFirstConnect(server));
+                } finally {
+                    OperatorAlerts.failDestinationReadsForTest(false);
+                }
+
+                assertEquals(List.of("WARN MCP_CONNECT MCP server '" + name + "' connected, but clearing its breaker"
+                                + " or ending its outage failed: " + unreadable),
+                        events.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList());
+                assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+                assertNull(McpConnectionManager.lastError(name));
+            });
         } finally {
             McpConnectionManager.stop(name);
         }

@@ -19,7 +19,10 @@ import java.util.function.Consumer;
  */
 public final class BreakerAlarms {
 
-    /** Event-log category for every breaker transition, whichever subsystem owns the breaker. */
+    /**
+     * Event-log category for every breaker transition, whichever subsystem owns the breaker. A breaker listener that
+     * fails is logged under it at WARN too.
+     */
     public static final String CATEGORY = "CIRCUIT_BREAKER";
 
     private BreakerAlarms() {}
