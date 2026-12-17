@@ -2330,7 +2330,7 @@ class ApiChatControllerTest extends FunctionalTest {
     private static String describedHeldModel(HeldModel model) {
         return "Provider: " + model.provider + "\nContext window: 100K\nMax output: 4K\nThinking: not supported\n"
                 + "Vision: not supported\nAudio: not supported\nVideo: not supported\nTools: supported\n"
-                + "Pricing (per 1M tokens): input free, output free, cache read free, cache write free";
+                + "Pricing (per 1M tokens): unknown";
     }
 
     @Test
