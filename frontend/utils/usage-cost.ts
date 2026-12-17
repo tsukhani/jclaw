@@ -154,6 +154,19 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
   }
 }
 
+/**
+ * How a turn was priced when it ran (JF-1225). The backend records a price only when it has one, so a turn with neither
+ * field ran on a model the registry could not price. A configured model with no price entered records 0, as a locally
+ * hosted one does, and reads as free.
+ */
+export type UsagePricing = 'priced' | 'free' | 'unpriced'
+
+export function usagePricing(usage: MessageUsage): UsagePricing {
+  const prices = [usage.promptPrice, usage.completionPrice].filter((p): p is number => typeof p === 'number')
+  if (prices.length === 0) return 'unpriced'
+  return prices.some(p => p > 0) ? 'priced' : 'free'
+}
+
 /** Compact cost label, e.g. "$0.0049" or "< $0.0001". Returns null when pricing missing. */
 export function formatUsageCost(usage: MessageUsage): string | null {
   const b = computeUsageCostBreakdown(usage)
@@ -429,6 +442,8 @@ export interface FleetCostPerModel {
   modelId: string
   modelProvider?: string
   turnCount: number
+  /** Turns that ran with no recorded price ({@link usagePricing}); their cost is unknown, not 0. */
+  unpricedTurns: number
   total: number
   prompt: number
   completion: number
@@ -607,7 +622,8 @@ export function computeFleetCost(
     // Per-model. Use modelId as key, falling back to '(unknown)' for rows
     // that pre-date JCLAW-107's model-identity capture.
     const modelKey = usage.modelId ?? '(unknown)'
-    upsertAggregate(perModel, modelKey, t, () => ({ modelId: modelKey, modelProvider: usage.modelProvider, ...newCounters(t) }))
+    upsertAggregate(perModel, modelKey, t, () => ({ modelId: modelKey, modelProvider: usage.modelProvider, unpricedTurns: 0, ...newCounters(t) }))
+    if (usagePricing(usage) === 'unpriced') perModel.get(modelKey)!.unpricedTurns++
   }
 
   return {

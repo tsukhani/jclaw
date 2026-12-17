@@ -457,4 +457,34 @@ describe('ChatCostSection — CSV export', () => {
     expect(downloadName).toMatch(/^chat-cost_all-agents_all-channels_30d_\d{4}-\d{2}-\d{2}\.csv$/)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:jclaw-test')
   })
+
+  it('exports free models as free rows at 0 and a model with no recorded price with an empty cost (JF-1225)', async () => {
+    stubProviders([
+      { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+      { name: 'llama-cpp', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+    ])
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-06-01T00:00:00Z',
+      rows: [
+        costRow({ modelId: 'plain-model', modelProvider: 'openrouter', prompt: 1_000_000, completion: 0, promptPrice: 1.0, completionPrice: 0 }),
+        costRow({ modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp', prompt: 3000, completion: 200, promptPrice: 0, completionPrice: 0 }),
+        {
+          timestamp: '2026-06-25T13:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: JSON.stringify({ prompt: 400, completion: 40, total: 440, reasoning: 0, cached: 0, durationMs: 100,
+            modelId: 'mystery-model', modelProvider: 'openrouter' }),
+        },
+      ],
+    }))
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.attributes('title')?.includes('CSV'))!.trigger('click')
+    const lines = (await blobText(capturedBlob!)).split('\n')
+
+    expect(lines.slice(1)).toEqual([
+      'per-token,openrouter,plain-model,1,1.000000,1000000,0,0,0',
+      'per-token,openrouter,mystery-model,1,,400,40,0,0',
+      'free,llama-cpp,qwen4-35b-a3b,1,0.000000,3000,200,0,0',
+    ])
+  })
 })

@@ -10,6 +10,7 @@ import {
   formatStatCurrency,
   formatUsageCost,
   formatUsageCostTooltip,
+  usagePricing,
   listChannelsInRows,
   providerMetricRows,
   formatNanosDuration,
@@ -776,5 +777,42 @@ describe('formatNanosDuration (JCLAW-1158)', () => {
 
   it('splits a minute or more into minutes and seconds', () => {
     expect(formatNanosDuration(72_000_000_000)).toBe('1m 12s')
+  })
+})
+
+describe('usagePricing (JF-1225)', () => {
+  const usage = (prices: { promptPrice?: number, completionPrice?: number }) =>
+    ({ prompt: 100, completion: 50, total: 150, reasoning: 0, cached: 0, durationMs: 1, ...prices })
+
+  it('reads a turn with a price above 0 on either side as priced', () => {
+    expect(usagePricing(usage({ promptPrice: 0.5, completionPrice: 1 }))).toBe('priced')
+    expect(usagePricing(usage({ promptPrice: 0, completionPrice: 1 }))).toBe('priced')
+    expect(usagePricing(usage({ promptPrice: 0.01 }))).toBe('priced')
+  })
+
+  it('reads a turn whose recorded prices are all 0 as free', () => {
+    expect(usagePricing(usage({ promptPrice: 0, completionPrice: 0 }))).toBe('free')
+    expect(usagePricing(usage({ promptPrice: 0 }))).toBe('free')
+  })
+
+  it('reads a turn with no recorded price as unpriced, not free', () => {
+    expect(usagePricing(usage({}))).toBe('unpriced')
+  })
+})
+
+describe('computeFleetCost unpriced turns (JF-1225)', () => {
+  const row = (usageJson: object) => ({ timestamp: '2026-06-25T12:00:00Z', agentId: 1, channelType: 'web', usageJson: JSON.stringify(usageJson) })
+  const base = { prompt: 1_000_000, completion: 0, total: 1_000_000, reasoning: 0, cached: 0, durationMs: 1, modelId: 'm', modelProvider: 'p' }
+
+  it('counts per model the turns that ran with no recorded price, and none for priced or free turns', () => {
+    const b = computeFleetCost([
+      row({ ...base, promptPrice: 2, completionPrice: 0 }),
+      row({ ...base }),
+      row({ ...base }),
+      row({ ...base, modelId: 'local', promptPrice: 0, completionPrice: 0 }),
+    ], { agentId: null, channelType: null })
+
+    const byId = Object.fromEntries(b.perModel.map(m => [m.modelId, { turns: m.turnCount, unpriced: m.unpricedTurns, total: m.total }]))
+    expect(byId).toEqual({ m: { turns: 3, unpriced: 2, total: 2 }, local: { turns: 1, unpriced: 0, total: 0 } })
   })
 })

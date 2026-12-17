@@ -286,37 +286,82 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(modelHeader.find('svg').exists()).toBe(false)
   })
 
-  it('excludes zero-cost models from the per-model table', async () => {
-    // Operator's question is "which models cost what" — free-tier rows
-    // contribute nothing to that answer and are visual noise.
+  it('shows a model priced at 0 in the Free section at $0.00, apart from the per-token table and its total (JF-1225)', async () => {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',
       rows: [
-        // Paid: should appear
         { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat',
+          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat', prompt: 100, completion: 50,
             promptPrice: 3, completionPrice: 15 }) },
-        // Free-tier: should be filtered from the table
+        { timestamp: '2026-05-09T13:00:00Z', agentId: 2, channelType: 'web',
+          usageJson: makeUsage({ modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp', prompt: 2000, completion: 100,
+            promptPrice: 0, completionPrice: 0 }) },
+      ],
+    }))
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    await flushPromises()
+
+    const free = wrapper.find('[data-testid="chat-cost-free"]')
+    const cells = (tr: { findAll: (s: string) => { text: () => string }[] }) => tr.findAll('td').map(c => c.text())
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
+    expect(cells(free.find('tfoot tr'))).toEqual(['Total', '1', '2,000', '100', '0', '0', '$0.00'])
+    const card = free.find('[data-testid="free-provider-llama-cpp"]')
+    expect(card.find('.mt-0\\.5').text()).toBe('$0.00')
+    expect(card.find('.mt-1').text()).toBe('1 turn · 2K tokens')
+
+    expect(wrapper.findAll('[data-testid^="per-token-cost-"]').map(c => c.attributes('data-testid')))
+      .toEqual(['per-token-cost-gpt-4.1'])
+    const perTokenTotal = wrapper.findAll('tfoot tr').find(r => !free.element.contains(r.element))!
+    expect(cells(perTokenTotal).slice(0, 3)).toEqual(['Total', '1', '100'])
+    const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
+    expect(cells(combined).slice(0, 2)).toEqual(['2', '2,100'])
+  })
+
+  it('shows a model whose turns carried no recorded price in the per-token table, with — for its cost', async () => {
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-04-10T00:00:00Z',
+      rows: [
+        { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat', promptPrice: 3, completionPrice: 15 }) },
         { timestamp: '2026-05-09T13:00:00Z', agentId: 2, channelType: 'web',
           usageJson: JSON.stringify({
-            prompt: 100, completion: 50, total: 150, reasoning: 0,
-            cached: 0, durationMs: 100,
-            modelId: 'kimi-k2.5', modelProvider: 'ollama-cloud',
-            // No promptPrice / completionPrice — computeUsageCostBreakdown
-            // returns null, so total cost contribution is 0.
+            prompt: 100, completion: 50, total: 150, reasoning: 0, cached: 0, durationMs: 100,
+            modelId: 'kimi-k2.5', modelProvider: 'unknown-provider',
           }) },
       ],
     }))
-    const wrapper = await mountSuspended(ChatCostSection, {
-      props: { agents: STUB_AGENTS },
-    })
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
-    const text = wrapper.text()
-    expect(text).toContain('gpt-4.1')
-    expect(text).not.toContain('kimi-k2.5')
+
+    const cost = wrapper.find('[data-testid="per-token-cost-kimi-k2.5"]')
+    expect(cost.text()).toBe('—')
+    expect(cost.attributes('title')).toBe('1 of 1 turns ran with no recorded price, so their cost is unknown')
+    expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
   })
 
-  it('keeps free-tier turn count and tokens in the summary row', async () => {
+  it('shows the known part of a model\'s cost and says how many of its turns had no price', async () => {
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-04-10T00:00:00Z',
+      rows: [
+        { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: makeUsage({ modelId: 'gpt-4.1', modelProvider: 'custom-compat', prompt: 1_000_000, completion: 0,
+            promptPrice: 2, completionPrice: 8 }) },
+        { timestamp: '2026-05-09T13:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: JSON.stringify({
+            prompt: 100, completion: 50, total: 150, reasoning: 0, cached: 0, durationMs: 100,
+            modelId: 'gpt-4.1', modelProvider: 'custom-compat',
+          }) },
+      ],
+    }))
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    await flushPromises()
+
+    const cost = wrapper.find('[data-testid="per-token-cost-gpt-4.1"]')
+    expect(cost.text()).toBe('$2.0000')
+    expect(cost.attributes('title')).toBe('1 of 2 turns ran with no recorded price, so their cost is unknown')
+  })
+
+  it('keeps the turns and tokens of unpriced turns in the summary row', async () => {
     // Filter is display-layer only — the summary row above the breakdown
     // must answer "what happened in this window" comprehensively, including
     // free-tier activity. Operator looking at "Turns: 6" with only 1
@@ -352,54 +397,31 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(text).toContain('1,100')
   })
 
-  it('shows the all-free-tier empty state when no models contributed cost', async () => {
-    // Distinguished from "no data at all" — turns did happen, but the
-    // entire summary strip is suppressed (the section is about cost
-    // attribution; aggregating free-tier turns/tokens under "Total cost
-    // $0.00" was misleading). Only the empty-state message renders.
+  it('shows only the Free section, with a card per provider and a total, when every turn was free (JF-1225)', async () => {
+    const free = (modelId: string, modelProvider: string, prompt: number, completion: number) => ({
+      timestamp: '2026-05-09T12:00:00Z', agentId: 2, channelType: 'whatsapp',
+      usageJson: makeUsage({ modelId, modelProvider, prompt, completion, promptPrice: 0, completionPrice: 0 }),
+    })
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',
       rows: [
-        { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-          usageJson: JSON.stringify({
-            prompt: 100, completion: 50, total: 150, reasoning: 0,
-            cached: 0, durationMs: 100, modelId: 'kimi-k2.5',
-          }) },
+        free('qwen4-35b-a3b', 'llama-cpp', 1000, 50),
+        free('qwen4-35b-a3b', 'llama-cpp', 1000, 50),
+        free('google/gemma-4:free', 'openrouter', 500, 20),
       ],
     }))
-    const wrapper = await mountSuspended(ChatCostSection, {
-      props: { agents: STUB_AGENTS },
-    })
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
-    expect(wrapper.text()).toContain('All turns in this window were on free-tier models')
-    // Summary strip suppressed: no Total cost / Turns / Prompt tokens labels.
-    expect(wrapper.text()).not.toContain('Total cost')
-    expect(wrapper.text()).not.toContain('Prompt tokens')
-    // No per-model breakdown table either.
-    expect(wrapper.find('tbody tr').exists()).toBe(false)
-  })
 
-  it('disables CSV export when all data is free-tier', async () => {
-    // Same gating as the no-data state — there's nothing meaningful to
-    // export when no models contributed cost. Different from the
-    // already-tested no-data case (which has zero rows entirely).
-    registerEndpoint('/api/metrics/cost', () => ({
-      since: '2026-04-10T00:00:00Z',
-      rows: [
-        { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
-          usageJson: JSON.stringify({
-            prompt: 100, completion: 50, total: 150, reasoning: 0,
-            cached: 0, durationMs: 100, modelId: 'kimi-k2.5',
-          }) },
-      ],
-    }))
-    const wrapper = await mountSuspended(ChatCostSection, {
-      props: { agents: STUB_AGENTS },
-    })
-    await flushPromises()
-    const csvBtn = wrapper.findAll('button').find(b => b.attributes('title')?.includes('CSV'))
-    expect(csvBtn).toBeDefined()
-    expect(csvBtn!.attributes('disabled')).toBeDefined()
+    const section = wrapper.find('[data-testid="chat-cost-free"]')
+    expect(section.find('[data-testid="free-provider-llama-cpp"] .mt-1').text()).toBe('2 turns · 2K tokens')
+    expect(section.find('[data-testid="free-provider-openrouter"] .mt-1').text()).toBe('1 turn · 520 tokens')
+    expect(section.find('tfoot tr').findAll('td').map(c => c.text()))
+      .toEqual(['Total', '3', '2,500', '120', '0', '0', '$0.00'])
+    expect(wrapper.text()).not.toContain('Per-token')
+    expect(wrapper.text()).not.toContain('All turns in this window were on free-tier models')
+    const csvBtn = wrapper.findAll('button').find(b => b.attributes('title')?.includes('CSV'))!
+    expect(csvBtn.attributes('disabled')).toBeUndefined()
   })
 
   it('exposes refresh via defineExpose', async () => {

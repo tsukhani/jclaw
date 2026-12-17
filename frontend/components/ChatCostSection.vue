@@ -24,6 +24,7 @@ import {
   formatCostUsd,
   formatStatCurrency,
   listChannelsInRows,
+  usagePricing,
   type FleetCostBreakdown,
   type FleetCostFilter,
   type FleetCostPerModel,
@@ -250,12 +251,25 @@ function rowBillingProvider(r: FleetCostRow): string | undefined {
   return r.modelProvider
 }
 
+function isFreeRow(r: FleetCostRow): boolean {
+  try {
+    return usagePricing(JSON.parse(r.usageJson) as MessageUsage) === 'free'
+  }
+  catch {
+    return false
+  }
+}
+
 // Partition raw rows by modality. Rows whose provider doesn't match a
 // known SUBSCRIPTION provider fall into the per-token bucket — that covers
 // rows from registry-removed providers and any pre-JCLAW-280 rows where
-// the modality wasn't yet a concept.
+// the modality wasn't yet a concept. A non-subscription turn priced at 0
+// goes to the Free section instead (JF-1225).
 const perTokenRows = computed<FleetCostRow[]>(() =>
-  rows.value.filter(r => modalityByProvider.value.get(rowBillingProvider(r) ?? '') !== 'SUBSCRIPTION'),
+  rows.value.filter(r => modalityByProvider.value.get(rowBillingProvider(r) ?? '') !== 'SUBSCRIPTION' && !isFreeRow(r)),
+)
+const freeRows = computed<FleetCostRow[]>(() =>
+  rows.value.filter(r => modalityByProvider.value.get(rowBillingProvider(r) ?? '') !== 'SUBSCRIPTION' && isFreeRow(r)),
 )
 const subscriptionRows = computed<FleetCostRow[]>(() =>
   rows.value.filter(r => modalityByProvider.value.get(rowBillingProvider(r) ?? '') === 'SUBSCRIPTION'),
@@ -364,6 +378,42 @@ const perTokenBreakdown = computed<FleetCostBreakdown>(() =>
 // unfilteredSubscriptionBreakdown.
 const unfilteredPerTokenBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(perTokenRows.value, filter.value),
+)
+
+const freeBreakdown = computed<FleetCostBreakdown>(() =>
+  computeFleetCost(freeRows.value, filter.value),
+)
+const hasFreeData = computed(() => freeBreakdown.value.turnCount > 0)
+
+// Busiest first: with every cost at $0.00, turns are what tells the models apart.
+const freePerModel = computed<FleetCostPerModel[]>(() =>
+  [...freeBreakdown.value.perModel].sort((a, b) =>
+    b.turnCount - a.turnCount || modelLabel(a).localeCompare(modelLabel(b))),
+)
+
+const freeProviderCards = computed(() => {
+  const byProvider = new Map<string, { turns: number, tokens: number }>()
+  for (const m of freeBreakdown.value.perModel) {
+    const name = m.modelProvider ?? '(unknown)'
+    const entry = byProvider.get(name) ?? { turns: 0, tokens: 0 }
+    entry.turns += m.turnCount
+    entry.tokens += m.prompt + m.completion + m.reasoning
+    byProvider.set(name, entry)
+  }
+  return [...byProvider.entries()]
+    .map(([name, v]) => ({ name, displayName: PROVIDER_DISPLAY_NAMES[name] ?? name, ...v }))
+    .sort((a, b) => b.turns - a.turns || a.name.localeCompare(b.name))
+})
+
+const freeChartRows = computed(() =>
+  freePerModel.value.map(m => ({
+    label: modelLabel(m),
+    tokens: m.prompt + m.completion + m.reasoning,
+    turnCount: m.turnCount,
+  })).sort((a, b) => b.tokens - a.tokens),
+)
+const freeChartMaxTokens = computed(() =>
+  Math.max(1, ...freeChartRows.value.map(r => r.tokens)),
 )
 
 // Per-token provider rollup cards — total spend and average $/1M per
@@ -518,7 +568,7 @@ function onPerTokenChipClick(name: string) {
 // at least one subscription provider configured, so the standing fee
 // accrual is always surfaced even on weeks with no subscription-modality
 // activity. Per-token visibility is governed by the pre-existing
-// `hasPaidData` (defined below) which also gates the per-model table —
+// `hasPerTokenRows` (defined below) which also gates the per-model table —
 // keeping a single source of truth means the strip and the table can't
 // disagree about whether to render.
 const hasSubscriptionSection = computed(() => configuredSubscriptionProviders.value.length > 0)
@@ -529,11 +579,11 @@ const combinedTotal = computed(() => perTokenBreakdown.value.total + subscriptio
 // JCLAW-280: combined activity stats — sum the per-token and subscription
 // breakdowns so the footer can mirror the per-subsection strip layout
 // with grand totals across both modalities.
-const combinedTurns = computed(() => perTokenBreakdown.value.turnCount + subscriptionBreakdown.value.turnCount)
-const combinedPrompt = computed(() => perTokenBreakdown.value.prompt + subscriptionBreakdown.value.prompt)
-const combinedCompletion = computed(() => perTokenBreakdown.value.completion + subscriptionBreakdown.value.completion)
-const combinedReasoning = computed(() => perTokenBreakdown.value.reasoning + subscriptionBreakdown.value.reasoning)
-const combinedCached = computed(() => perTokenBreakdown.value.cached + subscriptionBreakdown.value.cached)
+const combinedTurns = computed(() => perTokenBreakdown.value.turnCount + subscriptionBreakdown.value.turnCount + freeBreakdown.value.turnCount)
+const combinedPrompt = computed(() => perTokenBreakdown.value.prompt + subscriptionBreakdown.value.prompt + freeBreakdown.value.prompt)
+const combinedCompletion = computed(() => perTokenBreakdown.value.completion + subscriptionBreakdown.value.completion + freeBreakdown.value.completion)
+const combinedReasoning = computed(() => perTokenBreakdown.value.reasoning + subscriptionBreakdown.value.reasoning + freeBreakdown.value.reasoning)
+const combinedCached = computed(() => perTokenBreakdown.value.cached + subscriptionBreakdown.value.cached + freeBreakdown.value.cached)
 
 const hasData = computed(() => breakdown.value.turnCount > 0)
 
@@ -580,21 +630,17 @@ function modelLabel(m: FleetCostPerModel): string {
   return m.modelProvider ? `${m.modelProvider}/${m.modelId}` : m.modelId
 }
 
-// Restrict the per-model breakdown to models that actually contributed
-// to per-token cost — operator's question is "which models cost what,"
-// not "what activity happened on free tiers." Subscription-provider rows
+// The per-token table's models: those that cost something, and those whose
+// cost is unknown because a turn ran with no recorded price, shown as "—".
+// Free turns have their own section (JF-1225). Subscription-provider rows
 // are excluded by sourcing from perTokenBreakdown rather than the whole
 // breakdown: their per-row "cost" is bundled into the monthly fee and
 // double-counting it here would inflate the totals.
-const paidPerModel = computed<FleetCostPerModel[]>(() =>
-  perTokenBreakdown.value.perModel.filter(m => m.total > 0),
+const perTokenTableModels = computed<FleetCostPerModel[]>(() =>
+  perTokenBreakdown.value.perModel.filter(m => m.total > 0 || m.unpricedTurns > 0),
 )
 
-// Distinguishes "no data at all in this window" from "all per-token data
-// was free-tier" — the second case needs its own empty-state message so
-// the operator isn't confused about why the table looks empty when the
-// summary row shows positive turn counts.
-const hasPaidData = computed(() => paidPerModel.value.length > 0)
+const hasPerTokenRows = computed(() => perTokenTableModels.value.length > 0)
 
 // Effective $/1M rate for a subscription card — fee re-expressed as a
 // per-token price so it lines up with how per-token providers quote. Two
@@ -620,7 +666,7 @@ function formatTokensCompact(tokens: number): string {
 }
 
 const sortedPerModel = computed<FleetCostPerModel[]>(() => {
-  const rows = [...paidPerModel.value]
+  const rows = [...perTokenTableModels.value]
   const dir = sortDir.value === 'asc' ? 1 : -1
   rows.sort((a, b) => {
     let cmp = 0
@@ -643,7 +689,7 @@ const sortedPerModel = computed<FleetCostPerModel[]>(() => {
   return rows
 })
 
-// JCLAW-280: subscription per-model breakdown. Distinct from `paidPerModel`
+// JCLAW-280: subscription per-model breakdown. Distinct from `perTokenTableModels`
 // because subscription rows have no per-row cost attribution (their cost
 // is the flat monthly fee surfaced in the strip above), so the table
 // drops the Cost column and shows only activity stats. Filters out
@@ -811,10 +857,10 @@ const subscriptionCards = computed(() =>
 
 // Chart geometry. Horizontal bars: one per agent (or per model in chart
 // view). Width is proportional to cost share. Inline SVG, no library.
-// Same paid-only filter as the table — chart visualizes cost contribution,
-// so zero-bars for free-tier rows would be visual noise.
+// Paid models only — the chart visualizes cost contribution, so a model
+// with no cost, or none known, would draw an empty bar.
 const chartRows = computed(() => {
-  // Scoped to per-token activity for the same reason paidPerModel is —
+  // Scoped to per-token activity for the same reason perTokenTableModels is —
   // subscription costs aren't attributable to individual models or agents.
   const paidModels = perTokenBreakdown.value.perModel.filter(m => m.total > 0)
   const paidAgents = perTokenBreakdown.value.perAgent.filter(a => a.total > 0)
@@ -983,7 +1029,21 @@ function exportCsv() {
       csvCell(m.modelProvider ?? ''),
       csvCell(m.modelId),
       m.turnCount.toString(),
-      m.total.toFixed(6),
+      m.unpricedTurns === m.turnCount ? '' : m.total.toFixed(6),
+      m.prompt.toString(),
+      m.completion.toString(),
+      m.reasoning.toString(),
+      m.cached.toString(),
+    ].join(','))
+  }
+
+  for (const m of freePerModel.value) {
+    lines.push([
+      'free',
+      csvCell(m.modelProvider ?? ''),
+      csvCell(m.modelId),
+      m.turnCount.toString(),
+      (0).toFixed(6),
       m.prompt.toString(),
       m.completion.toString(),
       m.reasoning.toString(),
@@ -1040,7 +1100,7 @@ defineExpose({ refresh })
           Chat Cost
         </h2>
         <div
-          v-if="hasPaidData || subscriptionChartRows.length > 0"
+          v-if="hasPerTokenRows || subscriptionChartRows.length > 0 || hasFreeData"
           class="inline-flex items-center border border-border overflow-hidden"
           role="tablist"
           aria-label="Chat cost view"
@@ -1134,7 +1194,7 @@ defineExpose({ refresh })
         <button
           type="button"
           class="inline-flex items-center gap-1 text-fg-muted hover:text-fg-strong transition-colors p-1 disabled:opacity-40 disabled:cursor-not-allowed"
-          :disabled="!hasPaidData && !hasSubscriptionSection"
+          :disabled="!hasPerTokenRows && !hasSubscriptionSection && !hasFreeData"
           title="Export per-model breakdown to CSV"
           @click="exportCsv"
         >
@@ -1209,7 +1269,7 @@ defineExpose({ refresh })
         <div
           v-if="hasSubscriptionSection"
           class="mt-6 mb-6"
-          :class="hasPaidData || hasSubscriptionRows
+          :class="hasPerTokenRows || hasSubscriptionRows
             ? 'border-b border-border'
             : ''"
         >
@@ -1550,11 +1610,11 @@ defineExpose({ refresh })
         </div>
 
         <!-- JCLAW-280: per-token subsection. Header + (table OR chart based
-             on the view toggle). Rendered only when paid per-token activity
-             exists in the window. Subscription-provider turns are excluded
-             by sourcing from perTokenBreakdown. -->
+             on the view toggle). Rendered only when per-token activity,
+             priced or unpriced, exists in the window. Subscription and free
+             turns are excluded by sourcing from perTokenBreakdown. -->
         <div
-          v-if="hasPaidData"
+          v-if="hasPerTokenRows"
           class="border-b border-border"
         >
           <div class="px-4 pt-3 pb-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
@@ -1612,10 +1672,10 @@ defineExpose({ refresh })
           <!--
             Per-model breakdown table. Click any header cell to sort by that
             column; click again to flip direction. Active column shows a
-            chevron in its sort direction. Default: Cost descending. Free-tier
-            models (total === 0) are filtered out to keep the table focused
-            on cost contributors. tfoot Total row carries the column sums and
-            the cost grand total for this modality.
+            chevron in its sort direction. Default: Cost descending. A model
+            whose turns carried no price shows "—" for cost; free models are
+            in the Free section below. tfoot Total row carries the column sums
+            and the cost grand total for this modality.
           -->
           <div
             v-if="view === 'table'"
@@ -1710,8 +1770,12 @@ defineExpose({ refresh })
                   <td class="px-3 py-2 text-right font-mono text-yellow-700 dark:text-yellow-400">
                     {{ m.cached.toLocaleString() }}
                   </td>
-                  <td class="px-3 py-2 text-right font-mono text-emerald-700 dark:text-emerald-400">
-                    {{ formatCostUsd(m.total) }}
+                  <td
+                    class="px-3 py-2 text-right font-mono text-emerald-700 dark:text-emerald-400"
+                    :title="m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.turnCount} turns ran with no recorded price, so their cost is unknown` : undefined"
+                    :data-testid="`per-token-cost-${m.modelId}`"
+                  >
+                    {{ m.unpricedTurns === m.turnCount ? '—' : formatCostUsd(m.total) }}
                   </td>
                 </tr>
               </tbody>
@@ -1784,15 +1848,149 @@ defineExpose({ refresh })
           </div>
         </div>
 
-        <!-- All-free-tier empty state. Only rendered when no paid per-token
-             activity AND no subscription activity exist — both subsections
-             are suppressed because their aggregates would all be free-tier
-             counts under a cost-attribution section. -->
+        <!-- JF-1225: turns priced at 0, such as a locally hosted model or a
+             free cloud model. Reported at $0.00 so their activity is shown;
+             the chart sizes bars by tokens, since every cost is zero. -->
         <div
-          v-if="!hasPaidData && !hasSubscriptionSection"
-          class="px-4 py-6 text-center text-sm text-fg-muted"
+          v-if="hasFreeData"
+          class="border-b border-border"
+          data-testid="chat-cost-free"
         >
-          All turns in this window were on free-tier models — no cost to attribute.
+          <div class="px-4 pt-3 pb-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
+            Free
+          </div>
+          <div class="px-4 pb-3 flex flex-wrap gap-2">
+            <div
+              v-for="p in freeProviderCards"
+              :key="p.name"
+              class="border border-border bg-muted/20 min-w-[9rem] text-left flex items-stretch"
+              :data-testid="`free-provider-${p.name}`"
+            >
+              <div
+                class="w-1.5 shrink-0"
+                :class="providerSwatchColor(p.name)"
+              />
+              <div class="px-3 py-2 flex-1">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
+                  {{ p.displayName }}
+                </div>
+                <div class="mt-0.5 font-mono text-sm text-fg-primary">
+                  {{ formatCostUsd(0) }}
+                </div>
+                <div class="mt-1 font-mono text-xs text-fg-muted">
+                  {{ p.turns.toLocaleString() }} {{ p.turns === 1 ? 'turn' : 'turns' }} · {{ formatTokensCompact(p.tokens) }} tokens
+                </div>
+              </div>
+            </div>
+          </div>
+          <div
+            v-if="view === 'table'"
+            class="overflow-x-auto border-t border-border"
+          >
+            <table class="w-full min-w-[42rem] text-xs table-fixed">
+              <thead class="text-fg-muted bg-muted/20">
+                <tr>
+                  <th
+                    scope="col"
+                    class="text-left px-4 py-2 font-medium w-1/4"
+                  >
+                    Model
+                  </th>
+                  <th
+                    v-for="label in ['Turns', 'Prompt', 'Completion', 'Reasoning', 'Cached', 'Cost']"
+                    :key="label"
+                    scope="col"
+                    class="text-right px-3 py-2 font-medium"
+                  >
+                    {{ label }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="m in freePerModel"
+                  :key="m.modelId"
+                  class="border-t border-border"
+                >
+                  <td class="px-4 py-2 font-mono text-fg-primary">
+                    <span
+                      v-if="m.modelProvider"
+                      class="text-fg-muted"
+                    >{{ m.modelProvider }}/</span>{{ m.modelId }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-primary">
+                    {{ m.turnCount.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ m.prompt.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ m.completion.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ m.reasoning.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-yellow-700 dark:text-yellow-400">
+                    {{ m.cached.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                    {{ formatCostUsd(0) }}
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr class="bg-muted/30 border-t border-border">
+                  <td class="px-4 py-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
+                    Total
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-primary">
+                    {{ freeBreakdown.turnCount.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ freeBreakdown.prompt.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ freeBreakdown.completion.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-fg-muted">
+                    {{ freeBreakdown.reasoning.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-yellow-700 dark:text-yellow-400">
+                    {{ freeBreakdown.cached.toLocaleString() }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                    {{ formatCostUsd(0) }}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div
+            v-else
+            class="px-4 py-3 border-t border-border grid items-center gap-x-3 gap-y-1.5 text-xs grid-cols-[minmax(0,1fr)_minmax(0,3fr)_auto]"
+          >
+            <template
+              v-for="r in freeChartRows"
+              :key="r.label"
+            >
+              <div
+                class="font-mono text-fg-primary truncate"
+                :title="r.label"
+              >
+                {{ r.label }}
+              </div>
+              <div class="relative h-5 bg-muted/30 border border-border overflow-hidden">
+                <div
+                  class="h-full bg-sky-500/30"
+                  :style="{ width: ((r.tokens / freeChartMaxTokens) * 100).toFixed(2) + '%' }"
+                />
+              </div>
+              <div class="font-mono text-fg-muted tabular-nums shrink-0">
+                {{ formatTokensCompact(r.tokens) }} tokens
+                <span>· {{ r.turnCount }}t</span>
+              </div>
+            </template>
+          </div>
         </div>
 
         <!-- JCLAW-280: combined total — rendered at the very bottom as a
@@ -1810,7 +2008,7 @@ defineExpose({ refresh })
              Shown whenever there is per-token spend or a subscription bill,
              so a window with no usage still totals what is paid. -->
         <div
-          v-if="hasPaidData || hasSubscriptionRows"
+          v-if="hasPerTokenRows || hasSubscriptionRows || hasFreeData"
           class="overflow-x-auto pt-6 bg-muted/50"
         >
           <table class="w-full min-w-[42rem] text-xs table-fixed">
