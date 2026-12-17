@@ -15,6 +15,7 @@ import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import org.hibernate.engine.spi.SessionImplementor;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.transcription.PendingTranscripts;
@@ -43,7 +44,10 @@ public class ConversationService {
     /** JF-136: conversations marked as having read outside text since boot; never pruned, since an id is never reused. */
     private static final Set<Long> READ_OUTSIDE = ConcurrentHashMap.newKeySet();
 
-    /** Rows {@link #countLater} saw saved, by conversation, until that conversation's next {@link #countRows}. */
+    /**
+     * Rows {@link #countLater} saw saved, by conversation, until {@link #takeUncounted} takes them for that
+     * conversation's next {@link #countRows} or append.
+     */
     private static final ConcurrentHashMap<Long, Integer> UNCOUNTED = new ConcurrentHashMap<>();
 
     /** Written by a clean stop that owed no count, so the next boot skips {@link #recountMessages} (JF-1087). */
@@ -52,7 +56,7 @@ public class ConversationService {
     /** Guards every merge into and take from {@link #UNCOUNTED}, {@link #countsInFlight} and {@link #countsSealed}. */
     private static final Object COUNT_LOCK = new Object();
 
-    /** {@link #countRows} calls holding rows they took from {@link #UNCOUNTED} until their transaction ends. */
+    /** {@link #takeUncounted} calls holding rows they took from {@link #UNCOUNTED} until their transaction ends. */
     private static int countsInFlight;
 
     /** Set once {@link #sealMessageCounts} found no count owed: from then on every merge deletes its marker. */
@@ -433,6 +437,11 @@ public class ConversationService {
 
     /** Save {@code msg}, filled in but for its conversation, as {@code conversation}'s newest row. */
     private static Message append(Conversation conversation, Message msg) {
+        return append(conversation, msg, null);
+    }
+
+    /** {@link #append(Conversation, Message)}, a first preview taken from {@code previewWords} when non-null. */
+    private static Message append(Conversation conversation, Message msg, @Nullable String previewWords) {
         msg.conversation = conversation;
         // JCLAW-267: stamp the inline-subagent-run marker on every message
         // persisted during an inline-mode child run so the chat UI can fold
@@ -442,24 +451,64 @@ public class ConversationService {
         msg.subagentRunId = INLINE_SUBAGENT_RUN_ID.get();
         msg.save();
 
-        countRows(conversation, 1);
         var role = MessageRole.fromValue(msg.role);
         var content = role == MessageRole.USER ? operatorWords(msg) : msg.content;
-        if (role == MessageRole.USER && content != null && conversation.preview == null) {
-            conversation.preview = previewOf(content);
-        }
-
         // Only user and final-assistant rows move the last activity: a tool round's rows leave updatedAt alone.
         if (role == MessageRole.USER || (role == MessageRole.ASSISTANT && content != null)) {
-            touch(conversation);
+            var words = previewWords != null ? previewWords : content;
+            var firstPreview = role == MessageRole.USER && words != null && conversation.preview == null
+                    ? previewOf(words) : null;
+            countActivity(conversation, firstPreview);
+        } else {
+            countRows(conversation, 1);
         }
-
         return msg;
     }
 
     /**
-     * Saves {@code conversation} with its last activity now, as a request, a reply or a notice moves it. The count is
-     * no column a save writes, so a copy with nothing else changed would save nothing.
+     * Counts a row, with those {@link #countLater} left, moves the last activity, and sets {@code preview} when
+     * non-null, in one UPDATE (JF-1098).
+     */
+    private static void countActivity(Conversation conversation, @Nullable String preview) {
+        int by = withUncounted(conversation.id, 1);
+        var now = AppClock.now();
+        var update = JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by,"
+                        + " c.updatedAt = :now" + (preview != null ? ", c.preview = :preview" : "")
+                        + " WHERE c.id = :id")
+                .setParameter("by", by).setParameter("now", now).setParameter("id", conversation.id);
+        if (preview != null) update.setParameter("preview", preview);
+        update.executeUpdate();
+
+        conversation.messageCount += by;
+        conversation.updatedAt = now;
+        if (preview != null) conversation.preview = preview;
+        markWritten(conversation, preview != null);
+    }
+
+    /**
+     * Records the copy's {@code updatedAt}, and its preview when {@code preview}, as written, so its later save does
+     * not write them again. Only those: a field the caller set and has yet to save stays its to save, as a side's start
+     * saves the fields it set after appending the exchange it continues, since {@code Conversation} has no bytecode
+     * dirty tracking and no {@code CustomEntityDirtinessStrategy} is configured, either of which {@code postUpdate}
+     * would clear.
+     */
+    private static void markWritten(Conversation conversation, boolean preview) {
+        var entry = JPA.em().unwrap(SessionImplementor.class).getPersistenceContextInternal().getEntry(conversation);
+        // A copy the persistence context does not hold, or holds read-only, is never dirty-checked.
+        if (entry == null) return;
+        var loaded = entry.getLoadedState();
+        if (loaded == null) return;
+        var persister = entry.getPersister();
+        var state = loaded.clone();
+        state[persister.findAttributeMapping("updatedAt").getStateArrayPosition()] = conversation.updatedAt;
+        if (preview) state[persister.findAttributeMapping("preview").getStateArrayPosition()] = conversation.preview;
+        entry.postUpdate(conversation, state, null);
+    }
+
+    /**
+     * Saves {@code conversation} with its last activity now, as a subagent's announce moves it: a request or a reply
+     * moves it in its append's own UPDATE. The count is no column a save writes, so a copy with nothing else changed
+     * would save nothing.
      */
     public static void touch(Conversation conversation) {
         conversation.updatedAt = AppClock.now();
@@ -479,13 +528,18 @@ public class ConversationService {
      * @return how far it moved the count: {@code rows} plus the rows {@link #countLater} left
      */
     public static int countRows(long conversationId, int rows) {
-        // Every append comes through here, so it takes the lock only when there are rows to take.
-        int by = UNCOUNTED.containsKey(conversationId) ? rows + takeUncounted(conversationId) : rows;
+        int by = withUncounted(conversationId, rows);
         if (by != 0) {
             JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by WHERE c.id = :id")
                     .setParameter("by", by).setParameter("id", conversationId).executeUpdate();
         }
         return by;
+    }
+
+    /** {@code rows} plus the rows {@link #countLater} left for the conversation, taken by {@link #takeUncounted}. */
+    private static int withUncounted(long conversationId, int rows) {
+        // Every append comes through here, so it takes the lock only when there are rows to take.
+        return UNCOUNTED.containsKey(conversationId) ? rows + takeUncounted(conversationId) : rows;
     }
 
     /**
@@ -511,8 +565,9 @@ public class ConversationService {
     /**
      * Counts a row saved into {@code conversationId} by a writer that must not wait on the conversation's row lock: a
      * turn's transaction can hold it while the writer runs on one of the turn's tool calls' threads (JF-136). The
-     * conversation's next {@link #countRows} adds the row, once the transaction that saved it commits; call this inside
-     * that transaction. A restart before then leaves it to {@link #recountMessages}.
+     * conversation's next {@link #countRows}, or next row an append saves in it, adds the row, once the transaction
+     * that saved it commits; call this inside that transaction. A restart before then leaves it to
+     * {@link #recountMessages}.
      */
     public static void countLater(long conversationId) {
         Tx.afterCommit(() -> {
@@ -522,7 +577,10 @@ public class ConversationService {
         });
     }
 
-    /** Leaves {@code rows} to {@code conversationId}'s next {@link #countRows}. Caller holds {@link #COUNT_LOCK}. */
+    /**
+     * Leaves {@code rows} to {@code conversationId}'s next {@link #countRows} or append. Caller holds
+     * {@link #COUNT_LOCK}.
+     */
     private static void mergeUncounted(long conversationId, int rows) {
         UNCOUNTED.merge(conversationId, rows, Integer::sum);
         if (!countsSealed) return;
@@ -539,9 +597,10 @@ public class ConversationService {
 
     /**
      * A clean stop's last step: writes {@link #MESSAGE_COUNTS_SETTLED_KEY} when no count is owed, that is no row
-     * {@link #countLater} left and no {@link #countRows} holding rows it took until its transaction ends, so the next
-     * boot skips {@link #recountMessages}. With a count owed it writes nothing, and the next boot recounts. One
-     * attempt, in a transaction of its own: a failure is logged, never thrown, and leaves the recount to the next boot.
+     * {@link #countLater} left and no {@link #countRows} or append holding rows it took until its transaction ends, so
+     * the next boot skips {@link #recountMessages}. With a count owed it writes nothing, and the next boot recounts.
+     * One attempt, in a transaction of its own: a failure is logged, never thrown, and leaves the recount to the next
+     * boot.
      */
     public static void sealMessageCounts() {
         seal(() -> ConfigService.set(MESSAGE_COUNTS_SETTLED_KEY, "true"));
@@ -652,8 +711,7 @@ public class ConversationService {
                 ? kind.metadata() : GsonHolder.GSON.toJson(Map.of("text", steered.text()));
         // The request as it waited: the row's content wraps an Ask in its framing, and an included answer's metadata
         // drops the line naming its side, which the preview of one sent as a request keeps.
-        if (conversation.preview == null) conversation.preview = previewOf(steered.text());
-        return append(conversation, msg);
+        return append(conversation, msg, steered.text());
     }
 
     /**

@@ -58,9 +58,10 @@ public class Conversation extends TimestampedModel {
     /**
      * Every row saved in this conversation, tool rounds and system rows included: the chat header's All saved messages,
      * kept here so the Conversations list sorts on it. Not updatable, so saving a copy loaded before another writer's
-     * rows cannot write an older count back: {@code ConversationService.countRows} moves it in the database, and
-     * {@code recountMessages} sets it to the rows at a boot whose last stop did not mark the counts settled. A row
-     * given to {@code countLater} reaches it only with the conversation's next {@code countRows}, or that recount.
+     * rows cannot write an older count back: {@code ConversationService} moves it in the database, with a JPQL update
+     * in each append and in {@code countRows}, and {@code recountMessages} sets it to the rows at a boot whose last
+     * stop did not mark the counts settled. A row given to {@code countLater} reaches it only with the conversation's
+     * next such update, or that recount.
      */
     @Column(name = "message_count", nullable = false, updatable = false)
     public int messageCount = 0;

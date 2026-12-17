@@ -5,6 +5,8 @@ import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
 import models.SessionCompaction;
+import org.hibernate.Session;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
@@ -16,12 +18,19 @@ import services.ConversationQueue;
 import services.ConversationService;
 import utils.AppClock;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Service-layer tests for {@link ConversationService}: CRUD, message-append
@@ -35,6 +44,20 @@ class ConversationServiceTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
+    }
+
+    /** The agents {@link #conversationAt} created, whose workspace folders a test deletes after it. */
+    private final List<String> created = new ArrayList<>();
+
+    @AfterEach
+    void deleteCreatedWorkspaces() throws IOException {
+        for (var name : created) {
+            var root = AgentService.workspacePath(name);
+            if (!Files.exists(root)) continue;
+            try (var paths = Files.walk(root)) {
+                for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
     }
 
     private Agent newAgent(String name) {
@@ -351,6 +374,304 @@ class ConversationServiceTest extends TransactionalUnitTest {
         assertEquals("result body", msg.content);
         assertEquals("call-7", msg.toolResults,
                 "appendToolResult routes the call id to the toolResults column");
+    }
+
+    // =====================
+    // one conversation UPDATE per saved request or reply (JF-1098)
+    // =====================
+
+    private static final Instant T0 = Instant.parse("2026-12-16T09:00:00Z");
+    private static final Instant T1 = Instant.parse("2026-12-16T09:05:00Z");
+    private static final Instant T2 = Instant.parse("2026-12-16T09:06:00Z");
+    private static final String TOOL_CALL =
+            "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}";
+
+    @Test
+    void aRequestMovesTheCountAndTheLastActivityInOneUpdate() {
+        long id = conversationAt(T0, "Is the hook fixed?", "Fix it.");
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendUserMessage(c, "And the tests?"));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(3, T1, "Is the hook fixed?"), stored(id));
+        assertEquals(stored(id), appended.copy());
+    }
+
+    @Test
+    void aRequestWhoseTransactionRollsBackLeavesTheCountTheLastActivityAndThePreviewAsTheyWere() {
+        long id = conversationAt(T0);
+        var during = new AtomicLong(-1);
+
+        whileCountingStatements(() -> assertThrows(IllegalStateException.class, () -> SeparateTx.run(
+                () -> AppClock.runWith(fixed(T1), () -> {
+                    var conversation = ConversationService.findById(id);
+                    var before = conversationUpdatesSoFar();
+                    ConversationService.appendUserMessage(conversation, "Plan the release.");
+                    during.set(conversationUpdatesSoFar() - before);
+                    throw new IllegalStateException("the turn failed");
+                }))));
+
+        assertEquals(1, during.get());
+        assertEquals(new Row(0, T0, null), stored(id));
+    }
+
+    @Test
+    void aReplyMovesTheCountAndTheLastActivityInOneUpdateAndLeavesThePreview() {
+        long id = conversationAt(T0);
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendAssistantMessage(c, "Done.", null));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(1, T1, null), stored(id));
+        assertEquals(stored(id), appended.copy());
+    }
+
+    @Test
+    void aToolRoundMovesOnlyTheCountWithOneUpdateARow() {
+        long id = conversationAt(T0, "List the tables.");
+
+        var appended = appendAt(id, T1, c -> {
+            ConversationService.appendAssistantMessage(c, null, TOOL_CALL);
+            ConversationService.appendToolResult(c, "call_1", "3 tables");
+        });
+
+        assertEquals(new Updates(2, 0), appended.updates());
+        assertEquals(new Row(3, T0, "List the tables."), stored(id));
+    }
+
+    @Test
+    void rowsLeftToCountLaterRideOnTheNextRequestsOneUpdate() {
+        long id = conversationAt(T0, "Edit your own files.");
+        countLater(id, 2);
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendUserMessage(c, "Approve them."));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(4, T1, "Edit your own files."), stored(id));
+        assertEquals(4L, rowsIn(id));
+    }
+
+    @Test
+    void rowsLeftToCountLaterThatARolledBackRequestTookAreCountedByTheNextRequest() {
+        long id = conversationAt(T0, "Edit your own files.");
+        countLater(id, 2);
+
+        assertThrows(IllegalStateException.class, () -> SeparateTx.run(() -> {
+            ConversationService.appendUserMessage(ConversationService.findById(id), "Approve them.");
+            throw new IllegalStateException("the turn failed");
+        }));
+        assertEquals(new Row(1, T0, "Edit your own files."), stored(id));
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendUserMessage(c, "Approve them."));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(4, T1, "Edit your own files."), stored(id));
+        assertEquals(4L, rowsIn(id));
+    }
+
+    @Test
+    void theFirstRequestSetsThePreviewInTheSameUpdate() {
+        long id = conversationAt(T0);
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendUserMessage(c, "Plan the release."));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(1, T1, "Plan the release."), stored(id));
+        assertEquals(stored(id), appended.copy());
+    }
+
+    @Test
+    void aSteeredAskBeforeAnyPreviewSetsItToTheOperatorsWordsInTheSameUpdate() {
+        long id = conversationAt(T0);
+
+        var appended = appendAt(id, T1, c -> ConversationService.appendSteeredMessage(c, new ConversationQueue.Steered(
+                "Only the staging config.", ConversationQueue.SteerForm.ASK, T0, null)));
+
+        assertEquals(new Updates(1, 0), appended.updates());
+        assertEquals(new Row(1, T1, "Only the staging config."), stored(id));
+        assertEquals(stored(id), appended.copy());
+    }
+
+    @Test
+    void aRequestAfterThePreviewIsSetLeavesThePreviewUnwritten() {
+        long id = conversationAt(T0, "first");
+        var s = new long[3];
+
+        // The rename lands after this copy was loaded, so a preview written from the copy would put "first" back.
+        whileCountingStatements(() -> {
+            SeparateTx.run(() -> AppClock.runWith(fixed(T1), () -> {
+                var copy = ConversationService.findById(id);
+                SeparateTx.run(() -> ConversationService.rename(ConversationService.findById(id), "Ferry times"));
+                s[0] = conversationUpdatesSoFar();
+                ConversationService.appendUserMessage(copy, "second");
+                s[1] = conversationUpdatesSoFar();
+            }));
+            s[2] = conversationUpdatesSoFar();
+        });
+
+        assertEquals(new Updates(1, 0), new Updates(s[1] - s[0], s[2] - s[1]));
+        assertEquals(new Row(2, T1, "Ferry times"), stored(id));
+    }
+
+    @Test
+    void underAFrozenClockTheRowAndTheCopyHoldItsTimeAndALaterSaveOfTheCopyWritesNothing() {
+        long id = conversationAt(T0);
+        var s = new long[4];
+        var copy = new AtomicReference<Row>();
+
+        whileCountingStatements(() -> {
+            SeparateTx.run(() -> AppClock.runWith(fixed(T1), () -> {
+                var conversation = ConversationService.findById(id);
+                s[0] = conversationUpdatesSoFar();
+                ConversationService.appendUserMessage(conversation, "Plan the release.");
+                s[1] = conversationUpdatesSoFar();
+                conversation.save();
+                s[2] = conversationUpdatesSoFar();
+                copy.set(Row.of(conversation));
+            }));
+            s[3] = conversationUpdatesSoFar();
+        });
+
+        assertEquals(List.of(1L, 0L, 0L), List.of(s[1] - s[0], s[2] - s[1], s[3] - s[2]),
+                "the append, a later save of the copy, the commit");
+        assertEquals(new Row(1, T1, "Plan the release."), stored(id));
+        assertEquals(stored(id), copy.get());
+    }
+
+    @Test
+    void aRequestThenAReplyEachSendOneConversationUpdateAndNoneAtCommit() {
+        long id = conversationAt(T0);
+
+        var request = appendAt(id, T1, c -> ConversationService.appendUserMessage(c, "Is the hook fixed?"));
+        var reply = appendAt(id, T2, c -> ConversationService.appendAssistantMessage(c, "Not yet.", null));
+
+        assertEquals(List.of(new Updates(1, 0), new Updates(1, 0)), List.of(request.updates(), reply.updates()));
+        assertEquals(new Row(2, T2, "Is the hook fixed?"), stored(id));
+    }
+
+    @Test
+    void fieldsSetOnTheCopyBeforeAnAppendAreStillWrittenByTheCallersOwnSave() {
+        // A side's start sets its fields and title, appends the exchange it continues, and saves the side after.
+        long id = conversationAt(T0);
+        var s = new long[3];
+
+        whileCountingStatements(() -> SeparateTx.run(() -> AppClock.runWith(fixed(T1), () -> {
+            var conversation = ConversationService.findById(id);
+            conversation.sideOfTitle = "Ferries";
+            conversation.preview = "When do the ferries stop?";
+            s[0] = conversationUpdatesSoFar();
+            ConversationService.appendUserMessage(conversation, "When do they stop?");
+            s[1] = conversationUpdatesSoFar();
+            conversation.save();
+            s[2] = conversationUpdatesSoFar();
+        })));
+
+        assertEquals(List.of(1L, 1L), List.of(s[1] - s[0], s[2] - s[1]), "the append, the caller's save");
+        assertEquals(new Row(1, T1, "When do the ferries stop?"), stored(id));
+        assertEquals("Ferries", SeparateTx.run(() -> ConversationService.findById(id).sideOfTitle));
+    }
+
+    /** UPDATE statements run on the conversation table: while a block ran, and at its commit. */
+    private record Updates(long during, long atCommit) {}
+
+    /** A conversation's count, last activity and preview, as its row or a managed copy holds them. */
+    private record Row(int messageCount, Instant updatedAt, String preview) {
+        static Row of(Conversation c) {
+            return new Row(c.messageCount, c.updatedAt, c.preview);
+        }
+    }
+
+    /** What {@link #appendAt} saw: its statements, and the copy it appended with as the append left it. */
+    private record Appended(Updates updates, Row copy) {}
+
+    /** A conversation of a new agent, its requests saved at {@code at}, committed. */
+    private long conversationAt(Instant at, String... requests) {
+        var name = "one-update-" + UUID.randomUUID().toString().substring(0, 8);
+        created.add(name);
+        return SeparateTx.run(() -> AppClock.callWith(fixed(at), () -> {
+            var agent = AgentService.create(name, "openrouter", "gpt-4.1");
+            var conversation = ConversationService.create(agent, "web", "u");
+            for (var request : requests) ConversationService.appendUserMessage(conversation, request);
+            return conversation.id;
+        }));
+    }
+
+    /** Runs {@code append} on conversation {@code id}'s managed copy at {@code at}, in a transaction it commits. */
+    private static Appended appendAt(long id, Instant at, Consumer<Conversation> append) {
+        var s = new long[3];
+        var copy = new AtomicReference<Row>();
+        whileCountingStatements(() -> {
+            copy.set(SeparateTx.run(() -> AppClock.callWith(fixed(at), () -> {
+                var conversation = ConversationService.findById(id);
+                s[0] = conversationUpdatesSoFar();
+                append.accept(conversation);
+                s[1] = conversationUpdatesSoFar();
+                return Row.of(conversation);
+            })));
+            s[2] = conversationUpdatesSoFar();
+        });
+        return new Appended(new Updates(s[1] - s[0], s[2] - s[1]), copy.get());
+    }
+
+    /** Saves {@code rows} system rows into {@code id} as a writer off the turn's row lock does, each committed. */
+    private static void countLater(long id, int rows) {
+        for (int i = 0; i < rows; i++) {
+            SeparateTx.run(() -> {
+                var row = new Message();
+                row.conversation = ConversationService.findById(id);
+                row.role = MessageRole.SYSTEM.value;
+                row.content = "An edit waits for approval.";
+                row.save();
+                ConversationService.countLater(id);
+            });
+        }
+    }
+
+    private static Row stored(long id) {
+        return SeparateTx.run(() -> Row.of(ConversationService.findById(id)));
+    }
+
+    private static long rowsIn(long id) {
+        return SeparateTx.run(() -> Message.count("conversation.id = ?1", id));
+    }
+
+    /**
+     * Runs {@code block} while the database keeps its query statistics, which {@link #conversationUpdatesSoFar} reads.
+     * Hibernate's statistics count the entity update a flush writes, but a bulk JPQL UPDATE never reaches them: only
+     * its select executor records a query's executions. A database setting, so it is put back after.
+     */
+    private static void whileCountingStatements(Runnable block) {
+        SeparateTx.run(() -> queryStatistics(true));
+        try {
+            block.run();
+        } finally {
+            SeparateTx.run(() -> queryStatistics(false));
+        }
+    }
+
+    private static void queryStatistics(boolean on) {
+        JPA.em().unwrap(Session.class).doWork(connection -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("SET QUERY_STATISTICS " + (on ? "TRUE" : "FALSE"));
+            }
+        });
+    }
+
+    /** UPDATE statements the database has run on the conversation table since it began keeping query statistics. */
+    private static long conversationUpdatesSoFar() {
+        return JPA.em().unwrap(Session.class).doReturningWork(connection -> {
+            try (var statement = connection.createStatement();
+                 var counted = statement.executeQuery("SELECT COALESCE(SUM(EXECUTION_COUNT), 0)"
+                         + " FROM INFORMATION_SCHEMA.QUERY_STATISTICS"
+                         + " WHERE LOWER(SQL_STATEMENT) LIKE 'update conversation %'")) {
+                counted.next();
+                return counted.getLong(1);
+            }
+        });
+    }
+
+    private static Clock fixed(Instant at) {
+        return Clock.fixed(at, ZoneOffset.UTC);
     }
 
     // =====================
