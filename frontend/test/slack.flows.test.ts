@@ -31,12 +31,12 @@ import ConfirmDialog from '~/components/ConfirmDialog.vue'
  *     when you save" with a base but no id, full URLs when editing.
  */
 
-// A binding save that gets no response at all, as when JClaw is down; `sent` keeps the body it carried.
-const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[] }))
+// A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve() }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
   if (unreachable.save && url === '/api/channels/slack/bindings' && opts?.method === 'POST') {
     unreachable.sent.push(opts.body)
-    return Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
+    return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
   }
   return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
 })
@@ -755,10 +755,274 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
       expect(sent).toEqual([CREATE_BODY])
       expect(formTitle(c)).toBeUndefined()
       expect(alerts(c)).toHaveLength(0)
-      expect(c.find('[data-testid="scope-notice"] span.flex-1').text()).toBe(WARNING)
+      expect(c.find('[data-testid="scope-notice"] span.flex-1').text()).toBe(`helper: ${WARNING}`)
     }
     finally {
       off()
     }
+  })
+
+  describe('a save still in flight when its form is cancelled or replaced (JF-1213)', () => {
+    const MAIN = binding()
+    const HELPER = binding({ id: 9, agentId: 2, agentName: 'helper', ownerUserId: null })
+    const HELD_BODY = { ...EDIT_BODY, ownerUserId: 'U-OTHER' }
+    const HELPER_OWNER = 'U-HELPER'
+    const REFUSED_NOTICE = `The main binding was not saved: ${TOKEN_CONFLICT_MESSAGE}`
+    const UNKNOWN_NOTICE = 'The main binding may not have saved, because the server did not confirm it. Check the list below.'
+    const inputValue = (c: VueWrapper, selector: string) => (c.find(selector).element as HTMLInputElement).value
+    const notice = (c: VueWrapper) => c.find('[data-testid="late-save-notice"] span.flex-1')
+    const scopeNotice = (c: VueWrapper) => c.find('[data-testid="scope-notice"] span.flex-1')
+    const editButtons = (c: VueWrapper) => c.findAll('[aria-label="Edit binding"]')
+    const newBindingButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === '+ New binding')!
+    const cancel = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
+    const settled = (c: VueWrapper) => vi.waitFor(() => expect(c.findAll('button').some(b => b.text() === 'Saving…')).toBe(false))
+
+    function countListGets() {
+      const gets = { count: 0 }
+      const off = registerEndpoint(LIST, {
+        method: 'GET',
+        handler: () => {
+          gets.count++
+          return bindingsResponse
+        },
+      })
+      return { gets, off }
+    }
+
+    type Outcome = 'refused' | 'unknown' | 'saved'
+
+    /** The main binding's edit: its PUT waits for `release`, and `replied` resolves as its answer goes out. */
+    function heldMainSave(outcome: Outcome) {
+      const save = held()
+      let markReplied: () => void = () => {}
+      const replied = new Promise<void>((resolve) => {
+        markReplied = resolve
+      })
+      const { sent, off } = stub(`${LIST}/7`, 'PUT', async (event) => {
+        await save.gate
+        try {
+          if (outcome === 'refused') {
+            return await refusing(409, { type: 'error', code: 'conflict', message: TOKEN_CONFLICT_MESSAGE, template: CONFLICT_TEMPLATE })(event)
+          }
+          if (outcome === 'unknown') return await refusing(500, '<html><body>Internal Server Error</body></html>')(event)
+          return { ...MAIN, ownerUserId: 'U-OTHER', deliveryScopeWarning: WARNING }
+        }
+        finally {
+          markReplied()
+        }
+      })
+      return { sent, off, release: save.release, replied }
+    }
+
+    /** Lets the held save answer and waits until the page has taken that answer in. */
+    async function settle(c: VueWrapper, save: ReturnType<typeof heldMainSave>) {
+      save.release()
+      await save.replied
+      await settled(c)
+      await flushPromises()
+    }
+
+    async function sendMainEdit(c: VueWrapper, sent: unknown[]) {
+      await editButtons(c)[0]!.trigger('click')
+      await nextTick()
+      await c.find('#binding-owner-user-id').setValue('U-OTHER')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+    }
+
+    async function sendMainEditThenCancel(c: VueWrapper, sent: unknown[]) {
+      await sendMainEdit(c, sent)
+      await cancel(c)
+      await nextTick()
+    }
+
+    async function editHelperAndTypeOwner(c: VueWrapper) {
+      await editButtons(c)[1]!.trigger('click')
+      await nextTick()
+      await c.find('#binding-owner-user-id').setValue(HELPER_OWNER)
+    }
+
+    it.each([
+      { label: 'a refused save', outcome: 'refused', expectedNotice: REFUSED_NOTICE, expectedScope: null, listGets: 1 },
+      { label: 'a save answered with a 500', outcome: 'unknown', expectedNotice: UNKNOWN_NOTICE, expectedScope: null, listGets: 2 },
+      { label: 'a successful save', outcome: 'saved', expectedNotice: null, expectedScope: `main: ${WARNING}`, listGets: 2 },
+    ] as const)('reports $label on the page once another card\'s Edit replaced its form, and leaves that form as typed', async ({ outcome, expectedNotice, expectedScope, listGets }) => {
+      bindingsResponse = [MAIN, HELPER]
+      const { gets, off: offGets } = countListGets()
+      const main = heldMainSave(outcome)
+      const { sent: helperSent, off: offHelper } = stub(`${LIST}/9`, 'PUT', () => HELPER)
+      const c = await mountPage()
+      try {
+        await sendMainEditThenCancel(c, main.sent)
+        await editHelperAndTypeOwner(c)
+        await settle(c, main)
+        await vi.waitFor(() => expect(gets.count).toBe(listGets))
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe('Edit binding')
+        expect(inputValue(c, '#binding-agent')).toBe('helper')
+        expect(inputValue(c, '#binding-owner-user-id')).toBe(HELPER_OWNER)
+        if (expectedNotice === null) expect(notice(c).exists()).toBe(false)
+        else expect(notice(c).text()).toBe(expectedNotice)
+        if (expectedScope === null) expect(scopeNotice(c).exists()).toBe(false)
+        else expect(scopeNotice(c).text()).toBe(expectedScope)
+        expect(main.sent).toEqual([HELD_BODY])
+        expect(helperSent).toEqual([])
+      }
+      finally {
+        main.release()
+        main.off()
+        offHelper()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it('reports a new binding\'s save that got no answer, once another card\'s Edit replaced its form, as maybe not saved', async () => {
+      bindingsResponse = [MAIN]
+      const { gets, off: offGets } = countListGets()
+      const answer = held()
+      unreachable.save = true
+      unreachable.sent = []
+      unreachable.gate = answer.gate
+      const c = await mountPage()
+      try {
+        await openCreate(c)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(unreachable.sent).toHaveLength(1))
+        await cancel(c)
+        await nextTick()
+        await editButtons(c)[0]!.trigger('click')
+        await nextTick()
+        await c.find('#binding-owner-user-id').setValue('U-NEW')
+        answer.release()
+        await vi.waitFor(() => expect(gets.count).toBe(2))
+        await settled(c)
+        expect(notice(c).text()).toBe('The helper binding may not have saved, because the server did not confirm it. Check the list below.')
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe('Edit binding')
+        expect(inputValue(c, '#binding-owner-user-id')).toBe('U-NEW')
+        expect(unreachable.sent).toEqual([CREATE_BODY])
+      }
+      finally {
+        answer.release()
+        unreachable.save = false
+        unreachable.gate = Promise.resolve()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each([
+      { label: 'refused', outcome: 'refused', expectedNotice: REFUSED_NOTICE, listGets: 1 },
+      { label: 'successful', outcome: 'saved', expectedNotice: null, listGets: 2 },
+    ] as const)('leaves the form + New binding opened after a cancelled $label save clean', async ({ outcome, expectedNotice, listGets }) => {
+      bindingsResponse = [MAIN, HELPER]
+      const { gets, off: offGets } = countListGets()
+      const main = heldMainSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendMainEditThenCancel(c, main.sent)
+        expect(formTitle(c)).toBeUndefined()
+        await newBindingButton(c).trigger('click')
+        await nextTick()
+        await settle(c, main)
+        await vi.waitFor(() => expect(gets.count).toBe(listGets))
+        expect(formTitle(c)).toBe('New binding')
+        expect(alerts(c)).toHaveLength(0)
+        expect(inputValue(c, '#binding-agent')).toBe('')
+        expect(inputValue(c, '#binding-owner-user-id')).toBe('')
+        if (expectedNotice === null) expect(notice(c).exists()).toBe(false)
+        else expect(notice(c).text()).toBe(expectedNotice)
+        expect(main.sent).toEqual([HELD_BODY])
+      }
+      finally {
+        main.release()
+        main.off()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each([
+      ['another card\'s Edit', 'refused', 'Edit binding', HELPER_OWNER],
+      ['another card\'s Edit', 'saved', 'Edit binding', HELPER_OWNER],
+      ['+ New binding', 'refused', 'New binding', 'U-NEW'],
+      ['+ New binding', 'saved', 'New binding', 'U-NEW'],
+    ] as const)('leaves the form %s opened without Cancel as typed when the save it replaced was %s', async (via, outcome, title, typed) => {
+      bindingsResponse = [MAIN, HELPER]
+      const main = heldMainSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendMainEdit(c, main.sent)
+        await (via === '+ New binding' ? newBindingButton(c) : editButtons(c)[1]!).trigger('click')
+        await nextTick()
+        await c.find('#binding-owner-user-id').setValue(typed)
+        await settle(c, main)
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe(title)
+        expect(inputValue(c, '#binding-owner-user-id')).toBe(typed)
+      }
+      finally {
+        main.release()
+        main.off()
+        c.unmount()
+      }
+    })
+
+    it('keeps the next form\'s Save at Saving… until the save it replaced settles, then saves that form\'s own values', async () => {
+      bindingsResponse = [MAIN, HELPER]
+      const { gets, off: offGets } = countListGets()
+      const main = heldMainSave('saved')
+      const { sent: helperSent, off: offHelper } = stub(`${LIST}/9`, 'PUT', () => HELPER)
+      const c = await mountPage()
+      try {
+        await sendMainEditThenCancel(c, main.sent)
+        await editHelperAndTypeOwner(c)
+        expect(saveButton(c).text()).toBe('Saving…')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(helperSent).toEqual([])
+        expect(alerts(c)).toHaveLength(0)
+        expect(gets.count).toBe(1)
+        await settle(c, main)
+        await vi.waitFor(() => expect(gets.count).toBe(2))
+        expect(saveButton(c).text()).toBe('Save')
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        expect(alerts(c)).toHaveLength(0)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
+        await vi.waitFor(() => expect(gets.count).toBe(3))
+        expect(helperSent).toEqual([{ ...EDIT_BODY, agentId: 2, ownerUserId: HELPER_OWNER }])
+        expect(main.sent).toEqual([HELD_BODY])
+        expect(alerts(c)).toHaveLength(0)
+      }
+      finally {
+        main.release()
+        main.off()
+        offHelper()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each(['refused', 'saved'] as const)('disables only the Edit of the binding whose save is in flight, until that save was %s', async (outcome) => {
+      bindingsResponse = [MAIN, HELPER]
+      const main = heldMainSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendMainEditThenCancel(c, main.sent)
+        expect(editButtons(c).map(b => b.attributes('disabled'))).toEqual(['', undefined])
+        expect(newBindingButton(c).attributes('disabled')).toBeUndefined()
+        main.release()
+        await main.replied
+        await vi.waitFor(() => expect(editButtons(c).map(b => b.attributes('disabled'))).toEqual([undefined, undefined]))
+      }
+      finally {
+        main.release()
+        main.off()
+        c.unmount()
+      }
+    })
   })
 })

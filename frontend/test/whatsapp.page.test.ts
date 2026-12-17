@@ -19,12 +19,15 @@ vi.mock('qrcode', () => ({
   default: { toDataURL: vi.fn(async () => 'data:image/png;base64,STUBQR') },
 }))
 
-// A binding save that gets no response at all, as when JClaw is down.
-const unreachable = vi.hoisted(() => ({ save: false }))
-mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string }) =>
-  unreachable.save && url === '/api/channels/whatsapp/bindings' && opts?.method === 'POST'
-    ? Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never))
-    : (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts))
+// A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
+const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve() }))
+mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
+  if (unreachable.save && url === '/api/channels/whatsapp/bindings' && opts?.method === 'POST') {
+    unreachable.sent.push(opts.body)
+    return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
+  }
+  return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
+})
 
 const AGENT = { id: 1, name: 'shop', enabled: true, isMain: false, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
 const MAIN = { id: 2, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-5' }
@@ -914,7 +917,7 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
   const alerts = (c: VueWrapper) => c.findAll('[data-testid="api-error"]')
   const alertLines = (c: VueWrapper) => alerts(c)[0]!.findAll('p').map(p => p.text())
   const formTitle = (c: VueWrapper) => c.findAll('h2').map(h => h.text()).find(t => t.endsWith(' binding'))
-  const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save')!
+  const saveButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Save' || b.text() === 'Saving…')!
 
   async function openCreate(c: VueWrapper) {
     await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
@@ -1261,6 +1264,280 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
       await flushPromises()
       await openEdit(c)
       expect(saveButton(c).attributes('disabled')).toBeUndefined()
+    })
+  })
+
+  describe('a save still in flight when its form is cancelled or replaced (JF-1213)', () => {
+    const SHOP = binding({ id: 51, enabled: false })
+    const OWN = binding({ id: 52, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null, enabled: false })
+    const HELD_BODY = { agentId: 1, transport: 'CLOUD_API', phoneNumberId: 'phone-123', templateName: 'order_update' }
+    const OWNER = '+15550001111'
+    const REFUSED_NOTICE = 'The shop binding was not saved: WhatsApp Cloud-API verification failed: (#100) Invalid parameter'
+    const UNKNOWN_NOTICE = 'The shop binding may not have saved, because the server did not confirm it. Check the list below.'
+    const inputValue = (c: VueWrapper, selector: string) => (c.find(selector).element as HTMLInputElement).value
+    const notice = (c: VueWrapper) => c.find('[data-testid="late-save-notice"] span.flex-1')
+    const editButtons = (c: VueWrapper) => c.findAll('[aria-label="Edit binding"]')
+    const newBindingButton = (c: VueWrapper) => c.findAll('button').find(b => b.text() === '+ New binding')!
+    const cancel = (c: VueWrapper) => c.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
+    const settled = (c: VueWrapper) => vi.waitFor(() => expect(c.findAll('button').some(b => b.text() === 'Saving…')).toBe(false))
+
+    async function mountPage() {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      return c
+    }
+
+    function held() {
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { gate, release }
+    }
+
+    function countListGets() {
+      const gets = { count: 0 }
+      const off = registerEndpoint(LIST, {
+        method: 'GET',
+        handler: () => {
+          gets.count++
+          return bindingsResponse
+        },
+      })
+      return { gets, off }
+    }
+
+    type Outcome = 'refused' | 'unknown' | 'saved'
+
+    /** The shop binding's edit: its PUT waits for `release`, and `replied` resolves as its answer goes out. */
+    function heldShopSave(outcome: Outcome) {
+      const save = held()
+      let markReplied: () => void = () => {}
+      const replied = new Promise<void>((resolve) => {
+        markReplied = resolve
+      })
+      const { sent, off } = stub(`${LIST}/51`, 'PUT', async (event) => {
+        await save.gate
+        try {
+          if (outcome === 'refused') return await refusing(422, VERIFY_FAILED)(event)
+          if (outcome === 'unknown') return await refusing(500, '<html><body>Internal Server Error</body></html>')(event)
+          return { ...SHOP, templateName: 'order_update' }
+        }
+        finally {
+          markReplied()
+        }
+      })
+      return { sent, off, release: save.release, replied }
+    }
+
+    /** Lets the held save answer and waits until the page has taken that answer in. */
+    async function settle(c: VueWrapper, save: ReturnType<typeof heldShopSave>) {
+      save.release()
+      await save.replied
+      await settled(c)
+      await flushPromises()
+    }
+
+    async function sendShopEdit(c: VueWrapper, sent: unknown[]) {
+      await editButtons(c)[0]!.trigger('click')
+      await nextTick()
+      await c.find('#binding-template-name').setValue('order_update')
+      await saveButton(c).trigger('click')
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+    }
+
+    async function sendShopEditThenCancel(c: VueWrapper, sent: unknown[]) {
+      await sendShopEdit(c, sent)
+      await cancel(c)
+      await nextTick()
+    }
+
+    async function editOwnAndTypeOwner(c: VueWrapper) {
+      await editButtons(c)[1]!.trigger('click')
+      await nextTick()
+      await c.find('#binding-owner-number').setValue(OWNER)
+    }
+
+    it.each([
+      { label: 'a refused save', outcome: 'refused', expectedNotice: REFUSED_NOTICE, listGets: 1 },
+      { label: 'a save answered with a 500', outcome: 'unknown', expectedNotice: UNKNOWN_NOTICE, listGets: 2 },
+      { label: 'a successful save', outcome: 'saved', expectedNotice: null, listGets: 2 },
+    ] as const)('reports $label on the page once another card\'s Edit replaced its form, and leaves that form as typed', async ({ outcome, expectedNotice, listGets }) => {
+      bindingsResponse = [SHOP, OWN]
+      const { gets, off: offGets } = countListGets()
+      const shop = heldShopSave(outcome)
+      const { sent: ownSent, off: offOwn } = stub(`${LIST}/52`, 'PUT', () => OWN)
+      const c = await mountPage()
+      try {
+        await sendShopEditThenCancel(c, shop.sent)
+        await editOwnAndTypeOwner(c)
+        await settle(c, shop)
+        await vi.waitFor(() => expect(gets.count).toBe(listGets))
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe('Edit binding')
+        expect(inputValue(c, '#binding-agent')).toBe('main')
+        expect(inputValue(c, '#binding-owner-number')).toBe(OWNER)
+        if (expectedNotice === null) expect(notice(c).exists()).toBe(false)
+        else expect(notice(c).text()).toBe(expectedNotice)
+        expect(shop.sent).toEqual([HELD_BODY])
+        expect(ownSent).toEqual([])
+      }
+      finally {
+        shop.release()
+        shop.off()
+        offOwn()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it('reports a new binding\'s save that got no answer, once another card\'s Edit replaced its form, as maybe not saved', async () => {
+      bindingsResponse = [OWN]
+      const { gets, off: offGets } = countListGets()
+      const answer = held()
+      unreachable.save = true
+      unreachable.sent = []
+      unreachable.gate = answer.gate
+      const c = await mountPage()
+      try {
+        await openCloudCreate(c)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(unreachable.sent).toHaveLength(1))
+        await cancel(c)
+        await nextTick()
+        await editButtons(c)[0]!.trigger('click')
+        await nextTick()
+        await c.find('#binding-owner-number').setValue(OWNER)
+        answer.release()
+        await vi.waitFor(() => expect(gets.count).toBe(2))
+        await settled(c)
+        expect(notice(c).text()).toBe(UNKNOWN_NOTICE)
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe('Edit binding')
+        expect(inputValue(c, '#binding-owner-number')).toBe(OWNER)
+        expect(unreachable.sent).toEqual([{ agentId: 1, transport: 'CLOUD_API', enabled: true, phoneNumberId: 'phone-xyz', accessToken: 'tok' }])
+      }
+      finally {
+        answer.release()
+        unreachable.save = false
+        unreachable.gate = Promise.resolve()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each([
+      { label: 'refused', outcome: 'refused', expectedNotice: REFUSED_NOTICE, listGets: 1 },
+      { label: 'successful', outcome: 'saved', expectedNotice: null, listGets: 2 },
+    ] as const)('leaves the form + New binding opened after a cancelled $label save clean', async ({ outcome, expectedNotice, listGets }) => {
+      bindingsResponse = [SHOP, OWN]
+      const { gets, off: offGets } = countListGets()
+      const shop = heldShopSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendShopEditThenCancel(c, shop.sent)
+        expect(formTitle(c)).toBeUndefined()
+        await newBindingButton(c).trigger('click')
+        await nextTick()
+        await settle(c, shop)
+        await vi.waitFor(() => expect(gets.count).toBe(listGets))
+        expect(formTitle(c)).toBe('New binding')
+        expect(alerts(c)).toHaveLength(0)
+        expect(inputValue(c, '#binding-agent')).toBe('')
+        expect(inputValue(c, '#binding-phone-number-id')).toBe('')
+        expect(inputValue(c, '#binding-template-name')).toBe('')
+        if (expectedNotice === null) expect(notice(c).exists()).toBe(false)
+        else expect(notice(c).text()).toBe(expectedNotice)
+        expect(shop.sent).toEqual([HELD_BODY])
+      }
+      finally {
+        shop.release()
+        shop.off()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each([
+      ['another card\'s Edit', 'refused', 'Edit binding', '#binding-owner-number', OWNER],
+      ['another card\'s Edit', 'saved', 'Edit binding', '#binding-owner-number', OWNER],
+      ['+ New binding', 'refused', 'New binding', '#binding-phone-number-id', 'phone-new'],
+      ['+ New binding', 'saved', 'New binding', '#binding-phone-number-id', 'phone-new'],
+    ] as const)('leaves the form %s opened without Cancel as typed when the save it replaced was %s', async (via, outcome, title, field, typed) => {
+      bindingsResponse = [SHOP, OWN]
+      const shop = heldShopSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendShopEdit(c, shop.sent)
+        await (via === '+ New binding' ? newBindingButton(c) : editButtons(c)[1]!).trigger('click')
+        await nextTick()
+        await c.find(field).setValue(typed)
+        await settle(c, shop)
+        expect(alerts(c)).toHaveLength(0)
+        expect(formTitle(c)).toBe(title)
+        expect(inputValue(c, field)).toBe(typed)
+      }
+      finally {
+        shop.release()
+        shop.off()
+        c.unmount()
+      }
+    })
+
+    it('keeps the next form\'s Save at Saving… until the save it replaced settles, then saves that form\'s own values', async () => {
+      bindingsResponse = [SHOP, OWN]
+      const { gets, off: offGets } = countListGets()
+      const shop = heldShopSave('saved')
+      const { sent: ownSent, off: offOwn } = stub(`${LIST}/52`, 'PUT', () => OWN)
+      const c = await mountPage()
+      try {
+        await sendShopEditThenCancel(c, shop.sent)
+        await editOwnAndTypeOwner(c)
+        expect(saveButton(c).text()).toBe('Saving…')
+        expect(saveButton(c).attributes('disabled')).toBeDefined()
+        await saveButton(c).trigger('click')
+        await flushPromises()
+        expect(ownSent).toEqual([])
+        expect(alerts(c)).toHaveLength(0)
+        expect(gets.count).toBe(1)
+        await settle(c, shop)
+        await vi.waitFor(() => expect(gets.count).toBe(2))
+        expect(saveButton(c).text()).toBe('Save')
+        expect(saveButton(c).attributes('disabled')).toBeUndefined()
+        expect(alerts(c)).toHaveLength(0)
+        await saveButton(c).trigger('click')
+        await vi.waitFor(() => expect(formTitle(c)).toBeUndefined())
+        await vi.waitFor(() => expect(gets.count).toBe(3))
+        expect(ownSent).toEqual([{ agentId: 2, transport: 'WHATSAPP_WEB', ownerNumber: OWNER }])
+        expect(shop.sent).toEqual([HELD_BODY])
+        expect(alerts(c)).toHaveLength(0)
+      }
+      finally {
+        shop.release()
+        shop.off()
+        offOwn()
+        offGets()
+        c.unmount()
+      }
+    })
+
+    it.each(['refused', 'saved'] as const)('disables only the Edit of the binding whose save is in flight, until that save was %s', async (outcome) => {
+      bindingsResponse = [SHOP, OWN]
+      const shop = heldShopSave(outcome)
+      const c = await mountPage()
+      try {
+        await sendShopEditThenCancel(c, shop.sent)
+        expect(editButtons(c).map(b => b.attributes('disabled'))).toEqual(['', undefined])
+        expect(newBindingButton(c).attributes('disabled')).toBeUndefined()
+        shop.release()
+        await shop.replied
+        await vi.waitFor(() => expect(editButtons(c).map(b => b.attributes('disabled'))).toEqual([undefined, undefined]))
+      }
+      finally {
+        shop.release()
+        shop.off()
+        c.unmount()
+      }
     })
   })
 })

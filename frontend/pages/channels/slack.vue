@@ -71,6 +71,13 @@ const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
 // The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
 const formError = ref<ApiErrorDetails | null>(null)
+// Each open, close and save calls begin(), so a save's token stays current only while the form it was sent from is the one
+// open. The next form's Save still waits on the shared `saving` flag, so two binding writes never overlap (JF-1213).
+const formStates = useLatestRequest()
+// The binding whose save is in flight: its card's Edit would fill a form from the row the save is replacing.
+const savingBindingId = ref<number | null>(null)
+// A save that settled after its form was closed or replaced, reported here since that form is gone.
+const lateSaveNotice = ref('')
 // JCLAW-458: page-level non-blocking warning shown after a save when the bot token can't list
 // channels for name-based delivery (missing channels:read/groups:read). Dismissible.
 const scopeNotice = ref('')
@@ -148,6 +155,7 @@ function prefillBase() {
 }
 
 function openCreate() {
+  formStates.begin()
   form.value = emptyForm()
   formError.value = null
   creating.value = true
@@ -156,6 +164,7 @@ function openCreate() {
 }
 
 function openEdit(binding: SlackBindingSummary) {
+  formStates.begin()
   form.value = {
     botToken: '',
     signingSecret: '',
@@ -173,6 +182,7 @@ function openEdit(binding: SlackBindingSummary) {
 }
 
 function closeModal() {
+  formStates.begin()
   creating.value = false
   editing.value = null
   formError.value = null
@@ -214,15 +224,28 @@ async function save() {
   if (form.value.botToken.trim()) body.botToken = form.value.botToken.trim()
   if (form.value.signingSecret.trim()) body.signingSecret = form.value.signingSecret.trim()
   if (form.value.appToken.trim()) body.appToken = form.value.appToken.trim()
+  // As its card names it; a new binding has no card yet, so the agent picked in its form.
+  const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
+  const sentFrom = formStates.begin()
+  savingBindingId.value = editing.value?.id ?? null
   const result = await mutate<SlackBindingSummary>(url, { method, body })
-  if (saveError.value) {
-    formError.value = saveError.value
-    return
+  savingBindingId.value = null
+  const refused = saveError.value
+  if (formStates.isCurrent(sentFrom)) {
+    if (refused) {
+      formError.value = refused
+      return
+    }
+    closeModal()
+  }
+  else if (refused) {
+    lateSaveNotice.value = lateBindingSaveNotice(name, refused)
+    if (!saveOutcomeUnknown(refused)) return
   }
   // JCLAW-458: the binding saved, but surface a non-blocking scope warning if the bot token
   // can't resolve channels by name (the save would otherwise look clean and fail at delivery).
-  scopeNotice.value = result?.deliveryScopeWarning ?? ''
-  closeModal()
+  // It names the binding: a late save sets it while another binding's form may be open.
+  if (!refused) scopeNotice.value = result?.deliveryScopeWarning ? `${name}: ${result.deliveryScopeWarning}` : ''
   refresh()
 }
 
@@ -361,6 +384,24 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
       leak memories between them. Each binding gets its own Events API Request URL
       (it carries the binding id), which you paste into that app's Event Subscriptions.
     </p>
+
+    <div
+      v-if="lateSaveNotice"
+      data-testid="late-save-notice"
+      role="status"
+      class="mb-4 flex items-start gap-2 px-3 py-2 bg-amber-500/10 border border-amber-600/40 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <span aria-hidden="true">⚠</span>
+      <span class="flex-1">{{ lateSaveNotice }}</span>
+      <button
+        type="button"
+        aria-label="Dismiss notice"
+        class="text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 bg-transparent border-0 cursor-pointer"
+        @click="lateSaveNotice = ''"
+      >
+        ×
+      </button>
+    </div>
 
     <ApiErrorAlert
       :error="bindingError"
@@ -506,7 +547,8 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
             type="button"
             title="Edit binding"
             aria-label="Edit binding"
-            class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
+            :disabled="savingBindingId === b.id"
+            class="p-1 text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-40"
             @click="openEdit(b)"
           >
             <PencilIcon

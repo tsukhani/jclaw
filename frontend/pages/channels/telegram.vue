@@ -84,6 +84,13 @@ const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
 // The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
 const formError = ref<ApiErrorDetails | null>(null)
+// Each open, close and save calls begin(), so a save's token stays current only while the form it was sent from is the one
+// open. The next form's Save still waits on the shared `saving` flag, so two binding writes never overlap (JF-1213).
+const formStates = useLatestRequest()
+// The binding whose save is in flight: its card's Edit would fill a form from the row the save is replacing.
+const savingBindingId = ref<number | null>(null)
+// A save that settled after its form was closed or replaced, reported here since that form is gone.
+const lateSaveNotice = ref('')
 
 const filteredAgents = computed(() => {
   const q = form.value.agentQuery.toLowerCase().trim()
@@ -146,6 +153,7 @@ function enterWebhookMode() {
 watch(() => form.value.transport, () => enterWebhookMode())
 
 function openCreate() {
+  formStates.begin()
   form.value = emptyForm()
   formError.value = null
   creating.value = true
@@ -153,6 +161,7 @@ function openCreate() {
 }
 
 function openEdit(binding: TelegramBindingSummary) {
+  formStates.begin()
   form.value = {
     botToken: '',
     agentId: binding.agentId,
@@ -174,6 +183,7 @@ function openEdit(binding: TelegramBindingSummary) {
 }
 
 function closeModal() {
+  formStates.begin()
   creating.value = false
   editing.value = null
   formError.value = null
@@ -234,12 +244,24 @@ async function save() {
     body.webhookBaseUrl = null
     body.webhookSecret = null
   }
+  // As its card names it; a new binding has no card yet, so the agent picked in its form.
+  const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
+  const sentFrom = formStates.begin()
+  savingBindingId.value = editing.value?.id ?? null
   await mutate(url, { method, body })
-  if (saveError.value) {
-    formError.value = saveError.value
-    return
+  savingBindingId.value = null
+  const refused = saveError.value
+  if (formStates.isCurrent(sentFrom)) {
+    if (refused) {
+      formError.value = refused
+      return
+    }
+    closeModal()
   }
-  closeModal()
+  else if (refused) {
+    lateSaveNotice.value = lateBindingSaveNotice(name, refused)
+    if (!saveOutcomeUnknown(refused)) return
+  }
   refresh()
 }
 
@@ -328,6 +350,24 @@ async function testBinding(binding: TelegramBindingSummary) {
       across users would leak memories between them.
     </p>
 
+    <div
+      v-if="lateSaveNotice"
+      data-testid="late-save-notice"
+      role="status"
+      class="mb-4 flex items-start gap-2 px-3 py-2 bg-amber-500/10 border border-amber-600/40 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <span aria-hidden="true">⚠</span>
+      <span class="flex-1">{{ lateSaveNotice }}</span>
+      <button
+        type="button"
+        aria-label="Dismiss notice"
+        class="text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 bg-transparent border-0 cursor-pointer"
+        @click="lateSaveNotice = ''"
+      >
+        ×
+      </button>
+    </div>
+
     <ApiErrorAlert
       :error="bindingError"
       class="mb-4"
@@ -405,7 +445,8 @@ async function testBinding(binding: TelegramBindingSummary) {
             type="button"
             title="Edit binding"
             aria-label="Edit binding"
-            class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
+            :disabled="savingBindingId === b.id"
+            class="p-1 text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-40"
             @click="openEdit(b)"
           >
             <PencilIcon

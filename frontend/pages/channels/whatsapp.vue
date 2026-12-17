@@ -83,6 +83,13 @@ const form = ref<BindingForm>(emptyForm())
 const agentDropdownOpen = ref(false)
 // The form's own copy of a refused save, so closing the form clears it while the mutation keeps its last error.
 const formError = ref<{ details: ApiErrorDetails, headline?: string } | null>(null)
+// Each open, close and save calls begin(), so a save's token stays current only while the form it was sent from is the one
+// open. The next form's Save still waits on the shared `saving` flag, so two binding writes never overlap (JF-1213).
+const formStates = useLatestRequest()
+// The binding whose save is in flight: its card's Edit would fill a form from the row the save is replacing.
+const savingBindingId = ref<number | null>(null)
+// A save that settled after its form was closed or replaced, reported here since that form is gone.
+const lateSaveNotice = ref('')
 
 const filteredAgents = computed(() => {
   const q = form.value.agentQuery.toLowerCase().trim()
@@ -129,6 +136,7 @@ const canSave = computed(() => {
 })
 
 function openCreate() {
+  formStates.begin()
   form.value = emptyForm()
   formError.value = null
   creating.value = true
@@ -136,6 +144,7 @@ function openCreate() {
 }
 
 function openEdit(binding: WhatsAppBindingSummary) {
+  formStates.begin()
   form.value = {
     transport: binding.transport ?? 'CLOUD_API',
     phoneNumberId: binding.phoneNumberId ?? '',
@@ -155,6 +164,7 @@ function openEdit(binding: WhatsAppBindingSummary) {
 }
 
 function closeModal() {
+  formStates.begin()
   creating.value = false
   editing.value = null
   formError.value = null
@@ -208,21 +218,32 @@ async function save() {
     putTrimmed(body, 'templateLanguage', form.value.templateLanguage)
     putTrimmed(body, 'defaultTarget', form.value.defaultTarget)
   }
+  // As its card names it; a new binding has no card yet, so the agent picked in its form.
+  const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
+  const sentFrom = formStates.begin()
+  savingBindingId.value = editing.value?.id ?? null
   await mutate(url, { method, body })
+  savingBindingId.value = null
   const refused = saveError.value
-  if (refused) {
-    // JCLAW-445: a Cloud-API save runs a Graph verify probe server-side and refuses with 422 when the number isn't
-    // a registered WhatsApp Business number; Meta's reason is the server's message, shown under this headline. With
-    // no envelope (code null) the message is the transport's own, which the alert drops under a headline.
-    formError.value = {
-      details: refused,
-      headline: refused.status === 422 && refused.code !== null
-        ? 'Couldn\'t verify this Cloud API number — check the phone number id and access token (it must be a registered WhatsApp Business number).'
-        : undefined,
+  if (formStates.isCurrent(sentFrom)) {
+    if (refused) {
+      // JCLAW-445: a Cloud-API save runs a Graph verify probe server-side and refuses with 422 when the number isn't
+      // a registered WhatsApp Business number; Meta's reason is the server's message, shown under this headline. With
+      // no envelope (code null) the message is the transport's own, which the alert drops under a headline.
+      formError.value = {
+        details: refused,
+        headline: refused.status === 422 && refused.code !== null
+          ? 'Couldn\'t verify this Cloud API number — check the phone number id and access token (it must be a registered WhatsApp Business number).'
+          : undefined,
+      }
+      return
     }
-    return
+    closeModal()
   }
-  closeModal()
+  else if (refused) {
+    lateSaveNotice.value = lateBindingSaveNotice(name, refused)
+    if (!saveOutcomeUnknown(refused)) return
+  }
   refresh()
 }
 
@@ -511,6 +532,24 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
       chats, but a real risk of the number being banned).
     </p>
 
+    <div
+      v-if="lateSaveNotice"
+      data-testid="late-save-notice"
+      role="status"
+      class="mb-4 flex items-start gap-2 px-3 py-2 bg-amber-500/10 border border-amber-600/40 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <span aria-hidden="true">⚠</span>
+      <span class="flex-1">{{ lateSaveNotice }}</span>
+      <button
+        type="button"
+        aria-label="Dismiss notice"
+        class="text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 bg-transparent border-0 cursor-pointer"
+        @click="lateSaveNotice = ''"
+      >
+        ×
+      </button>
+    </div>
+
     <ApiErrorAlert
       :error="bindingError"
       class="mb-4"
@@ -725,7 +764,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             type="button"
             title="Edit binding"
             aria-label="Edit binding"
-            class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
+            :disabled="savingBindingId === b.id"
+            class="p-1 text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-40"
             @click="openEdit(b)"
           >
             <PencilIcon
