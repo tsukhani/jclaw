@@ -493,6 +493,16 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         return ScopedValue.where(MODEL_CHOICE_FOR_TEST, Boolean.TRUE).call(body::get);
     }
 
+    /**
+     * Test seam (JF-762): each wake of a parent for its run's announce, made on this thread while {@code body} runs,
+     * throws {@code failure} before it reads the parent's conversation, as a database that fails that read would, so
+     * only the waker's own catch can release the notice. {@code CapabilityRulesTest} fails the build if anything in
+     * {@code app/} calls it.
+     */
+    public static <T> T callWithFailingWakeForTest(RuntimeException failure, Supplier<T> body) {
+        return ScopedValue.where(SubagentResponses.WAKE_FAILURE_FOR_TEST, failure).call(body::get);
+    }
+
     /** A write that sets a child up once its agent exists; {@code action} is how the child's refusal names it. */
     public enum ChildSetupStep {
         TOOL_RESTRICTIONS("copy the parent's tool restrictions to the child agent"),

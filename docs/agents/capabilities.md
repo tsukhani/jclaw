@@ -53,7 +53,9 @@ test tells a frame built once from two equal ones, JF-209; listener-based too),
 view follows the conversation, JF-208; listener-based too), and
 `ConversationTurnStream.shutdownForTest` (the shutdown hook's close of every stream, for one conversation, so a test
 closes no other class's streams, JF-209). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
-model choice a spawn reads, and `SecretGrants.callWithUpstreamForTest` the client every grant it opens
+model choice a spawn reads, and `SubagentSpawnTool.callWithFailingWakeForTest` a failure each wake of a parent for its
+run's announce throws before it reads the parent's conversation, so a test sees the notice released (JF-762), and
+`SecretGrants.callWithUpstreamForTest` the client every grant it opens
 reaches a service through, so a stub with its own certificate stands in (JF-324), and `SecretGrants.callWithChosenHookForTest`
 a hook each grant runs once its command's secrets are read and before it is live, so a test can commit a capture in
 between, and `SecretGrants.callWithCaptureFaultsForTest` what each grant runs where the proxy reads its capture rules and

@@ -34,6 +34,9 @@ final class SubagentResponses {
     /** What a chat receives when a background run fails or times out, unless the owner reads it alone. */
     static final String FAILURE_NOTICE = "A background task did not finish. Ask me if you want the details.";
 
+    /** What {@link #wakeParent} throws first while bound: {@link SubagentSpawnTool#callWithFailingWakeForTest}. */
+    static final ScopedValue<RuntimeException> WAKE_FAILURE_FOR_TEST = ScopedValue.newInstance();
+
     private SubagentResponses() {}
 
     /**
@@ -205,6 +208,7 @@ final class SubagentResponses {
      * announce. The VT inherits the spawning turn's owner flag, which the woken turn runs as.
      */
     static void wakeParent(Long parentConvId, Long runId, Long notice) {
+        if (WAKE_FAILURE_FOR_TEST.isBound()) throw WAKE_FAILURE_FOR_TEST.get();
         var conv = Tx.run(() -> (Conversation) Conversation.findById(parentConvId));
         var parentAgent = conv == null ? null : agentOf(parentConvId);
         if (conv == null || parentAgent == null) {
