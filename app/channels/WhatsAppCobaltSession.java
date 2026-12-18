@@ -78,7 +78,8 @@ public final class WhatsAppCobaltSession {
     public static final String PAIRING_TIMEOUT_PROPERTY = "whatsapp.cobalt.pairingTimeoutMs";
     private static final int DEFAULT_PAIRING_TIMEOUT_MS = 20_000;
 
-    /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection. */
+    /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection, and how
+     *  long after that a delete removes the session folder again. */
     private static final long CLOSE_WAIT_MS = 5_000;
 
     /** Bound only by {@link #callWithConnectionForTest}: the stand-in, and the bindings it has stood in for. */
@@ -283,9 +284,27 @@ public final class WhatsAppCobaltSession {
         }
     }
 
-    /** Removes a deleted binding's session folder once {@code closing}, its session's close, has finished. */
+    /**
+     * Removes a deleted binding's session folder once {@code closing}, its session's close, has finished, and again
+     * {@link #CLOSE_WAIT_MS} later: Cobalt writes {@code store.proto} when WhatsApp answers the close, which comes
+     * after the close JClaw can wait on.
+     */
     static void removeSessionDir(Long bindingId, CompletableFuture<?> closing) {
         awaitClose(bindingId, closing);
+        deleteSessionDir(bindingId);
+        RetryScheduler.schedule(() -> {
+            deleteSessionDir(bindingId);
+            return null;
+        }, CLOSE_WAIT_MS).whenComplete((_, failure) -> {
+            if (failure != null) {
+                EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
+                        "WhatsApp-Web session folder of deleted binding %s not removed: %s".formatted(bindingId,
+                                failure));
+            }
+        });
+    }
+
+    private static void deleteSessionDir(Long bindingId) {
         try {
             AtomicDirSwap.deleteRecursive(sessionDir(bindingId));
         } catch (IOException e) {

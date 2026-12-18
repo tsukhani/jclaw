@@ -344,6 +344,26 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aSessionFolderCobaltWritesAgainAfterTheDeleteIsRemovedOnceTheCloseSettles()
+            throws IOException, InterruptedException {
+        login();
+        var id = createdWebBinding("wb-delete-rewritten");
+        var folder = sessionHoldingKeys(id);
+        try {
+            assertIsOk(DELETE("/api/channels/whatsapp/bindings/" + id));
+            // Cobalt writes store.proto when WhatsApp answers the close, after the close JClaw waited on (JF-1265).
+            Files.createDirectories(folder);
+            Files.writeString(folder.resolve("store.proto"), "store");
+
+            long deadline = System.nanoTime() + 15_000_000_000L;
+            while (Files.exists(folder) && System.nanoTime() < deadline) Thread.sleep(50);
+            assertFalse(Files.exists(folder), "the folder Cobalt wrote again after the delete is still there");
+        } finally {
+            AtomicDirSwap.deleteRecursive(folder);
+        }
+    }
+
+    @Test
     void disablingAWhatsAppWebBindingKeepsItsSessionFolder() throws IOException {
         login();
         var id = createdWebBinding("wb-disable-folder");
