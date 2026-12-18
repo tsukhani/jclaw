@@ -66,7 +66,7 @@ public final class TelegramMessageAddressing {
     /**
      * JCLAW-370: prefix sender attribution onto a group message so the agent
      * knows WHO spoke in a shared group conversation. No-op for a DM
-     * ({@code chat.type == "private"}) and for blank text — DMs stay unannotated
+     * ({@code chat.type == "private"}) and for empty text — DMs stay unannotated
      * exactly as before. The prefix carries the sender's display name (falling
      * back to the id when no name is set) plus the numeric id, e.g.
      * {@code "[Ada Lovelace (id 42)]: hello"}. A slash command is left bare: the dispatcher matches commands on the

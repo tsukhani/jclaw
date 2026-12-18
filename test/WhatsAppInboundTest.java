@@ -98,9 +98,9 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void whitespaceOnlyGroupTextIsAttributed() {
-        // Today's behaviour, though senderAttributed's Javadoc calls blank text a no-op: JF-1240 decides which holds.
         var m = msg("447911111111", "group-123@g.us", WhatsAppInboundMessage.CHAT_GROUP, "   ", "Ada");
-        assertEquals("[Ada]:    ", WhatsAppInbound.senderAttributed(m));
+        assertEquals("[Ada]:    ", WhatsAppInbound.senderAttributed(m),
+                "whitespace-only text is attributed like any other, so the agent still sees who sent it");
     }
 
     // ── JCLAW-1297: a quote of a delivered message carries it into the turn ──

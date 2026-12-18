@@ -256,10 +256,10 @@ public final class WhatsAppInbound {
     }
 
     /**
-     * Prefix sender attribution onto a group message so the agent knows who spoke
-     * in a shared group conversation. No-op for a DM, blank text or a slash command, which the dispatcher matches on the
-     * turn's first token (JF-237). The local
-     * analog of {@link AgentRunner#telegramSenderAttributed}.
+     * Prefix sender attribution onto a group message so the agent knows who spoke in a shared group conversation.
+     * No-op for a DM, empty text or a slash command, which the dispatcher matches on the turn's first token (JF-237).
+     * Text of only whitespace is attributed like any other, as {@link AgentRunner#telegramSenderAttributed} does, so
+     * the agent still sees who sent it (JF-1240).
      */
     public static @Nullable String senderAttributed(WhatsAppInboundMessage msg) {
         return senderAttributed(msg, msg.text());
