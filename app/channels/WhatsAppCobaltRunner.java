@@ -198,15 +198,17 @@ public final class WhatsAppCobaltRunner {
     }
 
     /**
-     * After a binding's delete: closes its session and, once Cobalt has finished closing it, removes its session
-     * folder, so a deleted binding's linked-device keys do not stay on disk.
+     * After a binding's delete: stops Cobalt writing its session, closes the session and, once the close and the
+     * writes under way have finished, removes its session folder, so a deleted binding's linked-device keys do not
+     * stay on disk.
      */
     public static void deleted(Long bindingId) {
+        var writes = WhatsAppCobaltSession.stopWriting(bindingId);
         CompletableFuture<?> closing;
         synchronized (WhatsAppCobaltRunner.class) {
             closing = unregister(bindingId);
         }
-        WhatsAppCobaltSession.removeSessionDir(bindingId, closing);
+        WhatsAppCobaltSession.removeSessionDir(bindingId, closing, writes);
     }
 
     /** True when a live session exists for the binding and reports a connected

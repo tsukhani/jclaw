@@ -3,6 +3,8 @@ import channels.WhatsAppCobaltRunner;
 import channels.WhatsAppCobaltSession;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import it.auties.whatsapp.api.QrHandler;
+import it.auties.whatsapp.api.Whatsapp;
 import models.Agent;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
@@ -343,21 +345,48 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         }
     }
 
+    /** A Cobalt instance built as the session builds it, never connected, for {@code bindingId}. */
+    private static Whatsapp cobaltFor(Long bindingId) {
+        return Whatsapp.webBuilder().serializer(WhatsAppCobaltSession.serializer(bindingId))
+                .newConnection(new WhatsAppCobaltSession(bindingId).sessionUuid())
+                .unregistered(QrHandler.toPlainString(_ -> { }));
+    }
+
+    /** Cobalt's own writes: when WhatsApp answers a close, and from the shutdown hook it adds per connection. */
+    private static void cobaltWritesItsSession(Whatsapp wa) {
+        wa.keys().serialize(false);
+        wa.store().serialize(false);
+    }
+
     @Test
-    void aSessionFolderCobaltWritesAgainAfterTheDeleteIsRemovedOnceTheCloseSettles()
-            throws IOException, InterruptedException {
+    void aDeletedWhatsAppWebBindingsCobaltSessionWritesNothingMore() throws IOException {
         login();
-        var id = createdWebBinding("wb-delete-rewritten");
-        var folder = sessionHoldingKeys(id);
+        var id = createdWebBinding("wb-delete-no-writes");
+        var wa = cobaltFor(id);
+        var folder = new WhatsAppCobaltSession(id).sessionDir();
         try {
             assertIsOk(DELETE("/api/channels/whatsapp/bindings/" + id));
-            // Cobalt writes store.proto when WhatsApp answers the close, after the close JClaw waited on (JF-1265).
-            Files.createDirectories(folder);
-            Files.writeString(folder.resolve("store.proto"), "store");
 
-            long deadline = System.nanoTime() + 15_000_000_000L;
-            while (Files.exists(folder) && System.nanoTime() < deadline) Thread.sleep(50);
-            assertFalse(Files.exists(folder), "the folder Cobalt wrote again after the delete is still there");
+            cobaltWritesItsSession(wa);
+
+            assertFalse(Files.exists(folder), "Cobalt wrote the deleted binding's session again");
+        } finally {
+            AtomicDirSwap.deleteRecursive(folder);
+        }
+    }
+
+    @Test
+    void aWhatsAppWebBindingsCobaltSessionIsWrittenWhileTheBindingExists() throws IOException {
+        login();
+        var id = createdWebBinding("wb-live-writes");
+        var wa = cobaltFor(id);
+        var folder = new WhatsAppCobaltSession(id).sessionDir();
+        try {
+            cobaltWritesItsSession(wa);
+
+            var store = folder.resolve("web").resolve(new WhatsAppCobaltSession(id).sessionUuid().toString())
+                    .resolve("store.proto");
+            assertTrue(Files.isRegularFile(store), "no store.proto at " + store);
         } finally {
             AtomicDirSwap.deleteRecursive(folder);
         }

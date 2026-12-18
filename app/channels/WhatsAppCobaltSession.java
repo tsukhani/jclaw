@@ -78,8 +78,7 @@ public final class WhatsAppCobaltSession {
     public static final String PAIRING_TIMEOUT_PROPERTY = "whatsapp.cobalt.pairingTimeoutMs";
     private static final int DEFAULT_PAIRING_TIMEOUT_MS = 20_000;
 
-    /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection, and how
-     *  long after that a delete removes the session folder again. */
+    /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection. */
     private static final long CLOSE_WAIT_MS = 5_000;
 
     /** Bound only by {@link #callWithConnectionForTest}: the stand-in, and the bindings it has stood in for. */
@@ -87,6 +86,10 @@ public final class WhatsAppCobaltSession {
     /** bindingId → the stand-in of the {@link #callWithConnectionForTest} still running that first reached it, so a
      *  connection opened for that binding on another thread, as a request's or a retry's, reaches it too. */
     private static final Map<Long, ConnectionForTest> STAND_INS = new ConcurrentHashMap<>();
+
+    /** bindingId → its session's serializer, one per binding for the process: Cobalt hands back its existing instance
+     *  for a session id, which keeps the serializer it was first built with. */
+    private static final Map<Long, WhatsAppSessionSerializer> SERIALIZERS = new ConcurrentHashMap<>();
 
     private record StandIn(ConnectionForTest connection, Set<Long> bindings) {}
 
@@ -284,27 +287,10 @@ public final class WhatsAppCobaltSession {
         }
     }
 
-    /**
-     * Removes a deleted binding's session folder once {@code closing}, its session's close, has finished, and again
-     * {@link #CLOSE_WAIT_MS} later: Cobalt writes {@code store.proto} when WhatsApp answers the close, which comes
-     * after the close JClaw can wait on.
-     */
-    static void removeSessionDir(Long bindingId, CompletableFuture<?> closing) {
-        awaitClose(bindingId, closing);
-        deleteSessionDir(bindingId);
-        RetryScheduler.schedule(() -> {
-            deleteSessionDir(bindingId);
-            return null;
-        }, CLOSE_WAIT_MS).whenComplete((_, failure) -> {
-            if (failure != null) {
-                EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
-                        "WhatsApp-Web session folder of deleted binding %s not removed: %s".formatted(bindingId,
-                                failure));
-            }
-        });
-    }
-
-    private static void deleteSessionDir(Long bindingId) {
+    /** Removes a deleted binding's session folder once {@code closing}, its session's close, and {@code writes}, its
+     *  writes under way, have finished. */
+    static void removeSessionDir(Long bindingId, CompletableFuture<?> closing, CompletableFuture<Void> writes) {
+        awaitClose(bindingId, CompletableFuture.allOf(closing, writes));
         try {
             AtomicDirSwap.deleteRecursive(sessionDir(bindingId));
         } catch (IOException e) {
@@ -466,9 +452,8 @@ public final class WhatsAppCobaltSession {
      *  yields a {@link it.auties.whatsapp.api.WebOptionsBuilder} the caller turns
      *  into a paired/unpaired {@link Whatsapp}. */
     private WebOptionsBuilder builder(WhatsAppBinding binding) {
-        var serializer = ControllerSerializer.toProtobuf(sessionDir());
         return Whatsapp.webBuilder()
-                .serializer(serializer)
+                .serializer(serializer(bindingId))
                 .newConnection(sessionUuid())
                 .name(sessionName(binding))
                 .errorHandler(errorHandler(binding));
@@ -598,6 +583,18 @@ public final class WhatsAppCobaltSession {
         var base = root.isAbsolute() ? root
                 : Play.applicationPath.toPath().resolve(root);
         return base.resolve(String.valueOf(bindingId));
+    }
+
+    /** The serializer Cobalt writes a binding's session through. Public for the default-package test seam. */
+    public static ControllerSerializer serializer(Long bindingId) {
+        return SERIALIZERS.computeIfAbsent(bindingId, id -> new WhatsAppSessionSerializer(sessionDir(id)));
+    }
+
+    /** After a binding's delete: Cobalt writes nothing more for it; the result completes once its writes under way
+     *  have finished. */
+    static CompletableFuture<Void> stopWriting(Long bindingId) {
+        var serializer = SERIALIZERS.remove(bindingId);
+        return serializer == null ? CompletableFuture.completedFuture(null) : serializer.stopWriting();
     }
 
     /** Deterministic per-binding session UUID so resume always finds the same
