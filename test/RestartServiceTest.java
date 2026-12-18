@@ -22,6 +22,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Covers what a restart WOULD run. The spawn itself is never exercised — this
@@ -299,6 +300,26 @@ class RestartServiceTest extends UnitTest {
         }
     }
 
+    private static final String DROPPED = "JClaw is stopping, so the restart that waited for its turn is dropped";
+    private static final String HANDED_OFF_BY_MAIN = "Restarting at the request of agent main — handing off to jclaw.sh";
+
+    private interface Step {
+        void run() throws Exception;
+    }
+
+    /** The drop and hand-off lines logged while {@code body} runs and until the first of them. */
+    private static List<String> dropOrHandOff(Step body) {
+        return EventLogger.captureMatchingForTest(e -> "restart".equals(e.category())
+                && (DROPPED.equals(e.message()) || HANDED_OFF_BY_MAIN.equals(e.message())), seen -> {
+                    try {
+                        body.run();
+                        awaitSize(seen, 1);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }).stream().map(EventLogger.Captured::message).toList();
+    }
+
     @Test
     void prodRestartBouncesTheWholeInstance() {
         var plan = RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9100);
@@ -554,6 +575,105 @@ class RestartServiceTest extends UnitTest {
         RestartService.spawnerForTest = spawned::add;
         RestartService.requestRestart(null, null);
         assertEquals(1, spawned.size(), "the failed hand-off no longer holds the next restart back");
+    }
+
+    @Test
+    void aStopDuringTheWaitDropsTheRestartWhenTheAskingTurnEnds() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 8;
+        var generation = holdTurn(conversation);
+        queue(conversation, "queued behind");
+        var stopping = new AtomicBoolean();
+        try {
+            var logged = dropOrHandOff(() -> {
+                RestartService.callWithStopProbeForTest(stopping::get,
+                        () -> RestartService.requestRestart("main", conversation));
+                // The stop ends the asking turn too, so the turn ends after it.
+                stopping.set(true);
+                ConversationQueue.releaseOwnership(conversation, generation);
+            });
+
+            assertEquals(List.of(DROPPED), logged);
+            assertEquals(List.of(), spawned, "no helper starts JClaw again against the stop");
+            assertEquals(List.of(), events(), "no later boot tells anyone about a restart that never ran");
+            assertEquals(List.of("queued behind"), waiting(conversation), "what waits stays in line for the next boot");
+            assertTrue(ConversationQueue.isBusy(conversation), "held, so a send queues rather than starts a turn");
+        } finally {
+            ConversationQueue.clearWaiting(conversation, null, null);
+            ConversationQueue.releaseTurnEndHold(conversation);
+        }
+    }
+
+    @Test
+    void aStopDuringTheWaitDropsTheRestartWhoseTurnNeverEnds() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 9;
+        var generation = holdTurn(conversation);
+        var stopping = new AtomicBoolean();
+        try {
+            var logged = dropOrHandOff(() -> {
+                RestartService.callWithStopProbeForTest(stopping::get,
+                        () -> RestartService.callWithTurnWaitForTest(Duration.ofSeconds(5),
+                                () -> RestartService.requestRestart("main", conversation)));
+                stopping.set(true);
+            });
+
+            assertEquals(List.of(DROPPED), logged);
+            assertEquals(List.of(), spawned, "no helper starts JClaw again while the asking turn still runs");
+            assertEquals(List.of(), events(), "no later boot tells anyone about a restart that never ran");
+        } finally {
+            ConversationQueue.releaseTurnEndHold(conversation);
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+    }
+
+    @Test
+    void aStopSeenOnceTheWaitHasRunOutStillDropsTheRestart() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 10;
+        var generation = holdTurn(conversation);
+        // Set before the request, so a stalled test thread cannot let the first look see the deadline without the stop.
+        var stopping = new AtomicBoolean(true);
+        try {
+            var logged = dropOrHandOff(() -> RestartService.callWithStopProbeForTest(stopping::get,
+                    () -> RestartService.callWithTurnWaitForTest(Duration.ofMillis(1),
+                            () -> RestartService.requestRestart("main", conversation))));
+
+            assertEquals(List.of(DROPPED), logged);
+            assertEquals(List.of(), spawned, "the wait running out starts no helper against the stop");
+            assertEquals(List.of(), events(), "no later boot tells anyone about a restart that never ran");
+        } finally {
+            ConversationQueue.releaseTurnEndHold(conversation);
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
+    }
+
+    @Test
+    void aStopThatBeginsAfterTheWaitHasLookedAtTheTurnStillDropsTheRestart() throws Exception {
+        var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
+        RestartService.spawnerForTest = spawned::add;
+        long conversation = ASKING + 11;
+        var generation = holdTurn(conversation);
+        var stopping = new AtomicBoolean();
+        try {
+            var logged = dropOrHandOff(() -> {
+                RestartService.callWithStopProbeForTest(stopping::get,
+                        () -> RestartService.requestRestart("main", conversation));
+                Thread.sleep(600);
+                assertEquals(List.of(), spawned, "the turn that asked still runs");
+                stopping.set(true);
+            });
+
+            assertEquals(List.of(DROPPED), logged);
+            assertEquals(List.of(), spawned, "no helper starts JClaw again against the stop");
+            assertEquals(List.of(), events(), "no later boot tells anyone about a restart that never ran");
+        } finally {
+            ConversationQueue.releaseTurnEndHold(conversation);
+            ConversationQueue.releaseOwnership(conversation, generation);
+        }
     }
 
     @Test

@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -86,14 +87,20 @@ public final class RestartService {
 
     private static final ScopedValue<Duration> TURN_WAIT_OVERRIDE = ScopedValue.newInstance();
 
+    private static final ScopedValue<BooleanSupplier> STOP_PROBE_OVERRIDE = ScopedValue.newInstance();
+
     private static @Nullable Instant handedOffAt;
 
     /** The agent's restart waiting for its turn to end, or null; it holds the hand-off meanwhile. */
     private static @Nullable TurnWait waiting;
 
-    /** @param deadline the {@link System#nanoTime} past which the restart stops waiting */
+    /**
+     * @param deadline the {@link System#nanoTime} past which the restart stops waiting
+     * @param stopping whether JClaw is stopping, taken from the requesting thread: the checks run on the scheduler's
+     *                 thread, which a test's binding never reaches
+     */
     private record TurnWait(Plan plan, String warning, @Nullable String agent, Long conversationId, long turn,
-                            long deadline) {}
+                            long deadline, BooleanSupplier stopping) {}
 
     /**
      * A restart that has been resolved but not yet launched.
@@ -228,8 +235,9 @@ public final class RestartService {
      * Launch the restart. The operator's spawns the helper before returning — this JVM keeps serving until the
      * helper's {@code play stop} arrives a couple of seconds later. An agent's, while the turn that asked still runs
      * in {@code askingConversationId}, returns at once and spawns it when that turn ends, or after
-     * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused. That turn's end holds its
-     * conversation, so what waits there stays in line for the next boot.
+     * {@link #TURN_WAIT}; it holds the hand-off meanwhile, so a second restart is refused. A JClaw stop that begins during
+     * that wait drops the restart, so JClaw stays stopped. That turn's end holds its conversation, so what waits there
+     * stays in line for the next boot.
      *
      * @param agent the agent whose turn asked, by name, or null for the operator; the WARN line the old JVM writes
      *              last names who asked
@@ -265,7 +273,8 @@ public final class RestartService {
             return plan;
         }
         var wait = new TurnWait(plan, warning, agent, askingConversationId, turn,
-                System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos());
+                System.nanoTime() + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toNanos(),
+                STOP_PROBE_OVERRIDE.orElse(JvmShutdown::inProgress));
         startWaiting(wait);
         EventLogger.info(CATEGORY, "A restart asked for by " + requestedBy + " starts once the turn that asked for "
                 + "it ends, or in " + TURN_WAIT_OVERRIDE.orElse(TURN_WAIT).toSeconds() + " s");
@@ -282,6 +291,16 @@ public final class RestartService {
             throws X {
         if (wait.isZero() || wait.isNegative()) throw new IllegalArgumentException("wait must be positive: " + wait);
         return ScopedValue.where(TURN_WAIT_OVERRIDE, wait).call(body);
+    }
+
+    /**
+     * Test seam: an agent's restart asked inside {@code body} on this thread asks {@code stopping}, in place of
+     * {@link JvmShutdown#inProgress}, whether JClaw is stopping each time it looks at its turn, so a test can begin a
+     * stop while the restart waits. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <R, X extends Throwable> R callWithStopProbeForTest(BooleanSupplier stopping,
+                                                                      ScopedValue.CallableOp<R, X> body) throws X {
+        return ScopedValue.where(STOP_PROBE_OVERRIDE, Objects.requireNonNull(stopping, "stopping")).call(body);
     }
 
     /**
@@ -302,7 +321,7 @@ public final class RestartService {
 
     private static void checkTurn(TurnWait wait) {
         // A stop ends the asking turn too, and a helper spawned then would start JClaw again against it.
-        if (JvmShutdown.inProgress()) {
+        if (wait.stopping().getAsBoolean()) {
             if (stopWaiting(wait)) {
                 EventLogger.info(CATEGORY, "JClaw is stopping, so the restart that waited for its turn is dropped");
             }

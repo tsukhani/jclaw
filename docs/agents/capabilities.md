@@ -23,7 +23,8 @@ resolver's timeout passes or the body returns, so a test of a bounded lookup nee
 positive frozen-page bound, in place of the 30 s default), `McpElicitations.callWithWaitForTest`
 (any positive wait before an unanswered MCP form is cancelled, in place of 5 minutes),
 `RestartService.callWithTurnWaitForTest` (any positive wait an agent's restart gives the turn that asked for
-it to end, in place of 60 s, JF-1188),
+it to end, in place of 60 s, JF-1188), `RestartService.callWithStopProbeForTest` (what such a restart asks whether
+JClaw is stopping while it waits, in place of `JvmShutdown.inProgress`, which a test JVM cannot make true, JF-1209),
 `TelegramChannel.callWithBackgroundCopyWaitForTest` (any positive wait a Telegram turn's send gives a photo's
 document copy before returning, in place of 60 s, JF-263), `JclawEditApprovals.callWithWaitForTest`
 (any positive wait before an unanswered request to edit JClaw's own files lapses, in place of
