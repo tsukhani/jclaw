@@ -97,7 +97,7 @@ class StreamCallbackIsolationTest extends UnitTest {
     }
 
     @Test
-    void aReaderThatKeepsFailingIsLoggedOnceForTheStream() throws Exception {
+    void aReaderThatKeepsFailingIsLoggedOnceForTheStream() {
         var name = "jf1270-" + UUID.randomUUID().toString().substring(0, 8);
         var captured = EventLogger.captureMatchingForTest(
                 c -> "llm".equals(c.category()) && c.message().contains(name), _ -> {

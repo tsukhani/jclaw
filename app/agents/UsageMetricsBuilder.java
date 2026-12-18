@@ -285,14 +285,6 @@ public final class UsageMetricsBuilder {
     }
 
     /**
-     * JCLAW-107 / JCLAW-108: capture per-turn model identity so the
-     * cost aggregator can attribute each turn without needing live
-     * provider lookup. Writes the RESOLVED values (the routed model in
-     * a routed turn, else the conversation override when present, else
-     * the agent's default) — this is the identity of the model that
-     * actually ran the turn, which is what cost attribution needs.
-     */
-    /**
      * JF-1269: the OpenRouter hosts whose prices reproduce the turn's upstream costs ({@code servedBy}), and the matched
      * host's prices ({@code hostPrices}), which the estimate uses over the listed ones. A model whose host list is not
      * cached yet starts its fetch, and this turn keeps the listed price.
@@ -330,6 +322,14 @@ public final class UsageMetricsBuilder {
         usageMap.add("hostPrices", prices);
     }
 
+    /**
+     * JCLAW-107 / JCLAW-108: capture per-turn model identity so the
+     * cost aggregator can attribute each turn without needing live
+     * provider lookup. Writes the RESOLVED values (the routed model in
+     * a routed turn, else the conversation override when present, else
+     * the agent's default) — this is the identity of the model that
+     * actually ran the turn, which is what cost attribution needs.
+     */
     private static void addResolvedModelIdentity(JsonObject usageMap, Agent agent, Conversation conversation) {
         var resolvedProvider = ModelResolver.effectiveModelProvider(agent, conversation);
         var resolvedModelId = ModelResolver.effectiveModelId(agent, conversation);

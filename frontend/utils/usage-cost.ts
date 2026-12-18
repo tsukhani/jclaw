@@ -168,16 +168,19 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
 export function servedByLine(usage: MessageUsage): string | null {
   const hosts = usage.servedBy ?? []
   if (hosts.length === 0 || !usage.hostPrices) return null
-  const named = hosts.length === 1
-    ? hosts[0]
-    : hosts.length <= 3
-      ? `${hosts.slice(0, -1).join(', ')} or ${hosts.at(-1)}`
-      : `${hosts.slice(0, 2).join(', ')} or ${hosts.length - 2} other hosts at the same price`
+  const named = namedHosts(hosts)
   const atHost = computeUsageCostBreakdown(usage)?.total
   const listed = computeUsageCostBreakdown({ ...usage, hostPrices: undefined })?.total
   if (atHost == null || listed == null || listed <= 0) return `Served by ${named}`
   const ratio = atHost / listed
-  return `Served by ${named}, ${Math.abs(ratio - 1) < 0.05 ? 'at the listed price' : `${ratio.toFixed(1)}× the listed price`}`
+  const comparison = Math.abs(ratio - 1) < 0.05 ? 'at the listed price' : `${ratio.toFixed(1)}× the listed price`
+  return `Served by ${named}, ${comparison}`
+}
+
+function namedHosts(hosts: string[]) {
+  if (hosts.length === 1) return hosts[0]
+  if (hosts.length <= 3) return `${hosts.slice(0, -1).join(', ')} or ${hosts.at(-1)}`
+  return `${hosts.slice(0, 2).join(', ')} or ${hosts.length - 2} other hosts at the same price`
 }
 
 /**

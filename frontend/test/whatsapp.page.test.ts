@@ -469,7 +469,7 @@ describe('the pairing panel when WhatsApp sends no code (JF-1265)', () => {
 
   it('draws the 239-character pairing reference WhatsApp sends as an image', async () => {
     const reference = '2@' + 'Ab0+/'.repeat(29) + 'Ab,' + 'Cd1+/'.repeat(8) + 'Cd1,' + 'Ef2+/'.repeat(8) + 'Ef2,1'
-    expect(reference.length).toBe(239)
+    expect(reference).toHaveLength(239)
     qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: reference, problem: null }
     const real = await vi.importActual<typeof import('qrcode')>('qrcode')
     // The real encoder refuses what a QR code cannot hold, as it refused Cobalt's 1,861-character terminal drawing.

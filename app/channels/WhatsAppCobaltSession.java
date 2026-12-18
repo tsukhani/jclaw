@@ -264,7 +264,7 @@ public final class WhatsAppCobaltSession {
     /** Close the socket without invalidating the stored session (so a later session's
      *  {@link #resume} reconnects), and open nothing more. Best-effort; never throws. Returns Cobalt's close, done
      *  once its socket is closed, or a completed future when there was nothing to close. */
-    public CompletableFuture<?> disconnect() {
+    public CompletableFuture<Void> disconnect() {
         Whatsapp wa;
         synchronized (this) {
             closed = true;
@@ -275,7 +275,7 @@ public final class WhatsAppCobaltSession {
         return closeCobalt(wa);
     }
 
-    private CompletableFuture<?> closeCobalt(@Nullable Whatsapp wa) {
+    private CompletableFuture<Void> closeCobalt(@Nullable Whatsapp wa) {
         recentMessages.clear();
         if (wa == null) return CompletableFuture.completedFuture(null);
         try {

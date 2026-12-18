@@ -205,7 +205,7 @@ public final class PricingRefreshService {
                         ids.put(name, Set.copyOf(all));
                     }
                 }
-                case DiscoveryResult.Error(var _, var message) -> warnings.add(
+                case DiscoveryResult.Error(_, var message) -> warnings.add(
                         "%s: its model list could not be read (%s), so only its missing prices were filled"
                                 .formatted(name, message));
             }
@@ -288,42 +288,44 @@ public final class PricingRefreshService {
     private record Unlisted(List<Gone> removed, List<InUse> inUse, @Nullable String rejection) {}
 
     private static Unlisted markUnlisted(String provider, Set<String> ids, Instant now) {
-        return ProviderModelLists.locked(provider, () -> Tx.inOwnTransaction(() -> {
-            var key = ProviderModelLists.key(provider);
-            var raw = ConfigService.get(key);
-            var models = raw == null || raw.isBlank() ? null : parseModelsArray(raw);
-            var removed = new ArrayList<Gone>();
-            var inUse = new ArrayList<InUse>();
-            if (models == null) return new Unlisted(removed, inUse, null);
-            boolean changed = false;
-            for (var it = models.iterator(); it.hasNext(); ) {
-                if (!(it.next() instanceof JsonObject model)) continue;
-                var id = extractModelId(model);
-                if (id == null) continue;
-                if (listed(id, ids)) {
-                    changed |= clearUnlisted(model);
-                    continue;
-                }
-                var since = unlistedSince(model, now);
-                var reads = JsonArgs.optInt(model, UNLISTED_READS, 0) + 1;
-                model.addProperty(UNLISTED_SINCE, since.toString());
-                model.addProperty(UNLISTED_READS, reads);
-                changed = true;
-                if (reads < RETIRE_AFTER_READS || Duration.between(since, now).compareTo(RETIRE_AFTER) < 0) continue;
-                var uses = ProviderModelReferences.find(provider, id);
-                if (uses.isEmpty()) {
-                    it.remove();
-                    removed.add(new Gone(id, since));
-                    continue;
-                }
-                var alert = !JsonArgs.optBool(model, UNLISTED_ALERTED);
-                if (alert) model.addProperty(UNLISTED_ALERTED, true);
-                inUse.add(new InUse(id, since, uses, alert));
-            }
-            if (!changed) return new Unlisted(removed, inUse, null);
-            var rejection = ConfigService.setWithSideEffects(key, GsonHolder.GSON.toJson(models));
-            return rejection == null ? new Unlisted(removed, inUse, null) : new Unlisted(List.of(), List.of(), rejection);
-        }));
+        return ProviderModelLists.locked(provider, () -> Tx.inOwnTransaction(() -> markUnlistedLocked(provider, ids, now)));
+    }
+
+    private static Unlisted markUnlistedLocked(String provider, Set<String> ids, Instant now) {
+    var key = ProviderModelLists.key(provider);
+    var raw = ConfigService.get(key);
+    var models = raw == null || raw.isBlank() ? null : parseModelsArray(raw);
+    var removed = new ArrayList<Gone>();
+    var inUse = new ArrayList<InUse>();
+    if (models == null) return new Unlisted(removed, inUse, null);
+    boolean changed = false;
+    for (var it = models.iterator(); it.hasNext(); ) {
+        if (!(it.next() instanceof JsonObject model)) continue;
+        var id = extractModelId(model);
+        if (id == null) continue;
+        if (listed(id, ids)) {
+            changed |= clearUnlisted(model);
+            continue;
+        }
+        var since = unlistedSince(model, now);
+        var reads = JsonArgs.optInt(model, UNLISTED_READS, 0) + 1;
+        model.addProperty(UNLISTED_SINCE, since.toString());
+        model.addProperty(UNLISTED_READS, reads);
+        changed = true;
+        if (reads < RETIRE_AFTER_READS || Duration.between(since, now).compareTo(RETIRE_AFTER) < 0) continue;
+        var uses = ProviderModelReferences.find(provider, id);
+        if (uses.isEmpty()) {
+            it.remove();
+            removed.add(new Gone(id, since));
+            continue;
+        }
+        var alert = !JsonArgs.optBool(model, UNLISTED_ALERTED);
+        if (alert) model.addProperty(UNLISTED_ALERTED, true);
+        inUse.add(new InUse(id, since, uses, alert));
+    }
+    if (!changed) return new Unlisted(removed, inUse, null);
+    var rejection = ConfigService.setWithSideEffects(key, GsonHolder.GSON.toJson(models));
+    return rejection == null ? new Unlisted(removed, inUse, null) : new Unlisted(List.of(), List.of(), rejection);
     }
 
     private static boolean listed(String id, Set<String> ids) {

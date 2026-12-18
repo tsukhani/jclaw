@@ -1262,7 +1262,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             >
               Waiting for a pairing code…
             </p>
-            <!-- Always rendered: a status region announces a change to its text, not its own arrival. -->
+            <!-- Always rendered: a status region announces a change to its text, not its own arrival. Not <output>: that is form-associated and inline, the wrong semantics for a problem notice. -->
             <p
               data-testid="pair-problem"
               role="status"

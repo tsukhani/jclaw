@@ -671,15 +671,7 @@ public class ApiProvidersController extends Controller {
             entry.remove(KEY_THINKING_LEVELS);
             addThinkingLevelsIfSet(entry, body);
         }
-        if (body.has(KEY_SUPPORTS_TOOLS)) {
-            // Unset reads as supported (LlmTypes.ModelInfo#supportsTools), so the form stores the flag only to say no.
-            var tools = body.get(KEY_SUPPORTS_TOOLS);
-            if (tools.isJsonPrimitive() && tools.getAsJsonPrimitive().isBoolean() && !tools.getAsBoolean()) {
-                entry.addProperty(KEY_SUPPORTS_TOOLS, false);
-            } else {
-                entry.remove(KEY_SUPPORTS_TOOLS);
-            }
-        }
+        if (body.has(KEY_SUPPORTS_TOOLS)) applySupportsTools(entry, body);
         var byOperator = pricesByOperator(body);
         for (var field : PRICE_FIELDS) {
             if (body.has(field)) {
@@ -699,6 +691,16 @@ public class ApiProvidersController extends Controller {
             entry.remove(KEY_THINKING_LEVELS);
         } else if (!JsonArgs.optBool(entry, KEY_ALWAYS_THINKS)) {
             entry.remove(KEY_ALWAYS_THINKS);
+        }
+    }
+
+    private static void applySupportsTools(JsonObject entry, JsonObject body) {
+        // Unset reads as supported (LlmTypes.ModelInfo#supportsTools), so the form stores the flag only to say no.
+        var tools = body.get(KEY_SUPPORTS_TOOLS);
+        if (tools.isJsonPrimitive() && tools.getAsJsonPrimitive().isBoolean() && !tools.getAsBoolean()) {
+            entry.addProperty(KEY_SUPPORTS_TOOLS, false);
+        } else {
+            entry.remove(KEY_SUPPORTS_TOOLS);
         }
     }
 
