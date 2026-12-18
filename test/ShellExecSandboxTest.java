@@ -616,22 +616,24 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     }
 
     /**
-     * python3 is often a wrapper over an interpreter installed elsewhere under $HOME (uv, pyenv), outside the PATH
-     * folders. Where it is, listing that folder in shell.sandbox.homeReads is what makes it run for a custom agent.
+     * python3 is often a wrapper over an interpreter installed elsewhere under $HOME (uv, pyenv), or one running from a
+     * virtual environment there, outside the PATH folders. Listing those folders in shell.sandbox.homeReads is what
+     * makes it run for a custom agent: a virtual environment's is {@code sys.prefix}, and the interpreter it was made
+     * from {@code sys.base_prefix}, under $HOME or not (JF-1245).
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void onMacAPythonInstalledUnderHomeRunsOnceItsFolderIsListed() {
         ConfigService.set("shell.allowlist", "python3");
-        var unconfined = run(main(), "python3 -c 'import sys; print(sys.base_prefix)'");
+        var unconfined = run(main(), "python3 -c 'import sys; print(sys.prefix); print(sys.base_prefix)'");
         assumeTrue(unconfined.get("exitCode").getAsInt() == 0, "python3 does not run here: " + unconfined);
-        var prefix = Path.of(unconfined.get("output").getAsString().strip());
         var home = Path.of(System.getProperty("user.home"));
-        if (prefix.startsWith(home) && !prefix.equals(home)) {
-            ConfigService.set(HarnessSandbox.HOME_READS_KEY, prefix.toString());
-        }
+        var listed = unconfined.get("output").getAsString().lines().map(String::strip).map(Path::of)
+                .filter(p -> p.startsWith(home) && !p.equals(home)).distinct().map(Path::toString).toList();
+        if (!listed.isEmpty()) ConfigService.set(HarnessSandbox.HOME_READS_KEY, String.join(",", listed));
+        var version = run(main(), "python3 --version").get("output").getAsString();
         var confined = run(agent, "python3 --version");
-        assertEquals(0, confined.get("exitCode").getAsInt(), "python3 under " + prefix + ": " + confined);
+        assertEquals(version, confined.get("output").getAsString(), "python3 listing " + listed + ": " + confined);
     }
 
     /** A PATH the model passes in exec's env reaches the command but reopens nothing: only JClaw's own PATH does. */
