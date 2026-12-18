@@ -6,6 +6,7 @@ import { clearNuxtData, refreshNuxtData } from '#app'
 import { nextTick } from 'vue'
 import type { H3Event } from 'h3'
 import WhatsApp from '~/pages/channels/whatsapp.vue'
+import { until } from './until'
 
 // JCLAW-444: per-agent WhatsApp bindings with a per-binding transport choice —
 // CLOUD_API (official Cloud API, credential fields) or WHATSAPP_WEB (unofficial
@@ -119,20 +120,6 @@ beforeEach(() => {
   tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
 })
-
-// Under vitest's 5 s test timeout, so a wait that runs out fails with its own message rather than the timeout's.
-const UNTIL_MS = 3000
-
-// The QR poll's setInterval is faked where this is used, so vi.waitFor, which advances fake time as it retries, would
-// add polls. A stubbed fetch can take any number of event-loop turns under suite load, so this waits on the real clock.
-async function until(done: () => boolean) {
-  const deadline = Date.now() + UNTIL_MS
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error(`until: still false after ${UNTIL_MS} ms: ${String(done)}`)
-    await flushPromises()
-  }
-  await nextTick()
-}
 
 // JF-800: Meta's callback URL is the address of whichever Public access card is on.
 describe('whatsapp bindings page — the Cloud API callback URL', () => {
