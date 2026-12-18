@@ -1756,12 +1756,14 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
   })
 })
 
-describe('ChatQueueSection: a tip through the scroll its Tab causes (JF-733)', () => {
+describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-733, JF-1106)', () => {
   const HANDLE_TIP = 'Drag to reorder, or click for Move'
+  const SENT_TIP = 'Sent Sat 5 Dec 2026 · 3:39:05 pm'
   const tips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
   const described = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim()
   const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element as HTMLElement
   const runNow = (w: Wrapper) => button(w, 'Run now: Then open a JF ticket for…').element as HTMLElement
+  const sentTime = (w: Wrapper) => w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').element as HTMLElement
   const column = () => document.querySelector<HTMLElement>('[data-testid="chat-rail-section-queue"]')!
   let restoreFocusVisible: () => void
   beforeEach(() => {
@@ -1880,15 +1882,136 @@ describe('ChatQueueSection: a tip through the scroll its Tab causes (JF-733)', (
     expect(tips()).toEqual([])
   })
 
-  it('a key that scrolls the rail, such as PageDown, closes a focused Run now\'s tip', async () => {
+  it.each(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])('%j scrolling the rail with a focused sent time left in view keeps its tip', async (key) => {
+    zone = 'Asia/Kuala_Lumpur'
+    const w = await mountQueue({ attach: true })
+    await tabTo(sentTime(w))
+    layOut(sentTime(w), 300)
+
+    await press(key)
+    await scrollRail()
+
+    expect(tips()).toEqual([SENT_TIP])
+    expect(described(sentTime(w))).toBe(SENT_TIP)
+    expect(document.activeElement).toBe(sentTime(w))
+  })
+
+  // Space presses a button rather than scrolling, so Run now's list and the handle's leave it out.
+  it.each(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End'])('%s scrolling the rail with a focused Run now left in view keeps its tip', async (key) => {
     const w = await mountQueue({ attach: true })
     await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+
+    await press(key)
+    await scrollRail()
+
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+    expect(described(runNow(w))).toBe('Run now (stops the current reply)')
+  })
+
+  // ArrowDown on a handle opens its Move menu rather than scrolling.
+  it.each(['PageUp', 'PageDown', 'ArrowUp', 'Home', 'End'])('%s scrolling the rail with a focused handle left in view keeps its tip', async (key) => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    layOut(handle(w, 44), 300)
+
+    await press(key)
+    await scrollRail()
+
+    expect(tips()).toEqual([HANDLE_TIP])
+    expect(described(handle(w, 44))).toBe(HANDLE_TIP)
+  })
+
+  it.each([
+    { key: 'PageDown', top: 100, kept: true },
+    { key: 'PageDown', top: 99, kept: false },
+    { key: 'PageUp', top: 476, kept: true },
+    { key: 'PageUp', top: 477, kept: false },
+  ])('$key leaving a focused Run now at top $top of the rail\'s 100 to 500 keeps its tip: $kept', async ({ key, top, kept }) => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), top)
+
+    await press(key)
+    await scrollRail()
+
+    expect(tips()).toEqual(kept ? ['Run now (stops the current reply)'] : [])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('Escape closes a tip a scroll key kept, which stays shut through the next key\'s scroll', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+    await press('PageDown')
+    await scrollRail()
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+
+    await press('Escape')
+    expect(tips()).toEqual([])
+    expect(runNow(w).getAttribute('aria-describedby')).toBeNull()
+    expect(document.activeElement).toBe(runNow(w))
 
     await press('PageDown')
+    await scrollRail()
+    expect(tips()).toEqual([])
+  })
+
+  it('a wheel after a scroll key closes a focused Run now\'s tip on the scroll it makes', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+    await press('PageDown')
+    await scrollRail()
+    expect(tips()).toEqual(['Run now (stops the current reply)'])
+
+    column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
     await scrollRail()
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('a touch on the rail closes a focused Run now\'s tip on the scroll it makes', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+
+    column().dispatchEvent(new TouchEvent('touchstart', { bubbles: true }))
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('a pointer press on the rail\'s scrollbar closes a focused Run now\'s tip on the scroll it makes', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(runNow(w))
+    layOut(runNow(w), 300)
+
+    column().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+    await scrollRail()
+
+    expect(tips()).toEqual([])
+    expect(document.activeElement).toBe(runNow(w))
+  })
+
+  it('ArrowDown on a focused handle still opens its Move menu on its first move, and the arrows still move through it', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    expect(tips()).toEqual([HANDLE_TIP])
+    const current = () => document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()
+
+    await press('ArrowDown')
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).not.toBeNull()
+    expect(current()).toBe('Move to top')
+    expect(tips()).toEqual([])
+
+    await press('ArrowDown')
+    expect(current()).toBe('Move up Alt+↑')
+
+    await press('ArrowUp')
+    expect(current()).toBe('Move to top')
   })
 
   it('a handle\'s tip the pointer opened closes when the rail scrolls', async () => {

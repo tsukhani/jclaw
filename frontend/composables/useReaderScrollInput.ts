@@ -22,7 +22,7 @@ export interface ReaderScrollInput {
 }
 
 /** The keys that can scroll the page, unless a text field takes them, or for Space a button. */
-export const SCROLL_KEYS: ReadonlySet<string> = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
+const SCROLL_KEYS: ReadonlySet<string> = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
 
 export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScrollInput {
   const READER_INPUT_MS = 600

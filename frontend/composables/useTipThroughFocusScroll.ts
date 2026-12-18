@@ -1,8 +1,7 @@
 import type { Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import { SCROLL_KEYS } from '~/composables/useReaderScrollInput'
 
-// A running count of input that can scroll the page: a scroll with none since a trigger's focus is that focus's own.
+// A running count of pointer, touch and wheel input: the input whose scroll closes a focused trigger's tip.
 let inputs = 0
 let focused: { el: EventTarget | null, inputs: number } = { el: null, inputs: -1 }
 let tracking = false
@@ -15,9 +14,6 @@ function track() {
   for (const type of ['pointerdown', 'touchstart', 'wheel']) {
     window.addEventListener(type, count, { capture: true, passive: true })
   }
-  window.addEventListener('keydown', (e) => {
-    if (SCROLL_KEYS.has(e.key)) count()
-  }, { capture: true, passive: true })
   window.addEventListener('focus', (e) => {
     focused = { el: e.target, inputs }
   }, true)
@@ -30,10 +26,10 @@ function inView(el: Element, scroller: Node) {
 }
 
 /**
- * Keeps a tooltip open through the scroll its trigger's keyboard focus causes: reka closes a tip on any scroll of an
- * element holding its trigger, which would close the tip a Tab's own scroll-into-view opens. Any other scroll still
- * closes it: one after a wheel, touch, pointer press or scroll key, or one that leaves the trigger outside the scrolled
- * element's box.
+ * Keeps a keyboard-focused trigger's tooltip open through a scroll that leaves the trigger in view, as a Tab's own
+ * scroll-into-view or a scroll key's: reka closes a tip on any scroll of an element holding its trigger, and WCAG 1.4.13
+ * asks a tip focus opened to stay until focus leaves or Escape dismisses it (JF-1106). Any other scroll still closes it:
+ * one after a wheel, touch or pointer press, or one that leaves the trigger outside the scrolled element's box.
  *
  * Call it in setup, before the tooltip's content can mount, so its scroll listener runs ahead of reka's; drop each
  * `update:open` that `heldOpen` returns true for.
