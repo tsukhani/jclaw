@@ -156,12 +156,19 @@ class TelegramConversationKeyingTest extends UnitTest {
     }
 
     @Test
-    void blankGroupTextIsNotAttributed() {
+    void emptyGroupTextIsNotAttributed() {
         // Media-only / empty-text group messages have nothing to prefix.
         assertEquals("",
                 AgentRunner.telegramSenderAttributed("", "group", "Ada", "42"),
                 "empty group text must stay empty (nothing to attribute)");
         assertNull(AgentRunner.telegramSenderAttributed(null, "group", "Ada", "42"),
                 "null group text must stay null");
+    }
+
+    /** JF-1240: WhatsApp's attribution relies on this twin attributing whitespace-only text too. */
+    @Test
+    void whitespaceOnlyGroupTextIsAttributed() {
+        assertEquals("[Ada (id 42)]:    ", AgentRunner.telegramSenderAttributed("   ", "group", "Ada", "42"),
+                "whitespace-only text is attributed like any other, so the agent still sees who sent it");
     }
 }
