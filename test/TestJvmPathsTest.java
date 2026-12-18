@@ -37,6 +37,7 @@ class TestJvmPathsTest extends UnitTest {
         assertEquals("tmp/test-skill-kept/" + n, Play.configuration.getProperty("jclaw.skills.keptPath"));
         assertEquals("tmp/test-graph-eval/" + n, Play.configuration.getProperty("grapheval.root"));
         assertEquals("tmp/test-voice-refs/" + n, Play.configuration.getProperty("jclaw.voiceRefs.path"));
+        assertEquals("tmp/test-whatsapp-cobalt/" + n, Play.configuration.getProperty("whatsapp.cobalt.sessionRoot"));
     }
 
     @Test

@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,6 +46,11 @@ public final class WhatsAppCobaltRunner {
     private static final ConcurrentHashMap<Long, WhatsAppCobaltSession> HANDLES = new ConcurrentHashMap<>();
     /** bindingId → latest QR string awaiting a scan (cleared when the session closes). */
     private static final ConcurrentHashMap<Long, String> PENDING_QR = new ConcurrentHashMap<>();
+    /** bindingId → why pairing stopped without a code, for the panel; cleared with {@link #PENDING_QR}. */
+    private static final ConcurrentHashMap<Long, String> PAIRING_PROBLEMS = new ConcurrentHashMap<>();
+
+    private static final String NO_PAIRING_CODE = "WhatsApp sent no pairing code. Close this panel and pair again in a "
+            + "few minutes; WhatsApp may be limiting new connections.";
 
     /** How long a send held for a session that is still connecting waits before it is given up (JF-278). */
     public static final Duration CONNECT_WAIT = Duration.ofMinutes(2);
@@ -141,6 +147,7 @@ public final class WhatsAppCobaltRunner {
             unregister(bindingId);
         }
         PENDING_QR.clear();
+        PAIRING_PROBLEMS.clear();
     }
 
     /** Test/admin introspection: binding ids with a live session. */
@@ -152,6 +159,34 @@ public final class WhatsAppCobaltRunner {
      *  none is pending (not yet generated, or the session closed). */
     public static @Nullable String pendingQr(Long bindingId) {
         return PENDING_QR.get(bindingId);
+    }
+
+    /** Why the binding's pairing stopped without a code, or null while none has. */
+    public static @Nullable String pairingProblem(Long bindingId) {
+        return PAIRING_PROBLEMS.get(bindingId);
+    }
+
+    /**
+     * From a session whose reconnect got no code either: the panel says so, and the session closes, so nothing
+     * retries on its own and the next {@link #reconcile}, as a save of the binding runs, pairs it afresh.
+     */
+    static synchronized void noPairingCode(Long bindingId, WhatsAppCobaltSession session) {
+        if (!HANDLES.remove(bindingId, session)) return;
+        PENDING_QR.remove(bindingId);
+        PAIRING_PROBLEMS.put(bindingId, NO_PAIRING_CODE);
+        session.disconnect();
+    }
+
+    /**
+     * After a binding's delete: closes its session and, once Cobalt has finished closing it, removes its session
+     * folder, which would otherwise hang the pairing of a later binding given the same id.
+     */
+    public static void deleted(Long bindingId) {
+        CompletableFuture<?> closing;
+        synchronized (WhatsAppCobaltRunner.class) {
+            closing = unregister(bindingId);
+        }
+        WhatsAppCobaltSession.removeSessionDir(bindingId, closing);
     }
 
     /** True when a live session exists for the binding and reports a connected
@@ -178,6 +213,7 @@ public final class WhatsAppCobaltRunner {
      */
     public static void register(WhatsAppBinding binding) {
         var bindingId = binding.id;
+        PAIRING_PROBLEMS.remove(bindingId);
         try {
             var session = new WhatsAppCobaltSession(bindingId);
             HANDLES.put(bindingId, session);
@@ -199,17 +235,21 @@ public final class WhatsAppCobaltRunner {
         }
     }
 
-    private static void unregister(Long bindingId) {
+    /** Returns the session's close, done once Cobalt has closed it. */
+    private static CompletableFuture<?> unregister(Long bindingId) {
         PENDING_QR.remove(bindingId);
+        PAIRING_PROBLEMS.remove(bindingId);
         var session = HANDLES.remove(bindingId);
-        if (session == null) return;
+        if (session == null) return CompletableFuture.completedFuture(null);
         try {
-            session.disconnect();
+            var closing = session.disconnect();
             EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
                     "WhatsApp-Web session closed for binding %s".formatted(bindingId));
+            return closing;
         } catch (Exception e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                     "WhatsApp-Web close error for binding %s: %s".formatted(bindingId, e.getMessage()));
+            return CompletableFuture.completedFuture(null);
         }
     }
 

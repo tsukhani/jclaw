@@ -1,4 +1,6 @@
 import channels.WhatsAppCloudApiProbe;
+import channels.WhatsAppCobaltRunner;
+import channels.WhatsAppCobaltSession;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -10,8 +12,12 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.AtomicDirSwap;
 import services.Tx;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -297,6 +303,53 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         assertEquals("WHATSAPP_WEB", obj.get("transport").getAsString());
         assertTrue(obj.get("phoneNumberId").isJsonNull(), "WhatsApp-Web has no phone number id");
         assertFalse(obj.get("hasAccessToken").getAsBoolean());
+    }
+
+    // ===== JF-1265: a binding's Cobalt session folder =====
+
+    private Long createdWebBinding(String agentName) {
+        var response = POST("/api/channels/whatsapp/bindings", "application/json",
+                "{\"transport\": \"WHATSAPP_WEB\", \"agentId\": %d}".formatted(seedAgent(agentName)));
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().get("id").getAsLong();
+    }
+
+    private static Path sessionHoldingKeys(Long bindingId) throws IOException {
+        var folder = new WhatsAppCobaltSession(bindingId).sessionDir();
+        Files.createDirectories(folder);
+        Files.writeString(folder.resolve("keys.proto"), "keys");
+        return folder;
+    }
+
+    @Test
+    void deletingAWhatsAppWebBindingRemovesItsSessionFolder() throws IOException {
+        login();
+        var id = createdWebBinding("wb-delete-folder");
+        var folder = sessionHoldingKeys(id);
+        try {
+            assertIsOk(DELETE("/api/channels/whatsapp/bindings/" + id));
+
+            assertFalse(Files.exists(folder));
+        } finally {
+            AtomicDirSwap.deleteRecursive(folder);
+        }
+    }
+
+    @Test
+    void disablingAWhatsAppWebBindingKeepsItsSessionFolder() throws IOException {
+        login();
+        var id = createdWebBinding("wb-disable-folder");
+        var folder = sessionHoldingKeys(id);
+        try {
+            assertIsOk(PUT("/api/channels/whatsapp/bindings/" + id, "application/json", "{\"enabled\": false}"));
+
+            assertFalse(WhatsAppCobaltRunner.activeBindingIds().contains(id));
+            try (var files = Files.list(folder)) {
+                assertEquals(List.of("keys.proto"), files.map(p -> p.getFileName().toString()).toList());
+            }
+        } finally {
+            AtomicDirSwap.deleteRecursive(folder);
+        }
     }
 
     // ===== JCLAW-1408: WhatsApp-Web owner number =====

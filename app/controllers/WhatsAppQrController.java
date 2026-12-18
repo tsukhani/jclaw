@@ -29,8 +29,10 @@ public class WhatsAppQrController extends Controller {
 
     /** JSON shape the pairing UI polls. {@code qr} is the latest pending QR
      *  string (null once paired or before the first QR is emitted); {@code paired}
-     *  is true once the session is connected with an owner JID. */
-    private record QrStatus(Long bindingId, String transport, boolean paired, @Nullable String qr) {}
+     *  is true once the session is connected with an owner JID; {@code problem} says why pairing stopped with no code,
+     *  null while it has not. */
+    private record QrStatus(Long bindingId, String transport, boolean paired, @Nullable String qr,
+                            @Nullable String problem) {}
 
     /**
      * GET the pairing status for one binding. 404 when the binding doesn't exist;
@@ -50,12 +52,14 @@ public class WhatsAppQrController extends Controller {
         boolean paired = isWeb && WhatsAppCobaltRunner.isPaired(id);
         // Suppress the QR once paired — a stale QR after pairing would be confusing.
         String qr = isWeb && !paired ? WhatsAppCobaltRunner.pendingQr(id) : null;
+        String problem = isWeb && !paired ? WhatsAppCobaltRunner.pairingProblem(id) : null;
 
         var status = new QrStatus(
                 binding.id,
                 (binding.transport != null ? binding.transport : WhatsAppTransport.CLOUD_API).name(),
                 paired,
-                qr);
+                qr,
+                problem);
         renderJSON(GSON.toJson(status));
     }
 }

@@ -435,12 +435,15 @@ interface QrResponse {
   transport: string
   paired: boolean
   qr: string | null
+  // Set when WhatsApp sent no code, even after one reconnect.
+  problem: string | null
 }
 
 const pairing = ref<WhatsAppBindingSummary | null>(null)
 const pairImageUrl = ref('')
 const pairConnected = ref(false)
 const pairError = ref('')
+const pairProblem = ref('')
 const pairPollError = ref<ApiErrorDetails | null>(null)
 const lastQrString = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -487,6 +490,7 @@ async function pollQr() {
   qrPollOut = null
   pairPollError.value = null
   pairError.value = ''
+  pairProblem.value = result.problem ?? ''
   if (result.paired) {
     stopPoll()
     pairConnected.value = true
@@ -515,6 +519,7 @@ function openPairing(binding: WhatsAppBindingSummary) {
   pairImageUrl.value = ''
   pairConnected.value = false
   pairError.value = ''
+  pairProblem.value = ''
   pairPollError.value = null
   lastQrString.value = ''
   pollQr() // immediate first fetch, then on an interval
@@ -528,6 +533,7 @@ function closePairing() {
   pairImageUrl.value = ''
   pairConnected.value = false
   pairError.value = ''
+  pairProblem.value = ''
   pairPollError.value = null
   lastQrString.value = ''
 }
@@ -1228,6 +1234,13 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               alt="WhatsApp-Web pairing QR code"
               class="w-56 h-56 bg-white p-2"
             >
+            <p
+              v-else-if="pairProblem"
+              data-testid="pair-problem"
+              class="text-xs text-red-700 dark:text-red-400 text-center"
+            >
+              {{ pairProblem }}
+            </p>
             <p
               v-else
               class="text-xs text-fg-muted"

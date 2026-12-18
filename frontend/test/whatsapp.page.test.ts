@@ -5,6 +5,7 @@ import { createFetchError } from 'ofetch'
 import { clearNuxtData, refreshNuxtData } from '#app'
 import { nextTick } from 'vue'
 import type { H3Event } from 'h3'
+import QRCode from 'qrcode'
 import WhatsApp from '~/pages/channels/whatsapp.vue'
 import { until } from './until'
 
@@ -396,6 +397,54 @@ describe('whatsapp WhatsApp-Web QR pairing (JCLAW-448)', () => {
     await c.findAll('button').find(b => b.text() === 'Cancel' || b.text() === 'Close')!.trigger('click')
     await nextTick()
     expect(c.find('[role="dialog"]').exists()).toBe(false)
+    c.unmount()
+  })
+})
+
+describe('the pairing panel when WhatsApp sends no code (JF-1265)', () => {
+  const NO_CODE = 'WhatsApp sent no pairing code. Close this panel and pair again in a few minutes; '
+    + 'WhatsApp may be limiting new connections.'
+
+  async function openPanel() {
+    bindingsResponse = [binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const c = await mountSuspended(WhatsApp)
+    await c.find('[aria-label="Pair binding"]').trigger('click')
+    return c
+  }
+
+  it('shows the problem in place of the waiting line', async () => {
+    qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: null, problem: NO_CODE }
+    const c = await openPanel()
+    await vi.waitFor(() => expect(c.find('[data-testid="pair-problem"]').exists()).toBe(true))
+    expect(c.find('[data-testid="pair-problem"]').text()).toBe(NO_CODE)
+    expect(c.find('[role="dialog"]').text()).not.toContain('Waiting for a pairing code…')
+    c.unmount()
+  })
+
+  it('shows the waiting line while no code has come and nothing went wrong', async () => {
+    qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: null, problem: null }
+    const c = await openPanel()
+    await until(() => qrFetches.ofThisTest.settled >= 1)
+    await flushPromises()
+    expect(c.find('[role="dialog"]').text()).toContain('Waiting for a pairing code…')
+    expect(c.find('[data-testid="pair-problem"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('draws the 239-character pairing reference WhatsApp sends as an image', async () => {
+    const reference = '2@' + 'Ab0+/'.repeat(29) + 'Ab,' + 'Cd1+/'.repeat(8) + 'Cd1,' + 'Ef2+/'.repeat(8) + 'Ef2,1'
+    expect(reference.length).toBe(239)
+    qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: reference, problem: null }
+    const real = await vi.importActual<typeof import('qrcode')>('qrcode')
+    // The real encoder refuses what a QR code cannot hold, as it refused Cobalt's 1,861-character terminal drawing.
+    vi.mocked(QRCode.toDataURL as (text: string) => Promise<string>).mockImplementationOnce(async (text) => {
+      real.create(text)
+      return 'data:image/png;base64,REFERENCE'
+    })
+    const c = await openPanel()
+    await vi.waitFor(() => expect(c.find('img[alt="WhatsApp-Web pairing QR code"]').attributes('src'))
+      .toBe('data:image/png;base64,REFERENCE'))
+    expect(vi.mocked(QRCode.toDataURL)).toHaveBeenLastCalledWith(reference, { margin: 1, width: 256 })
     c.unmount()
   })
 })

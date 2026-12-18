@@ -6,14 +6,20 @@ import it.auties.whatsapp.model.jid.Jid;
 import it.auties.whatsapp.model.message.model.ChatMessageKeyBuilder;
 import it.auties.whatsapp.model.message.model.MessageContainer;
 import it.auties.whatsapp.model.message.standard.TextMessageBuilder;
+import models.WhatsAppBinding;
+import models.WhatsAppTransport;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
+import services.EventLogger;
+import utils.TestJvm;
+
+import java.nio.file.Files;
+import java.util.List;
 
 /**
- * Unit coverage for the pure, side-effect-free seams of the Cobalt session +
- * runner (JCLAW-448/449). As with Slack, {@code WhatsAppCobaltRunner.reconcile()}
- * is NOT tested here — it starts a session for every enabled WhatsApp Web binding it finds. Only deterministic helpers
- * and read-only lookups (which never mutate the live set) are exercised.
+ * Unit coverage for the side-effect-free seams of the Cobalt session + runner (JCLAW-448/449), and for the test mode
+ * that keeps every session from reaching WhatsApp (JF-1265). {@code WhatsAppPairingTimeoutTest} drives a pairing.
  */
 class WhatsAppCobaltSessionTest extends UnitTest {
 
@@ -35,16 +41,31 @@ class WhatsAppCobaltSessionTest extends UnitTest {
     }
 
     @Test
-    void sessionDirIsPerBinding() {
-        var dir7 = new WhatsAppCobaltSession(7L).sessionDir();
-        var dir8 = new WhatsAppCobaltSession(8L).sessionDir();
-        // Leaf is the binding id so two bindings never share a session dir.
-        assertEquals("7", dir7.getFileName().toString());
-        assertEquals("8", dir8.getFileName().toString());
-        assertTrue(dir7.toString().contains("whatsapp-cobalt"));
-        // The dir resolves under the app root (absolute in production; the test
-        // harness may anchor a relative app path — either way it's per-binding).
-        assertNotEquals(dir7, dir8);
+    void sessionDirIsPerBindingUnderTheTestRoot() {
+        // Never the live data/whatsapp-cobalt: test bindings' sessions there hung the live bindings that took their ids.
+        var root = Play.applicationPath.toPath().resolve("tmp/test-whatsapp-cobalt/" + TestJvm.number());
+        assertEquals(root.resolve("7"), new WhatsAppCobaltSession(7L).sessionDir());
+        assertEquals(root.resolve("8"), new WhatsAppCobaltSession(8L).sessionDir());
+    }
+
+    @Test
+    void inTestModeASessionWithNoStandInConnectsNowhere() {
+        var binding = new WhatsAppBinding();
+        binding.id = -1265L;
+        binding.transport = WhatsAppTransport.WHATSAPP_WEB;
+        binding.enabled = true;
+        try {
+            var logged = EventLogger.captureForTest(() -> WhatsAppCobaltRunner.register(binding));
+
+            assertEquals(List.of("WhatsApp-Web connection for binding -1265 skipped in test mode",
+                            "WhatsApp-Web session registered for binding -1265"),
+                    logged.stream().map(EventLogger.Captured::message).toList());
+            assertTrue(WhatsAppCobaltRunner.activeBindingIds().contains(-1265L));
+            assertNull(WhatsAppCobaltRunner.session(-1265L).whatsapp());
+            assertFalse(Files.exists(new WhatsAppCobaltSession(-1265L).sessionDir()));
+        } finally {
+            WhatsAppCobaltRunner.stop();
+        }
     }
 
     @Test

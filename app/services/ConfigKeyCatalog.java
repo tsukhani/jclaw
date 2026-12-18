@@ -419,6 +419,8 @@ public final class ConfigKeyCatalog {
             web_fetch.max-body-bytes
             web_scrape.impersonate
             web_scrape.stealth
+            whatsapp.cobalt.pairingTimeoutMs
+            whatsapp.cobalt.sessionRoot
             whatsapp.webhook
             wireguard.on
             """;

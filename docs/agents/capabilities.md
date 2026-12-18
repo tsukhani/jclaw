@@ -26,7 +26,9 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 it to end, in place of 60 s, JF-1188), `RestartService.callWithStopProbeForTest` (what such a restart asks whether
 JClaw is stopping while it waits, in place of `JvmShutdown.inProgress`, which a test JVM cannot make true, JF-1209),
 `TelegramChannel.callWithBackgroundCopyWaitForTest` (any positive wait a Telegram turn's send gives a photo's
-document copy before returning, in place of 60 s, JF-263), `JclawEditApprovals.callWithWaitForTest`
+document copy before returning, in place of 60 s, JF-263), `WhatsAppCobaltSession.callWithConnectionForTest` (what
+each WhatsApp-Web session made inside it hands its unpaired connection to, in place of Cobalt, which a session in test
+mode never reaches, JF-1265), `JclawEditApprovals.callWithWaitForTest`
 (any positive wait before an unanswered request to edit JClaw's own files lapses, in place of
 `telegram.approval.timeout-seconds`, JF-339), `JclawEditApprovals.callWithPlayModeForTest` (the Play mode a
 request to edit JClaw's own files is judged in, in place of `Play.mode`, which the test runner starts in DEV, where

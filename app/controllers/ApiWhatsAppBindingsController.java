@@ -247,7 +247,8 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         binding.delete();
         EventLogger.info(EVENT_CATEGORY_CHANNEL, agentName, CHANNEL_WHATSAPP,
                 "Binding %d deleted".formatted(id));
-        // JCLAW-449: close the WhatsApp-Web connection if the deleted binding had one.
+        // JCLAW-449: close the WhatsApp-Web connection if the deleted binding had one, and remove its session folder.
+        WhatsAppCobaltRunner.deleted(id);
         WhatsAppCobaltRunner.reconcile();
         ApiResponses.ok();
     }

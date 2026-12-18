@@ -684,6 +684,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("mcp.McpElicitations", Set.of("callWithWaitForTest")),
             Map.entry("services.RestartService", Set.of("callWithTurnWaitForTest", "callWithStopProbeForTest")),
             Map.entry("channels.TelegramChannel", Set.of("callWithBackgroundCopyWaitForTest")),
+            Map.entry("channels.WhatsAppCobaltSession", Set.of("callWithConnectionForTest")),
             Map.entry("utils.HttpFactories", Set.of("runWith", "callWith")),
             Map.entry("utils.AppClock", Set.of("runWith", "callWith")),
             Map.entry("tools.PlaywrightBrowserTool", Set.of("callWithFailingScreenForTest")),
