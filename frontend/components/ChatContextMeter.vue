@@ -129,6 +129,7 @@ const hasTotals = computed(() => props.userPromptCount != null || (props.turnCou
 const triggerButton = ref<HTMLButtonElement | null>(null)
 let leaving = false
 function handleMouseLeave() {
+  pointerOnTrigger = false
   closeSoon()
   leaving = true
   triggerButton.value?.blur()
@@ -142,6 +143,8 @@ function onTriggerBlur() {
 let costTipOpen = false
 let pointerInCard = false
 let focusInCard = false
+// The tip closes after the pointer has come back onto the meter, so its close must not take the card from under it.
+let pointerOnTrigger = false
 
 // The card sits 12px below the meter: closing the instant the pointer left gave it no way across into the card.
 const CARD_CLOSE_DELAY_MS = 200
@@ -149,7 +152,7 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 function closeSoon() {
   clearTimeout(closeTimer)
   closeTimer = setTimeout(() => {
-    if (!costTipOpen) open.value = false
+    if (!costTipOpen && !pointerOnTrigger) open.value = false
   }, CARD_CLOSE_DELAY_MS)
 }
 onBeforeUnmount(() => clearTimeout(closeTimer))
@@ -158,6 +161,7 @@ onBeforeUnmount(() => clearTimeout(closeTimer))
 let openedByKeyboard = false
 let returningToTrigger = false
 function openForPointer() {
+  pointerOnTrigger = true
   clearTimeout(closeTimer)
   openedByKeyboard = false
   open.value = true

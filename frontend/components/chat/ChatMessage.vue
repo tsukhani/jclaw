@@ -203,6 +203,8 @@ let usageCardCloseTimer: ReturnType<typeof setTimeout> | undefined
 let costTipOpen = false
 let pointerInCard = false
 let focusInCard = false
+// The tip closes after the pointer has come back onto the pill, so its close must not take the card from under it.
+let pointerOnPill = false
 // Only a card the keyboard opened takes focus, onto its cost chip; one the pointer opened leaves it in the message box.
 let openedByKeyboard = false
 const usagePill = ref<HTMLButtonElement | null>(null)
@@ -229,8 +231,14 @@ function hideUsageCardSoon() {
   const key = props.msg.id ?? props.msg._key ?? null
   // The hover key is the transcript's: by now it may name another reply's card, which this one must not close.
   usageCardCloseTimer = setTimeout(() => {
-    if (props.tokStatsHoverKey === key && !costTipOpen) emit('set-tok-stats-hover-key', null)
+    if (props.tokStatsHoverKey === key && !costTipOpen && !pointerOnPill) emit('set-tok-stats-hover-key', null)
   }, USAGE_CARD_CLOSE_DELAY_MS)
+}
+
+function onPillPointer(inside: boolean) {
+  pointerOnPill = inside
+  if (inside) showUsageCardForPointer()
+  else hideUsageCardSoon()
 }
 
 function onCardPointer(inside: boolean) {
@@ -883,8 +891,8 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                 ref="usagePill"
                 type="button"
                 class="ml-1 px-2 py-0.5 text-xs font-mono tabular-nums text-fg-muted hover:text-fg-primary rounded-md transition-colors cursor-help select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                @mouseenter="showUsageCardForPointer"
-                @mouseleave="hideUsageCardSoon"
+                @mouseenter="onPillPointer(true)"
+                @mouseleave="onPillPointer(false)"
                 @focus="showUsageCardForFocus"
                 @blur="emit('set-tok-stats-hover-key', null)"
                 @click="showUsageCardForPointer"

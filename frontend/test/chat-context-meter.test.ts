@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import axe from 'axe-core'
 import ChatContextMeter from '~/components/ChatContextMeter.vue'
+import BilledCostChip from '~/components/BilledCostChip.vue'
 import { billedSplitOf } from '~/utils/usage-cost'
 
 /**
@@ -356,6 +357,36 @@ describe('ChatContextMeter — trigger button interactions', () => {
       expect(text('context-summary')).toBeDefined()
 
       content.dispatchEvent(new MouseEvent('mouseleave'))
+      await new Promise(resolve => setTimeout(resolve, 250))
+      expect(text('context-summary')).toBeUndefined()
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('stays open when the pointer comes back onto the meter from the chip\'s tip, and closes once it leaves the meter', async () => {
+    const costSplit = billedSplitOf([{ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
+      modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.0500', costSplit, turnCount: 1 },
+      attachTo: document.body,
+    })
+    const trigger = component.find('button')
+    try {
+      await trigger.trigger('mouseenter')
+      await trigger.trigger('mouseleave')
+      const content = document.body.querySelector('[data-slot="popover-content"]')!
+      content.dispatchEvent(new MouseEvent('mouseenter'))
+      const costChip = component.findComponent(BilledCostChip)
+      costChip.vm.$emit('tip-open', true)
+      content.dispatchEvent(new MouseEvent('mouseleave'))
+      await trigger.trigger('mouseenter')
+      costChip.vm.$emit('tip-open', false)
+      await new Promise(resolve => setTimeout(resolve, 250))
+      expect(text('context-summary')).toBeDefined()
+
+      await trigger.trigger('mouseleave')
       await new Promise(resolve => setTimeout(resolve, 250))
       expect(text('context-summary')).toBeUndefined()
     }

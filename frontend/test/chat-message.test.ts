@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
+import BilledCostChip from '~/components/BilledCostChip.vue'
 import type { Message } from '~/types/api'
 import type { MessageUsage } from '~/utils/usage-cost'
 import { renderMarkdownStreaming } from '~/utils/chat-markdown'
@@ -605,6 +606,37 @@ describe('ChatMessage usage card', () => {
     await focusChip()
     expect(tipText()).toBe('Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
     c.unmount()
+  })
+
+  it('stays open when the pointer comes back onto the pill from the chip\'s tip, and closes once it leaves the pill', async () => {
+    const c = await mountSuspended(ChatMessage, {
+      props: props(msg({ id: 44, usage: { ...listed, costUsd: 0.093 } }), {
+        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
+      }),
+      attachTo: document.body,
+    })
+    const pill = c.findAll('button').find(b => /tok\/s$/.test(b.text()))!
+    const card = () => document.body.querySelector('[data-testid="usage-card"]')
+    try {
+      await pill.trigger('mouseenter')
+      await pill.trigger('mouseleave')
+      const content = document.body.querySelector('[data-slot="popover-content"]')!
+      content.dispatchEvent(new MouseEvent('mouseenter'))
+      const costChip = c.findComponent(BilledCostChip)
+      costChip.vm.$emit('tip-open', true)
+      content.dispatchEvent(new MouseEvent('mouseleave'))
+      await pill.trigger('mouseenter')
+      costChip.vm.$emit('tip-open', false)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(card()).not.toBeNull()
+
+      await pill.trigger('mouseleave')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(card()).toBeNull()
+    }
+    finally {
+      c.unmount()
+    }
   })
 
   it('marks a lower bill with a muted down arrow, and a bill matching list price with no chip', async () => {
