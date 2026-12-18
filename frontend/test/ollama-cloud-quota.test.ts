@@ -21,6 +21,7 @@ function withWindows(): RouterProviderUsage {
     provider: 'ollama-cloud',
     prepaid: true,
     usageSource: true,
+    listed: true,
     windows: { weekly: 0.753, session: 0.454 },
     resetsAt: {
       session: new Date(now + 3 * HOUR + MINUTE).toISOString(),
@@ -37,6 +38,7 @@ function monthly(): RouterProviderUsage {
     provider: 'ollama-cloud',
     prepaid: true,
     usageSource: true,
+    listed: true,
     windows: {},
     resetsAt: {},
     credit: {

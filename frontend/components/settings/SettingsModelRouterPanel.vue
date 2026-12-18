@@ -40,6 +40,8 @@ const { alert: classifierAlert } = useClassifierAlert()
 // Lazy: the status call reads each Ollama Cloud provider's usage over the network, and must not
 // hold the panel open while it does.
 const { data: status, refresh: refreshStatus } = useLazyFetch<RouterStatus>('/api/router/status')
+// The status also carries providers no list names, for their own cards in LLM Providers.
+const listedProviders = computed(() => status.value?.providers.filter(p => p.listed) ?? [])
 
 function modelsKey(taskClass: string): string {
   return `router.${taskClass}.models`
@@ -653,12 +655,12 @@ function usageTone(fraction: number): string {
     </div>
 
     <div
-      v-if="status?.providers.length"
+      v-if="status && listedProviders.length"
       class="bg-surface-elevated border border-border divide-y divide-border"
       data-testid="router-usage"
     >
       <div
-        v-for="p in status.providers"
+        v-for="p in listedProviders"
         :key="p.provider"
         class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3 text-sm"
       >

@@ -1610,6 +1610,8 @@ export interface RouterProviderUsage {
   prepaid: boolean
   /** Whether JClaw can read this provider's quota; without it only failed calls tell. */
   usageSource: boolean
+  /** Whether one of the router's lists names the provider; Settings > Model Router shows only these. */
+  listed: boolean
   /** Used fraction of each quota window, 0 to 1, keyed by window name; empty when unknown. */
   windows: Record<string, number>
   /** When each window resets, for the windows whose reset the provider reported. */

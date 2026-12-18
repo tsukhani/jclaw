@@ -52,6 +52,7 @@ function endpoints(registered: string[]) {
         provider: 'ollama-cloud',
         prepaid: true,
         usageSource: true,
+        listed: false,
         windows: { session: 0.454, weekly: 0.753 },
         resetsAt: {},
         credit: null,

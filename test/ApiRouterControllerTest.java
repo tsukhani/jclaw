@@ -15,6 +15,7 @@ import llm.routing.SubscriptionUsage.Group;
 import llm.routing.SubscriptionUsage.History;
 import llm.routing.SubscriptionUsage.Range;
 import llm.routing.SubscriptionUsage.Snapshot;
+import llm.routing.TaskClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -153,33 +154,52 @@ class ApiRouterControllerTest extends FunctionalTest {
     }
 
     @Test
-    void theStatusListsAProviderWithAUsageSourceThoughNoRouterListNamesItWithItsResetsAndCredit() {
+    void theStatusMarksTheProvidersTheRouterListsAndAddsTheOthersWithAUsageSourceWithTheirResetsAndCredit() {
+        var routed = "arc-r-" + UUID.randomUUID().toString().substring(0, 8);
         var onOllama = "arc-oc-" + UUID.randomUUID().toString().substring(0, 8);
         var elsewhere = "arc-x-" + UUID.randomUUID().toString().substring(0, 8);
+        register(routed, "https://ollama.com/v1");
         register(onOllama, "https://ollama.com/v1");
         register(elsewhere, "https://llm.example.invalid/v1");
+        var chatList = RouterPolicy.modelsKey(TaskClass.CHAT);
+        var previousList = Tx.run(() -> ConfigService.get(chatList));
+        Tx.run(() -> {
+            ConfigService.set(chatList, "[{\"provider\":\"" + routed + "\",\"model\":\"m1\"}]");
+            return null;
+        });
         try {
-            SubscriptionUsage.putSnapshotForTest(onOllama, new Snapshot(Map.of("session", 0.454, "weekly", 0.753),
+            var reading = new Snapshot(Map.of("session", 0.454, "weekly", 0.753),
                     Map.of("session", Instant.parse("2026-12-17T19:30:00Z"), "weekly", Instant.parse("2026-12-21T00:00:00Z")),
-                    new Credit(null, null, null, null, 0.0), null, Instant.parse("2026-12-18T09:00:00Z")));
+                    new Credit(null, null, null, null, 0.0), null, Instant.parse("2026-12-18T09:00:00Z"));
+            SubscriptionUsage.putSnapshotForTest(routed, reading);
+            SubscriptionUsage.putSnapshotForTest(onOllama, reading);
             var response = GET("/api/router/status");
             assertIsOk(response);
             var providers = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("providers");
-            var listed = new java.util.HashMap<String, JsonElement>();
-            providers.forEach(p -> listed.put(p.getAsJsonObject().get("provider").getAsString(), p));
+            var byName = new java.util.HashMap<String, JsonElement>();
+            providers.forEach(p -> byName.put(p.getAsJsonObject().get("provider").getAsString(), p));
 
-            var expected = JsonParser.parseString("""
-                    {"provider":"%s","prepaid":%s,"usageSource":true,"windows":{"session":0.454,"weekly":0.753},
-                     "resetsAt":{"session":"2026-12-17T19:30:00Z","weekly":"2026-12-21T00:00:00Z"},
-                     "credit":{"includedUsd":null,"allowanceUsd":null,"periodFrom":null,"periodUntil":null,"purchasedUsd":0.0},
-                     "fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(onOllama,
-                    ModelRouter.isPrepaid(ProviderRegistry.get(onOllama).config())));
-            assertEquals(expected, listed.get(onOllama));
-            assertFalse(listed.containsKey(elsewhere), () -> "a provider off ollama.com on no list is not listed: " + listed.keySet());
+            assertEquals(entry(routed, true), byName.get(routed));
+            assertEquals(entry(onOllama, false), byName.get(onOllama));
+            assertFalse(byName.containsKey(elsewhere), () -> "a provider off ollama.com on no list is not listed: " + byName.keySet());
         } finally {
+            Tx.run(() -> {
+                if (previousList == null) ConfigService.delete(chatList); else ConfigService.set(chatList, previousList);
+                return null;
+            });
+            unregister(routed);
             unregister(onOllama);
             unregister(elsewhere);
         }
+    }
+
+    private static JsonElement entry(String provider, boolean listed) {
+        return JsonParser.parseString("""
+                {"provider":"%s","prepaid":%s,"usageSource":true,"listed":%s,"windows":{"session":0.454,"weekly":0.753},
+                 "resetsAt":{"session":"2026-12-17T19:30:00Z","weekly":"2026-12-21T00:00:00Z"},
+                 "credit":{"includedUsd":null,"allowanceUsd":null,"periodFrom":null,"periodUntil":null,"purchasedUsd":0.0},
+                 "fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(provider,
+                ModelRouter.isPrepaid(ProviderRegistry.get(provider).config()), listed));
     }
 
     private static void register(String name, String baseUrl) {

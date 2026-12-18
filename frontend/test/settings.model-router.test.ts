@@ -97,10 +97,12 @@ registerEndpoint('/api/router/status', () => ({
   downshiftAt: 0.75,
   exhaustedAt: 0.95,
   providers: [
-    { provider: 'ollama-cloud', prepaid: true, usageSource: true, windows: { session: 0.02, weekly: 0.81 }, fetchedAt: '2026-09-18T00:00:00Z' },
-    { provider: 'openrouter', prepaid: false, usageSource: false, windows: {}, fetchedAt: null },
+    { provider: 'ollama-cloud', prepaid: true, usageSource: true, listed: true, windows: { session: 0.02, weekly: 0.81 }, fetchedAt: '2026-09-18T00:00:00Z' },
+    { provider: 'openrouter', prepaid: false, usageSource: false, listed: true, windows: {}, fetchedAt: null },
     // JCLAW-1449: ollama.com answered, but with request counts and no quota windows.
-    { provider: 'ollama-cloud-b', prepaid: true, usageSource: true, windows: {}, fetchedAt: '2026-10-15T13:17:00Z' },
+    { provider: 'ollama-cloud-b', prepaid: true, usageSource: true, listed: true, windows: {}, fetchedAt: '2026-10-15T13:17:00Z' },
+    // JF-1238: on no list; the status carries it for its card in LLM Providers.
+    { provider: 'ollama-cloud-c', prepaid: true, usageSource: true, listed: false, windows: { session: 0.5, weekly: 0.9 }, fetchedAt: '2026-12-18T09:00:00Z' },
   ],
   unavailable: {},
   classifierAlert,
@@ -706,5 +708,12 @@ describe('SettingsModelRouterPanel', () => {
     expect(usage.text()).toContain('No usage API')
     expect(usage.text()).toContain('No quota windows reported: benched only after an out-of-credit reply')
     expect(usage.text()).not.toContain('Usage not read yet')
+  })
+
+  it('shows no quota for a provider none of its lists names', async () => {
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    const rows = c.findAll('[data-testid="router-usage"] > div').map(r => r.find('span').text())
+    expect(rows).toEqual(['ollama-cloud', 'openrouter', 'ollama-cloud-b'])
   })
 })

@@ -40,11 +40,13 @@ public class ApiRouterController extends Controller {
 
     /**
      * @param usageSource whether JClaw can read this provider's quota; without it only failed calls tell
+     * @param listed      whether one of the router's lists names the provider; Settings > Model Router shows only
+     *                    these, and Settings > LLM Providers shows the quota of the others on their cards
      * @param windows     used fraction per quota window, empty when unknown
      * @param resetsAt    when each window resets, for the windows whose reset the provider reported
      * @param credit      the plan's credit balances, null when it reported none
      */
-    public record ProviderUsage(String provider, boolean prepaid, boolean usageSource,
+    public record ProviderUsage(String provider, boolean prepaid, boolean usageSource, boolean listed,
                                 Map<String, Double> windows, Map<String, Instant> resetsAt,
                                 SubscriptionUsage.@Nullable Credit credit, @Nullable String fetchedAt) {}
 
@@ -106,10 +108,11 @@ public class ApiRouterController extends Controller {
     public static void status() {
         RequestPrincipal.requireOperatorOrMain(READ_ROUTER);
         var policy = RouterPolicy.load();
-        var names = new LinkedHashSet<String>();
+        var listed = new LinkedHashSet<String>();
         for (var taskClass : TaskClass.values()) {
-            policy.classes().getOrDefault(taskClass, List.of()).forEach(c -> names.add(c.provider()));
+            policy.classes().getOrDefault(taskClass, List.of()).forEach(c -> listed.add(c.provider()));
         }
+        var names = new LinkedHashSet<>(listed);
         for (var provider : ProviderRegistry.listAll()) {
             if (SubscriptionUsage.hasUsageSource(provider.config())) names.add(provider.config().name());
         }
@@ -120,7 +123,7 @@ public class ApiRouterController extends Controller {
             var config = provider.config();
             var usage = SubscriptionUsage.fresh(config);
             providers.add(new ProviderUsage(name, ModelRouter.isPrepaid(config), SubscriptionUsage.hasUsageSource(config),
-                    usage != null ? usage.windows() : Map.of(), usage != null ? usage.resetsAt() : Map.of(),
+                    listed.contains(name), usage != null ? usage.windows() : Map.of(), usage != null ? usage.resetsAt() : Map.of(),
                     usage != null ? usage.credit() : null, usage != null ? usage.fetchedAt().toString() : null));
         }
         var unavailable = new LinkedHashMap<String, String>();
