@@ -1191,7 +1191,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * <p>The admission is taken once and handed to whichever provider runs it, so asking whether
      * the primary is open never spends the HALF_OPEN probe the question would otherwise cost. The
      * fallback takes its own admission, which fails fast when its breaker is open too rather than
-     * bouncing back to the primary. A failure the fallback returns ends the call: it fails over once.
+     * bouncing back to the primary. A failure the fallback returns ends the call: it fails over once, and that
+     * failure carries the primary's as a suppressed exception.
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulate's call surface plus the fallback
     public static StreamAccumulator chatStreamAccumulateWithFailover(
@@ -1255,7 +1256,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             var fallbackProvider = fallback.provider();
                             fallbackProvider.streamInto(accumulator,
                                     LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
-                                    request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel, settle);
+                                    request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
+                                    fallbackFailure -> settle.accept(carryingPrimary(fallbackFailure, failure)));
                         } catch (RuntimeException e) {
                             EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
                             if (!accumulator.complete) settle.accept(failure);
@@ -1282,7 +1284,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * {@link #chatWithFailover} over a streamed exchange, for the sync tool loop and a side question: a stream is
      * limited by silence rather than by the length of the reply, so a long answer that keeps producing tokens is not
      * cut off at 180 s and asked again from the top. Nothing reaches a reader before this returns, so unlike
-     * the chat's stream a failed attempt can still be retried or handed to the fallback.
+     * the chat's stream a failed attempt can still be retried or handed to the fallback. When the fallback fails
+     * too, its failure is thrown carrying the primary's as a suppressed exception.
      */
     @SuppressWarnings("java:S107") // chatWithFailover's call surface
     public static ChatResponse chatStreamedWithFailover(LlmProvider primary, @Nullable Fallback fallback,
@@ -1311,9 +1314,22 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             var request = fallback.request(messages);
             if (request == null) throw e;
             onFailover.run();
-            return fallback.provider().chatStreamed(fallback.modelId(), request, tools, maxTokens, thinkingMode,
-                    channel, false);
+            try {
+                return fallback.provider().chatStreamed(fallback.modelId(), request, tools, maxTokens, thinkingMode,
+                        channel, false);
+            } catch (LlmException fallbackFailure) {
+                throw carryingPrimary(fallbackFailure, e);
+            }
         }
+    }
+
+    /**
+     * {@code fallbackFailure} with {@code primaryFailure} suppressed in it, so a caller still reads what the primary
+     * reported, such as the window a resend to it has to fit.
+     */
+    private static <E extends Exception> E carryingPrimary(E fallbackFailure, Exception primaryFailure) {
+        fallbackFailure.addSuppressed(primaryFailure);
+        return fallbackFailure;
     }
 
     /**
@@ -1326,7 +1342,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * rule throughout. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the
      * attempt that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure, each saying
      * whether a delta it did not take back went out ({@link StreamAccumulator#deltaSent}). The failure, like a read
-     * stream's, is its caller's to note ({@link SubscriptionUsage#noteFailure}).
+     * stream's, is its caller's to note ({@link SubscriptionUsage#noteFailure}); one the fallback returns carries the
+     * primary's as a suppressed exception.
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface plus who watches and the stop
     public static StreamAccumulator chatStreamAccumulateUnread(
@@ -1353,7 +1370,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 return fallback.provider().chatStreamedAccumulate(fallback.modelId(), request, tools, maxTokens,
                         thinkingMode, channel, false, attempts);
             } catch (LlmException fallbackFailure) {
-                return failedCall(fallbackFailure, attempts);
+                return failedCall(carryingPrimary(fallbackFailure, e), attempts);
             }
         }
     }

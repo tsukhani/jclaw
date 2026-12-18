@@ -2,6 +2,7 @@ package llm;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import org.jspecify.annotations.Nullable;
 import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
@@ -18,8 +19,9 @@ import java.util.Locale;
  * overlong prompt are all one {@code ClientError}, and nothing here changes that.
  *
  * <p>Detection reads the <em>raw</em> body, never the sanitized one: redaction and the 500-char
- * cap can land mid-code. Nothing read here is ever interpolated into a message — only the
- * {@link Remedy} escapes — so the sanitized copy remains the only body text an operator sees.
+ * cap can land mid-code. No text read here is ever interpolated into a message — only the
+ * {@link Remedy} escapes, and the window a context overflow reports as a parsed int — so the
+ * sanitized copy remains the only body text an operator sees.
  */
 public final class LlmFailureClassifier {
 
@@ -120,9 +122,18 @@ public final class LlmFailureClassifier {
             return new Failure(remedy, provider, model, retryAfterSeconds, contextWindow);
         }
 
-        /** The failure for a non-200 answer, classified from its raw body. */
+        /**
+         * The failure for a non-200 answer, classified from its raw body. A context overflow carries the window and
+         * the prompt size the body reports in llama.cpp's {@code n_ctx} and {@code n_prompt_tokens}: the prompt size
+         * only beside the window, and the window in place of the catalog's.
+         */
         public Failure classifying(int status, @Nullable String body) {
-            return failure(classify(status, body), null);
+            var remedy = classify(status, body);
+            if (remedy != Remedy.CONTEXT_WINDOW_EXCEEDED || body == null) return failure(remedy, null);
+            var error = Signals.errorObject(body);
+            var window = error != null ? Signals.positiveInt(error, "n_ctx") : null;
+            if (error == null || window == null) return failure(remedy, null);
+            return new Failure(remedy, provider, model, null, window, Signals.positiveInt(error, "n_prompt_tokens"));
         }
     }
 
@@ -166,6 +177,17 @@ public final class LlmFailureClassifier {
         private static @Nullable String string(JsonObject obj, String field) {
             var el = obj.get(field);
             return el != null && el.isJsonPrimitive() ? el.getAsString() : null;
+        }
+
+        /** {@code field} when it is a JSON number whose value is a positive int, else null, as a quoted one is. */
+        private static @Nullable Integer positiveInt(JsonObject obj, String field) {
+            if (!(obj.get(field) instanceof JsonPrimitive p) || !p.isNumber()) return null;
+            try {
+                int value = p.getAsBigDecimal().intValueExact();
+                return value > 0 ? value : null;
+            } catch (ArithmeticException | NumberFormatException _) {
+                return null;
+            }
         }
 
         private static @Nullable String lower(@Nullable String s) {

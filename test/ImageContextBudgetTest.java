@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import services.ConfigService;
+import utils.LlmErrorTemplates;
 
 import javax.imageio.ImageIO;
 
@@ -341,9 +342,10 @@ class ImageContextBudgetTest extends TransactionalUnitTest {
     private static void trimForRetry(ContextWindowManager.OverflowBudget overflow, List<ChatMessage> refused,
                                      ContextWindowManager.Additions additions) throws Exception {
         var m = ContextWindowManager.OverflowBudget.class.getDeclaredMethod("trimForRetry", List.class, Agent.class,
-                Conversation.class, LlmProvider.class, List.class, ContextWindowManager.Additions.class);
+                Conversation.class, LlmProvider.class, List.class, ContextWindowManager.Additions.class,
+                LlmErrorTemplates.Failure.class);
         m.setAccessible(true);
-        m.invoke(overflow, refused, agent(), null, provider(100_000, 4096), List.of(), additions);
+        m.invoke(overflow, refused, agent(), null, provider(100_000, 4096), List.of(), additions, null);
     }
 
     private static int budgetOf(ContextWindowManager.OverflowBudget overflow) throws Exception {

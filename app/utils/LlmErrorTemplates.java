@@ -75,12 +75,24 @@ public final class LlmErrorTemplates {
      * the model that was rejected.
      *
      * @param retryAfterSeconds the wait the provider asked for, already clamped, or null
-     * @param contextWindow     this model's window from the provider's catalog, or null when
-     *                          the model is not listed
+     * @param contextWindow     the window the provider reported when it refused the request as
+     *                          longer than its context, as llama.cpp's {@code n_ctx} does, else
+     *                          this model's window from the provider's catalog, or null when the
+     *                          model is not listed
+     * @param promptTokens      the refused prompt as the provider counted it, given only beside
+     *                          the window it reported, else null
      */
     public record Failure(@NonNull Remedy remedy, @NonNull String provider, @Nullable String model,
-                          @Nullable Long retryAfterSeconds, @Nullable Integer contextWindow)
-            implements Serializable {}
+                          @Nullable Long retryAfterSeconds, @Nullable Integer contextWindow,
+                          @Nullable Integer promptTokens)
+            implements Serializable {
+
+        /** A failure that reports no prompt size. */
+        public Failure(@NonNull Remedy remedy, @NonNull String provider, @Nullable String model,
+                       @Nullable Long retryAfterSeconds, @Nullable Integer contextWindow) {
+            this(remedy, provider, model, retryAfterSeconds, contextWindow, null);
+        }
+    }
 
     /**
      * The remedy for {@code failure}, or a generic model-call template when the failure carries

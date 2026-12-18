@@ -472,7 +472,8 @@ public final class ContextWindowManager {
     /**
      * Share of the refused request's estimate, capped at the trim target, that the retry aims at.
      * The prologue already trimmed to that estimate and it said the list fit, so aiming at it
-     * again would drop nothing.
+     * again would drop nothing. A window the provider reported takes the share too: converting it
+     * into the estimate's tokens by one ratio for the whole request is only an approximation.
      */
     static final double OVERFLOW_RETRY_SHARE = 0.75;
 
@@ -532,14 +533,15 @@ public final class ContextWindowManager {
         }
 
         /**
-         * Sets the budget from {@code refused} as it was sent, with {@code additions}, and returns that list fitted to
-         * it by {@link #fitToBudget}; null when this turn already spent its retry or nothing changed.
+         * Sets the budget from {@code refused} as it was sent, with {@code additions}, and from the window
+         * {@code refusal} reports ({@link #overflowBudget}), and returns that list fitted to it by
+         * {@link #fitToBudget}; null when this turn already spent its retry or nothing changed.
          */
         @Nullable List<ChatMessage> trimForRetry(List<ChatMessage> refused, Agent agent, Conversation conv,
                                                  LlmProvider provider, @Nullable List<ToolDef> tools,
-                                                 Additions additions) {
+                                                 Additions additions, LlmErrorTemplates.@Nullable Failure refusal) {
             if (tokens != null) return null;
-            int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools);
+            int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools, refusal);
             tokens = budget;
             return fitToBudget(refused, agent, conv, provider, tools, budget, additions);
         }
@@ -574,16 +576,55 @@ public final class ContextWindowManager {
         return null;
     }
 
-    /** {@link #OVERFLOW_RETRY_SHARE} of the smaller of {@code refused}'s estimate and the window's trim target. */
-    static int overflowBudget(List<ChatMessage> refused, Agent agent, Conversation conv,
-                              LlmProvider provider, @Nullable List<ToolDef> tools) {
+    /**
+     * The failure of {@code provider}'s context-window refusal among {@code t} and the failures {@code t} suppressed,
+     * where a failover keeps the primary's refusal behind the fallback's failure; else null.
+     */
+    static LlmErrorTemplates.@Nullable Failure refusalBy(LlmProvider provider, @Nullable Throwable t) {
+        if (t == null) return null;
+        var name = providerNameFor(provider);
+        var thrown = new ArrayList<Throwable>(List.of(t.getSuppressed()));
+        thrown.addFirst(t);
+        for (var candidate : thrown) {
+            if (contextWindowRefusal(candidate) instanceof LlmProvider.LlmException e
+                    && e.failure() instanceof LlmErrorTemplates.Failure f && f.provider().equals(name)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@link #OVERFLOW_RETRY_SHARE} of the smallest of {@code refused}'s estimate, the catalog window's trim target
+     * and the trim target of the window {@code refusal} carries ({@link #reportedCeiling}).
+     */
+    static int overflowBudget(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
+                              @Nullable List<ToolDef> tools, LlmErrorTemplates.@Nullable Failure refusal) {
         int estimate = adjustedPromptTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
                 estimateProviderPromptTokens(agent, conv, provider, refused, tools));
         var modelInfo = ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null);
         int ceiling = modelInfo != null && modelInfo.contextWindow() > 0
                 ? modelInfo.contextWindow() - reservationFor(modelInfo.contextWindow())
                 : estimate;
-        return (int) (Math.min(estimate, ceiling) * OVERFLOW_RETRY_SHARE);
+        int reported = reportedCeiling(refusal, provider, estimate);
+        return (int) (Math.min(Math.min(estimate, ceiling), reported) * OVERFLOW_RETRY_SHARE);
+    }
+
+    /**
+     * The trim target of the window {@code refusal} carries, in the estimator's tokens. That window is in the
+     * provider's tokens, so when the provider also counted the refused prompt, {@code estimate} over its count
+     * converts it. {@link Integer#MAX_VALUE} when it carries no window, or another provider than {@code provider}
+     * refused, as a fallback does: its window is not this one's.
+     */
+    private static int reportedCeiling(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider,
+                                       int estimate) {
+        if (refusal == null || !refusal.provider().equals(providerNameFor(provider))) return Integer.MAX_VALUE;
+        var window = refusal.contextWindow();
+        if (window == null || window <= 0) return Integer.MAX_VALUE;
+        int ceiling = window - reservationFor(window);
+        var counted = refusal.promptTokens();
+        if (counted == null || counted <= 0) return ceiling;
+        return (int) Math.min(Integer.MAX_VALUE, (long) ceiling * estimate / counted);
     }
 
     /**

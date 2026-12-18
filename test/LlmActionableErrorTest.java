@@ -235,7 +235,7 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     @Test
-    void theContextWindowComesFromOurOwnCatalogRatherThanTheProviderBody() {
+    void theContextWindowTheFailureCarriesIsQuotedAndAnUnknownOneIsNot() {
         var t = LlmErrorTemplates.forFailure(
                 new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 200_000));
         assertTrue(t.whatBroke().contains("200,000 tokens"), t.whatBroke());
@@ -284,6 +284,87 @@ class LlmActionableErrorTest extends UnitTest {
         assertEquals(Remedy.CONTEXT_WINDOW_EXCEEDED, failure.remedy());
         assertNull(failure.contextWindow(),
                 "the pinned model is not in the catalog, so there is no limit to quote");
+    }
+
+    // ── the window and prompt size a context refusal reports (JF-1271) ─────────────────────
+
+    @Test
+    void aLlamaCppRefusalCarriesTheWindowAndThePromptSizeItReportedInPlaceOfTheCatalogs() {
+        var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(400, llamaCppRefusal(REPORTED));
+
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, 7000), failure);
+    }
+
+    @Test
+    void theCallAndTheStreamBothCarryTheWindowLlamaCppReported() throws Exception {
+        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, 7000);
+
+        assertEquals(expected, remedyOf(chat(400, llamaCppRefusal(REPORTED))),
+                "the pinned model is not in the catalog, so the reported window is the only one");
+        assertEquals(expected, driverClassify(400, llamaCppRefusal(REPORTED), "Bearer " + API_KEY,
+                new CallSite(PROVIDER, PINNED_MODEL, 100_000)).failure());
+    }
+
+    @Test
+    void anOpenAiRefusalKeepsTheCatalogWindowAndCarriesNoPromptSize() {
+        var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(400, """
+                {"error":{"message":"This model's maximum context length is 100000 tokens. However, your messages \
+                resulted in 100500 tokens.","type":"invalid_request_error","param":"messages",\
+                "code":"context_length_exceeded"}}""");
+
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null),
+                failure);
+    }
+
+    @Test
+    void aWindowThatIsNotAPositiveIntLeavesTheCatalogsAndTheirPromptSizeUnread() {
+        var site = new CallSite(PROVIDER, PINNED_MODEL, 100_000);
+        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null);
+
+        for (var counts : List.of(",\"n_prompt_tokens\":7000", ",\"n_prompt_tokens\":7000,\"n_ctx\":0",
+                ",\"n_prompt_tokens\":7000,\"n_ctx\":-6144", ",\"n_prompt_tokens\":7000,\"n_ctx\":\"6144\"",
+                ",\"n_prompt_tokens\":7000,\"n_ctx\":\"lots\"", ",\"n_prompt_tokens\":7000,\"n_ctx\":6144.5",
+                ",\"n_prompt_tokens\":7000,\"n_ctx\":4294967296", ",\"n_prompt_tokens\":7000,\"n_ctx\":null")) {
+            assertEquals(expected, site.classifying(400, llamaCppRefusal(counts)), counts);
+        }
+    }
+
+    @Test
+    void aReportedWindowWithoutAPositivePromptSizeIsCarriedAlone() {
+        var site = new CallSite(PROVIDER, PINNED_MODEL, 100_000);
+        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, null);
+
+        for (var counts : List.of(",\"n_ctx\":6144", ",\"n_prompt_tokens\":0,\"n_ctx\":6144",
+                ",\"n_prompt_tokens\":-7000,\"n_ctx\":6144", ",\"n_prompt_tokens\":\"7000\",\"n_ctx\":6144")) {
+            assertEquals(expected, site.classifying(400, llamaCppRefusal(counts)), counts);
+        }
+    }
+
+    @Test
+    void aWindowInAnotherFailuresBodyIsNotRead() {
+        var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(401,
+                "{\"error\":{\"code\":\"invalid_api_key\",\"n_prompt_tokens\":7000,\"n_ctx\":6144}}");
+
+        assertEquals(new Failure(Remedy.INVALID_KEY, PROVIDER, PINNED_MODEL, null, 100_000, null), failure);
+    }
+
+    @Test
+    void theOperatorIsToldTheWindowTheProviderReportedNotTheCatalogs() {
+        var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(400, llamaCppRefusal(REPORTED));
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
+                + "(6,144 tokens).", LlmErrorTemplates.forFailure(failure).whatBroke());
+    }
+
+    @Test
+    void aModelTheCatalogDoesNotListIsQuotedTheWindowTheProviderReported() {
+        var rendered = render(remedyOf(chat(400, llamaCppRefusal(REPORTED))));
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
+                + "(6,144 tokens). Everything counts toward that limit, not just your last message: the system "
+                + "prompt, standing orders, recalled memories, tool results and the whole conversation so far. "
+                + "Compact or start a fresh conversation, or switch to a model with a larger context window.",
+                rendered, "the pinned model is not in the catalog, so the reported window is the only one to quote");
     }
 
     // ── the remedy is a second cut, not a replacement for the first ────────────────────────
@@ -362,6 +443,15 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────
+
+    /** The window and prompt size a llama.cpp slot of 6,144 tokens reports for a prompt of 7,000. */
+    private static final String REPORTED = ",\"n_prompt_tokens\":7000,\"n_ctx\":6144";
+
+    /** llama.cpp's refusal of a prompt longer than its slot's context (server-context.cpp at 90a6562cd). */
+    private static String llamaCppRefusal(String counts) {
+        return "{\"error\":{\"code\":400,\"message\":\"request exceeds the available context size, try increasing it\","
+                + "\"type\":\"exceed_context_size_error\"" + counts + "}}";
+    }
 
     private record Attempted(LlmException failure, int attempts) {}
 

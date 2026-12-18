@@ -463,8 +463,10 @@ public final class ToolCallLoopRunner {
         } catch (LlmProvider.LlmException e) {
             if (ContextWindowManager.contextWindowRefusal(e) == null) throw e;
             // Trimmed without the note or the images' messages, which the trim would keep as the turn's question in
-            // place of the real one; the images are counted with the results they follow.
-            var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave);
+            // place of the real one; the images are counted with the results they follow. The resend goes to the
+            // primary, so the primary's refusal sizes it, also when a fallback refused after it.
+            var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave,
+                    ContextWindowManager.refusalBy(primary, e));
             if (trimmed == null) throw e;
             var resend = withNote(weave.apply(trimmed), note);
             logOverflowRetry(agent, conversation.channelType, sendMessages, resend);
@@ -1127,9 +1129,13 @@ public final class ToolCallLoopRunner {
         var sent = withNote(images.apply(view), note);
         var attempt = onFallbackIfPrimaryRefused(ctx, sent, refused);
         if (attempt == null || refusedForLength(attempt) == null) return attempt;
+        // The resend goes to the primary, so the primary's refusal sizes it. That refusal is on refused, behind the
+        // fallback's failure when the call failed over itself; the attempt above ran on the fallback alone.
+        var sizedBy = ContextWindowManager.refusalBy(ctx.provider(), refused.error());
         // The prologue's sink binding has ended, so the trim's count reaches the chat through this turn's status frames.
         var trimmed = ScopedValue.where(CompactionProgress.SINK, ctx.cb().onStatus()).call(() ->
-                ctx.overflow().trimForRetry(view, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), images));
+                ctx.overflow().trimForRetry(view, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), images,
+                        sizedBy));
         if (trimmed == null) return attempt;
         var resend = withNote(images.apply(trimmed), note);
         logOverflowRetry(ctx.agent(), ctx.channelType(), sent, resend);
@@ -1147,8 +1153,9 @@ public final class ToolCallLoopRunner {
 
     /**
      * {@code acc}, unless the primary refused it for length and the agent's fallback is another model: then
-     * {@code messages} on the fallback, or null when the turn was canceled while waiting. A read call fails
-     * over only on an open breaker, so the fallback is asked here.
+     * {@code messages} on the fallback, or null when the turn was canceled while waiting. A call that failed over
+     * itself already carries the fallback's refusal, whose provider is not the primary's, and is returned as it is;
+     * the fallback is asked here only for a call that refused on the primary alone.
      */
     private static LlmProvider.@Nullable StreamAccumulator onFallbackIfPrimaryRefused(StreamingTurnContext ctx,
                                                                                      List<ChatMessage> messages,

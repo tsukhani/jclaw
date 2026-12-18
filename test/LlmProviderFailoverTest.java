@@ -24,9 +24,12 @@ import play.test.UnitTest;
 import services.EventLogger;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
+import utils.LlmErrorTemplates.Failure;
+import utils.LlmErrorTemplates.Remedy;
 
 import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -518,6 +521,32 @@ class LlmProviderFailoverTest extends UnitTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackThatFailsTooEndsTheCallInItsFailureWithThePrimarysKeptInIt(Engine engine) throws Exception {
+        primaryServer = started(jsonResponse(400, """
+                {"error":{"code":400,"message":"request (7000 tokens) exceeds the available context size \
+                (6144 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":7000,\
+                "n_ctx":6144}}"""));
+        secondaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        var primaryName = "jf1271-primary-" + System.nanoTime();
+        var secondaryName = "jf1271-secondary-" + System.nanoTime();
+        try {
+            var fallback = new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model");
+
+            var thrown = engine.thrown(openAiPointingAt(primaryServer, primaryName), fallback);
+
+            assertEquals(new Failure(Remedy.UNCLASSIFIED, secondaryName, "fallback-model", null, null),
+                    ((LlmProvider.LlmException) thrown).failure());
+            assertEquals(List.of(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, primaryName, "test-model", null, 6144,
+                    7000)), Arrays.stream(thrown.getSuppressed())
+                    .map(t -> ((LlmProvider.LlmException) t).failure()).toList(),
+                    "the window the primary reported stays readable for a resend to it");
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
     @Test
     void aFallbackWithNoReshapeIsSentThePrimarysRequestItself() {
         var provider = new OpenAiProvider(new ProviderConfig("jf838-plain", "http://127.0.0.1:9", "sk-test", List.of()));
@@ -551,19 +580,43 @@ class LlmProviderFailoverTest extends UnitTest {
                     return failure(e);
                 }
             }
+
+            @Override
+            @Nullable Exception thrown(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
+                try {
+                    LlmProvider.chatStreamedWithFailover(primary, fallback, "test-model", List.of(), List.of(), null,
+                            null, "web");
+                    return null;
+                } catch (LlmProvider.LlmException e) {
+                    return e;
+                }
+            }
         },
         NO_READER {
             @Override
             String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
-                var call = LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
-                        List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop());
+                var call = call(primary, fallback);
                 var error = call.error();
                 return error == null ? call.content() : failure(error);
+            }
+
+            @Override
+            @Nullable Exception thrown(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
+                return call(primary, fallback).error();
+            }
+
+            private static LlmProvider.StreamAccumulator call(LlmProvider primary,
+                                                              LlmProvider.@Nullable Fallback fallback) {
+                return LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
+                        List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop());
             }
         };
 
         /** The reply's text, or the call's failure as its class and message. */
         abstract String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback);
+
+        /** The call's failure, or null when it answered. */
+        abstract @Nullable Exception thrown(LlmProvider primary, LlmProvider.@Nullable Fallback fallback);
 
         private static String failure(Exception e) {
             return e.getClass().getSimpleName() + ": " + e.getMessage();

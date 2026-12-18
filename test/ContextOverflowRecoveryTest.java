@@ -31,6 +31,8 @@ import services.ConfigService;
 import services.ConversationService;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
+import utils.LlmErrorTemplates.Failure;
+import utils.LlmErrorTemplates.Remedy;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -65,6 +67,19 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     private static final String TRIMMED_SYSTEM = SYSTEM + "\n\n" + leftOut(1);
     /** Large enough that dropping it alone meets the retry budget beside a streamed turn's full system prompt. */
     private static final String OLDEST = "Oldest question about the harbour. ".repeat(2000);
+    /** About 3,500 tokens: the resend keeps it unless a reported window, converted by the provider's count, binds. */
+    private static final String MIDDLE = "The middle answer about the ledger. ".repeat(500);
+    /**
+     * The slot llama.cpp reports to the sync loop, far below the catalog's {@link #WINDOW}. Less the reply's 4,096,
+     * the resend's share of it holds MIDDLE in the estimate's tokens, but not once a count of twice the estimate
+     * halves it.
+     */
+    private static final int REPORTED_WINDOW = 10_240;
+    /**
+     * The slot llama.cpp reports to a first streamed round, whose full system prompt and tools the sync loop's request
+     * lacks: over the whole request in the estimate's tokens, so only the conversion by its count leaves MIDDLE out.
+     */
+    private static final int STREAMED_REPORTED_WINDOW = 40_960;
     private static final String GENERIC_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** The current-time block a streamed turn sends after the question, whose text changes each minute. */
@@ -128,6 +143,82 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
                 sent(primary.bodies.get(1)), "the resend leaves out the oldest history");
+    }
+
+    @Test
+    void aSyncResendFitsTheWindowLlamaCppReportedInItsOwnCount() throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history)),
+                text("Answer within the reported window."));
+
+        var outcome = runSyncLoop(provider("primary", primary), null, "web", history);
+
+        assertEquals("Answer within the reported window.", outcome.content());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("system:" + SYSTEM + "\n\n" + leftOut(2), "user:" + CURRENT), sent(primary.bodies.get(1)),
+                "the reported window taken in the estimate's tokens would keep the middle answer; converted by the "
+                        + "provider's count of twice the estimate, it has no room for it");
+    }
+
+    @Test
+    void aSyncResendOfARefusalReportingNoWindowFitsTheCatalogsWindow() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer within the catalog's window."));
+
+        var outcome = runSyncLoop(provider("primary", primary), null, "web", history(MIDDLE));
+
+        assertEquals("Answer within the catalog's window.", outcome.content());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + MIDDLE, "user:" + CURRENT),
+                sent(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aSyncResendIgnoresTheWindowTheFallbackReported() throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer within the primary's window."));
+        var secondary = serve("fallback", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history)),
+                text("never sent"));
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web", history);
+
+        assertEquals("Answer within the primary's window.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + MIDDLE, "user:" + CURRENT),
+                sent(primary.bodies.get(1)),
+                "the resend goes to the primary, whose window the fallback did not report");
+    }
+
+    @Test
+    void aSyncResendAfterTheFallbackRefusedTooFitsTheWindowThePrimaryReported() throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history)),
+                text("Answer within the primary's reported window."));
+        var secondary = serve("fallback", calls, refusal(), text("never sent"));
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web", history);
+
+        assertEquals("Answer within the primary's reported window.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("system:" + SYSTEM + "\n\n" + leftOut(2), "user:" + CURRENT), sent(primary.bodies.get(1)),
+                "the fallback's refusal came last; only the primary's reported window leaves the middle answer out");
+    }
+
+    @Test
+    void aSyncRoundLlamaCppRefusesTwiceEndsWithTheContextWindowMessageNamingTheWindowItReported() throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var refused = llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history));
+        var primary = serve("primary", calls, refused, refused, text("never sent"));
+        var provider = provider("primary", primary);
+
+        var outcome = runSyncLoop(provider, null, "web", history);
+
+        assertEquals(contextWindowMessage(provider.config().name(), "10,240"), outcome.content());
+        assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry");
     }
 
     @Test
@@ -416,6 +507,49 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFirstStreamedRoundResendFitsTheWindowLlamaCppReported() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls,
+                llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, 2 * STREAMED_REPORTED_WINDOW),
+                text("Answer within the reported window."));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null), MIDDLE);
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer within the reported window.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("user:" + OLDEST, "assistant:" + MIDDLE, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(0)));
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(1)),
+                "the reported window taken in the estimate's tokens would keep the middle answer; converted by the "
+                        + "provider's count, it has no room for it");
+    }
+
+    @Test
+    void aFirstStreamedRoundResendAfterTheFallbackRefusedTooFitsTheWindowThePrimaryReported() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls,
+                llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, 2 * STREAMED_REPORTED_WINDOW),
+                text("Answer within the primary's reported window."));
+        var secondary = serve("fallback", calls, refusal(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName), MIDDLE);
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer within the primary's reported window.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(1)),
+                "the fallback's refusal came last; only the primary's reported window leaves the middle answer out");
+    }
+
+    @Test
     void aFirstStreamedRoundLlamaCppRunsOutOfSharedMemoryIsRetriedUnchanged() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, llamaCppSharedMemoryRunsOut(), text("Answer after the retry."));
@@ -508,6 +642,75 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theRetryBudgetConvertsTheReportedWindowByTheProvidersOwnCount() throws Exception {
+        var messages = history();
+        int estimate = estimate(messages);
+
+        int budget = overflowBudget(messages, offlineProvider(),
+                offlineRefusal("jf127-offline", REPORTED_WINDOW, 2 * estimate));
+
+        assertEquals((int) ((REPORTED_WINDOW - 4096) / 2 * 0.75), budget,
+                "the provider counted twice the estimate, so its window holds half as many of the estimate's tokens");
+    }
+
+    @Test
+    void aReportedWindowWithoutAPromptCountIsTakenInTheEstimatesTokens() throws Exception {
+        var messages = history();
+        assertTrue(estimate(messages) > REPORTED_WINDOW, "precondition: the estimate is over the reported window");
+
+        int budget = overflowBudget(messages, offlineProvider(),
+                offlineRefusal("jf127-offline", REPORTED_WINDOW, null));
+
+        assertEquals((int) ((REPORTED_WINDOW - 4096) * 0.75), budget);
+    }
+
+    @Test
+    void aReportedWindowLargerThanTheCatalogsLeavesTheCatalogsCeiling() throws Exception {
+        var messages = new ArrayList<>(history());
+        messages.add(1, ChatMessage.user("Harbour ledger entry. ".repeat(30_000)));
+        int estimate = estimate(messages);
+
+        int budget = overflowBudget(messages, offlineProvider(), offlineRefusal("jf127-offline", 2 * WINDOW, estimate));
+
+        assertEquals((int) ((WINDOW - 4096) * 0.75), budget);
+    }
+
+    @Test
+    void aProviderCountingFewerTokensThanTheEstimateHoldsMoreOfThemThanItsWindowLessTheReply() throws Exception {
+        var messages = history();
+        int estimate = estimate(messages);
+        int slot = REPORTED_WINDOW - 4096;
+        assertTrue(estimate > 2 * slot, "precondition: the provider counts fewer tokens than the estimate");
+
+        int budget = overflowBudget(messages, offlineProvider(),
+                offlineRefusal("jf127-offline", REPORTED_WINDOW, 2 * slot));
+
+        assertEquals((int) (estimate / 2 * 0.75), budget,
+                "the provider counted the request at twice the slot, so the slot holds half the estimate, more than "
+                        + "the slot itself");
+    }
+
+    @Test
+    void aConvertedWindowPastTheIntRangeLeavesTheBudgetAsWithNoRefusal() throws Exception {
+        var messages = history();
+
+        int budget = overflowBudget(messages, offlineProvider(),
+                offlineRefusal("jf127-offline", Integer.MAX_VALUE, 1));
+
+        assertEquals(overflowBudget(messages, offlineProvider()), budget);
+    }
+
+    @Test
+    void aWindowAnotherProviderReportedLeavesTheBudgetAsWithNoRefusal() throws Exception {
+        var messages = history();
+
+        int budget = overflowBudget(messages, offlineProvider(),
+                offlineRefusal("jf127-another-provider", REPORTED_WINDOW, 2 * estimate(messages)));
+
+        assertEquals(overflowBudget(messages, offlineProvider()), budget);
+    }
+
+    @Test
     void anOversizedToolResultIsTruncatedBeforeAnyHistoryIsDropped() throws Exception {
         var big = "row,value\n".repeat(3_000);
         var messages = List.of(ChatMessage.system(SYSTEM), ChatMessage.user("Old question."),
@@ -571,13 +774,26 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     // ─── fixtures ────────────────────────────────────────────────────────────
 
     private static List<ChatMessage> history() {
+        return history(SHORT_ANSWER);
+    }
+
+    private static List<ChatMessage> history(String answer) {
         return List.of(ChatMessage.system(SYSTEM), ChatMessage.user(OLDEST),
-                ChatMessage.assistant(SHORT_ANSWER), ChatMessage.user(CURRENT));
+                ChatMessage.assistant(answer), ChatMessage.user(CURRENT));
+    }
+
+    /** What {@code messages} estimate to, as the turn's model is sent them with no tools. */
+    private static int estimate(List<ChatMessage> messages) {
+        return TokenUsageEstimator.estimateChatRequest(MODEL, messages, List.of()).promptTokens();
     }
 
     private static String contextWindowMessage(String provider) {
+        return contextWindowMessage(provider, "100,000");
+    }
+
+    private static String contextWindowMessage(String provider, String window) {
         return "**What broke** — The request was longer than the context window of " + MODEL + " on " + provider
-                + " (100,000 tokens).\n\n"
+                + " (" + window + " tokens).\n\n"
                 + "**What to check** — Everything counts toward that limit, not just your last message: the system "
                 + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
                 + "**How to retry** — Compact or start a fresh conversation, or switch to a model with a larger "
@@ -594,10 +810,15 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** llama.cpp's refusal of a prompt longer than the slot's context (server-context.cpp at 90a6562cd). */
     private static Reply llamaCppUpFrontRefusal() {
+        return llamaCppUpFrontRefusal(100_000, 100_500);
+    }
+
+    /** {@link #llamaCppUpFrontRefusal()} from a slot of {@code window} tokens, for a prompt of {@code prompt}. */
+    private static Reply llamaCppUpFrontRefusal(int window, int prompt) {
         return new Reply(400, """
-                {"error":{"code":400,"message":"request (100500 tokens) exceeds the available context size \
-                (100000 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":100500,\
-                "n_ctx":100000}}""");
+                {"error":{"code":400,"message":"request (%d tokens) exceeds the available context size \
+                (%d tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":%d,\
+                "n_ctx":%d}}""".formatted(prompt, window, prompt, window));
     }
 
     /**
@@ -726,8 +947,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** A web conversation whose stored history is the oldest question and its short answer. */
     private static Conversation seededConversation(Agent agent) {
+        return seededConversation(agent, SHORT_ANSWER);
+    }
+
+    /** A web conversation whose stored history is the oldest question and {@code answer}. */
+    private static Conversation seededConversation(Agent agent, String answer) {
         var convo = ConversationService.create(agent, "web", "jf127-peer-" + System.nanoTime());
-        for (var row : List.of(ChatMessage.user(OLDEST), ChatMessage.assistant(SHORT_ANSWER))) {
+        for (var row : List.of(ChatMessage.user(OLDEST), ChatMessage.assistant(answer))) {
             var msg = new Message();
             msg.conversation = convo;
             msg.role = row.role();
@@ -775,6 +1001,11 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private ToolCallLoopRunner.LoopOutcome runSyncLoop(LlmProvider primary, LlmProvider secondary, String channel)
             throws Exception {
+        return runSyncLoop(primary, secondary, channel, history());
+    }
+
+    private ToolCallLoopRunner.LoopOutcome runSyncLoop(LlmProvider primary, LlmProvider secondary, String channel,
+                                                       List<ChatMessage> history) throws Exception {
         var agent = persistAgent(primary.config().name(), null);
         var convo = conversation(agent, channel);
         var fallback = secondary == null ? null : new LlmProvider.Fallback(secondary, MODEL);
@@ -783,7 +1014,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 LlmProvider.Fallback.class, List.class, List.class, AgentExecutionSink.class, Long.class);
         m.setAccessible(true);
         return onVirtualThread(() -> (ToolCallLoopRunner.LoopOutcome) m.invoke(null, agent, convo, convo.id,
-                new ArrayList<>(history()), List.<ToolDef>of(), primary, fallback, List.of(), List.of(),
+                new ArrayList<>(history), List.<ToolDef>of(), primary, fallback, List.of(), List.of(),
                 new ConversationSink(convo), null));
     }
 
@@ -848,10 +1079,20 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private static int overflowBudget(List<ChatMessage> messages, LlmProvider provider) throws Exception {
+        return overflowBudget(messages, provider, null);
+    }
+
+    private static int overflowBudget(List<ChatMessage> messages, LlmProvider provider, Failure refusal)
+            throws Exception {
         var m = ContextWindowManager.class.getDeclaredMethod("overflowBudget",
-                List.class, Agent.class, Conversation.class, LlmProvider.class, List.class);
+                List.class, Agent.class, Conversation.class, LlmProvider.class, List.class, Failure.class);
         m.setAccessible(true);
-        return (int) m.invoke(null, messages, offlineAgent(), new Conversation(), provider, List.of());
+        return (int) m.invoke(null, messages, offlineAgent(), new Conversation(), provider, List.of(), refusal);
+    }
+
+    /** {@code provider}'s refusal of {@link #MODEL}, carrying {@code window} and {@code prompt} as llama.cpp's does. */
+    private static Failure offlineRefusal(String provider, Integer window, Integer prompt) {
+        return new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, provider, MODEL, null, window, prompt);
     }
 
     @SuppressWarnings("unchecked")
