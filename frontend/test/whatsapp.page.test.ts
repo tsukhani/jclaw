@@ -22,7 +22,22 @@ vi.mock('qrcode', () => ({
 // A binding save that gets no response at all, as when JClaw is down, once `gate` resolves; `sent` keeps the body it carried.
 // With `qr` set, a QR poll sent then gets no response either, once the `qrGate` of that moment resolves; `qrPolls` counts them.
 const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate: Promise.resolve(), qr: false, qrPolls: 0, qrGate: Promise.resolve() }))
+// The QR polls whose $fetch has settled, its retry included: the wait for a poll whose answer changes nothing on screen.
+// Kept per test, as a poll still out when its test ends settles during the next.
+const qrFetches = vi.hoisted(() => ({ ofThisTest: { settled: 0 } }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
+  const reply = stubbedFetch(url, opts)
+  if (url.endsWith('/qr')) {
+    const counted = qrFetches.ofThisTest
+    const settle = () => {
+      counted.settled++
+    }
+    reply.then(settle, settle)
+  }
+  return reply
+})
+
+function stubbedFetch(url: string, opts?: { method?: string, body?: unknown }): Promise<unknown> {
   if (unreachable.qr && url.endsWith('/qr')) {
     unreachable.qrPolls++
     return unreachable.qrGate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
@@ -32,7 +47,7 @@ mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: un
     return unreachable.gate.then(() => Promise.reject(createFetchError({ request: url, options: opts, error: new TypeError('fetch failed') } as never)))
   }
   return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
-})
+}
 
 const AGENT = { id: 1, name: 'shop', enabled: true, isMain: false, modelProvider: 'openrouter', modelId: 'gpt-4.1' }
 const MAIN = { id: 2, name: 'main', enabled: true, isMain: true, modelProvider: 'openrouter', modelId: 'gpt-5' }
@@ -100,9 +115,24 @@ beforeEach(() => {
   unreachable.qr = false
   unreachable.qrPolls = 0
   unreachable.qrGate = Promise.resolve()
+  qrFetches.ofThisTest = { settled: 0 }
   tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
 })
+
+// Under vitest's 5 s test timeout, so a wait that runs out fails with its own message rather than the timeout's.
+const UNTIL_MS = 3000
+
+// The QR poll's setInterval is faked where this is used, so vi.waitFor, which advances fake time as it retries, would
+// add polls. A stubbed fetch can take any number of event-loop turns under suite load, so this waits on the real clock.
+async function until(done: () => boolean) {
+  const deadline = Date.now() + UNTIL_MS
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`until: still false after ${UNTIL_MS} ms: ${String(done)}`)
+    await flushPromises()
+  }
+  await nextTick()
+}
 
 // JF-800: Meta's callback URL is the address of whichever Public access card is on.
 describe('whatsapp bindings page — the Cloud API callback URL', () => {
@@ -355,12 +385,7 @@ describe('whatsapp WhatsApp-Web QR pairing (JCLAW-448)', () => {
     try {
       await c.find('[aria-label="Pair binding"]').trigger('click')
       // The immediate first poll is a plain promise, not gated by the interval.
-      // Flush real macrotasks until it lands, then let paired→render commit.
-      for (let i = 0; i < 50 && qrPollCount < 1; i++) {
-        await flushPromises()
-      }
-      await flushPromises()
-      await nextTick()
+      await until(() => c.text().includes('Connected'))
       expect(c.text()).toContain('Connected')
       // No QR image while paired.
       expect(c.find('img[alt="WhatsApp-Web pairing QR code"]').exists()).toBe(false)
@@ -407,12 +432,6 @@ describe('a QR poll that fails shows its request in the pairing panel (JF-1214)'
     return { gate, release }
   }
 
-  // The panel polls on an interval faked here, so vi.waitFor, which advances fake time as it retries, would add polls.
-  async function until(done: () => boolean) {
-    for (let i = 0; i < 50 && !done(); i++) await flushPromises()
-    await nextTick()
-  }
-
   const mounted: VueWrapper[] = []
   async function mount() {
     const c = await mountSuspended(WhatsApp)
@@ -447,7 +466,7 @@ describe('a QR poll that fails shows its request in the pairing panel (JF-1214)'
     expect(requests()).toBe(perPoll)
 
     await tick()
-    await until(() => requests() === 2 * perPoll)
+    await until(() => qrFetches.ofThisTest.settled === 2)
     await flushPromises()
     expect(requests()).toBe(2 * perPoll)
     expect(panelAlertLines(c)).toEqual([[line]])
@@ -545,9 +564,7 @@ describe('a QR poll that fails shows its request in the pairing panel (JF-1214)'
       await until(() => image(c).exists())
 
       late.release()
-      await flushPromises()
-      await flushPromises()
-      await nextTick()
+      await until(() => qrFetches.ofThisTest.settled === 3)
       expect(panelAlerts(c)).toHaveLength(0)
       expect(image(c).exists()).toBe(true)
     }
