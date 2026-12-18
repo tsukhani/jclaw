@@ -37,6 +37,7 @@ const availableAgents = computed(() => {
 const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
+const { mutate: mutatePairing } = useApiMutation()
 const { confirm } = useConfirm()
 
 const creating = ref(false)
@@ -512,9 +513,9 @@ async function pollQr() {
   }
 }
 
-function openPairing(binding: WhatsAppBindingSummary) {
+async function openPairing(binding: WhatsAppBindingSummary) {
   stopPoll()
-  qrPolls.begin()
+  const opened = qrPolls.begin()
   pairing.value = binding
   pairImageUrl.value = ''
   pairConnected.value = false
@@ -522,6 +523,10 @@ function openPairing(binding: WhatsAppBindingSummary) {
   pairProblem.value = ''
   pairPollError.value = null
   lastQrString.value = ''
+  // A binding whose pairing gave up starts a new attempt; one already pairing is left alone. A failure here shows in
+  // the poll that follows, which reads the binding's state either way.
+  await mutatePairing(`/api/channels/whatsapp/bindings/${binding.id}/pair`, { method: 'POST' })
+  if (!qrPolls.isCurrent(opened)) return
   pollQr() // immediate first fetch, then on an interval
   pollTimer = setInterval(pollQr, 2000)
 }

@@ -178,6 +178,23 @@ public final class WhatsAppCobaltRunner {
     }
 
     /**
+     * The panel's Pair: starts a new attempt for an enabled, unpaired WhatsApp-Web binding that has no live session,
+     * as one whose pairing gave up, and returns whether it started one. A binding with a live session is left alone,
+     * so opening the panel during an attempt never stacks a second connection on it.
+     */
+    public static synchronized boolean pairAgain(WhatsAppBinding binding) {
+        if (EventLogger.isShuttingDown()
+                || binding.transport != WhatsAppTransport.WHATSAPP_WEB
+                || !binding.enabled
+                || (binding.pairedJid != null && !binding.pairedJid.isBlank())
+                || HANDLES.containsKey(binding.id)) {
+            return false;
+        }
+        register(binding);
+        return true;
+    }
+
+    /**
      * After a binding's delete: closes its session and, once Cobalt has finished closing it, removes its session
      * folder, which would otherwise hang the pairing of a later binding given the same id.
      */

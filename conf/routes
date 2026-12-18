@@ -373,6 +373,8 @@ PUT     /api/channels/whatsapp/bindings/{id}    ApiWhatsAppBindingsController.up
 DELETE  /api/channels/whatsapp/bindings/{id}    ApiWhatsAppBindingsController.delete
 # WhatsApp-Web (Cobalt) QR pairing status (JCLAW-448)
 GET     /api/channels/whatsapp/bindings/{id}/qr  WhatsAppQrController.status
+# WhatsApp-Web: the pairing panel's open starts a new attempt for a binding whose pairing gave up (JF-1265)
+POST    /api/channels/whatsapp/bindings/{id}/pair  ApiWhatsAppBindingsController.pair
 # Cloud API: Meta app subscription to the number's WhatsApp Business Account (JCLAW-1410)
 GET     /api/channels/whatsapp/bindings/{id}/subscription  WhatsAppSubscriptionController.status
 POST    /api/channels/whatsapp/bindings/{id}/subscription  WhatsAppSubscriptionController.subscribe

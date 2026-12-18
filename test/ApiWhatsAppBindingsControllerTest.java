@@ -175,6 +175,12 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void pairRequiresAuth() {
+        assertEquals(401, POST("/api/channels/whatsapp/bindings/1/pair",
+                "application/json", "{}").status.intValue());
+    }
+
+    @Test
     void updateRequiresAuth() {
         assertEquals(401, PUT("/api/channels/whatsapp/bindings/1",
                 "application/json", "{}").status.intValue());
@@ -350,6 +356,66 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         } finally {
             AtomicDirSwap.deleteRecursive(folder);
         }
+    }
+
+    // ===== JF-1265: Pair again =====
+
+    private Long seedWebBinding(String agentName, boolean enabled, String pairedJid) {
+        var agentId = seedAgent(agentName);
+        return Tx.run(() -> {
+            var b = new WhatsAppBinding();
+            b.agent = Agent.findById(agentId);
+            b.transport = WhatsAppTransport.WHATSAPP_WEB;
+            b.enabled = enabled;
+            b.pairedJid = pairedJid;
+            b.save();
+            return b.id;
+        });
+    }
+
+    private String pair(Long id) {
+        var response = POST("/api/channels/whatsapp/bindings/" + id + "/pair", "application/json", "{}");
+        assertIsOk(response);
+        return getContent(response);
+    }
+
+    @Test
+    void pairingAnUnpairedWebBindingWithNoSessionStartsOne() {
+        login();
+        var id = seedWebBinding("wb-pair-start", true, null);
+        assertFalse(WhatsAppCobaltRunner.activeBindingIds().contains(id));
+
+        assertEquals("{\"started\":true}", pair(id));
+        assertTrue(WhatsAppCobaltRunner.activeBindingIds().contains(id));
+    }
+
+    @Test
+    void pairingAWebBindingThatHasASessionStartsNothing() {
+        login();
+        var id = createdWebBinding("wb-pair-live");
+        assertTrue(WhatsAppCobaltRunner.activeBindingIds().contains(id));
+
+        assertEquals("{\"started\":false}", pair(id));
+    }
+
+    @Test
+    void pairingADisabledPairedOrCloudApiBindingStartsNothing() {
+        login();
+        var disabled = seedWebBinding("wb-pair-disabled", false, null);
+        var paired = seedWebBinding("wb-pair-paired", true, "15551230000@s.whatsapp.net");
+        var cloud = seedCloudBinding(seedAgent("wb-pair-cloud"), "phone-pair-cloud");
+
+        assertEquals(List.of("{\"started\":false}", "{\"started\":false}", "{\"started\":false}"),
+                List.of(pair(disabled), pair(paired), pair(cloud)));
+        assertFalse(WhatsAppCobaltRunner.activeBindingIds().contains(disabled));
+        assertFalse(WhatsAppCobaltRunner.activeBindingIds().contains(paired));
+    }
+
+    @Test
+    void pairingAnUnknownBindingIsNotFound() {
+        login();
+        assertEquals(404, POST("/api/channels/whatsapp/bindings/999999999/pair", "application/json", "{}")
+                .status.intValue());
     }
 
     // ===== JCLAW-1408: WhatsApp-Web owner number =====

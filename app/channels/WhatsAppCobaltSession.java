@@ -23,8 +23,11 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -78,8 +81,17 @@ public final class WhatsAppCobaltSession {
     /** How long a reconnect or a binding's delete waits for Cobalt to finish closing the old connection. */
     private static final long CLOSE_WAIT_MS = 5_000;
 
-    /** Bound only by {@link #callWithConnectionForTest}: what a session made inside it uses in place of Cobalt. */
-    private static final ScopedValue<ConnectionForTest> CONNECTION_FOR_TEST = ScopedValue.newInstance();
+    /** Bound only by {@link #callWithConnectionForTest}: the stand-in, and the bindings it has stood in for. */
+    private static final ScopedValue<StandIn> STAND_IN = ScopedValue.newInstance();
+    /** bindingId → the stand-in of the {@link #callWithConnectionForTest} still running that first reached it, so a
+     *  connection opened for that binding on another thread, as a request's or a retry's, reaches it too. */
+    private static final Map<Long, ConnectionForTest> STAND_INS = new ConcurrentHashMap<>();
+
+    private record StandIn(ConnectionForTest connection, Set<Long> bindings) {}
+
+    /** Cobalt instances whose listeners are on. Cobalt hands every connection for one session id the instance it built
+     *  first, even after that one's close, so wiring each connection would run every listener once more per attempt. */
+    private static final Set<Whatsapp> WIRED = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     /** Stable namespace so a binding id maps to the same session UUID every run. */
     private static final UUID NAMESPACE =
@@ -91,12 +103,12 @@ public final class WhatsAppCobaltSession {
     static final int RECENT_MESSAGE_CACHE_SIZE = 256;
 
     private final Long bindingId;
-    /** Read when the session is made, so a pairing retried on another thread still reaches the test's stand-in. */
-    private final @Nullable ConnectionForTest connectionForTest;
     private volatile @Nullable Whatsapp whatsapp;
     private volatile @Nullable Jid pairedJid;
-    /** The unpaired connection now open; a code from an earlier one is dropped. */
+    /** The unpaired connection now open, which every code for the binding counts for. */
     private volatile @Nullable Attempt attempt;
+    /** Where the binding's codes go while an attempt is open: the runner's store for the QR endpoint. */
+    private volatile @Nullable Consumer<String> qrConsumer;
     /** Set once the runner closes the session, so a reconnect already under way opens nothing. Guarded by this. */
     private boolean closed;
 
@@ -121,13 +133,13 @@ public final class WhatsAppCobaltSession {
 
     public WhatsAppCobaltSession(Long bindingId) {
         this.bindingId = bindingId;
-        this.connectionForTest = CONNECTION_FOR_TEST.isBound() ? CONNECTION_FOR_TEST.get() : null;
     }
 
     /** What a test puts in place of an unpaired Cobalt connection, given what that connection would have been given. */
     @FunctionalInterface
     public interface ConnectionForTest {
-        void connect(Pairing pairing);
+        /** Returns the Cobalt instance that stands for the connection, whose listeners the session wires, or null. */
+        @Nullable Whatsapp connect(Pairing pairing);
     }
 
     /**
@@ -137,11 +149,25 @@ public final class WhatsAppCobaltSession {
     public record Pairing(Path sessionDir, QrHandler qrHandler, ErrorHandler errorHandler, Consumer<Jid> loggedIn) {}
 
     /**
-     * Test-only: every session made inside {@code body} hands its unpaired connections to {@code connection} instead
-     * of Cobalt, so no test reaches WhatsApp. Outside one, a session in test mode connects nowhere.
+     * Test-only: every unpaired connection opened inside {@code body} goes to {@code connection} instead of Cobalt, and
+     * so does every later one for the same binding until {@code body} returns, on any thread, as Cobalt's own instance
+     * outlives the session that built it. Outside one, a session in test mode connects nowhere.
      */
     public static <T> T callWithConnectionForTest(ConnectionForTest connection, Supplier<T> body) {
-        return ScopedValue.where(CONNECTION_FOR_TEST, connection).call(body::get);
+        var standIn = new StandIn(connection, ConcurrentHashMap.newKeySet());
+        try {
+            return ScopedValue.where(STAND_IN, standIn).call(body::get);
+        } finally {
+            standIn.bindings().forEach(id -> STAND_INS.remove(id, connection));
+        }
+    }
+
+    private @Nullable ConnectionForTest standIn() {
+        if (!STAND_IN.isBound()) return STAND_INS.get(bindingId);
+        var standIn = STAND_IN.get();
+        standIn.bindings().add(bindingId);
+        STAND_INS.put(bindingId, standIn.connection());
+        return standIn.connection();
     }
 
     public Long bindingId() {
@@ -187,11 +213,14 @@ public final class WhatsAppCobaltSession {
      * finds there and then hangs with no code. Each pairing reference Cobalt emits is passed to {@code qrConsumer} (the
      * runner stores the latest for the QR endpoint). With no code within {@link #PAIRING_TIMEOUT_PROPERTY}, the session
      * reconnects once from an empty folder, and if that gets none either, it tells the runner, which closes it. On
-     * successful login the paired JID is captured and persisted to {@code binding.pairedJid}.
+     * successful login the paired JID is captured and persisted to {@code binding.pairedJid}. Cobalt hands a retry, or
+     * a later session's attempt, the instance it built first, with that one's QR handler and listeners, so codes and
+     * logins reach whichever session the runner holds for the binding, not the session that built the instance.
      */
     public void connect(WhatsAppBinding binding, Consumer<String> qrConsumer) {
         if (skippedInTestMode(binding)) return;
-        pair(binding, qrConsumer, false);
+        this.qrConsumer = qrConsumer;
+        pair(binding, false);
     }
 
     /**
@@ -204,7 +233,7 @@ public final class WhatsAppCobaltSession {
     public void resume(WhatsAppBinding binding, Consumer<String> qrConsumer) {
         if (skippedInTestMode(binding)) return;
         // A stand-in replaces only a connection from an empty folder, so under one a resume pairs anew.
-        if (connectionForTest != null) {
+        if (standIn() != null) {
             connect(binding, qrConsumer);
             return;
         }
@@ -217,7 +246,7 @@ public final class WhatsAppCobaltSession {
                 return;
             }
             var wa = registered.get();
-            wireListeners(wa);
+            wireListeners(bindingId, wa);
             this.whatsapp = wa;
             wa.connect();
             EventLogger.info(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
@@ -264,24 +293,25 @@ public final class WhatsAppCobaltSession {
 
     // --- internals ---
 
-    private synchronized void pair(WhatsAppBinding binding, Consumer<String> qrConsumer, boolean retry) {
+    private synchronized void pair(WhatsAppBinding binding, boolean retry) {
         if (closed) return;
         var current = new Attempt(retry);
         attempt = current;
         try {
             AtomicDirSwap.deleteRecursive(sessionDir());
-            // The raw reference: QrHandler.toString's terminal drawing is too big for the panel's QR encoder.
-            var qrHandler = QrHandler.toPlainString(qr -> {
-                if (qr != null && attempt == current) {
-                    current.answered = true;
-                    qrConsumer.accept(qr);
+            var qrHandler = qrHandler(bindingId);
+            var standIn = standIn();
+            if (standIn != null) {
+                var id = bindingId;
+                var wa = standIn.connect(new Pairing(sessionDir(), qrHandler, errorHandler(binding),
+                        jid -> toCurrent(id, s -> s.loggedInAs(jid))));
+                if (wa != null) {
+                    wireListeners(bindingId, wa);
+                    this.whatsapp = wa;
                 }
-            });
-            if (connectionForTest != null) {
-                connectionForTest.connect(new Pairing(sessionDir(), qrHandler, errorHandler(binding), this::loggedInAs));
             } else {
                 var wa = builder(binding).unregistered(qrHandler);
-                wireListeners(wa);
+                wireListeners(bindingId, wa);
                 this.whatsapp = wa;
                 wa.connect();
             }
@@ -289,7 +319,7 @@ public final class WhatsAppCobaltSession {
                     "WhatsApp-Web pairing started for binding %s".formatted(bindingId));
             int timeoutMs = PlayConfig.intAtLeast(PAIRING_TIMEOUT_PROPERTY, 1, DEFAULT_PAIRING_TIMEOUT_MS);
             RetryScheduler.schedule(() -> {
-                noCodeYet(binding, qrConsumer, current, timeoutMs);
+                noCodeYet(binding, current, timeoutMs);
                 return null;
             }, timeoutMs);
         } catch (Exception e) {
@@ -299,14 +329,14 @@ public final class WhatsAppCobaltSession {
     }
 
     /** On the scheduler once an attempt's wait is over: unless a code or a login came, reconnect once, then give up. */
-    private void noCodeYet(WhatsAppBinding binding, Consumer<String> qrConsumer, Attempt waited, int timeoutMs) {
+    private void noCodeYet(WhatsAppBinding binding, Attempt waited, int timeoutMs) {
         if (attempt != waited || waited.answered || pairedJid != null) return;
         if (!waited.retry) {
             EventLogger.warn(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
-                    "WhatsApp sent no pairing code for binding %s in %s; reconnecting once from a fresh session"
+                    "WhatsApp sent no pairing code for binding %s in %s; reconnecting once"
                             .formatted(bindingId, timeoutMs % 1000 == 0 ? timeoutMs / 1000 + " s" : timeoutMs + " ms"));
             Thread.ofVirtual().name("whatsapp-pairing-retry-" + bindingId)
-                    .start(() -> reconnect(binding, qrConsumer, waited));
+                    .start(() -> reconnect(binding, waited));
         } else {
             EventLogger.warn(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
                     "WhatsApp sent no pairing code for binding %s after a retry".formatted(bindingId));
@@ -314,16 +344,38 @@ public final class WhatsAppCobaltSession {
         }
     }
 
-    private void reconnect(WhatsAppBinding binding, Consumer<String> qrConsumer, Attempt silent) {
+    private void reconnect(WhatsAppBinding binding, Attempt silent) {
         Whatsapp old;
         synchronized (this) {
             if (closed || attempt != silent) return;
             old = whatsapp;
             whatsapp = null;
         }
-        // Cobalt hands back the open instance for this session's UUID until its close has run, so wait for the close.
+        // Cobalt hands the retry this same instance, so its close finishes before the retry's connect reopens it.
         if (old != null) awaitClose(bindingId, old.disconnect());
-        pair(binding, qrConsumer, true);
+        pair(binding, true);
+    }
+
+    /** The raw reference: QrHandler.toString's terminal drawing is too big for the panel's QR encoder. Keyed by binding
+     *  alone, as the instance that holds the handler outlives the session that made it. */
+    private static QrHandler qrHandler(Long bindingId) {
+        return QrHandler.toPlainString(qr -> {
+            if (qr != null) toCurrent(bindingId, s -> s.codeArrived(qr));
+        });
+    }
+
+    private void codeArrived(String qr) {
+        var current = attempt;
+        var consumer = qrConsumer;
+        if (current == null || consumer == null) return;
+        current.answered = true;
+        consumer.accept(qr);
+    }
+
+    /** Runs {@code action} on the session the runner holds for the binding now, if any. */
+    private static void toCurrent(Long bindingId, Consumer<WhatsAppCobaltSession> action) {
+        var session = WhatsAppCobaltRunner.session(bindingId);
+        if (session != null) action.accept(session);
     }
 
     /** Waits for Cobalt's close on an untimed join, which the JDK's own scheduler ends after {@link #CLOSE_WAIT_MS}. */
@@ -349,7 +401,7 @@ public final class WhatsAppCobaltSession {
 
     /** In test mode with no stand-in bound, nothing connects: a test must never reach WhatsApp. */
     private boolean skippedInTestMode(WhatsAppBinding binding) {
-        if (connectionForTest != null || !Play.runningInTestMode()) return false;
+        if (!Play.runningInTestMode() || standIn() != null) return false;
         EventLogger.info(LOG_CATEGORY, agentName(binding), LOG_SOURCE,
                 "WhatsApp-Web connection for binding %s skipped in test mode".formatted(bindingId));
         return true;
@@ -368,15 +420,14 @@ public final class WhatsAppCobaltSession {
                 .errorHandler(errorHandler(binding));
     }
 
-    private void wireListeners(Whatsapp wa) {
-        wa.addLoggedInListener(_ -> onLoggedIn());
-        wa.addNewChatMessageListener(this::onNewChatMessage);
-        wa.addDisconnectedListener(this::onDisconnected);
+    private static void wireListeners(Long bindingId, Whatsapp wa) {
+        if (!WIRED.add(wa)) return;
+        wa.addLoggedInListener(w -> toCurrent(bindingId, s -> s.onLoggedIn(w)));
+        wa.addNewChatMessageListener(info -> toCurrent(bindingId, s -> s.onNewChatMessage(info)));
+        wa.addDisconnectedListener(reason -> toCurrent(bindingId, s -> s.onDisconnected(reason)));
     }
 
-    private void onLoggedIn() {
-        var wa = whatsapp;
-        if (wa == null) return;
+    private void onLoggedIn(Whatsapp wa) {
         var jid = wa.store().jid().orElse(null);
         if (jid != null) loggedInAs(jid);
     }

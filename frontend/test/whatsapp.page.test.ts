@@ -27,7 +27,10 @@ const unreachable = vi.hoisted(() => ({ save: false, sent: [] as unknown[], gate
 // The QR polls whose $fetch has settled, its retry included: the wait for a poll whose answer changes nothing on screen.
 // Kept per test, as a poll still out when its test ends settles during the next.
 const qrFetches = vi.hoisted(() => ({ ofThisTest: { settled: 0 } }))
+// Every request the page sends, as `METHOD url`, in order.
+const sentRequests = vi.hoisted(() => ({ all: [] as string[] }))
 mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string, body?: unknown }) => {
+  sentRequests.all.push(`${opts?.method ?? 'GET'} ${url}`)
   const reply = stubbedFetch(url, opts)
   if (url.endsWith('/qr')) {
     const counted = qrFetches.ofThisTest
@@ -106,9 +109,12 @@ registerEndpoint('/api/channels/whatsapp/bindings/7/qr', async (event) => {
   return '<html><body>Error</body></html>'
 })
 
+registerEndpoint('/api/channels/whatsapp/bindings/7/pair', { method: 'POST', handler: () => ({ started: false }) })
+
 beforeEach(() => {
   // useFetch caches by URL across mounts; clear so each test re-fetches.
   clearNuxtData()
+  sentRequests.all = []
   bindingsResponse = []
   qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-abc' }
   qrPollCount = 0
@@ -418,6 +424,20 @@ describe('the pairing panel when WhatsApp sends no code (JF-1265)', () => {
     await vi.waitFor(() => expect(c.find('[data-testid="pair-problem"]').exists()).toBe(true))
     expect(c.find('[data-testid="pair-problem"]').text()).toBe(NO_CODE)
     expect(c.find('[role="dialog"]').text()).not.toContain('Waiting for a pairing code…')
+    c.unmount()
+  })
+
+  it('asks for a new attempt before it starts polling', async () => {
+    bindingsResponse = [binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const c = await mountSuspended(WhatsApp)
+    sentRequests.all = []
+    await c.find('[aria-label="Pair binding"]').trigger('click')
+    await until(() => qrFetches.ofThisTest.settled >= 1)
+    expect(sentRequests.all.slice(0, 2)).toEqual([
+      'POST /api/channels/whatsapp/bindings/7/pair',
+      'GET /api/channels/whatsapp/bindings/7/qr',
+    ])
+    expect(sentRequests.all.filter(r => r.startsWith('POST '))).toHaveLength(1)
     c.unmount()
   })
 

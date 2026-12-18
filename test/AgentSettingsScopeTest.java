@@ -124,6 +124,15 @@ class AgentSettingsScopeTest extends FunctionalTest {
     }
 
     @Test
+    void anAgentCannotStartAWhatsAppPairingEvenOnItsOwnBinding() {
+        var resp = asAgent(() -> POST(agentRequest(own.agentId()),
+                "/api/channels/whatsapp/bindings/" + own.bindingId() + "/pair", "application/json", "{}"));
+        assertStatus(403, resp);
+        assertEquals(List.of("operator_only", "This endpoint is operator-only; an agent principal cannot call it."),
+                List.of(json(resp).get("code").getAsString(), json(resp).get("message").getAsString()));
+    }
+
+    @Test
     void aWhatsAppPairingStatusIsTheOwnersOnly() {
         var mine = asAgent(() -> GET(agentRequest(own.agentId()),
                 "/api/channels/whatsapp/bindings/" + own.bindingId() + "/qr"));

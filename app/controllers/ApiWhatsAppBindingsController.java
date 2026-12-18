@@ -236,6 +236,19 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         renderJSON(gson.toJson(BindingView.of(binding)));
     }
 
+    /** Whether {@link #pair} started a new pairing attempt. */
+    private record PairView(boolean started) {}
+
+    @SuppressWarnings("java:S2259")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = PairView.class)))
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "opens a WhatsApp-Web connection whose code links whoever scans it to the binding")
+    public static void pair(Long id) {
+        var binding = WhatsAppBinding.<WhatsAppBinding>findById(id);
+        if (binding == null) notFound();
+        renderJSON(gson.toJson(new PairView(WhatsAppCobaltRunner.pairAgain(binding))));
+    }
+
     @SuppressWarnings("java:S2259")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "removing a binding silently takes the operator's WhatsApp channel offline")

@@ -31,8 +31,12 @@ import java.util.function.BooleanSupplier;
 
 /**
  * An unpaired WhatsApp-Web binding's pairing, with a stand-in for Cobalt's connection (JF-1265): the code the panel
- * gets, the empty folder every connection starts from, Cobalt's errors in the event log, and the one reconnect when
- * no code comes within {@code %test.whatsapp.cobalt.pairingTimeoutMs} (300 ms).
+ * gets, the empty folder every connection starts from, Cobalt's errors in the event log, the one reconnect when no code
+ * comes within {@code %test.whatsapp.cobalt.pairingTimeoutMs} (300 ms), the panel's Pair again, and Cobalt's habit of
+ * handing a later connection for the same session id the first one's instance, QR handler and listeners included.
+ *
+ * <p>Every code is sent synchronously inside the stand-in's connect, before the session starts its wait, so no test
+ * races the 300 ms timeout.
  */
 class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
@@ -66,14 +70,13 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void theCodeWhatsAppSendsReachesThePanelAsItsRawReference() {
-        var cobalt = new FakeCobalt((_, pairing) -> emitLater(pairing, "2@abc,def,ghi,1"));
+        var cobalt = new FakeCobalt((n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
         var binding = seedWebBinding();
 
-        var warnings = warningsFor(binding, () -> {
-            register(binding, cobalt);
-            awaitTrue(() -> text(qrStatus(binding), "qr") != null);
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
             idle(3 * TIMEOUT_MS);
-        });
+        }));
 
         var status = qrStatus(binding);
         assertEquals("2@abc,def,ghi,1", text(status, "qr"));
@@ -84,13 +87,13 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void aLeftoverSessionIsGoneBeforeTheConnectionStarts() throws IOException {
-        var cobalt = new FakeCobalt((_, pairing) -> pairing.qrHandler().accept("2@abc,def,ghi,1"));
+        var cobalt = new FakeCobalt((n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
         var binding = seedWebBinding();
         var folder = new WhatsAppCobaltSession(binding.id).sessionDir();
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("keys.proto"), "a session from November");
 
-        register(binding, cobalt);
+        withCobalt(cobalt, () -> WhatsAppCobaltRunner.register(binding));
 
         assertEquals(List.of(List.of()), cobalt.folderAtEachConnect);
     }
@@ -98,16 +101,15 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
     @Test
     void noCodeInTheTimeoutReconnectsOnceFromAnEmptyFolder() {
         // Cobalt writes its keys as it connects; the reconnect must not find them.
-        var cobalt = new FakeCobalt((_, pairing) -> writeKeys(pairing));
+        var cobalt = new FakeCobalt((n, c) -> writeKeys(c.pairing(n)));
         var binding = seedWebBinding();
 
-        var warnings = warningsFor(binding, () -> {
-            register(binding, cobalt);
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
             awaitTrue(() -> cobalt.connects() == 2);
-        });
+        }));
 
-        assertEquals(List.of("WhatsApp sent no pairing code for binding " + binding.id
-                + " in 300 ms; reconnecting once from a fresh session"), warnings);
+        assertEquals(List.of(firstWarning(binding)), warnings);
         assertEquals(List.of(List.of(), List.of()), cobalt.folderAtEachConnect);
     }
 
@@ -116,53 +118,147 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         var cobalt = new FakeCobalt((_, _) -> { });
         var binding = seedWebBinding();
 
-        var warnings = warningsFor(binding, () -> {
-            register(binding, cobalt);
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
             awaitTrue(() -> text(qrStatus(binding), "problem") != null);
             idle(3 * TIMEOUT_MS);
-        });
+        }));
 
         var status = qrStatus(binding);
         assertEquals(NO_CODE, text(status, "problem"));
         assertNull(text(status, "qr"));
         assertFalse(status.get("paired").getAsBoolean());
-        assertEquals(List.of(
-                "WhatsApp sent no pairing code for binding " + binding.id
-                        + " in 300 ms; reconnecting once from a fresh session",
-                "WhatsApp sent no pairing code for binding " + binding.id + " after a retry"), warnings);
+        assertEquals(List.of(firstWarning(binding), secondWarning(binding)), warnings);
         assertEquals(2, cobalt.connects());
     }
 
     @Test
     void aCodeOnTheRetryIsTheOneThePanelShows() {
-        var cobalt = new FakeCobalt((attempt, pairing) -> {
-            if (attempt == 2) emitLater(pairing, "2@retry,def,ghi,1");
+        var cobalt = new FakeCobalt((n, c) -> {
+            if (n == 2) c.pairing(2).qrHandler().accept("2@retry,def,ghi,1");
         });
         var binding = seedWebBinding();
 
-        var warnings = warningsFor(binding, () -> {
-            register(binding, cobalt);
-            awaitTrue(() -> text(qrStatus(binding), "qr") != null);
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            awaitTrue(() -> cobalt.connects() == 2);
             idle(3 * TIMEOUT_MS);
-        });
+        }));
 
         var status = qrStatus(binding);
         assertEquals("2@retry,def,ghi,1", text(status, "qr"));
         assertNull(text(status, "problem"));
-        assertEquals(List.of("WhatsApp sent no pairing code for binding " + binding.id
-                + " in 300 ms; reconnecting once from a fresh session"), warnings);
+        assertEquals(List.of(firstWarning(binding)), warnings);
         assertEquals(2, cobalt.connects());
     }
 
     @Test
-    void aLoginBeforeTheTimeoutNeedsNoReconnect() {
-        var cobalt = new FakeCobalt((_, pairing) -> pairing.loggedIn().accept(Jid.of("15551230000@s.whatsapp.net")));
+    void aCodeTheReusedConnectionSendsThroughTheFirstHandlerCountsForTheRetry() {
+        // Cobalt hands the retry the first attempt's instance, whose reconnect calls the first attempt's QR handler.
+        var cobalt = new FakeCobalt((n, c) -> {
+            if (n == 2) c.pairing(1).qrHandler().accept("2@reused,def,ghi,1");
+        });
         var binding = seedWebBinding();
 
-        var warnings = warningsFor(binding, () -> {
-            register(binding, cobalt);
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            awaitTrue(() -> cobalt.connects() == 2);
             idle(3 * TIMEOUT_MS);
+        }));
+
+        var status = qrStatus(binding);
+        assertEquals("2@reused,def,ghi,1", text(status, "qr"));
+        assertNull(text(status, "problem"));
+        assertEquals(List.of(firstWarning(binding)), warnings);
+        assertEquals(2, cobalt.connects());
+    }
+
+    @Test
+    void aReusedConnectionGetsItsListenersOnce() {
+        var reused = unconnectedCobalt();
+        var listenersBeforeTheRetry = new CopyOnWriteArrayList<Integer>();
+        var cobalt = new FakeCobalt(reused, (n, c) -> {
+            if (n == 2) {
+                listenersBeforeTheRetry.add(reused.store().listeners().size());
+                c.pairing(1).qrHandler().accept("2@reused,def,ghi,1");
+            }
         });
+        var binding = seedWebBinding();
+        int cobaltsOwn = reused.store().listeners().size();
+
+        withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            awaitTrue(() -> cobalt.connects() == 2);
+        });
+
+        assertEquals(List.of(cobaltsOwn + 3), listenersBeforeTheRetry);
+        assertEquals(cobaltsOwn + 3, reused.store().listeners().size());
+    }
+
+    @Test
+    void aLaterAttemptOnTheReusedConnectionReachesThePanel() {
+        var cobalt = new FakeCobalt((n, c) -> {
+            if (n == 3) c.pairing(1).qrHandler().accept("2@later,def,ghi,1");
+        });
+        var binding = seedWebBinding();
+
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            assertTrue(pair(binding).get("started").getAsBoolean());
+            idle(3 * TIMEOUT_MS);
+        }));
+
+        var status = qrStatus(binding);
+        assertEquals("2@later,def,ghi,1", text(status, "qr"));
+        assertNull(text(status, "problem"));
+        assertEquals(List.of(firstWarning(binding), secondWarning(binding)), warnings);
+        assertEquals(3, cobalt.connects());
+    }
+
+    @Test
+    void pairingAgainAfterTheGiveUpStartsOneMoreAttemptAndClearsTheProblem() {
+        var cobalt = new FakeCobalt((_, _) -> { });
+        var binding = seedWebBinding();
+
+        withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            assertEquals(2, cobalt.connects());
+
+            var started = pair(binding);
+
+            assertEquals("{\"started\":true}", started.toString());
+            assertEquals(3, cobalt.connects());
+            assertNull(text(qrStatus(binding), "problem"));
+        });
+    }
+
+    @Test
+    void pairingAgainDuringALiveAttemptStartsNothing() {
+        var cobalt = new FakeCobalt((n, c) -> c.pairing(n).qrHandler().accept("2@abc,def,ghi,1"));
+        var binding = seedWebBinding();
+
+        withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+
+            var started = pair(binding);
+
+            assertEquals("{\"started\":false}", started.toString());
+            assertEquals(1, cobalt.connects());
+            assertEquals("2@abc,def,ghi,1", text(qrStatus(binding), "qr"));
+        });
+    }
+
+    @Test
+    void aLoginBeforeTheTimeoutNeedsNoReconnect() {
+        var cobalt = new FakeCobalt((n, c) -> c.pairing(n).loggedIn().accept(Jid.of("15551230000@s.whatsapp.net")));
+        var binding = seedWebBinding();
+
+        var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
+            WhatsAppCobaltRunner.register(binding);
+            idle(3 * TIMEOUT_MS);
+        }));
 
         assertEquals(List.of(), warnings);
         assertEquals(1, cobalt.connects());
@@ -172,18 +268,17 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     @Test
     void cobaltsErrorsReachTheEventLogAndCobaltStillDecides() {
-        var cobaltsOwn = Whatsapp.webBuilder().serializer(ControllerSerializer.discarding())
-                .newConnection(UUID.randomUUID()).unregistered(QrHandler.toPlainString(_ -> { }));
+        var cobaltsOwn = unconnectedCobalt();
         var results = new CopyOnWriteArrayList<ErrorHandler.Result>();
-        var cobalt = new FakeCobalt((_, pairing) -> {
-            pairing.qrHandler().accept("2@abc,def,ghi,1");
-            results.add(pairing.errorHandler().handleError(cobaltsOwn, ErrorHandler.Location.LOGIN,
+        var cobalt = new FakeCobalt((n, c) -> {
+            c.pairing(n).qrHandler().accept("2@abc,def,ghi,1");
+            results.add(c.pairing(n).errorHandler().handleError(cobaltsOwn, ErrorHandler.Location.LOGIN,
                     new IllegalStateException("boom")));
         });
         var binding = seedWebBinding();
 
         var logged = EventLogger.captureMatchingForTest(e -> e.message().contains("binding " + binding.id + " "),
-                _ -> register(binding, cobalt));
+                _ -> withCobalt(cobalt, () -> WhatsAppCobaltRunner.register(binding)));
 
         var errors = logged.stream().filter(e -> !"INFO".equals(e.level()))
                 .map(e -> e.level() + " " + e.message()).toList();
@@ -195,24 +290,47 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
     // --- helpers ---
 
-    /** Stands in for Cobalt: records the session folder's files as each connection starts, then runs the script. */
+    /**
+     * Stands in for Cobalt: records the session folder's files as each connection starts, runs the script with the
+     * attempt's number, and hands back {@code instance}, the same one every time, as Cobalt does for one session id.
+     */
     private static final class FakeCobalt implements WhatsAppCobaltSession.ConnectionForTest {
         final List<List<String>> folderAtEachConnect = new CopyOnWriteArrayList<>();
-        private final BiConsumer<Integer, Pairing> script;
+        private final List<Pairing> pairings = new CopyOnWriteArrayList<>();
+        private final Whatsapp instance;
+        private final BiConsumer<Integer, FakeCobalt> script;
 
-        FakeCobalt(BiConsumer<Integer, Pairing> script) {
+        FakeCobalt(BiConsumer<Integer, FakeCobalt> script) {
+            this(null, script);
+        }
+
+        FakeCobalt(Whatsapp instance, BiConsumer<Integer, FakeCobalt> script) {
+            this.instance = instance;
             this.script = script;
         }
 
         @Override
-        public void connect(Pairing pairing) {
+        public Whatsapp connect(Pairing pairing) {
             folderAtEachConnect.add(listing(pairing.sessionDir()));
-            script.accept(folderAtEachConnect.size(), pairing);
+            pairings.add(pairing);
+            script.accept(pairings.size(), this);
+            return instance;
+        }
+
+        /** What attempt {@code n} (from 1) was given. */
+        Pairing pairing(int n) {
+            return pairings.get(n - 1);
         }
 
         int connects() {
-            return folderAtEachConnect.size();
+            return pairings.size();
         }
+    }
+
+    /** A real Cobalt instance, never connected and writing nothing: the instance Cobalt keeps for a session id. */
+    private static Whatsapp unconnectedCobalt() {
+        return Whatsapp.webBuilder().serializer(ControllerSerializer.discarding())
+                .newConnection(UUID.randomUUID()).unregistered(QrHandler.toPlainString(_ -> { }));
     }
 
     private WhatsAppBinding seedWebBinding() {
@@ -234,11 +352,19 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         return binding;
     }
 
-    private static void register(WhatsAppBinding binding, FakeCobalt cobalt) {
+    private static void withCobalt(FakeCobalt cobalt, Runnable body) {
         WhatsAppCobaltSession.callWithConnectionForTest(cobalt, () -> {
-            WhatsAppCobaltRunner.register(binding);
+            body.run();
             return null;
         });
+    }
+
+    private static String firstWarning(WhatsAppBinding binding) {
+        return "WhatsApp sent no pairing code for binding " + binding.id + " in 300 ms; reconnecting once";
+    }
+
+    private static String secondWarning(WhatsAppBinding binding) {
+        return "WhatsApp sent no pairing code for binding " + binding.id + " after a retry";
     }
 
     /** The WARN lines naming the binding while {@code body} runs, whichever thread logs them. */
@@ -255,17 +381,16 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
+    private JsonObject pair(WhatsAppBinding binding) {
+        var response = POST("/api/channels/whatsapp/bindings/" + binding.id + "/pair", "application/json", "{}");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
     /** A field of the QR status, or null when it is absent or null. */
     private static String text(JsonObject status, String field) {
         var value = status.get(field);
         return value == null || value.isJsonNull() ? null : value.getAsString();
-    }
-
-    private static void emitLater(Pairing pairing, String code) {
-        Thread.ofVirtual().start(() -> {
-            idle(50);
-            pairing.qrHandler().accept(code);
-        });
     }
 
     private static void writeKeys(Pairing pairing) {
