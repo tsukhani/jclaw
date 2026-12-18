@@ -458,6 +458,24 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
       + 'current. A price you change here is kept as you enter it.')
   })
 
+  it('refreshNowNamesTheModelsTheRefreshRemovedForNoLongerBeingListed', async () => {
+    // JF-1268: the refresh removes a model its provider has not listed for three nights running.
+    serve([KIMI], [KIMI.id], { priceRefresh: true })
+    registerEndpoint('/api/providers/refresh-prices', {
+      method: 'POST',
+      handler: () => ({ skipped: false, providersScanned: 2, modelsUpdated: 3, warnings: [],
+        removed: ['gone/model on openrouter', 'old/model on openrouter'] }),
+    })
+    const component = await openProviders()
+    const button = component.findAll('button').find(b => b.text() === 'Refresh now')!
+    await button.trigger('click')
+    const status = () => button.element.parentElement!.querySelector('span')?.textContent?.trim() ?? ''
+    await until(() => status().startsWith('Updated'))
+
+    expect(status()).toBe('Updated 3 model(s) across 2 provider(s). Removed 2 model(s) no longer listed: gone/model on '
+      + 'openrouter, old/model on openrouter.')
+  })
+
   it('theEditFormSaysNothingAboutTheRefreshWhileItIsOff', async () => {
     serve([{ ...KIMI, operatorPrices: ['promptPrice'] }], [KIMI.id])
     const component = await openModels()

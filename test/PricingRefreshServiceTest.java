@@ -2,18 +2,32 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import models.Agent;
 import models.Config;
+import models.Conversation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.ConversationService;
+import services.EventLogger;
+import services.OperatorAlerts;
 import services.PricingRefreshService;
+import services.ProviderModelReferences;
+import services.TimezoneResolver;
 import services.Tx;
+import utils.AppClock;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Unit tests for {@link services.PricingRefreshService}. The service does
@@ -394,9 +408,11 @@ class PricingRefreshServiceTest extends UnitTest {
     void aRefreshReadsEachProvidersOwnListAndReplacesItsStalePrices() throws Exception {
         try (var server = new MockWebServer()) {
             server.start();
-            server.enqueue(jsonResponse(200, """
+            var list = """
                     {"data":[{"id":"vendor/model","context_length":128000,
-                              "pricing":{"prompt":"0.000001","completion":"0.000002"}}]}"""));
+                              "pricing":{"prompt":"0.000001","completion":"0.000002"}}]}""";
+            server.enqueue(jsonResponse(200, list));
+            server.enqueue(jsonResponse(200, list));
             configureProvider("custom-compat", server);
             seedProviderModels("custom-compat", """
                     [{"id":"vendor/model","promptPrice":0.435,"completionPrice":0.87}]""");
@@ -433,8 +449,10 @@ class PricingRefreshServiceTest extends UnitTest {
     void aRefreshWithNoLiteLlmManifestSaysSoAndStillAppliesTheProvidersOwnList() throws Exception {
         try (var server = new MockWebServer()) {
             server.start();
-            server.enqueue(jsonResponse(200, """
-                    {"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}"""));
+            var list = """
+                    {"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}""";
+            server.enqueue(jsonResponse(200, list));
+            server.enqueue(jsonResponse(200, list));
             configureProvider("custom-compat", server);
             seedProviderModels("custom-compat", """
                     [{"id":"vendor/model","promptPrice":0.435,"completionPrice":0.87}]""");
@@ -457,6 +475,221 @@ class PricingRefreshServiceTest extends UnitTest {
                 Map.of("name", "no id", "promptPrice", 9.0)));
 
         assertEquals(Map.of("a", Map.of("promptPrice", 0.5, "cachedReadPrice", 0.0)), listed.byModel());
+    }
+
+    // ─── retireUnlisted: models a provider's list stopped naming (JF-1268) ───────
+
+    private static final Instant T0 = Instant.parse("2026-12-16T19:00:00Z");
+    private static final Map<String, Set<String>> LISTS_OTHER = Map.of("openrouter", Set.of("other/model"));
+
+    @Test
+    void aModelItsProvidersListLeavesOutIsCountedFromTheFirstRead() {
+        seedProviderModels("openrouter", """
+                [{"id":"gone/model","promptPrice":1.0},{"id":"kept/model"}]""");
+
+        var retired = retireAt(T0, Map.of("openrouter", Set.of("kept/model")));
+
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()), retired);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"gone/model","promptPrice":1.0,"unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":1},
+                 {"id":"kept/model"}]"""), JsonParser.parseString(storedRow("provider.openrouter.models")));
+    }
+
+    @Test
+    void aModelIsRemovedOnlyOnceThreeReadsSpanningTwoDaysHaveMissedIt() {
+        seedProviderModels("openrouter", """
+                [{"id":"gone/model"}]""");
+
+        retireAt(T0, LISTS_OTHER);
+        retireAt(T0.plus(Duration.ofHours(24)), LISTS_OTHER);
+        var thirdReadTooSoon = retireAt(T0.plus(Duration.ofHours(47)).minusSeconds(1), LISTS_OTHER);
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()), thirdReadTooSoon);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"gone/model","unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":3}]"""),
+                JsonParser.parseString(storedRow("provider.openrouter.models")));
+
+        var removed = retireAt(T0.plus(Duration.ofHours(47)), LISTS_OTHER);
+
+        assertEquals(new PricingRefreshService.Retired(List.of("gone/model on openrouter"), List.of()), removed);
+        assertEquals("[]", storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void twoReadsDoNotRemoveAModelHoweverFarApartTheyAre() {
+        seedProviderModels("openrouter", """
+                [{"id":"gone/model"}]""");
+
+        retireAt(T0, LISTS_OTHER);
+        var secondRead = retireAt(T0.plus(Duration.ofDays(3)), LISTS_OTHER);
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()), secondRead);
+
+        var thirdRead = retireAt(T0.plus(Duration.ofDays(3)).plus(Duration.ofHours(1)), LISTS_OTHER);
+
+        assertEquals(new PricingRefreshService.Retired(List.of("gone/model on openrouter"), List.of()), thirdRead);
+    }
+
+    @Test
+    void aModelItsProvidersListNamesAgainLosesItsCount() {
+        seedProviderModels("openrouter", """
+                [{"id":"back/model","promptPrice":1.0,"unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":2,
+                  "unlistedAlerted":true}]""");
+
+        var retired = retireAt(T0.plus(Duration.ofDays(2)), Map.of("openrouter", Set.of("back/model")));
+
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()), retired);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"back/model","promptPrice":1.0}]"""), JsonParser.parseString(storedRow("provider.openrouter.models")));
+    }
+
+    @Test
+    void aSuffixedModelWhoseBaseModelIsListedIsNeverCounted() {
+        var stored = """
+                [{"id":"minimax/minimax-m4:floor","promptPrice":0.3}]""";
+        seedProviderModels("openrouter", stored);
+        var lists = Map.of("openrouter", Set.of("minimax/minimax-m4"));
+
+        for (int night = 0; night < 4; night++) {
+            assertEquals(new PricingRefreshService.Retired(List.of(), List.of()),
+                    retireAt(T0.plus(Duration.ofDays(night)), lists));
+        }
+
+        assertEquals(stored, storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aProviderWithNoListOrAnEmptyOneIsLeftAsItIs() {
+        var stored = """
+                [{"id":"gone/model"}]""";
+        seedProviderModels("openrouter", stored);
+
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()), retireAt(T0, Map.of()));
+        assertEquals(new PricingRefreshService.Retired(List.of(), List.of()),
+                retireAt(T0, Map.of("openrouter", Set.of())));
+
+        assertEquals(stored, storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aModelStillInUseIsKeptAndTheOperatorIsAlertedOnceNamingTheUse() {
+        seedProviderModels("openrouter", """
+                [{"id":"gone/model"}]""");
+        // ConfigService's cache outlives Fixtures.deleteDatabase, so a later test in this JVM would still see the use.
+        ConfigService.set("caption.provider", "openrouter");
+        ConfigService.set("caption.model", "gone/model");
+        try {
+            retireAt(T0, LISTS_OTHER);
+            retireAt(T0.plus(Duration.ofHours(24)), LISTS_OTHER);
+
+            var alerts = alertsSent(() -> {
+                var kept = retireAt(T0.plus(Duration.ofHours(48)), LISTS_OTHER);
+                assertEquals(new PricingRefreshService.Retired(List.of(), List.of(
+                        "openrouter: model gone/model is no longer listed but is still in use, so it was kept")), kept);
+                retireAt(T0.plus(Duration.ofHours(72)), LISTS_OTHER);
+            });
+
+            assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelInUseAlert("openrouter",
+                    "gone/model", T0.atZone(TimezoneResolver.appZone()).toLocalDate(),
+                    Tx.run(() -> ProviderModelReferences.find("openrouter", "gone/model"))), true)), alerts);
+            assertEquals(JsonParser.parseString("""
+                    [{"id":"gone/model","unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":4,
+                      "unlistedAlerted":true}]"""), JsonParser.parseString(storedRow("provider.openrouter.models")));
+        } finally {
+            ConfigService.delete("caption.provider");
+            ConfigService.delete("caption.model");
+        }
+    }
+
+    @Test
+    void aRemovedModelsChatsGoBackToTheirAgentsModelAndTheOperatorIsTold() {
+        seedProviderModels("openrouter", """
+                [{"id":"gone/model"}]""");
+        var chatId = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf1268-agent";
+            agent.modelProvider = "other";
+            agent.modelId = "x";
+            agent.enabled = true;
+            agent.save();
+            var chat = ConversationService.create(agent, "web", null);
+            ConversationService.setModelOverride(chat, "openrouter", "gone/model");
+            return chat.id;
+        });
+        retireAt(T0, LISTS_OTHER);
+        retireAt(T0.plus(Duration.ofHours(24)), LISTS_OTHER);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var alerts = alertsSent(() -> events.addAll(EventLogger.captureForTest(
+                () -> retireAt(T0.plus(Duration.ofHours(48)), LISTS_OTHER))));
+
+        assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelRemovedAlert("openrouter", "gone/model",
+                T0.atZone(TimezoneResolver.appZone()).toLocalDate(), 1), false)), alerts);
+        assertEquals(List.of(new EventLogger.Captured("INFO", "llm", null, null, "Removed model gone/model from provider "
+                + "openrouter: its own model list has not listed it since 2026-12-16T19:00:00Z", null)),
+                events.stream().filter(e -> "llm".equals(e.category())).toList());
+        assertEquals(java.util.Arrays.asList(null, null), Tx.run(() -> {
+            Conversation chat = Conversation.findById(chatId);
+            return java.util.Arrays.asList(chat.modelProviderOverride, chat.modelIdOverride);
+        }));
+        assertEquals("[]", storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aRefreshCountsAModelItsProvidersFullListLeavesOut() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            var list = """
+                    {"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}""";
+            server.enqueue(jsonResponse(200, list));
+            server.enqueue(jsonResponse(200, list));
+            configureProvider("custom-compat", server);
+            seedProviderModels("custom-compat", """
+                    [{"id":"vendor/model","promptPrice":1.0,"completionPrice":2.0},{"id":"gone/model"}]""");
+
+            var result = new PricingRefreshService.RefreshResult[1];
+            AppClock.runWith(Clock.fixed(T0, ZoneOffset.UTC), () -> result[0] = PricingRefreshService.refreshWith(new JsonObject()));
+
+            assertEquals(new PricingRefreshService.RefreshResult(false, 1, 0, List.of(), List.of()), result[0]);
+            assertEquals(JsonParser.parseString("""
+                    [{"id":"vendor/model","promptPrice":1.0,"completionPrice":2.0},
+                     {"id":"gone/model","unlistedSince":"2026-12-16T19:00:00Z","unlistedReads":1}]"""),
+                    JsonParser.parseString(storedRow("provider.custom-compat.models")));
+        }
+    }
+
+    @Test
+    void aProviderWhoseFullListCannotBeReadIsAWarningAndHasNoModelCounted() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse(200, """
+                    {"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}"""));
+            server.enqueue(jsonResponse(500, "{\"error\":\"down\"}"));
+            configureProvider("custom-compat", server);
+            var stored = """
+                    [{"id":"vendor/model","promptPrice":1.0,"completionPrice":2.0},{"id":"gone/model"}]""";
+            seedProviderModels("custom-compat", stored);
+
+            var result = PricingRefreshService.refreshWith(new JsonObject());
+
+            assertEquals(new PricingRefreshService.RefreshResult(false, 1, 0, List.of("custom-compat: its full model "
+                    + "list could not be read, so none of its models was checked for removal"), List.of()), result);
+            assertEquals(stored, storedRow("provider.custom-compat.models"));
+        }
+    }
+
+    private static PricingRefreshService.Retired retireAt(Instant when, Map<String, Set<String>> lists) {
+        var out = new PricingRefreshService.Retired[1];
+        AppClock.runWith(Clock.fixed(when, ZoneOffset.UTC), () -> out[0] = PricingRefreshService.retireUnlisted(lists));
+        return out[0];
+    }
+
+    /** The alerts {@code body} sends, to a destination that takes none. */
+    private static List<OperatorAlerts.Sent> alertsSent(Runnable body) {
+        ConfigService.set(OperatorAlerts.KEY, "web:" + Long.MAX_VALUE);
+        try {
+            return OperatorAlerts.captureSentForTest(body);
+        } finally {
+            ConfigService.delete(OperatorAlerts.KEY);
+        }
     }
 
     private static PricingRefreshService.ListedPrices listedPrices(String id, Map<String, Double> prices) {

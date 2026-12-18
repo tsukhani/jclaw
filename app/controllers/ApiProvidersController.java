@@ -64,7 +64,9 @@ public class ApiProvidersController extends Controller {
 
     public record DiscoverModelsResponse(List<Map<String, Object>> models, int count) {}
 
-    public record RefreshPricesResponse(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings) {}
+    /** {@code removed}: each model removed because its provider stopped listing it, as "{@code <model> on <provider>}". */
+    public record RefreshPricesResponse(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings,
+                                        List<String> removed) {}
 
     /**
      * @param local effective locality — the operator's Remote/Local flag, {@code provider.<name>.local}
@@ -772,7 +774,8 @@ public class ApiProvidersController extends Controller {
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = RefreshPricesResponse.class)))
     @Operation(summary = "Refresh model prices now from each provider's model list and LiteLLM's (synchronous); a "
-            + "price the operator entered is kept")
+            + "price the operator entered is kept, and a model its provider has not listed for three nights running is "
+            + "removed unless something still uses it")
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): reads each provider's model list with its "
             + "key and the LiteLLM price table from a fixed URL, and rewrites every provider's model prices")
     public static void refreshPrices() {
@@ -782,6 +785,7 @@ public class ApiProvidersController extends Controller {
                 result.skipped(),
                 result.providersScanned(),
                 result.modelsUpdated(),
-                result.warnings())));
+                result.warnings(),
+                result.removed())));
     }
 }

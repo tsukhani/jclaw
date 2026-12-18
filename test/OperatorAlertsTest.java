@@ -1936,4 +1936,40 @@ class OperatorAlertsTest extends UnitTest {
     private static String at(Instant when, String name, Transition transition) {
         return AppClock.callWith(Clock.fixed(when, ZoneOffset.UTC), () -> OperatorAlerts.breakerAlert(name, SUBJECT, transition));
     }
+
+    // ─── a model its provider stopped listing (JF-1268) ──────────────────
+
+    @Test
+    void anUnlistedModelStillInUseNamesEachUseAndSaysTheRefreshRemovesItOnceNothingUsesIt() {
+        var since = java.time.LocalDate.parse("2026-12-16");
+        var oneUse = List.of(new services.ProviderModelReferences.Reference("setting", "caption.model", null, null));
+        var uses = List.of(
+                new services.ProviderModelReferences.Reference("agent", "7", "main", "modelId"),
+                new services.ProviderModelReferences.Reference("agent", "9", "coder", "fallbackModelId"),
+                new services.ProviderModelReferences.Reference("agent", "9", "coder", "memoryAutocaptureModel"),
+                new services.ProviderModelReferences.Reference("task", "3", "digest", "modelId"),
+                new services.ProviderModelReferences.Reference("setting", "caption.model", null, null));
+
+        assertEquals("JClaw alert: openrouter has not listed model 'gone/model' since 2026-12-16, so the model looks "
+                + "retired, but setting caption.model still uses it. Point it at another model; the nightly price "
+                + "refresh removes the model once nothing uses it.",
+                OperatorAlerts.unlistedModelInUseAlert("openrouter", "gone/model", since, oneUse));
+        assertEquals("JClaw alert: openrouter has not listed model 'gone/model' since 2026-12-16, so the model looks "
+                + "retired, but agent 'main' as its model, agent 'coder' as its fallback model, agent 'coder' as its "
+                + "memory capture model, task 'digest' and setting caption.model still use it. Point each at another "
+                + "model; the nightly price refresh removes the model once nothing uses it.",
+                OperatorAlerts.unlistedModelInUseAlert("openrouter", "gone/model", since, uses));
+    }
+
+    @Test
+    void aRemovedUnlistedModelsAlertCountsTheChatsThatWentBackToTheirAgentsModel() {
+        var since = java.time.LocalDate.parse("2026-12-16");
+
+        assertEquals("JClaw alert: openrouter has not listed model 'gone/model' since 2026-12-16, so JClaw removed it. "
+                + "1 chat that had chosen it now uses its agent's model.",
+                OperatorAlerts.unlistedModelRemovedAlert("openrouter", "gone/model", since, 1));
+        assertEquals("JClaw alert: openrouter has not listed model 'gone/model' since 2026-12-16, so JClaw removed it. "
+                + "3 chats that had chosen it now use their agents' models.",
+                OperatorAlerts.unlistedModelRemovedAlert("openrouter", "gone/model", since, 3));
+    }
 }

@@ -90,6 +90,7 @@ async function manuallyRefreshPrices() {
     providersScanned: number
     modelsUpdated: number
     warnings: string[]
+    removed?: string[]
   }>('/api/providers/refresh-prices', { method: 'POST' })
   if (result === null) {
     priceRefreshStatus.value = `Refresh failed: ${priceRefreshError.value ?? 'unknown error'}`
@@ -97,11 +98,12 @@ async function manuallyRefreshPrices() {
   else if (result.skipped) {
     priceRefreshStatus.value = 'Skipped — toggle is off.'
   }
-  else if (result.warnings.length > 0) {
-    priceRefreshStatus.value = `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s) with ${result.warnings.length} warning(s): ${result.warnings.join('; ')}`
-  }
   else {
-    priceRefreshStatus.value = `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s).`
+    const removed = result.removed ?? []
+    const removal = removed.length > 0 ? ` Removed ${removed.length} model(s) no longer listed: ${removed.join(', ')}.` : ''
+    priceRefreshStatus.value = result.warnings.length > 0
+      ? `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s) with ${result.warnings.length} warning(s): ${result.warnings.join('; ')}.${removal}`
+      : `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s).${removal}`
   }
   if (result !== null) refresh()
   saving.value = false

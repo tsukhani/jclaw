@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -33,8 +34,9 @@ import java.util.function.UnaryOperator;
  * circuit breaker opening or recovering, a recurring task's occurrence failing for good or pausing the
  * task after too many in a row, an MCP server moved to the handshake protocol, stored credentials that
  * do not decrypt at boot, a persona file whose changes wait for the operator's approval, a Python
- * sidecar or the browser tool's Chromium failing to start, then starting again, and a host dependency
- * of a feature that is on stopping or working again ({@link DependencyHealth}).
+ * sidecar or the browser tool's Chromium failing to start, then starting again, a host dependency
+ * of a feature that is on stopping or working again ({@link DependencyHealth}), and a model its provider has stopped
+ * listing that is still in use, or was removed while chats had chosen it ({@link PricingRefreshService}).
  *
  * <p>{@link #KEY} holds the destination as a delivery spec ({@code telegram:<chat id>}), sent
  * through the main agent's bindings. Unset, nothing is decided and nothing is sent. The decision
@@ -52,8 +54,8 @@ import java.util.function.UnaryOperator;
  * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
  * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
  * and an error quotes what JClaw was answered, so only the unreadable-credentials alert, a breaker
- * alert about a provider the operator configured, a sidecar's or the browser's start after an outage
- * and a host dependency working again leave the conversation unmarked.
+ * alert about a provider the operator configured, a sidecar's or the browser's start after an outage,
+ * a host dependency working again and a removed model, named by its provider and id, leave the conversation unmarked.
  */
 public final class OperatorAlerts {
 
@@ -508,6 +510,58 @@ public final class OperatorAlerts {
     public static List<String> capturePersonaAlertsForTest(Runnable body) {
         return capture(PERSONA_LISTENERS, body);
     }
+
+    /**
+     * Called when the price refresh would remove a model its provider has stopped listing, but an agent, a live task
+     * or a setting still names it (JF-1268): the model stays until nothing does. The refresh calls this once per spell
+     * of the model not being listed, which the stored model records.
+     */
+    public static void onUnlistedModelInUse(String provider, String modelId, Instant unlistedSince,
+                                            List<ProviderModelReferences.Reference> uses) {
+        send(unlistedModelInUseAlert(provider, modelId, unlistedSince.atZone(TimezoneResolver.appZone()).toLocalDate(),
+                uses), true);
+    }
+
+    public static String unlistedModelInUseAlert(String provider, String modelId, LocalDate since,
+                                                 List<ProviderModelReferences.Reference> uses) {
+        var one = uses.size() == 1;
+        return ("JClaw alert: %s has not listed model '%s' since %s, so the model looks retired, but %s still %s it."
+                + " Point %s at another model; the nightly price refresh removes the model once nothing uses it.")
+                .formatted(provider, modelId, since, describeUses(uses), one ? "uses" : "use", one ? "it" : "each");
+    }
+
+    /**
+     * Called when the price refresh removed a model its provider has stopped listing and {@code chats} chats that had
+     * chosen it went back to their agents' models (JF-1268).
+     */
+    public static void onUnlistedModelRemoved(String provider, String modelId, Instant unlistedSince, int chats) {
+        send(unlistedModelRemovedAlert(provider, modelId, unlistedSince.atZone(TimezoneResolver.appZone()).toLocalDate(),
+                chats), false);
+    }
+
+    public static String unlistedModelRemovedAlert(String provider, String modelId, LocalDate since, int chats) {
+        return "JClaw alert: %s has not listed model '%s' since %s, so JClaw removed it. %s"
+                .formatted(provider, modelId, since, chats == 1
+                        ? "1 chat that had chosen it now uses its agent's model."
+                        : chats + " chats that had chosen it now use their agents' models.");
+    }
+
+    /** "agent 'main' as its model, task 'digest' and setting caption.model". */
+    private static String describeUses(List<ProviderModelReferences.Reference> uses) {
+        var named = uses.stream().map(use -> switch (use.kind()) {
+            case "agent" -> "agent '%s' as its %s".formatted(use.name(), AGENT_SLOTS.getOrDefault(use.field(), "model"));
+            case "task" -> "task '%s'".formatted(use.name());
+            default -> "setting " + use.id();
+        }).toList();
+        return named.size() == 1 ? named.getFirst()
+                : String.join(", ", named.subList(0, named.size() - 1)) + " and " + named.getLast();
+    }
+
+    private static final Map<String, String> AGENT_SLOTS = Map.of(
+            "modelId", "model",
+            "fallbackModelId", "fallback model",
+            "compactionModel", "compaction model",
+            "memoryAutocaptureModel", "memory capture model");
 
     /**
      * Called each time {@code name}, a sidecar or the browser tool's Chromium, fails to start (JF-1054). Only the first

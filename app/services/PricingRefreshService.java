@@ -11,10 +11,14 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.discovery.DiscoveryResult;
 import services.discovery.ModelCatalogParser;
+import utils.AppClock;
 import utils.GsonHolder;
 import utils.HttpFactories;
 import utils.HttpKeys;
+import utils.JsonArgs;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -100,13 +104,23 @@ public final class PricingRefreshService {
      *                         updated this run
      * @param warnings         human-readable per-provider issues to surface
      *                         in the UI
+     * @param removed          each model removed because its provider stopped
+     *                         listing it, as "{@code <model> on <provider>}"
+     *                         (JF-1268)
      */
     public record RefreshResult(
             boolean skipped,
             int providersScanned,
             int modelsUpdated,
-            List<String> warnings
-    ) {}
+            List<String> warnings,
+            List<String> removed
+    ) {
+
+        /** A run that removed no model. */
+        public RefreshResult(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings) {
+            this(skipped, providersScanned, modelsUpdated, warnings, List.of());
+        }
+    }
 
     /**
      * Top-level entrypoint: read the toggle, fetch the catalog, apply.
@@ -131,11 +145,16 @@ public final class PricingRefreshService {
     public static RefreshResult refreshWith(@Nullable JsonObject liteLlm) {
         var warnings = new ArrayList<String>();
         if (liteLlm == null) warnings.add("Failed to fetch LiteLLM pricing catalog from " + LITELLM_URL);
-        var listed = readProviderLists(warnings);
-        var applied = applyPrices(liteLlm == null ? new JsonObject() : liteLlm, listed);
+        var lists = readProviderLists(warnings);
+        var applied = applyPrices(liteLlm == null ? new JsonObject() : liteLlm, lists.prices());
         warnings.addAll(applied.warnings());
-        return new RefreshResult(false, applied.providersScanned(), applied.modelsUpdated(), warnings);
+        var retired = retireUnlisted(lists.ids());
+        warnings.addAll(retired.warnings());
+        return new RefreshResult(false, applied.providersScanned(), applied.modelsUpdated(), warnings, retired.removed());
     }
+
+    /** What one run read: each provider's prices, and every model id its list names, unfiltered. */
+    private record ProviderLists(Map<String, ListedPrices> prices, Map<String, Set<String>> ids) {}
 
     /**
      * The prices a provider's own model list gives today, by model id and price field. A field the list gives no
@@ -162,22 +181,170 @@ public final class PricingRefreshService {
 
     /**
      * Read the model list of every refreshed provider that has a base URL and an API key. A list that cannot be read is
-     * a warning, and that provider is left out, so this run only fills its missing prices.
+     * a warning, and that provider is left out, so this run only fills its missing prices and removes none of its models.
+     *
+     * <p>The ids that decide a removal come from the unfiltered list ({@link ModelDiscoveryService#listAllModelIds}):
+     * discovery drops embedding, speech and other non-chat models, which an operator may still have configured.
      */
-    private static Map<String, ListedPrices> readProviderLists(List<String> warnings) {
-        var out = new HashMap<String, ListedPrices>();
+    private static ProviderLists readProviderLists(List<String> warnings) {
+        var prices = new HashMap<String, ListedPrices>();
+        var ids = new HashMap<String, Set<String>>();
         for (var name : refreshedProviders()) {
             var baseUrl = ConfigService.get("provider." + name + ".baseUrl");
             var apiKey = ConfigService.get("provider." + name + ".apiKey");
             if (baseUrl == null || baseUrl.isBlank() || apiKey == null || apiKey.isBlank()) continue;
             switch (ModelDiscoveryService.discover(name, baseUrl, apiKey)) {
-                case DiscoveryResult.Ok(var models) -> out.put(name, ListedPrices.of(models));
+                case DiscoveryResult.Ok(var models) -> {
+                    prices.put(name, ListedPrices.of(models));
+                    var all = ModelDiscoveryService.listAllModelIds(baseUrl, apiKey);
+                    if (all.isEmpty()) {
+                        warnings.add(("%s: its full model list could not be read, so none of its models was checked "
+                                + "for removal").formatted(name));
+                    } else {
+                        ids.put(name, Set.copyOf(all));
+                    }
+                }
                 case DiscoveryResult.Error(var _, var message) -> warnings.add(
                         "%s: its model list could not be read (%s), so only its missing prices were filled"
                                 .formatted(name, message));
             }
         }
-        return out;
+        return new ProviderLists(prices, ids);
+    }
+
+    /**
+     * Keys a stored model carries while its provider's list leaves it out (JF-1268): when a read first missed it, how
+     * many reads have, and whether the operator was told it is still in use. A read that lists it clears all three.
+     */
+    static final String UNLISTED_SINCE = "unlistedSince";
+    static final String UNLISTED_READS = "unlistedReads";
+    static final String UNLISTED_ALERTED = "unlistedAlerted";
+
+    /**
+     * Three reads spanning two days: three nights of the 03:00 refresh, which clicks of Refresh now on one evening can
+     * never reach. An hour short of 48, so a night whose run fires a little earlier than the first still counts.
+     */
+    static final int RETIRE_AFTER_READS = 3;
+    static final Duration RETIRE_AFTER = Duration.ofHours(47);
+
+    /** What {@link #retireUnlisted} removed, as "{@code <model> on <provider>}", and the warnings it raised. */
+    public record Retired(List<String> removed, List<String> warnings) {}
+
+    /**
+     * Count, against {@code listed}, each provider's full id list read this run, the stored models the list leaves out
+     * (JF-1268), and remove a model once {@link #RETIRE_AFTER_READS} reads spanning {@link #RETIRE_AFTER} have missed
+     * it. A model stays when its base model, the id before {@code :}, is listed, since a suffix such as {@code :floor}
+     * routes the base model and is listed nowhere; and while an agent, a live task or a setting names it
+     * ({@link ProviderModelReferences}), which the operator is alerted to once. A chat that had chosen a removed model
+     * goes back to its agent's model, as the delete route does, and the operator is told. A provider with no list here,
+     * or an empty one, is left as it is.
+     */
+    public static Retired retireUnlisted(Map<String, Set<String>> listed) {
+        var removed = new ArrayList<String>();
+        var warnings = new ArrayList<String>();
+        var now = AppClock.now();
+        for (var entry : listed.entrySet()) {
+            var provider = entry.getKey();
+            if (entry.getValue().isEmpty()) continue;
+            Unlisted found;
+            try {
+                found = markUnlisted(provider, entry.getValue(), now);
+            } catch (Exception e) {
+                Logger.error(e, "Checking %s's unlisted models failed", provider);
+                warnings.add(provider + ": " + e.getMessage());
+                continue;
+            }
+            if (found.rejection() != null) {
+                warnings.add("%s: its unlisted models were not updated: %s".formatted(provider, found.rejection()));
+                continue;
+            }
+            for (var gone : found.removed()) {
+                // After the write, as the delete route does, so a write the config rules refuse resets no chat.
+                var chats = Tx.run(() -> ConversationService.clearModelOverridesNaming(provider, gone.id()));
+                removed.add(gone.id() + " on " + provider);
+                EventLogger.info(LOG_CATEGORY, ("Removed model %s from provider %s: its own model list has not listed it "
+                        + "since %s").formatted(gone.id(), provider, gone.since()));
+                if (!chats.isEmpty()) OperatorAlerts.onUnlistedModelRemoved(provider, gone.id(), gone.since(), chats.size());
+            }
+            for (var kept : found.inUse()) {
+                warnings.add("%s: model %s is no longer listed but is still in use, so it was kept"
+                        .formatted(provider, kept.id()));
+                if (!kept.alert()) continue;
+                EventLogger.warn(LOG_CATEGORY, ("Model %s of provider %s is no longer listed but is still in use by %d "
+                        + "reference(s)").formatted(kept.id(), provider, kept.uses().size()));
+                OperatorAlerts.onUnlistedModelInUse(provider, kept.id(), kept.since(), kept.uses());
+            }
+        }
+        return new Retired(removed, warnings);
+    }
+
+    private static final String LOG_CATEGORY = "llm";
+
+    private record Gone(String id, Instant since) {}
+
+    private record InUse(String id, Instant since, List<ProviderModelReferences.Reference> uses, boolean alert) {}
+
+    private record Unlisted(List<Gone> removed, List<InUse> inUse, @Nullable String rejection) {}
+
+    private static Unlisted markUnlisted(String provider, Set<String> ids, Instant now) {
+        return ProviderModelLists.locked(provider, () -> Tx.inOwnTransaction(() -> {
+            var key = ProviderModelLists.key(provider);
+            var raw = ConfigService.get(key);
+            var models = raw == null || raw.isBlank() ? null : parseModelsArray(raw);
+            var removed = new ArrayList<Gone>();
+            var inUse = new ArrayList<InUse>();
+            if (models == null) return new Unlisted(removed, inUse, null);
+            boolean changed = false;
+            for (var it = models.iterator(); it.hasNext(); ) {
+                if (!(it.next() instanceof JsonObject model)) continue;
+                var id = extractModelId(model);
+                if (id == null) continue;
+                if (listed(id, ids)) {
+                    changed |= clearUnlisted(model);
+                    continue;
+                }
+                var since = unlistedSince(model, now);
+                var reads = JsonArgs.optInt(model, UNLISTED_READS, 0) + 1;
+                model.addProperty(UNLISTED_SINCE, since.toString());
+                model.addProperty(UNLISTED_READS, reads);
+                changed = true;
+                if (reads < RETIRE_AFTER_READS || Duration.between(since, now).compareTo(RETIRE_AFTER) < 0) continue;
+                var uses = ProviderModelReferences.find(provider, id);
+                if (uses.isEmpty()) {
+                    it.remove();
+                    removed.add(new Gone(id, since));
+                    continue;
+                }
+                var alert = !JsonArgs.optBool(model, UNLISTED_ALERTED);
+                if (alert) model.addProperty(UNLISTED_ALERTED, true);
+                inUse.add(new InUse(id, since, uses, alert));
+            }
+            if (!changed) return new Unlisted(removed, inUse, null);
+            var rejection = ConfigService.setWithSideEffects(key, GsonHolder.GSON.toJson(models));
+            return rejection == null ? new Unlisted(removed, inUse, null) : new Unlisted(List.of(), List.of(), rejection);
+        }));
+    }
+
+    private static boolean listed(String id, Set<String> ids) {
+        if (ids.contains(id)) return true;
+        var colon = id.indexOf(':');
+        return colon > 0 && ids.contains(id.substring(0, colon));
+    }
+
+    private static boolean clearUnlisted(JsonObject model) {
+        boolean had = model.has(UNLISTED_SINCE) || model.has(UNLISTED_READS) || model.has(UNLISTED_ALERTED);
+        model.remove(UNLISTED_SINCE);
+        model.remove(UNLISTED_READS);
+        model.remove(UNLISTED_ALERTED);
+        return had;
+    }
+
+    private static Instant unlistedSince(JsonObject model, Instant now) {
+        try {
+            return model.has(UNLISTED_SINCE) ? Instant.parse(model.get(UNLISTED_SINCE).getAsString()) : now;
+        } catch (RuntimeException _) {
+            return now;
+        }
     }
 
     /** The providers a refresh covers: each with a stored model list, bar {@link #SKIPPED_PROVIDERS}. */
