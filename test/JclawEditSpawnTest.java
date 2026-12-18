@@ -425,7 +425,7 @@ class JclawEditSpawnTest extends UnitTest {
                 writableIn(root, closedIn(root)), readOnly, ignored, TEST_RESULTS.stream().map(n -> n + "/").toList(),
                 List.of(".claude", ".git", "certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm),
                 hiddenOutside, OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
-                List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"), false,
+                List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"), false, true,
                 "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
         assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
         assertFalse(reply.isDone(), "the spawn waits for the operator");
@@ -470,7 +470,7 @@ class JclawEditSpawnTest extends UnitTest {
                 writableIn(root, Set.of("certs", "data", "logs"), notes), List.of(), 0, List.of(),
                 List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm,
                         "workspace-test/" + jvm + "/.mcp-runner-files", "workspace-test/" + jvm + "/.skill-staging"),
-                hiddenOutside, List.of(), List.of(), true, "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
+                hiddenOutside, List.of(), List.of(), true, true, "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
         assertTrue(request.writable().contains(new JclawEditApprovals.Folder(".claude", notes.get(".claude"))),
                 "the checkout has a .claude, so the flag was exercised");
         answer(request.id(), "decline");

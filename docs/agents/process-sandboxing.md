@@ -668,10 +668,13 @@ confined Linux run sees neither `/tmp` nor the home folder, where its stand-in h
 looser one than the operator approved (JF-339, JF-1248).** `subagent_spawn` with `editJclaw=true` starts the harness in
 the checkout (`Play.applicationPath`), not a session folder. While the key confines coding runs
 (`subagent.acp.sandbox=true`; only the operator's web chat asks, so `untrusted` never confines this run),
-`JclawEditFence.current` is `strict()`, described below. Otherwise it is `forDeveloper()`, whose `developer` flag sends
+`JclawEditFence.current` is `strict()`, described below, and so it is on a bundle install, whatever the key says
+(`developersFenceApplies`, which takes a folder with a `.git`, file or directory, for a source checkout): a bundle has no
+repository or source, so a developer's fence there would buy the run nothing but writes to `lib/` and `precompiled/`,
+which JClaw loads at its next start. Otherwise it is `forDeveloper()`, whose `developer` flag sends
 the run behind `wrapCodingRunFence` (above) in the checkout: only `SandboxHiddenRoots.secrets()` hidden, nothing read-only,
-so the run works on JClaw as a developer's session does (the operator's ruling of 2026-12-18), and the approval prompt
-states that fence (`JclawEditApprovals.Request.developer`), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
+so the run works on JClaw as a developer's session does (the operator's rulings of 2026-12-18), and the approval prompt
+states that fence (`JclawEditApprovals.Request.developer`; `sourceCheckout` words its note for a bundle), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
 `lib/`, `precompiled/` and the workspace root under _Used outside this run_. `JclawEditFence.launching` picks the
 fence at the start: the developer's only where the approved fence and the current one both are, else the strict one
 keeping what the approved one kept, so a setting turned on while the request waits, or off after a strict approval,

@@ -1196,10 +1196,10 @@ public final class HarnessSandbox {
      *                  Linux, and on macOS, where Seatbelt cannot put another folder at a path, its Gradle's in its
      *                  temp folder ({@link #newJclawEditGradleHome}), while there {@code tmp/} and {@code .nuxt} stay
      *                  as they are, unwritable
-     * @param developer whether {@link #ACP_SANDBOX_KEY} leaves coding runs unconfined, so the run starts behind
-     *                  {@link #wrapCodingRunFence} rather than {@link #wrapJclawEdit}: it works on JClaw as a developer's
-     *                  session does, with only JClaw's secret folders hidden and nothing read-only in the checkout (the
-     *                  operator's ruling of 2026-12-18, JF-1248)
+     * @param developer whether the run starts behind {@link #wrapCodingRunFence} rather than {@link #wrapJclawEdit}, as
+     *                  {@link #developersFenceApplies} decides: it works on JClaw as a developer's session does, with
+     *                  only JClaw's secret folders hidden and nothing read-only in the checkout (the operator's rulings
+     *                  of 2026-12-18, JF-1248)
      */
     public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies,
                                  boolean developer) {
@@ -1231,14 +1231,29 @@ public final class HarnessSandbox {
         }
 
         /**
-         * The fence for this install: {@link #strict()} while {@link #ACP_SANDBOX_KEY} confines coding runs, else
-         * {@link #forDeveloper()}. Only the operator's watched web chat starts this run, so only
-         * {@code subagent.acp.sandbox=true} confines it.
+         * The fence for this install: {@link #forDeveloper()} where {@link #developersFenceApplies}, else {@link #strict()}.
          *
          * @throws SandboxUnavailableException when the checkout is a git repository whose ignored paths git cannot list
          */
         public static JclawEditFence current() {
-            return confines(ACP_SANDBOX_KEY, true) ? strict() : forDeveloper();
+            return developersFenceApplies(Play.applicationPath.toPath()) ? forDeveloper() : strict();
+        }
+
+        /**
+         * Whether a run approved to edit JClaw in {@code checkout} gets a developer's fence: only while
+         * {@link #ACP_SANDBOX_KEY} leaves the operator's runs unconfined (only the operator's watched web chat starts
+         * this run, so only {@code subagent.acp.sandbox=true} confines it), and only in a source checkout. A bundle
+         * install has no repository to branch or commit in and no source to build, so there the fence would buy the
+         * run nothing but writes to the {@code lib/} jars and {@code precompiled/} classes JClaw loads at its next
+         * start (the operator's ruling of 2026-12-18). A {@code .git} file, as in a git worktree, counts.
+         */
+        public static boolean developersFenceApplies(Path checkout) {
+            return !confines(ACP_SANDBOX_KEY, true) && isSourceCheckout(checkout);
+        }
+
+        /** Whether {@code folder} is a source checkout rather than a bundle install: it has a {@code .git}, as {@link #around} tells them apart. */
+        public static boolean isSourceCheckout(Path folder) {
+            return Files.exists(folder.resolve(".git"), LinkOption.NOFOLLOW_LINKS);
         }
 
         /**
@@ -1281,7 +1296,7 @@ public final class HarnessSandbox {
          */
         public static JclawEditFence around(Path checkout, List<Path> hidden) {
             var root = SandboxHiddenRoots.canonical(checkout);
-            if (!Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return of(root, hidden, List.of());
+            if (!isSourceCheckout(root)) return of(root, hidden, List.of());
             var ignored = GitCheckout.ignoredPaths(root);
             if (ignored == null) {
                 throw new SandboxUnavailableException(("sandbox: git could not list what %s ignores, which the run may"

@@ -427,6 +427,8 @@ export interface JclawEditRequest {
    * hidden folders, outside the checkout too, so writableOutside and hiddenHome are empty.
    */
   developer: boolean
+  /** Whether JClaw runs from a source checkout; an installed bundle always gets the stricter fence (JF-1248). */
+  sourceCheckout: boolean
   raisedAt: string
   expiresAt: string
 }

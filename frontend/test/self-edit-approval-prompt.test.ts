@@ -103,10 +103,17 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.find('[data-testid="self-edit-approval-ignored"]').exists()).toBe(false)
     expect(text(c, 'hidden')).toBe('data/, certs/, logs/ and JClaw\'s backups. The run can neither read nor change them.')
     expect(text(c, 'developer-path')).toBe(
-      'With acp.sandbox in Settings › Coding Off, this run works on JClaw as a developer does: in a source checkout it '
-      + 'can make a worktree, run the tests and commit. Turn it on for a run that leaves its changes uncommitted for you '
-      + 'to review.')
+      'With acp.sandbox in Settings › Coding Off, this run works on JClaw as a developer does: it can make a worktree, '
+      + 'run the tests and commit. Turn it on for a run that leaves its changes uncommitted for you to review.')
   })
+
+  it('on an installed bundle, says no setting gives the run a developer\'s reach and asks for a review before a restart',
+    async () => {
+      const c = await mountPrompt(editRequest({ sourceCheckout: false }))
+      expect(text(c, 'developer-path')).toBe(
+        'JClaw here is an installed bundle, not a source checkout, so a run that edits it always gets this fence. '
+        + 'Review what it changed before you restart JClaw.')
+    })
 
   it('counts the request among its turn\'s once the turn has raised more than one', async () => {
     const c = await mountPrompt(editRequest({ ordinal: 2 }), 2)

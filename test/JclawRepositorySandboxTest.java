@@ -225,6 +225,30 @@ class JclawRepositorySandboxTest extends UnitTest {
         }
     }
 
+    /**
+     * The operator's ruling of 2026-12-18 (JF-1248): only a source checkout gets a developer's fence, since a bundle
+     * install has no repository or source and would gain only writes to the code JClaw loads at its next start.
+     */
+    @Test
+    void aDevelopersFenceNeedsTheAcpSandboxOffAndASourceCheckout() throws IOException {
+        var bundle = Files.createDirectories(session.resolve("bundle"));
+        Files.createDirectories(bundle.resolve("precompiled"));
+        var checkout = Files.createDirectories(session.resolve("checkout/.git")).getParent();
+        var worktree = Files.createDirectories(session.resolve("worktree"));
+        Files.writeString(worktree.resolve(".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
+
+        for (var value : List.of("", "false", "untrusted", "true")) {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, value);
+            var off = !value.equals("true");
+            assertFalse(HarnessSandbox.JclawEditFence.developersFenceApplies(bundle), "'" + value + "': a bundle");
+            assertEquals(off, HarnessSandbox.JclawEditFence.developersFenceApplies(checkout), "'" + value + "': a checkout");
+            assertEquals(off, HarnessSandbox.JclawEditFence.developersFenceApplies(worktree), "'" + value + "': a worktree");
+        }
+        assertFalse(HarnessSandbox.JclawEditFence.isSourceCheckout(bundle));
+        assertTrue(HarnessSandbox.JclawEditFence.isSourceCheckout(checkout));
+        assertTrue(HarnessSandbox.JclawEditFence.isSourceCheckout(worktree));
+    }
+
     @Test
     void anApprovedEditRunNeverStartsLooserThanTheFenceTheOperatorApproved() {
         var developer = HarnessSandbox.JclawEditFence.forDeveloper();

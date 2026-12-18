@@ -147,13 +147,15 @@ public final class JclawEditApprovals {
      * @param developer     whether the run works on JClaw as a developer does ({@link HarnessSandbox.JclawEditFence#developer}):
      *                      then {@code writableOutside} is empty, since it writes wherever the operator's account can
      *                      but in the hidden folders, and {@code hiddenHome} is empty
+     * @param sourceCheckout whether {@code checkout} is a source checkout rather than a bundle install, where no setting
+     *                      gives the run a developer's fence ({@link HarnessSandbox.JclawEditFence#developersFenceApplies})
      */
     public record Request(String id, long conversationId, @Nullable Long recordId, @Nullable String toolCallId,
                           String turn, int ordinal, String agent, String task, String harness, String harnessName,
                           String command, String checkout, List<Folder> writable, List<String> readOnly,
                           int ignoredReadOnly, List<String> ignoredWritable, List<String> hidden,
                           List<String> hiddenOutside, List<String> writableOutside, List<String> hiddenHome,
-                          boolean developer, String raisedAt, String expiresAt) {
+                          boolean developer, boolean sourceCheckout, String raisedAt, String expiresAt) {
 
         public Map<String, Object> toMap() {
             var out = new LinkedHashMap<String, Object>();
@@ -183,6 +185,7 @@ public final class JclawEditApprovals {
             out.put("writableOutside", writableOutside);
             out.put("hiddenHome", hiddenHome);
             out.put("developer", developer);
+            out.put("sourceCheckout", sourceCheckout);
             out.put("raisedAt", raisedAt);
             out.put("expiresAt", expiresAt);
             return out;
@@ -471,7 +474,8 @@ public final class JclawEditApprovals {
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
                 command, checkout.toString(), writable, readOnly, ignoredReadOnly, ignoredWritable, hiddenInside,
-                hiddenOutside, writableOutside, hiddenHome, developer, raisedAt.toString(), expiresAt.toString());
+                hiddenOutside, writableOutside, hiddenHome, developer,
+                HarnessSandbox.JclawEditFence.isSourceCheckout(checkout), raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,

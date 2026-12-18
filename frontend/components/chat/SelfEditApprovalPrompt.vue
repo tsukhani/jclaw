@@ -440,8 +440,16 @@ defineExpose({
           class="pt-1 text-xs text-fg-muted"
         >
           With <strong class="font-medium">acp.sandbox</strong> in Settings › Coding Off, this run works on JClaw as a
-          developer does: in a source checkout it can make a worktree, run the tests and commit. Turn it on for a run that
-          leaves its changes uncommitted for you to review.
+          developer does: it can make a worktree, run the tests and commit. Turn it on for a run that leaves its changes
+          uncommitted for you to review.
+        </p>
+        <p
+          v-else-if="!request.sourceCheckout"
+          data-testid="self-edit-approval-developer-path"
+          class="pt-1 text-xs text-fg-muted"
+        >
+          JClaw here is an installed bundle, not a source checkout, so a run that edits it always gets this fence. Review
+          what it changed before you restart JClaw.
         </p>
         <p
           v-else
