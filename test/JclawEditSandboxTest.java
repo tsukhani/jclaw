@@ -116,17 +116,18 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
-    void thisInstallsFenceWritesTheApplicationFolderKeepsGitClaudeThePolicyGuardAndTheCodeRunOutsideItUnchangedAndHidesTheSecrets()
+    void thisInstallsStrictFenceWritesTheApplicationFolderKeepsThePolicyGuardAndTheCodeRunOutsideItUnchangedAndHidesGitClaudeAndTheSecrets()
             throws Exception {
-        var fence = HarnessSandbox.JclawEditFence.current();
+        var fence = HarnessSandbox.JclawEditFence.strict();
         var checkout = Play.applicationPath.toPath().toRealPath();
         assertEquals(checkout, fence.checkout());
-        assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
-                checkout.resolve("bin/policy-guard.mjs"), checkout.resolve("lib"), checkout.resolve("precompiled"),
-                checkout.resolve("frontend/node_modules"), checkout.resolve("public/spa"), checkout.resolve("public/apps"),
+        assertFalse(fence.developer());
+        assertEquals(List.of(checkout.resolve(".githooks"), checkout.resolve("bin/policy-guard.mjs"),
+                checkout.resolve("lib"), checkout.resolve("precompiled"), checkout.resolve("frontend/node_modules"),
+                checkout.resolve("public/spa"), checkout.resolve("public/apps"),
                 checkout.resolve(".sandcastle/node_modules"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
                 checkout.resolve(".vscode"), checkout.resolve(".idea"), checkout.resolve("frontend/.env")),
-                fence.readOnly().subList(0, 15));
+                fence.readOnly().subList(0, 13));
         assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                 checkout.resolve("frontend/.nuxt")), fence.ownCopies());
         assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
@@ -136,6 +137,8 @@ class JclawEditSandboxTest extends UnitTest {
             if (!p.getFileName().toString().equals("conf")) expected.add(p);
         }
         expected.add(checkout.resolve("workspace-test/" + TestJvm.number()));
+        expected.add(checkout.resolve(".git"));
+        expected.add(checkout.resolve(".claude"));
         assertEquals(expected, fence.hidden());
     }
 

@@ -422,6 +422,11 @@ export interface JclawEditRequest {
   writableOutside: string[]
   /** The secrets in the home folder the run may neither read nor write, relative to that folder. */
   hiddenHome: string[]
+  /**
+   * Whether the run works on JClaw as a developer does, while acp.sandbox is Off (JF-1248): it writes all but the
+   * hidden folders, outside the checkout too, so writableOutside and hiddenHome are empty.
+   */
+  developer: boolean
   raisedAt: string
   expiresAt: string
 }

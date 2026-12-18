@@ -16,8 +16,10 @@ import services.EventLogger;
 import services.NotificationBus;
 import services.SubagentRegistry;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.AppClock;
 import utils.ChannelOriginTrust;
+import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -83,6 +85,21 @@ public final class JclawEditApprovals {
     /** Folders in the checkout whose files something besides the run reads or runs, with what does. */
     private static final Map<String, String> USED_OUTSIDE = Map.of("conf", "JClaw reads it when it next starts");
 
+    /**
+     * {@link #USED_OUTSIDE}'s, plus what only a developer's fence lets the run write, which the strict one keeps
+     * read-only or hides for that reason ({@link HarnessSandbox.JclawEditFence#READ_ONLY}).
+     */
+    private static final Map<String, String> USED_OUTSIDE_DEVELOPER = Map.of(
+            "conf", USED_OUTSIDE.get("conf"),
+            ".git", "Your own git commands here run the hooks and aliases its config names",
+            ".githooks", "Git runs them at your own commits and pushes",
+            ".claude", "Claude Code runs the hooks its settings name in your sessions here",
+            "lib", "JClaw loads it when it next starts",
+            "precompiled", "JClaw loads it when it next starts");
+
+    /** What the developer's prompt says of the agents' workspaces, when they lie in the checkout. */
+    private static final String WORKSPACES_USED_OUTSIDE = "Every agent's files, persona files included";
+
     private static final String APP_ORIGIN = "app";
     /** The origin a not-asked record gives a web-chat turn no one watches. */
     private static final String API_ORIGIN = "api";
@@ -127,13 +144,16 @@ public final class JclawEditApprovals {
      * @param hiddenOutside the folders outside {@code checkout} it may neither read nor write, as absolute paths
      * @param writableOutside what it writes outside {@code checkout}, as absolute paths
      * @param hiddenHome    the secrets in the home folder it may neither read nor write, relative to that folder
+     * @param developer     whether the run works on JClaw as a developer does ({@link HarnessSandbox.JclawEditFence#developer}):
+     *                      then {@code writableOutside} is empty, since it writes wherever the operator's account can
+     *                      but in the hidden folders, and {@code hiddenHome} is empty
      */
     public record Request(String id, long conversationId, @Nullable Long recordId, @Nullable String toolCallId,
                           String turn, int ordinal, String agent, String task, String harness, String harnessName,
                           String command, String checkout, List<Folder> writable, List<String> readOnly,
                           int ignoredReadOnly, List<String> ignoredWritable, List<String> hidden,
                           List<String> hiddenOutside, List<String> writableOutside, List<String> hiddenHome,
-                          String raisedAt, String expiresAt) {
+                          boolean developer, String raisedAt, String expiresAt) {
 
         public Map<String, Object> toMap() {
             var out = new LinkedHashMap<String, Object>();
@@ -162,6 +182,7 @@ public final class JclawEditApprovals {
             out.put("hiddenOutside", hiddenOutside);
             out.put("writableOutside", writableOutside);
             out.put("hiddenHome", hiddenHome);
+            out.put("developer", developer);
             out.put("raisedAt", raisedAt);
             out.put("expiresAt", expiresAt);
             return out;
@@ -428,10 +449,13 @@ public final class JclawEditApprovals {
         var writable = writableFolders(fence);
         var readOnly = readOnlyNames(fence);
         var ignoredReadOnly = ignoredReadOnly(fence);
-        var ignoredWritable = HarnessSandbox.JclawEditFence.TEST_RESULTS.stream().map(n -> n + "/").toList();
+        var developer = fence.developer();
+        var ignoredWritable = developer ? List.<String>of()
+                : HarnessSandbox.JclawEditFence.TEST_RESULTS.stream().map(n -> n + "/").toList();
         var hiddenInside = fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList();
         var hiddenOutside = fence.hiddenOutside().stream().map(Path::toString).toList();
-        var writableOutside = HarnessSandbox.jclawEditWritableOutside(harnessAllowances());
+        var writableOutside = developer ? List.<String>of() : HarnessSandbox.jclawEditWritableOutside(harnessAllowances());
+        var hiddenHome = developer ? List.<String>of() : HarnessSandbox.homeSecrets();
         var place = place();
         var id = UUID.randomUUID().toString();
         var toolCallId = ToolContext.toolCallId();
@@ -447,7 +471,7 @@ public final class JclawEditApprovals {
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
                 command, checkout.toString(), writable, readOnly, ignoredReadOnly, ignoredWritable, hiddenInside,
-                hiddenOutside, writableOutside, HarnessSandbox.homeSecrets(), raisedAt.toString(), expiresAt.toString());
+                hiddenOutside, writableOutside, hiddenHome, developer, raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -564,7 +588,11 @@ public final class JclawEditApprovals {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, "Could not list " + checkout + ": " + e.getMessage());
         }
         names.sort(Comparator.<String, Boolean>comparing(n -> n.startsWith(".")).thenComparing(JclawEditApprovals::byBytes));
-        return names.stream().map(n -> new Folder(n, USED_OUTSIDE.get(n))).toList();
+        if (!fence.developer()) return names.stream().map(n -> new Folder(n, USED_OUTSIDE.get(n))).toList();
+        var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
+        var workspacesName = checkout.equals(workspaces.getParent()) ? String.valueOf(workspaces.getFileName()) : null;
+        return names.stream().map(n -> new Folder(n,
+                n.equals(workspacesName) ? WORKSPACES_USED_OUTSIDE : USED_OUTSIDE_DEVELOPER.get(n))).toList();
     }
 
     private static int byBytes(String a, String b) {

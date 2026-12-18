@@ -334,7 +334,14 @@ defineExpose({
               </div>
 
               <p
-                v-if="outsideText.length"
+                v-if="request.developer"
+                data-testid="self-edit-approval-writable-outside"
+                class="mt-2"
+              >
+                Outside it too, wherever your account can write, but the folders that stay hidden.
+              </p>
+              <p
+                v-else-if="outsideText.length"
                 data-testid="self-edit-approval-writable-outside"
                 class="mt-2"
               >
@@ -428,12 +435,22 @@ defineExpose({
           JClaw asks about every run like this, whatever Tool Approvals is set to. Your answer covers this run only.
         </p>
         <p
+          v-if="request.developer"
+          data-testid="self-edit-approval-developer-path"
+          class="pt-1 text-xs text-fg-muted"
+        >
+          With <strong class="font-medium">acp.sandbox</strong> in Settings › Coding Off, this run works on JClaw as a
+          developer does: in a source checkout it can make a worktree, run the tests and commit. Turn it on for a run that
+          leaves its changes uncommitted for you to review.
+        </p>
+        <p
+          v-else
           data-testid="self-edit-approval-developer-path"
           class="pt-1 text-xs text-fg-muted"
         >
           This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does,
           in a worktree with its tests and commits, set <strong class="font-medium">acp.sandbox</strong> in
-          Settings › Coding to Off and ask for a coding run without this approval.
+          Settings › Coding to Off and ask again.
         </p>
 
         <!--

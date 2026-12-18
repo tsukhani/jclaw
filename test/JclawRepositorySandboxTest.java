@@ -210,21 +210,45 @@ class JclawRepositorySandboxTest extends UnitTest {
     }
 
     @Test
-    void anApprovedEditRunHasTheRepositoryFoldersHiddenWithTheAcpSandboxOnAndReadOnlyWithItOff() {
+    void anApprovedEditRunGetsTheStrictFenceWithTheAcpSandboxOnAndADevelopersWithItOff() {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         var on = HarnessSandbox.JclawEditFence.current();
+        assertFalse(on.developer());
         assertEquals(List.of(git, claude), on.hidden().stream().filter(List.of(git, claude)::contains).toList());
         assertEquals(List.of(), on.readOnly().stream().filter(p -> p.startsWith(git) || p.startsWith(claude)).toList());
 
-        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "untrusted");
-        var trustedOnly = HarnessSandbox.JclawEditFence.current();
-        assertEquals(List.of(), trustedOnly.hidden().stream().filter(List.of(git, claude)::contains).toList(),
-                "the operator's own approved run is trusted, so untrusted confines it no further");
+        // The operator's own approved run is trusted, so untrusted confines it no more than off does.
+        for (var value : List.of("untrusted", "", "false")) {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, value);
+            assertEquals(new HarnessSandbox.JclawEditFence(app, List.of(), SandboxHiddenRoots.secrets(), List.of(), true),
+                    HarnessSandbox.JclawEditFence.current(), "'" + value + "': only the secret folders hidden");
+        }
+    }
 
-        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
-        var off = HarnessSandbox.JclawEditFence.current();
-        assertEquals(List.of(), off.hidden().stream().filter(List.of(git, claude)::contains).toList());
-        assertEquals(List.of(git, claude), off.readOnly().stream().filter(List.of(git, claude)::contains).toList());
+    @Test
+    void anApprovedEditRunNeverStartsLooserThanTheFenceTheOperatorApproved() {
+        var developer = HarnessSandbox.JclawEditFence.forDeveloper();
+        var strict = HarnessSandbox.JclawEditFence.strict();
+
+        assertEquals(developer, HarnessSandbox.JclawEditFence.launching(developer), "approved and launched with it off");
+        var strictNowOff = HarnessSandbox.JclawEditFence.launching(strict);
+        assertFalse(strictNowOff.developer(), "approved with it on, launched after it was turned off");
+        assertEquals(strict.hidden(), strictNowOff.hidden());
+
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        for (var approved : List.of(strict, developer)) {
+            var launched = HarnessSandbox.JclawEditFence.launching(approved);
+            assertFalse(launched.developer(), "approved developer=" + approved.developer() + ", launched with it on");
+            assertEquals(strict.hidden(), launched.hidden(), "approved developer=" + approved.developer());
+        }
+    }
+
+    @Test
+    void aDevelopersFenceIsNeverWrappedAsTheStrictOne() {
+        var developer = HarnessSandbox.JclawEditFence.forDeveloper();
+        var thrown = assertThrows(IllegalArgumentException.class,
+                () -> HarnessSandbox.wrapJclawEdit(List.of("/usr/bin/true"), developer, List.of()));
+        assertEquals("a developer's fence starts behind wrapCodingRunFence", thrown.getMessage());
     }
 
     /**

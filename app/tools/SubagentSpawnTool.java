@@ -408,13 +408,12 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         props.put(ARG_EDIT_JCLAW, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
                 SchemaKeys.DESCRIPTION,
                 "With runtime=\"acp\", only when the operator asks you to change JClaw itself: true runs the "
-                        + "harness in JClaw's own folder, once the operator approves it in the web chat, behind a "
-                        + "fence that hides JClaw's secret folders and keeps .git, .claude and other files read-only, "
-                        + "so its changes stay uncommitted. To work on JClaw as a developer does, in a worktree with "
-                        + "tests and commits, the operator sets acp.sandbox in Settings > Coding to Off and asks for a "
-                        + "coding run: leave editJclaw out, and the run may then use JClaw's .git and .claude, never "
-                        + "its secret folders. With acp.sandbox on, a coding run cannot reach JClaw's .git or .claude "
-                        + "at all. Tell the operator this when they ask to edit JClaw."));
+                        + "harness in JClaw's own folder, once the operator approves it in the web chat. While "
+                        + "acp.sandbox in Settings > Coding is Off, the run works on JClaw as a developer does, in a "
+                        + "worktree with tests and commits, and reaches everything but JClaw's secret folders. While it "
+                        + "is on, a fence hides JClaw's secret folders, .git and .claude and keeps other files "
+                        + "read-only, so its changes stay uncommitted. Tell the operator this when they ask to edit "
+                        + "JClaw."));
         return Map.of(
                 SchemaKeys.TYPE, SchemaKeys.OBJECT,
                 SchemaKeys.PROPERTIES, props,

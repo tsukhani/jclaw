@@ -65,14 +65,48 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.find('[data-testid="self-edit-approval-task"]').element.closest('[aria-hidden="true"]')).not.toBeNull()
   })
 
-  it('says the run leaves its changes uncommitted and names the coding run that works on JClaw as a developer does',
+  it('says the run leaves its changes uncommitted and names the setting that makes it work as a developer does',
     async () => {
       const c = await mountPrompt(editRequest())
       expect(text(c, 'developer-path')).toBe(
         'This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does, '
-        + 'in a worktree with its tests and commits, set acp.sandbox in Settings › Coding to Off and ask for a coding run '
-        + 'without this approval.')
+        + 'in a worktree with its tests and commits, set acp.sandbox in Settings › Coding to Off and ask again.')
     })
+
+  it('states a developer\'s run as its fence is: all but the hidden folders, outside the checkout too, and flags what '
+    + 'reaches your own sessions', async () => {
+    const c = await mountPrompt(editRequest({
+      developer: true,
+      writable: [
+        { name: 'app', usedOutside: null },
+        { name: 'conf', usedOutside: 'JClaw reads it when it next starts' },
+        { name: 'workspace', usedOutside: 'Every agent\'s files, persona files included' },
+        { name: '.claude', usedOutside: 'Claude Code runs the hooks its settings name in your sessions here' },
+        { name: '.git', usedOutside: 'Your own git commands here run the hooks and aliases its config names' },
+      ],
+      hidden: ['certs', 'data', 'logs'],
+      writableOutside: [],
+      hiddenHome: [],
+    }))
+    expect(text(c, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw except data/, certs/ and logs/: 5 folders and the files directly in it.')
+    expect(c.findAll('[data-testid="self-edit-approval-outside"] li').map(li => [li.find('code').text(), li.find('span').text()]))
+      .toEqual([
+        ['conf/', 'JClaw reads it when it next starts'],
+        ['workspace/', 'Every agent\'s files, persona files included'],
+        ['.claude/', 'Claude Code runs the hooks its settings name in your sessions here'],
+        ['.git/', 'Your own git commands here run the hooks and aliases its config names'],
+      ])
+    expect(text(c, 'writable-outside')).toBe(
+      'Outside it too, wherever your account can write, but the folders that stay hidden.')
+    expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
+    expect(c.find('[data-testid="self-edit-approval-ignored"]').exists()).toBe(false)
+    expect(text(c, 'hidden')).toBe('data/, certs/, logs/ and JClaw\'s backups. The run can neither read nor change them.')
+    expect(text(c, 'developer-path')).toBe(
+      'With acp.sandbox in Settings › Coding Off, this run works on JClaw as a developer does: in a source checkout it '
+      + 'can make a worktree, run the tests and commit. Turn it on for a run that leaves its changes uncommitted for you '
+      + 'to review.')
+  })
 
   it('counts the request among its turn\'s once the turn has raised more than one', async () => {
     const c = await mountPrompt(editRequest({ ordinal: 2 }), 2)

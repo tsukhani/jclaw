@@ -94,11 +94,18 @@ final class SubagentAcpRunner {
 
     /**
      * Where a run's harness works, and the sandbox it starts in: for a run the operator approved to edit JClaw's own
-     * files, always {@link HarnessSandbox#wrapJclawEdit} around the checkout; for one {@code subagent.acp.sandbox}
-     * confines, that sandbox around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence},
-     * never unconfined (JF-1241).
+     * files, {@link HarnessSandbox#wrapJclawEdit} around the checkout, or {@link HarnessSandbox#wrapCodingRunFence} in
+     * it where the approved fence is a developer's (JF-1248); for one {@code subagent.acp.sandbox} confines, that sandbox
+     * around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence}, never unconfined (JF-1241).
+     *
+     * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
+     *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there
      */
-    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit) {
+    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles) {
+
+        Workplace(File dir) {
+            this(dir, null, dir.toPath());
+        }
 
         /**
          * {@code argv} in this run's sandbox, with the secret-filtered host environment and {@code environment} on top.
@@ -108,16 +115,18 @@ final class SubagentAcpRunner {
         Launch confine(List<String> argv, HarnessAdapter adapter, Long runId, @Nullable Map<String, String> environment) {
             var whole = new LinkedHashMap<>(SubprocessEnv.filteredHostEnv());
             if (environment != null) whole.putAll(environment);
-            if (jclawEdit != null) {
+            if (jclawEdit != null && !jclawEdit.developer()) {
                 return new Launch(HarnessSandbox.wrapJclawEdit(argv, jclawEdit, adapter.sandboxAllowances()), whole);
             }
-            var trusted = sandboxTrustedOrigin(runId);
-            if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, trusted)) {
-                return new Launch(HarnessSandbox.wrap(argv, dir, adapter, trusted), whole);
+            if (jclawEdit == null) {
+                var trusted = sandboxTrustedOrigin(runId);
+                if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, trusted)) {
+                    return new Launch(HarnessSandbox.wrap(argv, dir, adapter, trusted), whole);
+                }
             }
             var programs = LoosenedServerPrograms.current();
             // The fence locks the operator's caches a loosened MCP server starts from, so the run's runners get their own.
-            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(dir.toPath()));
+            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(runnerFiles));
             var fenced = HarnessSandbox.wrapCodingRunFence(argv, WorkspaceFiles.workspaceRoot().toFile(), whole, programs);
             return new Launch(fenced.argv(), fenced.environment());
         }
@@ -248,10 +257,10 @@ final class SubagentAcpRunner {
             // containment is JCLAW-669/670/671 (channel gating, permission
             // flags, sandboxing). acpAllowed is the security boundary today.
             // The one run that works in the checkout is one the operator approved
-            // to edit JClaw's own files (JF-339), and wrapJclawEdit always confines it.
+            // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
             var approved = launch.approvedFence();
-            var place = approved != null ? jclawEditPlace(runId, approved)
-                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()), null);
+            var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
+                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()));
             var workdir = place.dir();
             recordWorkdir(runId, workdir);
             // Stage 2: if the configured harness speaks real ACP (natively or via
@@ -336,20 +345,23 @@ final class SubagentAcpRunner {
     /**
      * JF-339: an approved edit of JClaw's own files works in the checkout itself, so the harness reads the project as
      * it is, and its transcript opens with what the operator approved it to write. Its fence is the checkout's as it is
-     * now, keeping what the {@code approved} one, which the request showed, kept read-only.
+     * now, never looser than the {@code approved} one the request showed ({@link HarnessSandbox.JclawEditFence#launching}).
      */
-    private static Workplace jclawEditPlace(Long runId, HarnessSandbox.JclawEditFence approved) {
-        var fence = HarnessSandbox.JclawEditFence.current().keeping(approved);
+    private static Workplace jclawEditPlace(Long runId, HarnessSandbox.JclawEditFence approved, Agent childAgent) {
+        var fence = HarnessSandbox.JclawEditFence.launching(approved);
         var readOnly = fence.unchanged().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS))
                 .map(Path::toString).toList();
         var hidden = fence.hiddenInside().stream().map(Path::toString).toList();
+        var lead = fence.developer()
+                ? "working on JClaw as a developer does, as the operator approved, in "
+                : "editing JClaw's own files, as the operator approved: writes ";
         // Seq -2: ahead of the model-override and channel-approval steps, where a folder step goes.
         dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
-                "editing JClaw's own files, as the operator approved: writes " + fence.checkout()
+                lead + fence.checkout()
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
-                        + "; changes stay uncommitted for the operator", null), -2);
-        return new Workplace(fence.checkout().toFile(), fence);
+                        + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
+        return new Workplace(fence.checkout().toFile(), fence, WorkspaceFiles.workspacePath(childAgent.name));
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

@@ -1196,8 +1196,13 @@ public final class HarnessSandbox {
      *                  Linux, and on macOS, where Seatbelt cannot put another folder at a path, its Gradle's in its
      *                  temp folder ({@link #newJclawEditGradleHome}), while there {@code tmp/} and {@code .nuxt} stay
      *                  as they are, unwritable
+     * @param developer whether {@link #ACP_SANDBOX_KEY} leaves coding runs unconfined, so the run starts behind
+     *                  {@link #wrapCodingRunFence} rather than {@link #wrapJclawEdit}: it works on JClaw as a developer's
+     *                  session does, with only JClaw's secret folders hidden and nothing read-only in the checkout (the
+     *                  operator's ruling of 2026-12-18, JF-1248)
      */
-    public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies) {
+    public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies,
+                                 boolean developer) {
 
         /**
          * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
@@ -1221,18 +1226,51 @@ public final class HarnessSandbox {
             this(checkout, readOnly, hidden, List.of());
         }
 
+        public JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies) {
+            this(checkout, readOnly, hidden, ownCopies, false);
+        }
+
         /**
-         * The fence for this install. While {@link #ACP_SANDBOX_KEY} confines coding runs, JClaw's own {@code .git} and
-         * {@code .claude} are hidden from the run rather than read-only (JF-1241).
+         * The fence for this install: {@link #strict()} while {@link #ACP_SANDBOX_KEY} confines coding runs, else
+         * {@link #forDeveloper()}. Only the operator's watched web chat starts this run, so only
+         * {@code subagent.acp.sandbox=true} confines it.
          *
          * @throws SandboxUnavailableException when the checkout is a git repository whose ignored paths git cannot list
          */
         public static JclawEditFence current() {
+            return confines(ACP_SANDBOX_KEY, true) ? strict() : forDeveloper();
+        }
+
+        /**
+         * The JF-339 fence, with JClaw's own {@code .git} and {@code .claude} hidden from the run rather than read-only
+         * (JF-1241), whatever {@link #ACP_SANDBOX_KEY} says.
+         *
+         * @throws SandboxUnavailableException as {@link #current()} does
+         */
+        public static JclawEditFence strict() {
             var hidden = new LinkedHashSet<>(SandboxHiddenRoots.secrets());
             hidden.add(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot()));
-            // Only the operator's watched web chat starts this run, so only subagent.acp.sandbox=true confines it.
-            if (confines(ACP_SANDBOX_KEY, true)) hidden.addAll(SandboxHiddenRoots.repository());
+            hidden.addAll(SandboxHiddenRoots.repository());
             return around(Play.applicationPath.toPath(), List.copyOf(hidden));
+        }
+
+        /** The fence of {@link #wrapCodingRunFence} around the checkout, as the approval prompt states it. */
+        public static JclawEditFence forDeveloper() {
+            return new JclawEditFence(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()), List.of(),
+                    SandboxHiddenRoots.secrets(), List.of(), true);
+        }
+
+        /**
+         * The fence a run the operator approved behind {@code approved} starts behind now: never looser than that one.
+         * It is {@link #forDeveloper()} only where both were, and where the operator approved {@link #strict()} but
+         * coding runs are unconfined by now, it is still that.
+         *
+         * @throws SandboxUnavailableException as {@link #current()} does
+         */
+        public static JclawEditFence launching(JclawEditFence approved) {
+            var now = current();
+            if (!now.developer()) return now.keeping(approved);
+            return approved.developer() ? now : strict().keeping(approved);
         }
 
         /**
@@ -1517,8 +1555,8 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Wrap a coding run the operator approved to edit JClaw's own files (JF-339), confined whatever
-     * {@link #ACP_SANDBOX_KEY} says (D18): the sandbox {@code subagent.acp.sandbox} gives a coding run, with
+     * Wrap a coding run the operator approved to edit JClaw's own files (JF-339) behind its {@link JclawEditFence#strict}
+     * fence, never a {@link JclawEditFence#developer} one (D18): the sandbox {@code subagent.acp.sandbox} gives a coding run, with
      * {@code fence.checkout()} as its write root, {@code fence.hidden()} as the folders it hides and
      * {@code fence.readOnly()} kept from writes. So it writes the checkout, the temp folders and {@code allowances}, its
      * harness's own state, keeps the network its model needs, and, as JF-682 and JF-695 confine a coding run, signals
@@ -1531,6 +1569,7 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static List<String> wrapJclawEdit(List<String> argv, JclawEditFence fence, List<String> allowances) {
+        if (fence.developer()) throw new IllegalArgumentException("a developer's fence starts behind wrapCodingRunFence");
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return argv;
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());

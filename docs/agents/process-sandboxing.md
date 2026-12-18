@@ -637,8 +637,9 @@ operator's call, not a rule here.
 
 **A coding run `subagent.acp.sandbox` does not confine starts behind the coding-run fence (JF-1241).**
 `SubagentAcpRunner.Workplace.confine` never starts a harness unconfined: an approved edit of JClaw's own files gets
-`wrapJclawEdit` (below), a run the key confines gets `wrap` around its own folder, and any other run gets
-`HarnessSandbox.wrapCodingRunFence`, `MainFence.codingRun` behind `wrapFenced`. That fence hides
+`wrapJclawEdit` (below), or this fence in the checkout where its approved fence is a developer's (JF-1248), a run the
+key confines gets `wrap` around its own folder, and any other run gets `HarnessSandbox.wrapCodingRunFence`,
+`MainFence.codingRun` behind `wrapFenced`. That fence hides
 `SandboxHiddenRoots.secrets()`, the backup folder included, and keeps only the secrets proxy's trust folder read-only,
 so a run the operator asks to work on JClaw does so as a developer's session does under AGENTS.md: a worktree under
 `.claude/worktrees/`, its build and tests, commits and the fast-forward landing (the operator's rulings of 2026-12-18).
@@ -654,9 +655,7 @@ own, so a process behind one reaches no tmux server another started, whichever o
 `SandboxHiddenRoots.repository()` names them in `Play.applicationPath`, and `SandboxHiddenRoots.confined()`, which is
 `current()` with them, is what the key's profile (`macos`, `linuxArgv`), a custom agent's run
 (`customAgentHiddenRoots`) and a script (`wrapScript`) hide. A stdio MCP server's fence hides them on top of the Main
-Agent's (`FenceShape.MCP_SERVER`), and an approved edit's fence hides them instead of keeping them read-only while
-`subagent.acp.sandbox=true` (`JclawEditFence.current`; only the operator's web chat asks, so `untrusted` never confines
-that run). Git and Claude Code run the hooks the two name as the operator, and `.claude/worktrees/` holds every
+Agent's (`FenceShape.MCP_SERVER`), and an approved edit's strict fence hides them (`JclawEditFence.strict`). Git and Claude Code run the hooks the two name as the operator, and `.claude/worktrees/` holds every
 worktree's code, `certs/.env` and test data. The Main Agent's commands keep them read-only while `shell.sandbox` is off
 (JF-325, the operator's ruling of 2026-12-18). With `.git` hidden, `git` run inside the checkout, where a coding run's
 own folder lies, finds no repository. On Linux a hidden root needs a folder for its tmpfs (`linuxHiddenRoots`), so a
@@ -665,18 +664,28 @@ are `git ls-files` less `.distignore`, which drops `.claude/`. `JclawRepositoryS
 each fence on the host and pins the bundle's list; `AcpWorkdirTest` drives both kinds of run through a real spawn, the confined kind on macOS alone, since a
 confined Linux run sees neither `/tmp` nor the home folder, where its stand-in harness lives.
 
-**A coding run the operator approved to edit JClaw's own files is confined whatever `subagent.acp.sandbox` says
-(JF-339).** `subagent_spawn` with `editJclaw=true` starts the harness in the checkout (`Play.applicationPath`), not a
-session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`. It is a coding
+**A coding run the operator approved to edit JClaw's own files gets the fence `subagent.acp.sandbox` picks, never a
+looser one than the operator approved (JF-339, JF-1248).** `subagent_spawn` with `editJclaw=true` starts the harness in
+the checkout (`Play.applicationPath`), not a session folder. While the key confines coding runs
+(`subagent.acp.sandbox=true`; only the operator's web chat asks, so `untrusted` never confines this run),
+`JclawEditFence.current` is `strict()`, described below. Otherwise it is `forDeveloper()`, whose `developer` flag sends
+the run behind `wrapCodingRunFence` (above) in the checkout: only `SandboxHiddenRoots.secrets()` hidden, nothing read-only,
+so the run works on JClaw as a developer's session does (the operator's ruling of 2026-12-18), and the approval prompt
+states that fence (`JclawEditApprovals.Request.developer`), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
+`lib/`, `precompiled/` and the workspace root under _Used outside this run_. `JclawEditFence.launching` picks the
+fence at the start: the developer's only where the approved fence and the current one both are, else the strict one
+keeping what the approved one kept, so a setting turned on while the request waits, or off after a strict approval,
+never loosens the run; `wrapJclawEdit` refuses a developer's fence. The rest of this section is the strict fence, where
+the only thing between the run and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`. It is a coding
 run's sandbox around a different write root: the whole checkout. `JclawEditFence.hidden` (`SandboxHiddenRoots.secrets()`:
 data, certs and logs, the backup folder, kept skill files, `.skill-staging`, `.mcp-runner-files`, plus the workspace
 root, whose persona files an agent's own edit waits on the operator to change) can be neither read nor written.
-`JclawEditFence.readOnly`
-can be read but not written: `.git/` and `.githooks/`, which git reads and runs as the operator at the next command or
-commit (the operator's ruling D6a on JF-339), and `.claude/` and `bin/policy-guard.mjs`, since Claude Code runs the hooks
-`.claude/`'s settings name, the gitignored `settings.local.json`'s included, as the operator on every tool call in the
-checkout or a worktree under `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339); with
-`subagent.acp.sandbox=true` the two are hidden instead (JF-1241). Every other path git
+`.git/` and `.claude/` are hidden as well (JF-1241): git reads and runs what `.git/` names as the operator at the next
+command or commit (the operator's ruling D6a on JF-339), and Claude Code runs the hooks `.claude/`'s settings name, the
+gitignored `settings.local.json`'s included, as the operator on every tool call in the checkout or a worktree under
+`.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339); `JclawEditFence.READ_ONLY` still names them, for a
+fence built around another checkout. `JclawEditFence.readOnly` can be read but not written: `.githooks/`, which git runs
+at the next commit, and `bin/policy-guard.mjs`, the hook the tracked settings name. Every other path git
 ignores is read-only too, since much of it runs outside the run and `git diff` shows none of it (the operator's rulings
 of 2026-12-06 on JF-339): `JclawEditFence.around` asks git when the fence is built (`GitCheckout.ignoredPaths`, `git
 ls-files --others --ignored --exclude-standard --directory`, with `GIT_CEILING_DIRECTORIES` so a broken `.git` never

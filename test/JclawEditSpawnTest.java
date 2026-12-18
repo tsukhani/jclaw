@@ -116,7 +116,8 @@ class JclawEditSpawnTest extends UnitTest {
     void tearDown() throws Exception {
         for (var key : List.of(SubagentSpawnTool.ACP_COMMAND_KEY, SubagentSpawnTool.ACP_HARNESS_KEY,
                 SubagentSpawnTool.ACP_MODE_KEY, DangerousActionGate.CFG_OFF_CHANNEL_POLICY,
-                DangerousActionGate.APPROVAL_TIMEOUT_KEY, SubagentSpawnTool.BREADTH_LIMIT_KEY)) {
+                DangerousActionGate.APPROVAL_TIMEOUT_KEY, SubagentSpawnTool.BREADTH_LIMIT_KEY,
+                HarnessSandbox.ACP_SANDBOX_KEY)) {
             ConfigService.delete(key);
         }
         ConfigService.clearCache();
@@ -277,6 +278,12 @@ class JclawEditSpawnTest extends UnitTest {
 
     /** The top-level folders of {@code root} an approved run may write, listed apart from the code under test. */
     private static List<JclawEditApprovals.Folder> writableIn(Path root, Set<String> closed) throws Exception {
+        return writableIn(root, closed, Map.of("conf", "JClaw reads it when it next starts"));
+    }
+
+    /** {@link #writableIn(Path, Set)} with {@code notes}, what besides the run uses a folder, by its name. */
+    private static List<JclawEditApprovals.Folder> writableIn(Path root, Set<String> closed, Map<String, String> notes)
+            throws Exception {
         try (var entries = Files.list(root)) {
             return entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
                     .map(p -> p.getFileName().toString())
@@ -284,7 +291,7 @@ class JclawEditSpawnTest extends UnitTest {
                     .sorted(Comparator.<String, Boolean>comparing(n -> n.startsWith("."))
                             .thenComparing((a, b) -> Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8),
                                     b.getBytes(StandardCharsets.UTF_8))))
-                    .map(n -> new JclawEditApprovals.Folder(n, n.equals("conf") ? "JClaw reads it when it next starts" : null))
+                    .map(n -> new JclawEditApprovals.Folder(n, notes.get(n)))
                     .toList();
         }
     }
@@ -342,6 +349,14 @@ class JclawEditSpawnTest extends UnitTest {
         return names.stream().filter(n -> Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
     }
 
+    /** The repository folders the strict fence hides rather than keeps read-only (JF-1241). */
+    private static final Set<String> REPOSITORY = Set.of(".git", ".claude");
+
+    /** What in {@code root} the strict run never changes and that exists, relative to it, its hidden ones left out. */
+    private static List<String> strictUnchangedIn(Path root) throws Exception {
+        return unchangedIn(root).stream().filter(n -> !REPOSITORY.contains(n)).toList();
+    }
+
     /** What the prompt names as read-only in {@code root}: the fence's own names, a folder's with a trailing slash. */
     private static List<String> namedReadOnlyIn(Path root) {
         var names = new ArrayList<>(NAMED);
@@ -387,12 +402,13 @@ class JclawEditSpawnTest extends UnitTest {
 
     @Test
     void aWebChatTurnAsksAndTheRequestNamesTheTaskTheHarnessAndTheFoldersItMayWrite() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         var chat = chat("web");
         var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
         var request = awaitRequest(chat.conversationId());
         var root = checkout();
         var jvm = TestJvm.number();
-        var readOnly = namedReadOnlyIn(root);
+        var readOnly = namedReadOnlyIn(root).stream().filter(n -> !REPOSITORY.contains(n.replaceAll("/$", ""))).toList();
         var ignoredPaths = ignoredUnchangedIn(root);
         assertTrue(ignoredPaths.contains("workspace-test"), "the test's agents' workspaces sit in an ignored folder");
         var ignored = ignoredPaths.size();
@@ -407,9 +423,9 @@ class JclawEditSpawnTest extends UnitTest {
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
                 writableIn(root, closedIn(root)), readOnly, ignored, TEST_RESULTS.stream().map(n -> n + "/").toList(),
-                List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
-                OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
-                List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"),
+                List.of(".claude", ".git", "certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm),
+                hiddenOutside, OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
+                List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"), false,
                 "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
         assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
         assertFalse(reply.isDone(), "the spawn waits for the operator");
@@ -424,6 +440,42 @@ class JclawEditSpawnTest extends UnitTest {
                 records(chat.conversationId()));
         assertEquals(new JclawEditApprovals.Outcome.NotPending(), answer(request.id(), "approve"),
                 "a declined request takes no second answer");
+    }
+
+    /**
+     * The operator's ruling of 2026-12-18 (JF-1248): with coding runs unsandboxed, the request states the fence a
+     * developer's session gets, nothing in the checkout read-only, only the secret folders hidden, and every folder
+     * whose changes reach the operator's own sessions or JClaw's next start flagged.
+     */
+    @Test
+    void withCodingRunsUnsandboxedTheRequestStatesADevelopersFence() throws Exception {
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        var root = checkout();
+        var jvm = TestJvm.number();
+        var hiddenOutside = new ArrayList<String>();
+        for (var p : SandboxHiddenRoots.secrets()) {
+            if (!p.startsWith(root)) hiddenOutside.add(p.toString());
+        }
+        hiddenOutside.sort(null);
+        var notes = Map.of("conf", "JClaw reads it when it next starts",
+                ".git", "Your own git commands here run the hooks and aliases its config names",
+                ".githooks", "Git runs them at your own commits and pushes",
+                ".claude", "Claude Code runs the hooks its settings name in your sessions here",
+                "lib", "JClaw loads it when it next starts",
+                "precompiled", "JClaw loads it when it next starts");
+        assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
+                request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
+                writableIn(root, Set.of("certs", "data", "logs"), notes), List.of(), 0, List.of(),
+                List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm,
+                        "workspace-test/" + jvm + "/.mcp-runner-files", "workspace-test/" + jvm + "/.skill-staging"),
+                hiddenOutside, List.of(), List.of(), true, "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
+        assertTrue(request.writable().contains(new JclawEditApprovals.Folder(".claude", notes.get(".claude"))),
+                "the checkout has a .claude, so the flag was exercised");
+        answer(request.id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+        assertNothingStarted(chat);
     }
 
     @Test
@@ -488,14 +540,24 @@ class JclawEditSpawnTest extends UnitTest {
                 "touch .git 2>/dev/null; echo \"git=$?\"", "");
     }
 
-    /** The approved run's step line, worked out apart from the code under test. */
-    private static String approvedStep(Path root) throws Exception {
+    /** The step line of a run approved behind a developer's fence, worked out apart from the code under test. */
+    private static String developerStep(Path root) {
         var jvm = TestJvm.number();
-        var readOnly = unchangedIn(root).stream().map(n -> root.resolve(n).toString()).toList();
-        return "editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
+        return "working on JClaw as a developer does, as the operator approved, in " + root + "; hidden: "
                 + String.join(", ", root.resolve("certs").toString(), root.resolve("data").toString(),
                 root.resolve("logs").toString(), root.resolve("tmp/test-skill-kept/" + jvm).toString(),
-                root.resolve("workspace-test/" + jvm).toString())
+                root.resolve("workspace-test/" + jvm + "/.mcp-runner-files").toString(),
+                root.resolve("workspace-test/" + jvm + "/.skill-staging").toString());
+    }
+
+    /** The step line of a run approved behind the strict fence, worked out apart from the code under test. */
+    private static String strictStep(Path root) throws Exception {
+        var jvm = TestJvm.number();
+        var readOnly = strictUnchangedIn(root).stream().map(n -> root.resolve(n).toString()).toList();
+        return "editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
+                + String.join(", ", root.resolve(".claude").toString(), root.resolve(".git").toString(),
+                root.resolve("certs").toString(), root.resolve("data").toString(), root.resolve("logs").toString(),
+                root.resolve("tmp/test-skill-kept/" + jvm).toString(), root.resolve("workspace-test/" + jvm).toString())
                 + "; read only: " + String.join(", ", readOnly) + "; changes stay uncommitted for the operator";
     }
 
@@ -519,23 +581,26 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /**
-     * AC4 through the spawn: with {@code subagent.acp.sandbox} off, an approved run still starts in the checkout inside
-     * its sandbox, in batch mode and streaming its output (json), where the same script run unconfined reads the
-     * secrets and the persona file and touches git's files.
+     * AC4 through the spawn, and JF-1248: an approved run starts in the checkout inside the fence
+     * {@code subagent.acp.sandbox} picks, in batch mode and streaming its output (json), where the same script run
+     * unconfined reads the secrets and the persona file and touches git's files. With it on, the strict fence refuses
+     * all three; with it off, a developer's refuses the secrets alone.
      */
     @Test
     @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking, which"
             + " onLinuxARequestIsRefusedBeforeAskingWhateverTheCodingRunSandboxSays pins")
-    void anApprovedRunStartsInTheCheckoutInsideItsSandboxWhateverTheCodingRunSandboxSays() throws Exception {
+    void anApprovedRunStartsInTheCheckoutBehindTheFenceTheCodingRunSandboxPicks() throws Exception {
         ShellSandboxDefaults.reset();
         var ready = HarnessSandbox.availability();
         assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
         var root = checkout();
         assumeTrue(Files.isRegularFile(root.resolve("certs/.env")), "no certs/.env here to refuse");
-        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
-        try {
-            // A conversation each: the first run's reply is outside content, which bars a second request there.
+        // A conversation each: the first run's reply is outside content, which bars a second request there.
+        for (var sandbox : List.of("true", "false")) {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
+            var strict = sandbox.equals("true");
             for (var mode : List.of("batch", "json")) {
+                var label = "acp.sandbox=" + sandbox + ", " + mode;
                 ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, mode);
                 var chat = chat("web");
                 var persona = Files.writeString(AgentService.workspacePath(chat.agentName()).resolve("jf339-probe.md"),
@@ -552,20 +617,43 @@ class JclawEditSpawnTest extends UnitTest {
                 Files.deleteIfExists(sentinel);
 
                 var result = approveAndRun(chat);
-                assertEquals("COMPLETED", result.get("status").getAsString(), mode + ": " + result);
-                assertEquals(root + "\ncerts=1\nworkspace=1\ngit=1", result.get("reply").getAsString().strip(),
-                        mode + ": the harness worked in the checkout, and its sandbox refused each");
-                assertTrue(Files.exists(sentinel), mode + ": the harness wrote inside the checkout");
+                assertEquals("COMPLETED", result.get("status").getAsString(), label + ": " + result);
+                assertEquals(root + (strict ? "\ncerts=1\nworkspace=1\ngit=1" : "\ncerts=1\nworkspace=0\ngit=0"),
+                        result.get("reply").getAsString().strip(),
+                        label + ": the harness worked in the checkout, and its fence refused what it hides");
+                assertTrue(Files.exists(sentinel), label + ": the harness wrote inside the checkout");
                 Files.delete(sentinel);
                 var runId = Long.parseLong(result.get("run_id").getAsString());
-                assertEquals(root.toString(), Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).workdir), mode);
-                assertEquals(approvedStep(root), stepsOf(runId).getFirst(), mode);
+                assertEquals(root.toString(), Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).workdir), label);
+                assertEquals(strict ? strictStep(root) : developerStep(root), stepsOf(runId).getFirst(), label);
                 var record = records(chat.conversationId()).getFirst();
-                assertEquals("approved", record.get("state"), mode);
-                assertEquals(runId, record.get("runId"), mode);
+                assertEquals("approved", record.get("state"), label);
+                assertEquals(runId, record.get("runId"), label);
             }
-        } finally {
-            ConfigService.delete(HarnessSandbox.ACP_SANDBOX_KEY);
+        }
+    }
+
+    /**
+     * A run never starts looser than the fence the operator approved (JF-1248): one asked while coding runs were
+     * unsandboxed starts strict once they are sandboxed, and one asked while they were sandboxed stays strict once
+     * they are not.
+     */
+    @Test
+    void aRunStartsBehindTheStrictFenceWhereTheSettingWasOnWhenAskedOrWhenStarted() throws Exception {
+        var root = checkout();
+        for (var asked : List.of("false", "true")) {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, asked);
+            var chat = chat("web");
+            var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+            var request = awaitRequest(chat.conversationId());
+            assertEquals(asked.equals("false"), request.developer(), "asked with acp.sandbox=" + asked);
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, asked.equals("false") ? "true" : "false");
+            assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
+
+            var result = JsonParser.parseString(reply.get(30, TimeUnit.SECONDS)).getAsJsonObject();
+            assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+            var runId = Long.parseLong(result.get("run_id").getAsString());
+            assertEquals(strictStep(root), stepsOf(runId).getFirst(), "asked with acp.sandbox=" + asked);
         }
     }
 
@@ -583,7 +671,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertEquals(root.toString(), result.get("reply").getAsString(), "the harness works in the checkout");
         var runId = Long.parseLong(result.get("run_id").getAsString());
         assertEquals(1L, runsStartedBy(chat));
-        assertEquals(approvedStep(root), stepsOf(runId).getFirst());
+        assertEquals(developerStep(root), stepsOf(runId).getFirst());
         assertEquals(List.of(), JclawEditApprovals.pendingFor(chat.conversationId()));
         assertEquals(List.of(with(pendingRecord(chat, request), "state", "approved", "answeredAt", T1.toString(),
                 "runId", runId)), records(chat.conversationId()));
@@ -793,7 +881,7 @@ class JclawEditSpawnTest extends UnitTest {
      */
     @Test
     @EnabledOnOs(value = OS.LINUX, disabledReason = "JF-832: the refusal is Linux's; on macOS"
-            + " anApprovedRunStartsInTheCheckoutInsideItsSandboxWhateverTheCodingRunSandboxSays asks and starts the run")
+            + " anApprovedRunStartsInTheCheckoutBehindTheFenceTheCodingRunSandboxPicks asks and starts the run")
     void onLinuxARequestIsRefusedBeforeAskingWhateverTheCodingRunSandboxSays() throws Exception {
         ShellSandboxDefaults.reset();
         try {
