@@ -2,6 +2,7 @@ import jobs.ChannelRunnerJob;
 import jobs.DbSchedulerBootstrapJob;
 import jobs.McpStartupJob;
 import jobs.MemoryEmbeddingBackfillJob;
+import jobs.OpenRouterHostsWarmJob;
 import jobs.ServingStartJob;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -139,10 +140,17 @@ class ServingStartJobTest extends UnitTest {
     }
 
     @Test
+    void aTrainingRunFetchesNoOpenRouterHostList() {
+        assertEquals(List.of(leftToTheRealStart("OpenRouterHostsWarmJob")),
+                startIn(new OpenRouterHostsWarmJob(), RECORDING_THE_CACHE));
+    }
+
+    @Test
     void theJobsThatTakeOutsideWorkAreServingStartJobs() {
-        assertEquals(List.of(ServingStartJob.class, ServingStartJob.class, ServingStartJob.class, ServingStartJob.class),
+        assertEquals(List.of(ServingStartJob.class, ServingStartJob.class, ServingStartJob.class, ServingStartJob.class,
+                        ServingStartJob.class),
                 Stream.of(ChannelRunnerJob.class, McpStartupJob.class, DbSchedulerBootstrapJob.class,
-                                MemoryEmbeddingBackfillJob.class)
+                                MemoryEmbeddingBackfillJob.class, OpenRouterHostsWarmJob.class)
                         .map(Class::getSuperclass).toList());
     }
 }

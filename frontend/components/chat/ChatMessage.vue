@@ -23,7 +23,8 @@ import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import {
-  billedSplitOf, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows, type MessageUsage,
+  billedSplitOf, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows, servedByLine,
+  type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
@@ -1070,6 +1071,13 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                       </dd>
                     </div>
                   </dl>
+                  <p
+                    v-if="servedByLine(msg.usage)"
+                    data-testid="served-by"
+                    class="mt-1.5 text-xs leading-4 text-fg-muted"
+                  >
+                    {{ servedByLine(msg.usage) }}
+                  </p>
                   <p
                     v-if="writingSpeed(msg.usage) == null && averageSpeed(msg.usage) != null"
                     class="mt-1.5 text-xs leading-4 text-fg-muted"

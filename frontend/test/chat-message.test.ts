@@ -608,6 +608,17 @@ describe('ChatMessage usage card', () => {
     c.unmount()
   })
 
+  it('names the OpenRouter host that served a turn priced at it, which shows no chip (JF-1269)', async () => {
+    const { c, rows } = await openCard(43, { ...listed, costUsd: 0.24, servedBy: ['Together (together)'],
+      hostPrices: { promptPrice: 0.24, completionPrice: 0, cachedReadPrice: 0.0048, cacheWritePrice: 0.24 } })
+
+    expect(rows.Cost).toBe('$0.2400')
+    expect(chip()).toBeNull()
+    expect(document.body.querySelector('[data-testid="usage-card"] [data-testid="served-by"]')?.textContent?.trim())
+      .toBe('Served by Together (together), 2.4× the listed price')
+    c.unmount()
+  })
+
   it('stays open when the pointer comes back onto the pill from the chip\'s tip, and closes once it leaves the pill', async () => {
     const c = await mountSuspended(ChatMessage, {
       props: props(msg({ id: 44, usage: { ...listed, costUsd: 0.093 } }), {

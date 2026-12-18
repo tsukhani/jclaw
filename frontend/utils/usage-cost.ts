@@ -73,6 +73,10 @@ export interface MessageUsage {
    * `cost_details.upstream_inference_cost`). Absent for providers that report none.
    */
   providerMetrics?: Record<string, number>
+  /** JF-1269: the OpenRouter hosts whose prices reproduce this turn's upstream costs, as "Name (tag)". */
+  servedBy?: string[]
+  /** JF-1269: the matched host's prices per million tokens, which the estimate uses over the listed ones. */
+  hostPrices?: { promptPrice: number, completionPrice: number, cachedReadPrice?: number, cacheWritePrice?: number }
   /** JCLAW-1222: why the model router picked this turn's model. Absent for a turn not on the router. */
   route?: MessageRoute
 }
@@ -116,23 +120,24 @@ export interface UsageCostBreakdown {
  * suppress the cost label in that case.
  */
 export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdown | null {
-  if (!usage.promptPrice && !usage.completionPrice) return null
+  const prices = usage.hostPrices ?? usage
+  if (!prices.promptPrice && !prices.completionPrice) return null
 
   const prompt = usage.prompt || 0
   const cacheReadTokens = usage.cached || 0
   const cacheWriteTokens = usage.cacheCreation || 0
   const uncachedInputTokens = Math.max(0, prompt - cacheReadTokens - cacheWriteTokens)
 
-  const effectivePromptPrice = usage.promptPrice || 0
+  const effectivePromptPrice = prices.promptPrice || 0
   // Fallback 0.1× for cache reads matches Anthropic (OpenAI models are 0.5×, but their
   // routes almost always carry discovered prices, so the fallback rarely fires).
   const effectiveCachedReadPrice
-    = usage.cachedReadPrice ?? effectivePromptPrice * 0.1
+    = prices.cachedReadPrice ?? effectivePromptPrice * 0.1
   // Fallback 1.25× for cache writes matches Anthropic 5-min TTL. Irrelevant on OpenAI
   // models, whose cacheCreation is always 0.
   const effectiveCacheWritePrice
-    = usage.cacheWritePrice ?? effectivePromptPrice * 1.25
-  const effectiveCompletionPrice = usage.completionPrice || 0
+    = prices.cacheWritePrice ?? effectivePromptPrice * 1.25
+  const effectiveCompletionPrice = prices.completionPrice || 0
 
   const uncachedInputCost = (uncachedInputTokens / 1_000_000) * effectivePromptPrice
   const cacheReadCost = (cacheReadTokens / 1_000_000) * effectiveCachedReadPrice
@@ -154,6 +159,25 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
     effectiveCacheWritePrice,
     effectiveCompletionPrice,
   }
+}
+
+/**
+ * The host that served a turn and what its price came to against OpenRouter's listed one (JF-1269), as
+ * "Served by Together (together), 6.9× the listed price"; null when the turn records no host.
+ */
+export function servedByLine(usage: MessageUsage): string | null {
+  const hosts = usage.servedBy ?? []
+  if (hosts.length === 0 || !usage.hostPrices) return null
+  const named = hosts.length === 1
+    ? hosts[0]
+    : hosts.length <= 3
+      ? `${hosts.slice(0, -1).join(', ')} or ${hosts.at(-1)}`
+      : `${hosts.slice(0, 2).join(', ')} or ${hosts.length - 2} other hosts at the same price`
+  const atHost = computeUsageCostBreakdown(usage)?.total
+  const listed = computeUsageCostBreakdown({ ...usage, hostPrices: undefined })?.total
+  if (atHost == null || listed == null || listed <= 0) return `Served by ${named}`
+  const ratio = atHost / listed
+  return `Served by ${named}, ${Math.abs(ratio - 1) < 0.05 ? 'at the listed price' : `${ratio.toFixed(1)}× the listed price`}`
 }
 
 /**

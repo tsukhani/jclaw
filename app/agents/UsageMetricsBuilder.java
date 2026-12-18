@@ -1,7 +1,9 @@
 package agents;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.TokenUsageEstimator;
@@ -9,6 +11,7 @@ import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
+import services.OpenRouterHosts;
 import services.SessionCompactor;
 
 import java.time.Duration;
@@ -134,6 +137,7 @@ public final class UsageMetricsBuilder {
                 ModelResolver.effectiveModelId(agent, conversation));
         if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
         addResolvedModelIdentity(usageMap, agent, conversation);
+        addServingHost(usageMap);
         addDiscardedCall(usageMap, turnUsage.discarded());
         return gson.toJson(usageMap);
     }
@@ -151,6 +155,7 @@ public final class UsageMetricsBuilder {
         var usageMap = tokenUsage(turnUsage, modelInfo, elapsed.toMillis(), reasoningMs, 0L);
         usageMap.addProperty("modelProvider", provider);
         usageMap.addProperty("modelId", modelId);
+        addServingHost(usageMap);
         return gson.toJson(usageMap);
     }
 
@@ -287,6 +292,44 @@ public final class UsageMetricsBuilder {
      * the agent's default) — this is the identity of the model that
      * actually ran the turn, which is what cost attribution needs.
      */
+    /**
+     * JF-1269: the OpenRouter hosts whose prices reproduce the turn's upstream costs ({@code servedBy}), and the matched
+     * host's prices ({@code hostPrices}), which the estimate uses over the listed ones. A model whose host list is not
+     * cached yet starts its fetch, and this turn keeps the listed price.
+     */
+    private static void addServingHost(JsonObject usageMap) {
+        if (!(usageMap.get("modelProvider") instanceof JsonPrimitive providerValue)
+                || !(usageMap.get("modelId") instanceof JsonPrimitive modelValue)
+                || !(usageMap.get("providerMetrics") instanceof JsonObject metrics)
+                || !(metrics.get("cost_details.upstream_inference_prompt_cost") instanceof JsonPrimitive promptCost)
+                || !(metrics.get("cost_details.upstream_inference_completions_cost") instanceof JsonPrimitive replyCost)) {
+            return;
+        }
+        var provider = providerValue.getAsString();
+        var modelId = modelValue.getAsString();
+        var hosts = OpenRouterHosts.cached(provider, modelId);
+        if (hosts == null) {
+            if (OpenRouterHosts.listsHosts(provider)) OpenRouterHosts.warm(provider, modelId);
+            return;
+        }
+        long prompt = usageMap.get("prompt").getAsLong();
+        long cached = usageMap.get("cached").getAsLong();
+        long cacheWrite = usageMap.get("cacheCreation").getAsLong();
+        var matched = OpenRouterHosts.match(hosts, Math.max(0, prompt - cached - cacheWrite), cached, cacheWrite,
+                usageMap.get("completion").getAsLong(), promptCost.getAsDouble(), replyCost.getAsDouble());
+        if (matched.isEmpty()) return;
+        var names = new JsonArray();
+        matched.forEach(host -> names.add(host.label()));
+        usageMap.add("servedBy", names);
+        var host = matched.getFirst();
+        var prices = new JsonObject();
+        prices.addProperty("promptPrice", host.promptPrice());
+        prices.addProperty("completionPrice", host.completionPrice());
+        prices.addProperty("cachedReadPrice", host.effectiveCachedReadPrice());
+        prices.addProperty("cacheWritePrice", host.effectiveCacheWritePrice());
+        usageMap.add("hostPrices", prices);
+    }
+
     private static void addResolvedModelIdentity(JsonObject usageMap, Agent agent, Conversation conversation) {
         var resolvedProvider = ModelResolver.effectiveModelProvider(agent, conversation);
         var resolvedModelId = ModelResolver.effectiveModelId(agent, conversation);

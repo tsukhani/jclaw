@@ -7,9 +7,11 @@ import {
   billedDiffTip,
   billedSplitOf,
   computeConversationCost,
+  computeUsageCostBreakdown,
   computeFleetCost,
   formatBilledSplit,
   formatUsageCost,
+  servedByLine,
   turnCost,
   type MessageUsage,
 } from '~/utils/usage-cost'
@@ -200,5 +202,43 @@ describe('billed cost of many turns (JF-1229)', () => {
     expect(fleet.total.toFixed(6)).toBe('0.268000')
     const glm = fleet.perModel.find(m => m.modelId === 'z-ai/glm-5.3-flash')!
     expect(billedDiffChip(billedDiff(glm.split)!).text).toBe('▲ 18%')
+  })
+})
+
+describe('a turn priced at the OpenRouter host that served it (JF-1269)', () => {
+  const host = { promptPrice: 0.24, completionPrice: 0.96, cachedReadPrice: 0.0048, cacheWritePrice: 0.24 }
+
+  it('is estimated at its host\'s prices, so a bill at that price shows no chip', () => {
+    const usage = listed({ costUsd: 0.24, servedBy: ['Together (together)'], hostPrices: host })
+
+    expect(turnCost(usage)).toEqual({ amount: 0.24, billed: 0.24, estimate: 0.24 })
+    expect(billedDiff(billedSplitOf([usage]))).toBeNull()
+  })
+
+  it('reads its cached tokens at the host\'s cache price, not the listed one', () => {
+    const usage = listed({ cached: 500_000, cachedReadPrice: 0.01, hostPrices: host })
+
+    expect(computeUsageCostBreakdown(usage)!.total).toBeCloseTo(0.12 + 0.0024, 12)
+  })
+
+  it('names its host and compares the host\'s price with the listed one', () => {
+    expect(servedByLine(listed({ servedBy: ['Together (together)'], hostPrices: host })))
+      .toBe('Served by Together (together), 2.4× the listed price')
+    expect(servedByLine(listed({ servedBy: ['A (a)', 'B (b)'], hostPrices: { ...host, promptPrice: 0.1 } })))
+      .toBe('Served by A (a) or B (b), at the listed price')
+    expect(servedByLine(listed({ servedBy: ['A (a)', 'B (b)', 'C (c)'], hostPrices: { ...host, promptPrice: 0.104 } })))
+      .toBe('Served by A (a), B (b) or C (c), at the listed price')
+    expect(servedByLine(listed({ servedBy: ['A (a)', 'B (b)', 'C (c)', 'D (d)'], hostPrices: { ...host, promptPrice: 0.05 } })))
+      .toBe('Served by A (a), B (b) or 2 other hosts at the same price, 0.5× the listed price')
+  })
+
+  it('names its host alone when there is no listed price to compare with', () => {
+    expect(servedByLine({ ...auto(0.01), servedBy: ['Together (together)'], hostPrices: host }))
+      .toBe('Served by Together (together)')
+  })
+
+  it('says nothing about a host the turn did not record', () => {
+    expect(servedByLine(listed())).toBeNull()
+    expect(servedByLine(listed({ servedBy: ['Together (together)'] }))).toBeNull()
   })
 })

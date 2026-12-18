@@ -196,6 +196,7 @@ public final class PricingRefreshService {
             switch (ModelDiscoveryService.discover(name, baseUrl, apiKey)) {
                 case DiscoveryResult.Ok(var models) -> {
                     prices.put(name, ListedPrices.of(models));
+                    if (OpenRouterHosts.listsHosts(name)) OpenRouterHosts.warmAll(name);
                     var all = ModelDiscoveryService.listAllModelIds(baseUrl, apiKey);
                     if (all.isEmpty()) {
                         warnings.add(("%s: its full model list could not be read, so none of its models was checked "
@@ -348,7 +349,7 @@ public final class PricingRefreshService {
     }
 
     /** The providers a refresh covers: each with a stored model list, bar {@link #SKIPPED_PROVIDERS}. */
-    private static List<String> refreshedProviders() {
+    public static List<String> refreshedProviders() {
         var keys = Tx.run(() -> Config.find("key LIKE ?1", "provider.%.models").<Config>fetch()
                 .stream()
                 .map(c -> c.key)
