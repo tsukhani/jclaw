@@ -237,6 +237,35 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aServiceAgentsSubagentsPromptsDoNotNameTheModelOrProvider() {
+        // JF-1252: a subagent's own flag is never set, so it is held to its root's type, as its workspace files are.
+        var root = AgentService.createServiceAgent("spa-env-svc-root", "openrouter", "gpt-4.1", null, null);
+        var child = AgentService.create("spa-env-svc-child", "openrouter", "gpt-4.1", null, null, false, root);
+        var grandchild = AgentService.create("spa-env-svc-grandchild", "openrouter", "gpt-4.1", null, null, false, child);
+        assertFalse(child.serviceAgent, "the subagent's own flag is not set, so it cannot be what decides");
+
+        for (var subagent : List.of(child, grandchild)) {
+            var prompt = SystemPromptAssembler.assemble(subagent, null, null, "web").systemPrompt();
+            assertEquals("## Environment\n- Agent name: " + subagent.name + "\n- Agent ID: " + subagent.id + "\n"
+                    + hostEnvironmentLines(), environmentBlock(prompt), prompt);
+            for (var id : List.of("gpt-4.1", "openrouter")) {
+                assertFalse(prompt.contains(id), subagent.name + "'s prompt names " + id + ": " + prompt);
+            }
+        }
+    }
+
+    @Test
+    void aPersonalAgentsSubagentsPromptStillNamesTheModelAndProvider() {
+        var root = newAgent("spa-env-own-root");
+        var child = AgentService.create("spa-env-own-child", "openrouter", "gpt-4.1", null, null, false, root);
+        var prompt = SystemPromptAssembler.assemble(child, null, null, "web").systemPrompt();
+
+        assertEquals("## Environment\n- Agent name: spa-env-own-child\n- Agent ID: " + child.id
+                + "\n- Model: gpt-4.1\n- Provider: openrouter\n" + hostEnvironmentLines(),
+                environmentBlock(prompt), prompt);
+    }
+
     private static String environmentBlock(String prompt) {
         var start = prompt.indexOf("## Environment\n");
         var runtime = prompt.indexOf("- Runtime: Java ", start);

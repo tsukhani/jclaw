@@ -854,8 +854,9 @@ public class SystemPromptAssembler {
         sb.append("\n## Environment\n");
         sb.append("- Agent name: %s\n".formatted(agent.name));
         sb.append("- Agent ID: %d\n".formatted(agent.id));
-        // A service agent faces customers, who are not told the model or provider it runs on (JF-1247).
-        if (!agent.serviceAgent) {
+        // A service agent faces customers, who are not told the model or provider it runs on (JF-1247), and a subagent
+        // under it is held to its root's type, since its own flag is never set (JF-1252).
+        if (!WorkspaceFiles.ownedByServiceAgent(agent)) {
             sb.append("- Model: %s\n".formatted(modelId));
             sb.append("- Provider: %s\n".formatted(provider));
         }
