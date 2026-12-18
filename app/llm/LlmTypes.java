@@ -239,13 +239,23 @@ public final class LlmTypes {
             @Nullable String model,
             List<ChunkChoice> choices,
             @Nullable Usage usage
-    ) {}
+    ) {
+        /** A usage-only frame has no {@code choices}, which Gson passes as null; every reader iterates them. */
+        public ChatCompletionChunk {
+            if (choices == null) choices = List.of();
+        }
+    }
 
     public record ChunkChoice(
             int index,
             ChunkDelta delta,
             @Nullable String finishReason
-    ) {}
+    ) {
+        /** A choice can carry its finish reason alone, which Gson passes as a null {@code delta}. */
+        public ChunkChoice {
+            if (delta == null) delta = new ChunkDelta(null, null, null, null, null, null);
+        }
+    }
 
     /**
      * One streamed delta. Three different reasoning shapes exist in the wild and

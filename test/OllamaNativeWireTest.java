@@ -488,6 +488,20 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aTokenReaderThatThrowsNeitherFailsNorShortensTheStreamedTurn() throws Exception {
+        var baseUrl = loopback(Map.of("/api/chat", reply(200, LOCAL_STREAM)));
+        var provider = provider(baseUrl, true);
+
+        var acc = provider.chatStreamAccumulate("dolphin3:8b", HI, null,
+                _ -> { throw new IllegalStateException("the channel could not send"); }, _ -> { }, null, null, "web");
+        assertTrue(acc.awaitCompletion(10_000), "the stream completes");
+
+        assertNull(acc.error(), () -> "stream failed: " + acc.error());
+        assertEquals("Hello world.", acc.content());
+        assertEquals("stop", acc.finishReason());
+    }
+
+    @Test
     void aStreamThatFindsNoNativeEndpointFallsBackBeforeAnythingHasStreamed() throws Exception {
         var baseUrl = loopback(Map.of(
                 "/api/chat", reply(404, "<html><body>Not Found</body></html>"),

@@ -512,14 +512,17 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                         // The server closes the stream right after the [DONE]
                         // sentinel, so we skip parsing it here.
                         if ("[DONE]".equals(data)) return;
+                        ChatCompletionChunk chunk;
                         // Parse once; augmentChunkUsage reuses the tree rather than re-parsing the final-usage chunk.
                         try {
                             var root = JsonParser.parseString(data).getAsJsonObject();
-                            var chunk = gson.fromJson(root, ChatCompletionChunk.class);
-                            if (chunk != null) onChunk.accept(augmentChunkUsage(chunk, root));
-                        } catch (Exception _) {
-                            // Skip malformed chunks
+                            var parsed = gson.fromJson(root, ChatCompletionChunk.class);
+                            if (parsed == null) return;
+                            chunk = augmentChunkUsage(parsed, root);
+                        } catch (RuntimeException _) {
+                            return; // a malformed frame is skipped; a failure handling a parsed one ends the stream
                         }
+                        onChunk.accept(chunk);
                     },
                     onComplete, onError, publishCancel, channel);
         }
@@ -961,6 +964,22 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
+    /**
+     * Hands {@code text} to the caller's reader. A reader that throws (Slack's streaming sink on an SDK error) must not
+     * cut the rest of the chunk, its reasoning, tool calls and finish reason, out of the saved reply, so its failure is
+     * logged once per stream and accumulation goes on.
+     */
+    private void deliver(Consumer<String> reader, String text, StreamAccumulator accumulator) {
+        try {
+            reader.accept(text);
+        } catch (RuntimeException e) {
+            if (accumulator.firstReaderFailure()) {
+                EventLogger.warn("llm", "A reader of a stream from %s failed, so what it shows may be incomplete; the "
+                        .formatted(config.name()) + "reply is kept whole: " + e);
+            }
+        }
+    }
+
     private void applyChoiceDelta(ChunkChoice choice,
                                   StreamAccumulator accumulator,
                                   StringBuilder contentBuilder,
@@ -982,7 +1001,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             accumulator.textSent = true;
             accumulator.noteFirstContentChunk();
             contentBuilder.append(delta.content());
-            onToken.accept(delta.content());
+            deliver(onToken, delta.content(), accumulator);
         }
         // Delegate reasoning extraction to the provider subclass.
         // We buffer the text even when the consumer doesn't supply an
@@ -994,7 +1013,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (!reasoningText.isEmpty()) accumulator.deltaSent = true;
             accumulator.reasoningDetected = true;
             accumulator.appendReasoningText(reasoningText);
-            if (onReasoning != null) onReasoning.accept(reasoningText);
+            if (onReasoning != null) deliver(onReasoning, reasoningText, accumulator);
         }
         // JCLAW-120: Gemini-via-Ollama-Cloud streams parallel
         // tool calls all at the same index. mergeToolCallChunks

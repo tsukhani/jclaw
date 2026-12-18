@@ -85,8 +85,10 @@ final class OkHttpLlmHttpDriver {
      * event's {@code data:} field value (already-stripped) to {@code onEvent},
      * except an error frame;
      * calls {@code onComplete} when the server closes the stream cleanly;
-     * calls {@code onError} on transport failure, a non-200 HTTP status, or an
-     * error frame inside the stream ({@link #inBandError}), which ends it.
+     * calls {@code onError} on transport failure, a non-200 HTTP status, an
+     * error frame inside the stream ({@link #inBandError}), or an {@code Exception}
+     * thrown by {@code onEvent} (OkHttp reports it through {@code onFailure}); the
+     * last two end the stream.
      *
      * <p>The {@code [DONE]} sentinel is NOT filtered out here — LlmProvider's
      * OpenAI wire skips it before parsing.

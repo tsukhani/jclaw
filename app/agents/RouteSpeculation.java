@@ -244,8 +244,8 @@ final class RouteSpeculation {
                     try {
                         event.accept(real);
                     } catch (RuntimeException _) {
-                        // A reader that fails on one event must not end the turn before its stream is read; the SSE
-                        // wire's chunk loop swallows the same failure delivered live.
+                        // A reader that fails on one event must not end the turn before its stream is read, as a
+                        // failure delivered live does not (LlmProvider.deliver).
                     }
                 }
                 pending.clear();

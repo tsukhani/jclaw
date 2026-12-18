@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -40,6 +41,7 @@ interface LlmStreamCarriers {
      * S1104 smell is gone.
      */
     class StreamAccumulator {
+        private final AtomicBoolean readerFailed = new AtomicBoolean();
         volatile String content = "";
         volatile List<ToolCall> toolCalls = List.of();
         volatile @Nullable String finishReason;
@@ -235,6 +237,9 @@ interface LlmStreamCarriers {
 
         void markComplete() { completedNanos = System.nanoTime(); complete = true; latch.countDown(); }
         public void awaitCompletion() throws InterruptedException { latch.await(); }
+        /** True only on this stream's first reader failure, so it is logged once. */
+        boolean firstReaderFailure() { return readerFailed.compareAndSet(false, true); }
+
         public boolean awaitCompletion(long timeoutMs) throws InterruptedException {
             return latch.await(timeoutMs, TimeUnit.MILLISECONDS);
         }

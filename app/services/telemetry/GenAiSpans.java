@@ -219,15 +219,13 @@ public final class GenAiSpans {
             if (chunk.usage() != null) usage = chunk.usage();
             if (chunk.model() != null) responseModel = chunk.model();
             if (chunk.id() != null) responseId = chunk.id();
-            if (chunk.choices() != null) {
-                var reasons = new ArrayList<>(finishReasons);
-                for (var choice : chunk.choices()) {
-                    if (choice.finishReason() != null && !reasons.contains(choice.finishReason())) {
-                        reasons.add(choice.finishReason());
-                    }
+            var reasons = new ArrayList<>(finishReasons);
+            for (var choice : chunk.choices()) {
+                if (choice.finishReason() != null && !reasons.contains(choice.finishReason())) {
+                    reasons.add(choice.finishReason());
                 }
-                finishReasons = List.copyOf(reasons);
             }
+            finishReasons = List.copyOf(reasons);
         }
 
         /** The non-streaming outcome; {@link #succeeded()} follows. */
@@ -343,11 +341,8 @@ public final class GenAiSpans {
          * usage or a finish marker alone. Refusals, audio and images never reach {@link ChunkDelta}.
          */
         private static boolean carriesOutput(ChatCompletionChunk chunk) {
-            var choices = chunk.choices();
-            if (choices == null) return false;
-            for (var choice : choices) {
-                var delta = choice.delta();
-                if (delta != null && carriesOutput(delta)) return true;
+            for (var choice : chunk.choices()) {
+                if (carriesOutput(choice.delta())) return true;
             }
             return false;
         }

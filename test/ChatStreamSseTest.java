@@ -98,9 +98,8 @@ class ChatStreamSseTest extends UnitTest {
     private static String joinContent(List<ChatCompletionChunk> chunks) {
         var sb = new StringBuilder();
         for (var c : chunks) {
-            if (c.choices() == null) continue;
             for (var choice : c.choices()) {
-                if (choice.delta() != null && choice.delta().content() != null) {
+                if (choice.delta().content() != null) {
                     sb.append(choice.delta().content());
                 }
             }

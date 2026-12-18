@@ -107,6 +107,31 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
         }
     }
 
+    @Test
+    void anEventConsumerThatThrowsEndsTheStreamOnceWithThatFailure() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .body("data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: {\"n\":3}\n\ndata: [DONE]\n\n")
+                    .build());
+            var events = new CopyOnWriteArrayList<String>();
+            var errors = new CopyOnWriteArrayList<Throwable>();
+            var completed = new AtomicBoolean();
+            var broken = new IllegalStateException("the consumer broke");
+
+            streamSse(server.url("/v1/chat/completions").toString(), data -> {
+                events.add(data);
+                if (data.contains("2")) throw broken;
+            }, () -> completed.set(true), errors::add);
+
+            assertEquals(List.of("{\"n\":1}", "{\"n\":2}"), events, "nothing after the failing event is delivered");
+            assertEquals(List.of(broken), errors);
+            assertFalse(completed.get());
+        }
+    }
+
     private static LlmException inBandError(String payload) throws Exception {
         var m = Class.forName("llm.OkHttpLlmHttpDriver")
                 .getDeclaredMethod("inBandError", String.class, String.class, CallSite.class);
