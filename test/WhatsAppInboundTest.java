@@ -6,6 +6,7 @@ import channels.QuotedReply;
 import channels.WhatsAppCobaltChannel;
 import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
+import jakarta.persistence.PersistenceException;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentToolConfig;
@@ -52,7 +53,8 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void directConversationKeysOffTheSender() {
-        var m = msg("447911111111", "447911111111", WhatsAppInboundMessage.CHAT_DIRECT, "hi", null);
+        // A chat id apart from the sender's, so a key read off the chat would show.
+        var m = msg("447911111111", "447922222222", WhatsAppInboundMessage.CHAT_DIRECT, "hi", null);
         assertEquals("447911111111", WhatsAppInbound.conversationPeerId(m),
                 "a 1:1 conversation keys off the sender");
         assertFalse(WhatsAppInbound.isGroupPeer(WhatsAppInbound.conversationPeerId(m)),
@@ -89,9 +91,16 @@ class WhatsAppInboundTest extends UnitTest {
     }
 
     @Test
-    void blankGroupTextIsNotAttributed() {
+    void emptyGroupTextIsNotAttributed() {
         var m = msg("447911111111", "group-123@g.us", WhatsAppInboundMessage.CHAT_GROUP, "", "Ada");
-        assertEquals("", WhatsAppInbound.senderAttributed(m), "blank text is left untouched");
+        assertEquals("", WhatsAppInbound.senderAttributed(m), "empty text is left untouched");
+    }
+
+    @Test
+    void whitespaceOnlyGroupTextIsAttributed() {
+        // Today's behaviour, though senderAttributed's Javadoc calls blank text a no-op: JF-1240 decides which holds.
+        var m = msg("447911111111", "group-123@g.us", WhatsAppInboundMessage.CHAT_GROUP, "   ", "Ada");
+        assertEquals("[Ada]:    ", WhatsAppInbound.senderAttributed(m));
     }
 
     // ── JCLAW-1297: a quote of a delivered message carries it into the turn ──
@@ -195,6 +204,27 @@ class WhatsAppInboundTest extends UnitTest {
         assertEquals(new QuotedReply.Turn("what is this plant?", false),
                 WhatsAppInbound.turnText(BINDING, picture("what is this plant?"), 0, 0, MediaAccess.ALL));
         assertEquals(new QuotedReply.Turn("", false), WhatsAppInbound.turnText(BINDING, picture(null), 0, 0, MediaAccess.ALL));
+    }
+
+    @Test
+    void aCaptionlessGroupPictureOrVoiceNoteIsAnEmptyTurn() {
+        var group = WhatsAppInboundMessage.CHAT_GROUP;
+        assertEquals(List.of(new QuotedReply.Turn("", false), new QuotedReply.Turn("", false)), List.of(
+                WhatsAppInbound.turnText(BINDING, mediaMessage(WhatsAppInboundMessage.MessageType.IMAGE, group, null,
+                        part("image/jpeg", false))),
+                WhatsAppInbound.turnText(BINDING, mediaMessage(WhatsAppInboundMessage.MessageType.AUDIO, group, null,
+                        part("audio/ogg", true)))));
+    }
+
+    @Test
+    void aCaptionlessVoiceNoteQuotingADeliveredMessageIsTheQuoteAlone() {
+        var id = delivered("Rain from 3pm");
+        var voiceNote = new WhatsAppInboundMessage("mid-" + System.nanoTime(), "15550100", "15550100",
+                WhatsAppInboundMessage.CHAT_DIRECT, null, WhatsAppInboundMessage.MessageType.AUDIO, null, null, null,
+                List.of(part("audio/ogg", true)), true, id, "Ada");
+
+        assertEquals(new QuotedReply.Turn("[Replying to the result of task 'brief']\n> Rain from 3pm", true),
+                WhatsAppInbound.turnText(BINDING, voiceNote));
     }
 
     @Test
@@ -561,6 +591,22 @@ class WhatsAppInboundTest extends UnitTest {
 
     @Test
     void dispatchDropsADirectMessageToAnOwnerlessMainWebBinding() {
+        withDisabledBindingOfMain(WhatsAppTransport.WHATSAPP_WEB, binding -> assertEquals(
+                List.of("Message from %s in %s (direct) dropped by access policy (main=true)".formatted(OTHER_JID,
+                        OTHER_JID)),
+                dispatched(binding, dmFrom(OTHER_JID))));
+    }
+
+    @Test
+    void dispatchDropsADirectMessageToAMainCloudBinding() {
+        withDisabledBindingOfMain(WhatsAppTransport.CLOUD_API, binding -> assertEquals(
+                List.of("Message from 15550006666 in 15550006666 (direct) dropped by access policy (main=true)"),
+                dispatched(binding, cloudDm(uniqueId(), "15550006666"))));
+    }
+
+    /** Runs {@code body} with a disabled {@code transport} binding of an agent {@code isMain()} reads as main. */
+    private static void withDisabledBindingOfMain(WhatsAppTransport transport,
+                                                  java.util.function.Consumer<WhatsAppBinding> body) {
         // "MAIN": isMain() is case-insensitive, findByName exact, so the provisioned main row is untouched.
         var agentId = Tx.run(() -> {
             var a = new Agent();
@@ -571,23 +617,19 @@ class WhatsAppInboundTest extends UnitTest {
             a.save();
             return a.id;
         });
-        var binding = Tx.run(() -> {
-            var b = new WhatsAppBinding();
-            b.transport = WhatsAppTransport.WHATSAPP_WEB;
-            b.agent = Agent.findById(agentId);
-            b.enabled = false;
-            b.save();
-            return b;
-        });
         try {
-            var logged = EventLogger.captureForTest(() -> WhatsAppInbound.dispatchMessage(binding, dmFrom(OTHER_JID)));
-            assertTrue(logged.stream().anyMatch(e -> e.message().contains("dropped by access policy")),
-                    logged.toString());
-            assertTrue(logged.stream().noneMatch(e -> e.message().startsWith("Message received")), logged.toString());
+            body.accept(Tx.run(() -> {
+                var b = new WhatsAppBinding();
+                b.transport = transport;
+                b.agent = Agent.findById(agentId);
+                b.enabled = false;
+                b.save();
+                return b;
+            }));
         } finally {
             Tx.run(() -> {
-                WhatsAppBinding b = WhatsAppBinding.findById(binding.id);
-                if (b != null) b.delete();
+                List<WhatsAppBinding> bindings = WhatsAppBinding.find("agent.id = ?1", agentId).fetch();
+                for (var b : bindings) b.delete();
                 Agent a = Agent.findById(agentId);
                 if (a != null) a.delete();
                 return null;
@@ -724,6 +766,35 @@ class WhatsAppInboundTest extends UnitTest {
 
             assertTrue(holder.join());
             assertEquals(List.of("Duplicate WhatsApp event " + id + " dropped"), racer.join());
+        });
+    }
+
+    /**
+     * A throw leaves the Cloud-API webhook's delivery unacknowledged, for Meta to redeliver; a duplicate is
+     * acknowledged.
+     */
+    @Test
+    void aDeliveryWhoseClaimFailsForAnotherReasonThrowsRatherThanDroppingAsADuplicate() {
+        withDisabledCloudBinding(binding -> {
+            var id = WhatsAppAcceptedMessageTest.overlongId("wamid.dispatch-");
+
+            var thrown = assertThrows(PersistenceException.class,
+                    () -> dispatched(binding, cloudDm(id, "15550008888")));
+
+            assertEquals(WhatsAppAcceptedMessageTest.VALUE_TOO_LONG, WhatsAppAcceptedMessageTest.sqlState(thrown),
+                    () -> "the database's own failure, not a doomed Tx.run: " + thrown);
+        });
+    }
+
+    @Test
+    void aReactionTakesTheReactionPathNotTheAccessPolicyOrMessagePath() {
+        withDisabledCloudBinding(binding -> {
+            // Text null, as both parsers build a reaction.
+            var reaction = new WhatsAppInboundMessage(uniqueId(), "15550007777", "15550007777",
+                    WhatsAppInboundMessage.CHAT_DIRECT, "PN-INBOUND", WhatsAppInboundMessage.MessageType.REACTION, null,
+                    null, new WhatsAppInboundMessage.Reaction("wamid.T", "👍"), List.of(), true, null, null);
+
+            assertEquals(List.of("Reaction 👍 on wamid.T from 15550007777"), dispatched(binding, reaction));
         });
     }
 

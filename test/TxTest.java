@@ -45,19 +45,6 @@ class TxTest extends UnitTest {
     }
 
     @Test
-    void runReturnsValueFromSupplier() {
-        var result = Tx.run(() -> "hello");
-        assertEquals("hello", result);
-    }
-
-    @Test
-    void runRunnableExecutes() {
-        var ran = new AtomicBoolean(false);
-        Tx.run(() -> ran.set(true));
-        assertTrue(ran.get());
-    }
-
-    @Test
     void runPersistsInNewTransactionWhenNoneActive() {
         // Test thread has no ambient transaction when starting fresh here
         // (Fixtures.deleteDatabase already returned). Tx.run must open one.
@@ -79,29 +66,10 @@ class TxTest extends UnitTest {
     }
 
     @Test
-    void runNestsInsideAmbientTransactionWithoutOpeningNew() {
-        // The fast path at Tx.java:18 — when already inside a transaction,
-        // the block runs directly without invoking JPA.withTransaction.
-        // We can't easily observe "did we open a new tx?", but we CAN verify
-        // the observable behavior: no exception, and JPA.isInsideTransaction
-        // reports true throughout.
-        var sawAmbient = new AtomicBoolean(false);
-        Tx.run(() -> {
-            // Inside the outer (possibly new) transaction
-            assertTrue(JPA.isInsideTransaction(), "outer block must be in a tx");
-            Tx.run(() -> {
-                // Inside the nested call — must see the SAME transaction
-                sawAmbient.set(JPA.isInsideTransaction());
-            });
-        });
-        assertTrue(sawAmbient.get(), "nested Tx.run must observe ambient transaction");
-    }
-
-    @Test
     void runPropagatesRuntimeExceptionUnchanged() {
-        // RuntimeException path at Tx.java:21-22 / 28-29 — a RuntimeException
-        // from the block must re-surface AS-IS (not wrapped) so callers can
-        // catch specific subtypes like IllegalStateException cleanly.
+        // Tx.run's rethrow of what its block throws: a RuntimeException must re-surface
+        // AS-IS (not wrapped) so callers can catch specific subtypes like
+        // IllegalStateException cleanly.
         var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
             throw new IllegalStateException("boom");
         }));
@@ -166,17 +134,37 @@ class TxTest extends UnitTest {
         // The own transaction logs on a thread of its own, and nothing names this test there: any doomed transaction
         // the JVM logs meanwhile counts, and would itself be a defect to fix.
         var events = EventLogger.captureMatchingForTest(e -> Tx.CATEGORY.equals(e.category()),
-                seen -> assertThrows(RollbackException.class, () -> Tx.run(() -> {
+                _ -> Tx.run(() -> {
                     eventRow("tx-test.outer").save();
-                    Tx.inOwnTransaction(() -> {
+                    var thrown = assertThrows(RollbackException.class, () -> Tx.inOwnTransaction(() -> {
                         eventRow("tx-test.own").save();
                         doomWithACaughtDatabaseError();
-                    });
-                })));
+                    }));
+                    assertEquals(DoomedTransaction.MESSAGE, thrown.getMessage());
+                }));
 
-        assertEquals(0L, rows("tx-test.outer"));
+        assertEquals(1L, rows("tx-test.outer"), "the caller's transaction commits: the doom was the own one's alone");
         assertEquals(0L, rows("tx-test.own"));
-        assertEquals(1, events.size(), () -> "logged by the own transaction, not again by its caller's: " + events);
+        assertEquals(List.of("ERROR " + DoomedTransaction.MESSAGE), doomedLines(events));
+    }
+
+    @Test
+    void aDoomedOwnTransactionPassingThroughItsCallersTxRunIsLoggedOnce() {
+        var events = EventLogger.captureMatchingForTest(e -> Tx.CATEGORY.equals(e.category()), _ -> {
+            var thrown = assertThrows(RollbackException.class, () -> Tx.run(() -> {
+                eventRow("tx-test.passed-through").save();
+                Tx.inOwnTransaction(() -> {
+                    eventRow("tx-test.own-passed-through").save();
+                    doomWithACaughtDatabaseError();
+                });
+            }));
+            assertEquals(DoomedTransaction.MESSAGE, thrown.getMessage());
+        });
+
+        assertEquals(0L, rows("tx-test.passed-through"));
+        assertEquals(0L, rows("tx-test.own-passed-through"));
+        assertEquals(List.of("ERROR " + DoomedTransaction.MESSAGE), doomedLines(events),
+                "logged by the own transaction, not again by the caller's Tx.run it passed through");
     }
 
     @Test

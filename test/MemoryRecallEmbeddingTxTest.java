@@ -1,44 +1,44 @@
 import agents.SystemPromptAssembler;
 import memory.JpaMemoryStore;
+import memory.MemoryStore;
 import memory.MemoryStoreFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.Tx;
 
+import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * JCLAW-960: the recall query's embedding is a blocking HTTP round-trip and must not run
- * with a pooled DB connection checked out.
+ * The three-argument recall, which embeds its query inside its caller's transaction, and the
+ * store's refusal to embed a blank query.
  *
- * <p>A turn recalls inside one {@code Tx.run}, {@code SystemPromptAssembler.recallForTurn}'s
- * (JF-1090), with {@code renderCoreMemories} having already issued {@code Memory.findCore}.
- * So the connection is checked out before recall's embedding call even starts. This is the read-path twin of the defect JCLAW-807
- * removed from the write path, and it violates the store's own written contract.
- *
- * <p>Both arms below run the SAME recall inside the SAME transaction shape. The only
- * difference is whether the embedding was precomputed outside it, so the control arm is
- * what proves the assertion can actually detect the defect.
+ * <p>An embedding is a blocking HTTP round-trip and must not run with a pooled DB connection
+ * checked out (JCLAW-960), so a turn embeds its message before its recall transaction opens and
+ * passes the embedding in: RecallBeforePrologueTest pins that on every turn path. The
+ * three-argument form, which the operator introspection and eval endpoints call, owns no such
+ * boundary and embeds inline.
  */
 class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
 
     private static final String FACT = "The operator keeps the NAS in the basement";
     private static final String QUERY = "where does the NAS live";
 
-    /** Embedder invocations, sampled around each transaction. */
-    private final AtomicInteger embedCalls = new AtomicInteger();
+    /** Whether each embedder call ran inside a transaction, in call order. */
+    private final List<Boolean> embedCalls = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setup() {
         LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
-        embedCalls.set(0);
+        embedCalls.clear();
         JpaMemoryStore.setEmbedderForTest(_ -> {
-            embedCalls.incrementAndGet();
+            embedCalls.add(JPA.isInsideTransaction());
             return new float[] {1f, 0f, 0f, 0f};
         });
         MemoryStoreFactory.setForTest(new JpaMemoryStore(true, false));
@@ -63,38 +63,14 @@ class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aPrecomputedQueryEmbeddingIsNotRegeneratedInsideTheRecallTransaction() {
-        var agent = seedAgentWithMemory();
-
-        // Production shape: embed FIRST, with no transaction open...
-        var queryEmbedding = MemoryStoreFactory.get().embedQuery(QUERY);
-        assertNotNull(queryEmbedding, "precondition: the store must produce a query embedding");
-
-        // ...then search and hydrate inside the transaction.
-        embedCalls.set(0);
-        var result = Tx.run(() -> SystemPromptAssembler.recall(agent, QUERY, Set.of(), queryEmbedding));
-
-        assertEquals(0, embedCalls.get(),
-                "the precomputed embedding must be used as-is — any call here is a blocking "
-                        + "HTTP round-trip made with a pooled connection checked out");
-        assertFalse(result.selected().isEmpty(), "recall must still return the seeded memory");
-    }
-
-    @Test
     void withoutAPrecomputedEmbeddingTheCallHappensInsideTheTransaction() {
-        // Control arm. This is the pre-960 behavior, still reachable through the three-arg
-        // recall — correct for the operator introspection and eval endpoints, which own no
-        // transaction boundary to hoist the call out of. Its value here is proving the
-        // assertion above is not vacuous.
         var agent = seedAgentWithMemory();
 
-        embedCalls.set(0);
+        embedCalls.clear();
         var result = Tx.run(() -> SystemPromptAssembler.recall(agent, QUERY, Set.of()));
 
-        assertEquals(1, embedCalls.get(),
-                "control: the three-arg form embeds inside the transaction, which is exactly "
-                        + "what the precomputed path exists to avoid");
-        assertFalse(result.selected().isEmpty(), "recall must still return the seeded memory");
+        assertEquals(List.of(true), embedCalls, "one embedding call, inside the caller's transaction");
+        assertEquals(List.of(FACT), result.selected().stream().map(MemoryStore.MemoryEntry::text).toList());
     }
 
     @Test
@@ -103,6 +79,6 @@ class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
         // same result a missing provider would have produced anyway.
         assertNull(MemoryStoreFactory.get().embedQuery(null));
         assertNull(MemoryStoreFactory.get().embedQuery("   "));
-        assertEquals(0, embedCalls.get(), "a blank query must not reach the provider");
+        assertEquals(List.of(), embedCalls, "a blank query must not reach the provider");
     }
 }
