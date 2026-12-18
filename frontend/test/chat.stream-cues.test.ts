@@ -7,6 +7,7 @@ import Chat from '~/pages/chat.vue'
 import { useChatQueue, type UseChatQueue } from '~/composables/useChatQueue'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, serveTurnStart, streamOn, type FakeEventSource } from './conversation-stream'
+import { until } from './until'
 
 // The SSE bus is mocked: what a test checks here reaches the page on the conversation stream alone (JF-208).
 const bus = vi.hoisted(() => ({
@@ -289,6 +290,7 @@ describe('Chat page — what the conversation stream cues', () => {
     const firstQueue = { busy: true, queueSize: 1, stoppable: true,
       pending: [{ text: 'queued in the first', attachmentNames: [], position: 1 }] }
     answer(firstQueue)
+    await until(() => component.text().includes('second conversation') && queueReads[6] === 1)
     for (let i = 0; i < 5; i++) await flushPromises()
 
     expect(component.text()).toContain('second conversation')
@@ -454,7 +456,7 @@ describe('Chat page — a send the server queues', () => {
     const rows = () => component.findAll('[data-testid="queued-message"]').map(r => r.find('.rounded-2xl').text())
     await vi.waitFor(() => expect(rows()).toHaveLength(1))
     answer()
-    for (let i = 0; i < 5; i++) await flushPromises()
+    await until(() => announcer(component).text() === 'Queued, position 1')
     return rows()
   }
 

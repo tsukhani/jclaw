@@ -7,6 +7,7 @@ import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/u
 import type { Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, FakeEventSource, openStreamsOn, serveTurnStart, streamOn } from './conversation-stream'
+import { until } from './until'
 
 /**
  * JF-202: the chat page renders every turn of the open conversation from its stream, the tab's own included — one
@@ -1116,7 +1117,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     rows.push(row(2, 'assistant', 'Done with the long job.'))
     stream.send({ type: 'complete', content: 'Done with the long job.' })
     await vi.waitFor(() => expect(progressLine(component).exists()).toBe(false))
-    for (let i = 0; i < 5; i++) await flushPromises()
+    await until(() => queuedRows(component).join() === 'and then this | Sending…')
     expect(queuedRows(component)).toEqual(['and then this | Sending…'])
 
     rows.push(row(3, 'user', 'and then this'))
