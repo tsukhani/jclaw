@@ -25,6 +25,7 @@ class GuardedTierCallersTest extends UnitTest {
             "mcp.transport.McpStreamableHttpTransport.listenClient",
             "services.BflModelCatalog.<init>",
             "services.ModelDiscoveryService.listAllModelIds",
+            "services.OpenRouterHosts.read",
             "services.imagegen.BflImageGenerationClient.<init>",
             "services.discovery.LlamaCppDiscoveryStrategy.fetchReasoningLevels",
             "services.discovery.LmStudioDiscoveryStrategy.fetchNative",
