@@ -7,6 +7,7 @@ import models.Conversation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
@@ -203,6 +204,52 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
                 "no conversation: the agent default");
         assertTrue(SystemPromptAssembler.assemble(agent, null, null, "web", null, new Conversation()).systemPrompt()
                 .contains(expected), "conversation without an override: the agent default");
+    }
+
+    @Test
+    void aNonServiceAgentsPromptStillNamesTheModelAndProvider() {
+        // JCLAW-1198: a conversation on an overridden model must be told which one it is.
+        var agent = newAgent("spa-env-owner");
+        var prompt = SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt();
+
+        assertEquals("## Environment\n- Agent name: spa-env-owner\n- Agent ID: " + agent.id
+                + "\n- Model: gpt-4.1\n- Provider: openrouter\n" + hostEnvironmentLines(),
+                environmentBlock(prompt), prompt);
+    }
+
+    @Test
+    void aServiceAgentsPromptDoesNotNameTheModelOrProvider() {
+        // JF-1247: a service agent faces customers, who are not told the model or provider it runs on.
+        var agent = AgentService.createServiceAgent("spa-env-service", "openrouter", "gpt-4.1", null, null);
+        var expected = "## Environment\n- Agent name: spa-env-service\n- Agent ID: " + agent.id + "\n"
+                + hostEnvironmentLines();
+        var overridden = new Conversation();
+        overridden.modelProviderOverride = "ollama-cloud";
+        overridden.modelIdOverride = "deepseek-v4-flash";
+
+        for (var prompt : List.of(
+                SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt(),
+                SystemPromptAssembler.assemble(agent, null, null, "web", null, overridden).systemPrompt())) {
+            assertEquals(expected, environmentBlock(prompt), prompt);
+            for (var id : List.of("gpt-4.1", "openrouter", "deepseek-v4-flash", "ollama-cloud")) {
+                assertFalse(prompt.contains(id), "the prompt names " + id + ": " + prompt);
+            }
+        }
+    }
+
+    private static String environmentBlock(String prompt) {
+        var start = prompt.indexOf("## Environment\n");
+        var runtime = prompt.indexOf("- Runtime: Java ", start);
+        return prompt.substring(start, prompt.indexOf('\n', runtime) + 1);
+    }
+
+    // The lines that name the build and the host, which no test can write as a constant.
+    private static String hostEnvironmentLines() {
+        return "- JClaw version: %s\n- Platform: %s (%s)\n- Runtime: Java %d\n".formatted(
+                Play.configuration.getProperty("application.version", "unknown"),
+                System.getProperty("os.name", "unknown").toLowerCase(),
+                System.getProperty("os.arch", "unknown"),
+                Runtime.version().feature());
     }
 
     @Test

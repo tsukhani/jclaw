@@ -854,8 +854,11 @@ public class SystemPromptAssembler {
         sb.append("\n## Environment\n");
         sb.append("- Agent name: %s\n".formatted(agent.name));
         sb.append("- Agent ID: %d\n".formatted(agent.id));
-        sb.append("- Model: %s\n".formatted(modelId));
-        sb.append("- Provider: %s\n".formatted(provider));
+        // A service agent faces customers, who are not told the model or provider it runs on (JF-1247).
+        if (!agent.serviceAgent) {
+            sb.append("- Model: %s\n".formatted(modelId));
+            sb.append("- Provider: %s\n".formatted(provider));
+        }
         sb.append("- JClaw version: %s\n".formatted(
                 Play.configuration != null ? Play.configuration.getProperty("application.version", UNKNOWN) : UNKNOWN));
         sb.append("- Platform: %s (%s)\n".formatted(
