@@ -9,7 +9,7 @@ import type { CloudUsage } from '~/types/api'
 /**
  * JCLAW-1449: Ollama Cloud's request history — the "Cloud usage" block on its Settings card. The
  * 7d reading is the one ollama.com returned on 2026-10-15, through the backend's
- * /api/router/usage/ollama-cloud shape.
+ * /api/router/usage/ollama-cloud shape. JF-1238: the same reading grouped by model.
  */
 const WEEK: CloudUsage = {
   provider: 'ollama-cloud',
@@ -24,8 +24,13 @@ const WEEK: CloudUsage = {
     ['2026-10-12', '2026-10-13', 457],
     ['2026-10-13', '2026-10-14', 1430],
     ['2026-10-14', '2026-10-15', 1533],
-  ].map(([from, until, n]) => ({ from: `${from}T00:00:00Z`, until: `${until}T00:00:00Z`, requestCount: n as number, partial: false }))
-    .concat([{ from: '2026-10-15T00:00:00Z', until: '2026-10-15T13:16:46.941696596Z', requestCount: 782, partial: true }]),
+  ].map(([from, until, n]) => ({ from: `${from}T00:00:00Z`, until: `${until}T00:00:00Z`, requestCount: n as number, partial: false, groups: [] }))
+    .concat([{ from: '2026-10-15T00:00:00Z', until: '2026-10-15T13:16:46.941696596Z', requestCount: 782, partial: true, groups: [] }]),
+  groups: [
+    { model: 'glm-5.4', requestCount: 5200, usageUsd: 14.2 },
+    { model: 'deepseek-v4.1-flash', requestCount: 3000, usageUsd: null },
+  ],
+  otherModelsRequestCount: 141,
 }
 
 const DAY: CloudUsage = {
@@ -34,13 +39,15 @@ const DAY: CloudUsage = {
   total: 120,
   fetchedAt: '2026-10-15T13:17:00Z',
   buckets: [
-    { from: '2026-10-15T11:00:00Z', until: '2026-10-15T12:00:00Z', requestCount: 100, partial: false },
-    { from: '2026-10-15T12:00:00Z', until: '2026-10-15T13:16:46Z', requestCount: 20, partial: true },
+    { from: '2026-10-15T11:00:00Z', until: '2026-10-15T12:00:00Z', requestCount: 100, partial: false, groups: [] },
+    { from: '2026-10-15T12:00:00Z', until: '2026-10-15T13:16:46Z', requestCount: 20, partial: true, groups: [] },
   ],
+  groups: [{ model: 'kimi-k3', requestCount: 120, usageUsd: 0.4 }],
+  otherModelsRequestCount: 0,
 }
 
 function empty(range: string): CloudUsage {
-  return { provider: 'ollama-cloud', range, total: 0, buckets: [], fetchedAt: null }
+  return { provider: 'ollama-cloud', range, total: 0, buckets: [], groups: [], otherModelsRequestCount: 0, fetchedAt: null }
 }
 
 let readings: Record<string, CloudUsage>
@@ -126,6 +133,31 @@ describe('Cloud usage block (Settings → LLM Providers → Ollama Cloud)', () =
     await alert.find('button').trigger('click')
     await vi.waitFor(() => expect(c.find('[data-testid="ollama-cloud-usage-total"]').exists()).toBe(true))
     expect(requested).toEqual(['7d', '7d'])
+  })
+
+  it('lists the range\'s requests by model in ollama.com\'s order, then the other models together', async () => {
+    const c = await mountSuspended(OllamaCloudUsage)
+    await flushPromises()
+    const models = c.find('[data-testid="ollama-cloud-usage-models"]')
+    const cells = models.findAll('.grid > span').map(s => s.text())
+    expect(cells).toEqual(['glm-5.4', '5,200', 'deepseek-v4.1-flash', '3,000', 'Other models', '141'])
+  })
+
+  it('lists the models of the range the selector names, with no other-models row when there are none', async () => {
+    const c = await mountSuspended(OllamaCloudUsage)
+    await flushPromises()
+    await c.findAll('button').find(b => b.text() === '24h')!.trigger('click')
+    await vi.waitFor(() => expect(c.find('[data-testid="ollama-cloud-usage-total"]').text()).toBe('Total 120 requests'))
+    const cells = c.find('[data-testid="ollama-cloud-usage-models"]').findAll('.grid > span').map(s => s.text())
+    expect(cells).toEqual(['kimi-k3', '120'])
+  })
+
+  it('shows no model list for a reading without groups', async () => {
+    readings['7d'] = { ...WEEK, groups: [], otherModelsRequestCount: 0 }
+    const c = await mountSuspended(OllamaCloudUsage)
+    await flushPromises()
+    expect(c.find('[data-testid="ollama-cloud-usage-total"]').text()).toBe('Total 8,341 requests')
+    expect(c.find('[data-testid="ollama-cloud-usage-models"]').exists()).toBe(false)
   })
 
   it('offers a retry when the request itself fails', async () => {

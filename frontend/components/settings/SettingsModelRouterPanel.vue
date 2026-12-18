@@ -9,29 +9,13 @@ import {
   PencilIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import type { LayaDecisionStatus, OllamaDecisionStatus } from '~/types/api'
+import type { LayaDecisionStatus, OllamaDecisionStatus, RouterStatus } from '~/types/api'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 import { ROUTE_CLASS_LABELS } from '~/utils/model-route'
 
 interface RouterCandidate {
   provider: string
   model: string
-}
-
-interface ProviderUsage {
-  provider: string
-  prepaid: boolean
-  usageSource: boolean
-  windows: Record<string, number>
-  fetchedAt: string | null
-}
-
-interface RouterStatus {
-  available: boolean
-  downshiftAt: number
-  exhaustedAt: number
-  providers: ProviderUsage[]
-  unavailable: Record<string, string>
 }
 
 const CLASS_HELP: Record<string, string> = {

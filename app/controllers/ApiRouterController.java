@@ -17,6 +17,7 @@ import play.mvc.With;
 import services.ConfigService;
 import utils.ApiResponses;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -40,9 +41,12 @@ public class ApiRouterController extends Controller {
     /**
      * @param usageSource whether JClaw can read this provider's quota; without it only failed calls tell
      * @param windows     used fraction per quota window, empty when unknown
+     * @param resetsAt    when each window resets, for the windows whose reset the provider reported
+     * @param credit      the plan's credit balances, null when it reported none
      */
     public record ProviderUsage(String provider, boolean prepaid, boolean usageSource,
-                                Map<String, Double> windows, @Nullable String fetchedAt) {}
+                                Map<String, Double> windows, Map<String, Instant> resetsAt,
+                                SubscriptionUsage.@Nullable Credit credit, @Nullable String fetchedAt) {}
 
     /**
      * @param unavailable     providers or models a quota failure has benched, with the time each returns
@@ -53,27 +57,37 @@ public class ApiRouterController extends Controller {
                                        List<ProviderUsage> providers, Map<String, String> unavailable,
                                        ClassifierHealth.@Nullable Alert classifierAlert) {}
 
-    /** @param partial true for the span still running, the newest */
-    public record UsageBucket(String from, String until, long requestCount, boolean partial) {}
+    /**
+     * @param partial true for the span still running, the newest
+     * @param groups  the span's requests by model, among the models {@link CloudUsageResponse#groups} names
+     */
+    public record UsageBucket(String from, String until, long requestCount, boolean partial,
+                              List<SubscriptionUsage.Group> groups) {}
 
     /**
-     * @param range     the span the counts cover: {@code 24h}, {@code 7d} or {@code 30d}
-     * @param buckets   request counts over it, oldest first; empty when {@code fetchedAt} is null
-     * @param fetchedAt when ollama.com answered, at most a minute ago; null when there is no such reading
+     * @param range                   the span the counts cover: {@code 24h}, {@code 7d} or {@code 30d}
+     * @param buckets                 request counts over it, oldest first; empty when {@code fetchedAt} is null
+     * @param groups                  requests by model over the span, the ten most used at most, in ollama.com's order
+     * @param otherModelsRequestCount requests by the models beyond {@code groups}
+     * @param fetchedAt               when ollama.com answered, at most a minute ago; null when there is no such reading
      */
     public record CloudUsageResponse(String provider, String range, long total, List<UsageBucket> buckets,
+                                     List<SubscriptionUsage.Group> groups, long otherModelsRequestCount,
                                      @Nullable String fetchedAt) {
 
         /** {@code usage} as the wire shape; a null {@code usage} is the empty reading for {@code requested}. */
         public static CloudUsageResponse of(String provider, SubscriptionUsage.Range requested,
                                             SubscriptionUsage.@Nullable Snapshot usage) {
-            if (usage == null) return new CloudUsageResponse(provider, requested.param, 0, List.of(), null);
+            if (usage == null) {
+                return new CloudUsageResponse(provider, requested.param, 0, List.of(), List.of(), 0, null);
+            }
             var buckets = usage.buckets().stream()
-                    .map(b -> new UsageBucket(b.from().toString(), b.until().toString(), b.requestCount(), b.partial()))
+                    .map(b -> new UsageBucket(b.from().toString(), b.until().toString(), b.requestCount(), b.partial(),
+                            b.groups()))
                     .toList();
             var reported = usage.range();
             return new CloudUsageResponse(provider, reported != null ? reported : requested.param, usage.total(),
-                    buckets, usage.fetchedAt().toString());
+                    buckets, usage.groups(), usage.otherModelsRequestCount(), usage.fetchedAt().toString());
         }
     }
 
@@ -81,7 +95,8 @@ public class ApiRouterController extends Controller {
 
     /**
      * GET /api/router/status — whether the router can serve, its thresholds, and the usage of every
-     * provider its lists name. Fetches a stale usage reading before answering, so the page shows
+     * provider its lists name, then of every other provider with a usage source, which Settings > LLM
+     * Providers shows on its card. Fetches a stale usage reading before answering, so the page shows
      * what the next routed turn will act on.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = RouterStatusResponse.class)))
@@ -95,6 +110,9 @@ public class ApiRouterController extends Controller {
         for (var taskClass : TaskClass.values()) {
             policy.classes().getOrDefault(taskClass, List.of()).forEach(c -> names.add(c.provider()));
         }
+        for (var provider : ProviderRegistry.listAll()) {
+            if (SubscriptionUsage.hasUsageSource(provider.config())) names.add(provider.config().name());
+        }
         var providers = new ArrayList<ProviderUsage>();
         for (var name : names) {
             var provider = ProviderRegistry.get(name);
@@ -102,8 +120,8 @@ public class ApiRouterController extends Controller {
             var config = provider.config();
             var usage = SubscriptionUsage.fresh(config);
             providers.add(new ProviderUsage(name, ModelRouter.isPrepaid(config), SubscriptionUsage.hasUsageSource(config),
-                    usage != null ? usage.windows() : Map.of(),
-                    usage != null ? usage.fetchedAt().toString() : null));
+                    usage != null ? usage.windows() : Map.of(), usage != null ? usage.resetsAt() : Map.of(),
+                    usage != null ? usage.credit() : null, usage != null ? usage.fetchedAt().toString() : null));
         }
         var unavailable = new LinkedHashMap<String, String>();
         SubscriptionUsage.unavailableMarks().forEach((k, until) -> unavailable.put(k, until.toString()));
@@ -115,11 +133,11 @@ public class ApiRouterController extends Controller {
 
     /**
      * GET /api/router/usage/ollama-cloud?range=24h|7d|30d — Ollama Cloud's request counts over the
-     * range, from the cache the router reads (JCLAW-1449). A missing key, a refused or failed read and
-     * an unknown body all answer 200 with an empty reading whose {@code fetchedAt} is null.
+     * range, in total and by model, from the cache the router reads (JCLAW-1449). A missing key, a refused
+     * or failed read and an unknown body all answer 200 with an empty reading whose {@code fetchedAt} is null.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = CloudUsageResponse.class)))
-    @Operation(summary = "Ollama Cloud request counts over the last 24 hours, 7 days or 30 days")
+    @Operation(summary = "Ollama Cloud request counts, in total and by model, over the last 24 hours, 7 days or 30 days")
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): the instance's usage of a subscription")
     public static void ollamaCloudUsage(@Nullable String range) {
         RequestPrincipal.requireOperatorOrMain(READ_ROUTER);

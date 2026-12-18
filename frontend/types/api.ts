@@ -1559,12 +1559,21 @@ export interface Breaker {
 /** A history span `GET /api/router/usage/ollama-cloud` accepts (JCLAW-1449). */
 export type CloudUsageRange = '24h' | '7d' | '30d'
 
+/** One model's requests over a span (JF-1238). */
+export interface CloudUsageGroup {
+  model: string
+  requestCount: number
+  /** Null for a legacy plan's requests, which carry counts only. */
+  usageUsd: number | null
+}
+
 export interface CloudUsageBucket {
   from: string
   until: string
   requestCount: number
   /** True for the newest span, still running. */
   partial: boolean
+  groups: CloudUsageGroup[]
 }
 
 /** Ollama Cloud's request counts over one range, as `GET /api/router/usage/ollama-cloud` reports them. */
@@ -1574,8 +1583,48 @@ export interface CloudUsage {
   total: number
   /** Oldest first; empty when `fetchedAt` is null. */
   buckets: CloudUsageBucket[]
+  /** The most-used models over the range, ten at most, in ollama.com's order. */
+  groups: CloudUsageGroup[]
+  /** Requests by the models beyond `groups`. */
+  otherModelsRequestCount: number
   /** Null when there is no reading under a minute old: no key, or ollama.com refused or did not answer. */
   fetchedAt: string | null
+}
+
+/** A plan's credit, as ollama.com's `/api/balance` reports it; each figure null when the plan does not report it. */
+export interface RouterProviderCredit {
+  /** Included credit left this period. */
+  includedUsd: number | null
+  /** Included credit for the whole period. */
+  allowanceUsd: number | null
+  periodFrom: string | null
+  /** End of the included period, exclusive. */
+  periodUntil: string | null
+  /** Purchased credit left, unexpired only. */
+  purchasedUsd: number | null
+}
+
+/** One provider's quota, as `GET /api/router/status` reports it. */
+export interface RouterProviderUsage {
+  provider: string
+  prepaid: boolean
+  /** Whether JClaw can read this provider's quota; without it only failed calls tell. */
+  usageSource: boolean
+  /** Used fraction of each quota window, 0 to 1, keyed by window name; empty when unknown. */
+  windows: Record<string, number>
+  /** When each window resets, for the windows whose reset the provider reported. */
+  resetsAt: Record<string, string>
+  credit: RouterProviderCredit | null
+  fetchedAt: string | null
+}
+
+export interface RouterStatus {
+  available: boolean
+  downshiftAt: number
+  exhaustedAt: number
+  /** The providers the router's lists name, then every other provider with a usage source. */
+  providers: RouterProviderUsage[]
+  unavailable: Record<string, string>
 }
 
 /**

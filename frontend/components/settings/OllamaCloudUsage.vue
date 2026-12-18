@@ -126,5 +126,28 @@ function count(n: number): string {
         </span>
       </template>
     </div>
+    <div
+      v-if="reading && reading.groups.length"
+      class="mt-3"
+      data-testid="ollama-cloud-usage-models"
+    >
+      <span class="text-xs font-mono text-fg-muted">Requests by model</span>
+      <div class="mt-1 grid items-center gap-x-3 gap-y-1 text-xs grid-cols-[minmax(0,1fr)_auto]">
+        <template
+          v-for="g in reading.groups"
+          :key="g.model"
+        >
+          <span
+            class="font-mono text-fg-primary truncate"
+            :title="g.model"
+          >{{ g.model }}</span>
+          <span class="font-mono text-fg-primary tabular-nums text-right">{{ count(g.requestCount) }}</span>
+        </template>
+        <template v-if="reading.otherModelsRequestCount > 0">
+          <span class="text-fg-muted">Other models</span>
+          <span class="font-mono text-fg-primary tabular-nums text-right">{{ count(reading.otherModelsRequestCount) }}</span>
+        </template>
+      </div>
+    </div>
   </div>
 </template>

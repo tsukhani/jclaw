@@ -20,6 +20,7 @@ import {
 import { isDeclaredToolIncapable, isLocalProvider } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
 import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
+import OllamaCloudQuota from './OllamaCloudQuota.vue'
 import OllamaCloudUsage from './OllamaCloudUsage.vue'
 import SettingsConfigField from './SettingsConfigField.vue'
 
@@ -1248,6 +1249,10 @@ const groupedProviders = computed(() => {
               />
             </button>
           </div>
+          <OllamaCloudQuota
+            v-if="showsCloudUsage(name)"
+            :provider="name"
+          />
           <OllamaCloudUsage v-if="showsCloudUsage(name)" />
         </div>
 

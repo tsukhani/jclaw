@@ -2,12 +2,15 @@ import llm.LlmProvider.LlmException;
 import llm.LlmTypes.ProviderConfig;
 import llm.ProviderRegistry;
 import llm.routing.SubscriptionUsage;
+import llm.routing.SubscriptionUsage.Credit;
+import llm.routing.SubscriptionUsage.Group;
 import llm.routing.SubscriptionUsage.Range;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -36,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * JCLAW-1222: reading Ollama Cloud's quota windows, and benching what fails for exhausted credit.
  * JCLAW-1449: reading the request history the same endpoint answers with since the windows went.
+ * JF-1238: reading the windows, their resets and the credit from {@code /api/balance}, and the history by model.
  */
 class SubscriptionUsageTest extends UnitTest {
 
@@ -58,6 +63,36 @@ class SubscriptionUsageTest extends UnitTest {
             {"from":"2026-10-13T00:00:00Z","until":"2026-10-14T00:00:00Z","request_count":1430},\
             {"from":"2026-10-14T00:00:00Z","until":"2026-10-15T00:00:00Z","request_count":1533},\
             {"from":"2026-10-15T00:00:00Z","until":"2026-10-15T13:16:46.941696596Z","partial":true,"request_count":782}]}""";
+
+    /**
+     * The shape ollama.com documents for a plan with session and weekly limits, at the figures its settings
+     * page showed on 2026-12-18: 45.4% and 75.3% used.
+     */
+    private static final String LEGACY_BALANCE = """
+            {"included":{"session":{"remaining_percent":54.6,"resets_at":"2026-12-17T19:30:00Z"},\
+            "weekly":{"remaining_percent":24.7,"resets_at":"2026-12-21T00:00:00Z"}},"purchased":{"balance_usd":0}}""";
+
+    /** The shape ollama.com documents for a monthly plan: credit, and no windows. */
+    private static final String MONTHLY_BALANCE = """
+            {"included":{"balance_usd":72.5,"allowance_usd":100,\
+            "period":{"from":"2026-12-01T00:00:00Z","until":"2027-01-01T00:00:00Z"}},"purchased":{"balance_usd":25}}""";
+
+    /** A 7d read in the shape ollama.com documents for {@code group_by=model}, with two malformed groups. */
+    private static final String GROUPED_WEEK = """
+            {"range":"7d","scope":"self","granularity":"day","group_by":"model",\
+            "from":"2026-12-11T00:00:00Z","until":"2026-12-18T09:00:00Z",\
+            "totals":{"request_count":1200,"usage_usd":3.5,"groups":[\
+            {"model":"glm-5.4","request_count":700,"usage_usd":2.1},\
+            {"model":"deepseek-v4.1-flash","request_count":450},{"model":7,"request_count":3},{"model":"no-count"}],\
+            "remainder":{"request_count":50,"usage_usd":0.1}},"buckets":[\
+            {"from":"2026-12-17T00:00:00Z","until":"2026-12-18T00:00:00Z","request_count":900,"groups":[\
+            {"model":"glm-5.4","request_count":500,"usage_usd":1.5},{"model":"deepseek-v4.1-flash","request_count":400}]},\
+            {"from":"2026-12-18T00:00:00Z","until":"2026-12-18T09:00:00Z","partial":true,"request_count":0,"groups":[]}]}""";
+
+    private static final String BALANCE = "https://ollama.com/api/balance Bearer sk-secret";
+    private static final String WEEK = "https://ollama.com/api/usage?range=7d&group_by=model Bearer sk-secret";
+    private static final String DAY = "https://ollama.com/api/usage?range=24h&group_by=model Bearer sk-secret";
+    private static final String MONTH = "https://ollama.com/api/usage?range=30d&group_by=model Bearer sk-secret";
 
     private static final String GUARD_OFF = "budget guard is off";
 
@@ -111,28 +146,192 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void refreshReadsTheUsageEndpointWithTheProviderKey() {
+    void theRoutersReadTurnsTheBalancesRemainingPercentsIntoUsedWindowsWithTheirResets() {
         var seen = new CopyOnWriteArrayList<String>();
-        var snapshot = HttpFactories.callWith(canned(200, LIVE_BODY, seen), () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var snapshot = HttpFactories.callWith(routed(LEGACY_BALANCE, HISTORY_BODY, seen),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         assertNotNull(snapshot);
-        assertEquals(0.631, snapshot.pressure(), 1e-9);
+        assertEquals(List.of(BALANCE, WEEK), seen, "the balance, then the 7d history whose limits would win");
+        assertEquals(2, snapshot.windows().size());
+        assertEquals(0.454, snapshot.windows().get("session"), 1e-9);
+        assertEquals(0.753, snapshot.windows().get("weekly"), 1e-9);
+        assertEquals(0.753, snapshot.pressure(), 1e-9);
         assertEquals("weekly", snapshot.fullestWindow());
-        assertEquals(List.of("https://ollama.com/api/usage Bearer sk-secret"), seen);
+        assertEquals(Map.of("session", Instant.parse("2026-12-17T19:30:00Z"), "weekly", Instant.parse("2026-12-21T00:00:00Z")),
+                snapshot.resetsAt());
+        assertEquals(new Credit(null, null, null, null, 0.0), snapshot.credit(), "a plan with windows reports its purchased credit only");
         assertSame(snapshot, SubscriptionUsage.snapshots().get(provider), "the reading is kept for routing");
     }
 
     @Test
+    void theUsedFractionIsTheRemainderTakenFromOneHundredOverOneHundredClampedToTheUnitRange() {
+        var remainingToUsed = new double[][] {{0, 1}, {50, 0.5}, {100, 0}, {99.9, 0.001}, {100.1, 0}, {120, 0}, {-5, 1}};
+        for (var c : remainingToUsed) {
+            SubscriptionUsage.clearForTest(provider);
+            var body = "{\"included\":{\"session\":{\"remaining_percent\":" + c[0] + "}},\"purchased\":{\"balance_usd\":0}}";
+            var snapshot = HttpFactories.callWith(routed(body, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                    () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+            assertNotNull(snapshot, () -> "remaining " + c[0]);
+            assertEquals(c[1], snapshot.windows().get("session"), 1e-9, () -> "remaining " + c[0]);
+        }
+    }
+
+    @Test
+    void aWindowWithoutANumericRemainingPercentIsNoWindowAndAnUnreadableResetIsDropped() {
+        var body = "{\"included\":{\"session\":{\"remaining_percent\":\"54%\",\"resets_at\":\"2026-12-17T19:30:00Z\"},"
+                + "\"weekly\":{\"remaining_percent\":24.7,\"resets_at\":\"next Sunday\"}},\"purchased\":{}}";
+        var snapshot = HttpFactories.callWith(routed(body, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        assertNotNull(snapshot);
+        assertEquals(java.util.Set.of("weekly"), snapshot.windows().keySet());
+        assertEquals(0.753, snapshot.windows().get("weekly"), 1e-9);
+        assertEquals(Map.of(), snapshot.resetsAt());
+        assertNull(snapshot.credit(), "an empty purchased object is no credit");
+    }
+
+    @Test
+    void aMonthlyPlanCarriesItsCreditAndNoWindowsSoTheGuardIsOff() {
+        var snapshot = new AtomicReference<SubscriptionUsage.Snapshot>();
+        var events = EventLogger.captureForTest(() -> snapshot.set(HttpFactories.callWith(
+                routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud()))));
+        assertNotNull(snapshot.get());
+        assertEquals(Map.of(), snapshot.get().windows());
+        assertEquals(0.0, snapshot.get().pressure(), 1e-9);
+        assertEquals(Map.of(), snapshot.get().resetsAt());
+        assertEquals(new Credit(72.5, 100.0, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), 25.0),
+                snapshot.get().credit());
+        assertEquals(1, events.stream().filter(e -> e.message().contains(GUARD_OFF)).count(), events::toString);
+    }
+
+    @Test
+    void limitsInTheUsageBodyWinOverTheBalancesWindows() {
+        var usage = "{\"limits\":{\"weekly\":{\"usage\":0.8}},\"range\":\"7d\",\"buckets\":["
+                + "{\"from\":\"2026-12-17T00:00:00Z\",\"until\":\"2026-12-18T00:00:00Z\",\"request_count\":5}]}";
+        var snapshot = HttpFactories.callWith(routed(LEGACY_BALANCE, usage, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        assertNotNull(snapshot);
+        assertEquals(Map.of("weekly", 0.8), snapshot.windows());
+        assertEquals(Map.of("weekly", Instant.parse("2026-12-21T00:00:00Z")), snapshot.resetsAt(),
+                "a reset is kept only for a window the reading has");
+        assertEquals(new Credit(null, null, null, null, 0.0), snapshot.credit());
+    }
+
+    @Test
     void aFailedRefreshKeepsTheLastGoodReading() {
-        HttpFactories.callWith(canned(200, LIVE_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        HttpFactories.callWith(routed(LEGACY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         var failed = HttpFactories.callWith(canned(404, "not found", new CopyOnWriteArrayList<>()),
                 () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         assertNull(failed);
-        assertEquals(0.631, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
+        assertEquals(0.753, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
+    }
+
+    @Test
+    void aFailedBalanceWithNoLimitsInTheWeekLeavesTheLastReadingAndWarnsOnce() {
+        HttpFactories.callWith(routed(LEGACY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var first = SubscriptionUsage.snapshots().get(provider);
+        var failing = routed(Map.of("/api/balance", new Reply(503, "{\"error\":\"unavailable\"}", null),
+                "/api/usage", Reply.ok(HISTORY_BODY)), new CopyOnWriteArrayList<>());
+        var events = EventLogger.captureForTest(() -> {
+            assertNull(HttpFactories.callWith(failing, () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+            assertNull(HttpFactories.callWith(failing, () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        });
+        assertSame(first, SubscriptionUsage.snapshots().get(provider));
+        var warnings = events.stream().filter(e -> "WARN".equals(e.level())).toList();
+        assertEquals(1, warnings.size(), events::toString);
+        assertEquals("Could not read the balance for provider '" + provider + "' (HTTP 503); its budget guard is blind until it can",
+                warnings.getFirst().message());
+    }
+
+    @Test
+    void aFailedWeekReadStillLetsTheBalanceFeedTheGuard() {
+        var client = routed(Map.of("/api/balance", Reply.ok(LEGACY_BALANCE), "/api/usage", new Reply(500, "oops", null)),
+                new CopyOnWriteArrayList<>());
+        var snapshot = new AtomicReference<SubscriptionUsage.Snapshot>();
+        var events = EventLogger.captureForTest(() -> snapshot.set(
+                HttpFactories.callWith(client, () -> SubscriptionUsage.refreshNow(ollamaCloud()))));
+        assertNotNull(snapshot.get());
+        assertEquals(0.753, snapshot.get().pressure(), 1e-9);
+        var warnings = events.stream().filter(e -> "WARN".equals(e.level())).toList();
+        assertEquals(List.of("Could not read the 7d request history for provider '" + provider + "' (HTTP 500)"),
+                warnings.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void anUnknownBalanceShapeWarnsOnceAndLeavesTheLastReading() {
+        HttpFactories.callWith(routed(LEGACY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var first = SubscriptionUsage.snapshots().get(provider);
+        var events = EventLogger.captureForTest(() -> {
+            for (var body : List.of("{\"hello\":\"world\"}", "{\"included\":{},\"purchased\":{}}", "[]", "not json")) {
+                assertNull(HttpFactories.callWith(routed(body, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                        () -> SubscriptionUsage.refreshNow(ollamaCloud())), body);
+            }
+        });
+        assertSame(first, SubscriptionUsage.snapshots().get(provider));
+        assertEquals(1, events.stream().filter(e -> "WARN".equals(e.level())).count(), events::toString);
+    }
+
+    @Test
+    void aTooManyRequestsReplyStopsEveryReadOfTheProviderUntilItsRetryAfter() {
+        var seen = new CopyOnWriteArrayList<String>();
+        var limited = routed(Map.of("/api/balance", new Reply(429, "{\"error\":\"too many requests\"}", "120"),
+                "/api/usage", Reply.ok(HISTORY_BODY)), seen);
+        var start = AppClock.now();
+        var events = EventLogger.captureForTest(() -> readRouterAt(start, limited));
+        assertEquals(List.of(BALANCE), seen, "the 7d read waits too: ollama.com's limit is per account");
+        assertEquals(1, events.stream().filter(e -> "WARN".equals(e.level()) && e.message().contains("HTTP 429")).count(),
+                events::toString);
+
+        var ok = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
+        var justBefore = start.plusSeconds(119);
+        assertNull(readRouterAt(justBefore, ok));
+        assertNull(rangeAt(Range.WEEK, justBefore, ok));
+        assertNull(rangeAt(Range.DAY, justBefore, ok));
+        assertEquals(List.of(BALANCE), seen, () -> "nothing is asked before the Retry-After: " + seen);
+
+        var after = readRouterAt(start.plusSeconds(121), ok);
+        assertNotNull(after);
+        assertEquals(List.of(BALANCE, BALANCE, WEEK), seen);
+    }
+
+    @Test
+    void aRetryAfterMissingOrUnreadableWaitsAMinuteAndOneTooLongWaitsAnHourAtMost() {
+        record Case(@Nullable String header, Duration backoff) {}
+        for (var c : List.of(new Case(null, Duration.ofSeconds(60)), new Case("Wed, 21 Dec 2026 07:28:00 GMT", Duration.ofSeconds(60)),
+                new Case("0", Duration.ofSeconds(1)), new Case("999999", Duration.ofHours(1)))) {
+            SubscriptionUsage.clearForTest(provider);
+            var start = AppClock.now();
+            rangeAt(Range.DAY, start, routed(Map.of("/api/usage", new Reply(429, "slow down", c.header())), new CopyOnWriteArrayList<>()));
+            var seen = new CopyOnWriteArrayList<String>();
+            var ok = canned(200, HISTORY_BODY, seen);
+            assertNull(rangeAt(Range.MONTH, start.plus(c.backoff()).minusMillis(1), ok), () -> String.valueOf(c));
+            assertEquals(List.of(), seen, () -> c + " is still waiting");
+            assertNotNull(rangeAt(Range.MONTH, start.plus(c.backoff()).plusMillis(1), ok), () -> String.valueOf(c));
+            assertEquals(List.of(MONTH), seen, () -> c + " has passed");
+        }
+    }
+
+    @Test
+    void aHistoryReadAsksForItsRangeGroupedByModelAndKeepsTheGroupsOfTheTotalAndEachBucket() {
+        var seen = new CopyOnWriteArrayList<String>();
+        var snapshot = rangeAt(Range.WEEK, AppClock.now(), canned(200, GROUPED_WEEK, seen));
+        assertNotNull(snapshot);
+        assertEquals(List.of(WEEK), seen);
+        assertEquals(1200, snapshot.total());
+        assertEquals(List.of(new Group("glm-5.4", 700, 2.1), new Group("deepseek-v4.1-flash", 450, null)), snapshot.groups(),
+                "a group without a model name or a count is skipped; one without a cost has none");
+        assertEquals(50, snapshot.otherModelsRequestCount());
+        assertEquals(List.of(new Group("glm-5.4", 500, 1.5), new Group("deepseek-v4.1-flash", 400, null)),
+                snapshot.buckets().getFirst().groups());
+        assertEquals(List.of(), snapshot.buckets().getLast().groups());
+        assertTrue(snapshot.buckets().getLast().partial());
     }
 
     @Test
     void freshDoesNotRefetchInsideTheTtl() {
-        SubscriptionUsage.putSnapshotForTest(provider, java.util.Map.of("weekly", 0.4));
+        SubscriptionUsage.putSnapshotForTest(provider, Map.of("weekly", 0.4));
         var seen = new CopyOnWriteArrayList<String>();
         var snapshot = HttpFactories.callWith(canned(200, LIVE_BODY, seen), () -> SubscriptionUsage.fresh(ollamaCloud()));
         assertEquals(0.4, snapshot.pressure(), 1e-9);
@@ -142,11 +341,12 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void theRescopedResponseParsesIntoItsRequestHistory() {
         var seen = new CopyOnWriteArrayList<String>();
-        var snapshot = HttpFactories.callWith(canned(200, HISTORY_BODY, seen), () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var snapshot = rangeAt(Range.WEEK, AppClock.now(), canned(200, HISTORY_BODY, seen));
         assertNotNull(snapshot);
-        assertEquals(List.of("https://ollama.com/api/usage Bearer sk-secret"), seen, "the router's own read is unchanged");
+        assertEquals(List.of(WEEK), seen);
         assertTrue(snapshot.windows().isEmpty());
-        assertEquals(0.0, snapshot.pressure(), 1e-9, "no windows, so no pressure: the guard cannot fire");
+        assertEquals(List.of(), snapshot.groups(), "a body read before group_by has no groups");
+        assertEquals(0, snapshot.otherModelsRequestCount());
         assertEquals("7d", snapshot.range());
         assertEquals(8341, snapshot.total());
         assertEquals(8, snapshot.buckets().size());
@@ -162,11 +362,10 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void aBodyCarryingLimitsStillFeedsTheGuardBesideItsHistory() {
+    void aUsageBodyCarryingLimitsKeepsThemBesideItsHistory() {
         var body = "{\"limits\":{\"weekly\":{\"usage\":0.8}},\"range\":\"24h\",\"buckets\":["
                 + "{\"from\":\"2026-10-15T12:00:00Z\",\"until\":\"2026-10-15T13:00:00Z\",\"request_count\":5}]}";
-        var snapshot = HttpFactories.callWith(canned(200, body, new CopyOnWriteArrayList<>()),
-                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var snapshot = rangeAt(Range.DAY, AppClock.now(), canned(200, body, new CopyOnWriteArrayList<>()));
         assertNotNull(snapshot);
         assertEquals(0.8, snapshot.pressure(), 1e-9);
         assertEquals("weekly", snapshot.fullestWindow());
@@ -188,22 +387,19 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void eachRangeIsItsOwnCacheEntryOnTheSameMinute() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = canned(200, HISTORY_BODY, seen);
+        var client = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
         HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.DAY));
         HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.DAY));
         HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.MONTH));
         HttpFactories.callWith(client, () -> SubscriptionUsage.fresh(ollamaCloud()));
-        assertEquals(List.of(
-                "https://ollama.com/api/usage?range=24h Bearer sk-secret",
-                "https://ollama.com/api/usage?range=30d Bearer sk-secret",
-                "https://ollama.com/api/usage Bearer sk-secret"), seen, "a range read inside its minute is served from the cache");
+        assertEquals(List.of(DAY, MONTH, BALANCE, WEEK), seen, "a range read inside its minute is served from the cache");
 
         var later = Clock.fixed(AppClock.now().plus(Duration.ofSeconds(61)), ZoneOffset.UTC);
         var reread = AppClock.callWith(later,
                 () -> HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.DAY)));
         assertNotNull(reread);
-        assertEquals("https://ollama.com/api/usage?range=24h Bearer sk-secret", seen.getLast());
-        assertEquals(4, seen.size(), "a minute on, the range is read again");
+        assertEquals(DAY, seen.getLast());
+        assertEquals(5, seen.size(), "a minute on, the range is read again");
     }
 
     @Test
@@ -220,7 +416,7 @@ class SubscriptionUsageTest extends UnitTest {
     void readingsWithoutLimitsWarnOncePerProcessAndTheirReturnIsLogged() {
         var events = EventLogger.captureForTest(() -> {
             for (var i = 0; i < 3; i++) {
-                HttpFactories.callWith(canned(200, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                HttpFactories.callWith(routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                         () -> SubscriptionUsage.refreshNow(ollamaCloud()));
             }
         });
@@ -230,14 +426,14 @@ class SubscriptionUsageTest extends UnitTest {
         assertTrue(warnings.getFirst().message().contains(provider), warnings::toString);
         assertTrue(warnings.getFirst().message().contains("402 and 429"), warnings::toString);
 
-        var recovery = EventLogger.captureForTest(() -> HttpFactories.callWith(canned(200, LIVE_BODY, new CopyOnWriteArrayList<>()),
-                () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        var recovery = EventLogger.captureForTest(() -> HttpFactories.callWith(
+                routed(LEGACY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
         assertTrue(recovery.stream().anyMatch(e -> e.message().contains("budget guard is back on") && e.message().contains(provider)),
                 () -> "the windows' return is not hidden by the earlier warning: " + recovery);
-        assertEquals(0.631, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
+        assertEquals(0.753, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
 
-        var again = EventLogger.captureForTest(() -> HttpFactories.callWith(canned(200, HISTORY_BODY, new CopyOnWriteArrayList<>()),
-                () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        var again = EventLogger.captureForTest(() -> HttpFactories.callWith(
+                routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
         assertTrue(again.stream().noneMatch(e -> e.message().contains(GUARD_OFF)), () -> "once per process: " + again);
     }
 
@@ -319,8 +515,8 @@ class SubscriptionUsageTest extends UnitTest {
 
     @Test
     void aReadWithoutWindowsLiftsAnEarlierReadingsPressure() {
-        SubscriptionUsage.putSnapshotForTest(provider, java.util.Map.of("weekly", 0.97));
-        HttpFactories.callWith(canned(200, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+        SubscriptionUsage.putSnapshotForTest(provider, Map.of("weekly", 0.97));
+        HttpFactories.callWith(routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                 () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         assertEquals(0.0, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9,
                 "a reading from before the windows went must not keep the provider benched");
@@ -329,14 +525,14 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void withTheGuardOffTheRouterAsksOnceAnHour() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = canned(200, HISTORY_BODY, seen);
+        var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
         for (var offset : List.of(Duration.ZERO, Duration.ofMinutes(2), Duration.ofMinutes(30), Duration.ofSeconds(3599))) {
             readRouterAt(start.plus(offset), client);
         }
-        assertEquals(1, seen.size(), () -> "a read with no windows stands for the hour: " + seen);
+        assertEquals(List.of(BALANCE, WEEK), seen, "a read with no windows stands for the hour");
         readRouterAt(start.plus(Duration.ofHours(1)).plusSeconds(1), client);
-        assertEquals(2, seen.size(), () -> "just past the hour the router asks again: " + seen);
+        assertEquals(List.of(BALANCE, WEEK, BALANCE, WEEK), seen, "just past the hour the router asks again");
     }
 
     @Test
@@ -344,14 +540,14 @@ class SubscriptionUsageTest extends UnitTest {
         try {
             registerOnOllamaCom();
             var seen = new CopyOnWriteArrayList<String>();
-            var client = canned(200, HISTORY_BODY, seen);
+            var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
             var start = AppClock.now();
             readRouterAt(start, client);
             SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.RATE_LIMITED));
             readRouterAt(start.plus(Duration.ofMinutes(2)), client);
             SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.QUOTA_EXHAUSTED));
             readRouterAt(start.plus(Duration.ofMinutes(3)), client);
-            assertEquals(1, seen.size(), () -> "a 429 or 402 cannot bring back windows the read lacks: " + seen);
+            assertEquals(List.of(BALANCE, WEEK), seen, "a 429 or 402 cannot bring back windows the read lacks");
             assertTrue(SubscriptionUsage.isMarkedUnavailable(provider, "kimi-k3"), "the 402 still benches the model");
             assertFalse(SubscriptionUsage.isMarkedUnavailable(provider, "glm-5.3"), "and only the model");
         } finally {
@@ -362,73 +558,69 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void whenWindowsReturnOnTheHourlyCheckTheMinuteTtlIsBack() {
         var seen = new CopyOnWriteArrayList<String>();
-        var withWindows = canned(200, LIVE_BODY, seen);
+        var withWindows = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
-        readRouterAt(start, canned(200, HISTORY_BODY, seen));
+        readRouterAt(start, routed(MONTHLY_BALANCE, HISTORY_BODY, seen));
         readRouterAt(start.plus(Duration.ofMinutes(30)), withWindows);
-        assertEquals(1, seen.size(), () -> "with the guard off nothing is asked within the hour: " + seen);
+        assertEquals(1, balanceReads(seen), () -> "with the guard off nothing is asked within the hour: " + seen);
 
         var recheck = start.plus(Duration.ofHours(1)).plusSeconds(1);
         var events = EventLogger.captureForTest(() -> readRouterAt(recheck, withWindows));
-        assertEquals(2, seen.size(), seen::toString);
+        assertEquals(2, balanceReads(seen), seen::toString);
         assertTrue(events.stream().anyMatch(e -> e.message().contains("budget guard is back on")), events::toString);
         readRouterAt(recheck.plusSeconds(30), withWindows);
-        assertEquals(2, seen.size(), seen::toString);
+        assertEquals(2, balanceReads(seen), seen::toString);
         readRouterAt(recheck.plusSeconds(61), withWindows);
-        assertEquals(3, seen.size(), () -> "with windows back, a minute-old read is stale again: " + seen);
+        assertEquals(3, balanceReads(seen), () -> "with windows back, a minute-old read is stale again: " + seen);
     }
 
     @Test
     void theRouterReadAndTheWeekReadShareOneFetchEitherWayRound() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = canned(200, HISTORY_BODY, seen);
+        var client = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
         readRouterAt(start, client);
         var week = weekAt(start.plusSeconds(30), client);
-        assertNotNull(week, "the router's read answers the 7d view");
+        assertNotNull(week, "the router's read fetched the 7d view");
         assertEquals(8341, week.total());
-        assertEquals(List.of("https://ollama.com/api/usage Bearer sk-secret"), seen);
+        assertEquals(List.of(BALANCE, WEEK), seen);
 
         SubscriptionUsage.clearForTest(provider);
         seen.clear();
         weekAt(start, client);
         var router = readRouterAt(start.plusSeconds(30), client);
-        assertNotNull(router, "the 7d read answers the router");
-        assertEquals("7d", router.range());
-        assertEquals(List.of("https://ollama.com/api/usage?range=7d Bearer sk-secret"), seen);
+        assertNotNull(router);
+        assertEquals(0.753, router.pressure(), 1e-9);
+        assertEquals(List.of(WEEK, BALANCE), seen, "the router's read takes the 7d view's minute-old fetch");
     }
 
     @Test
     void aWeekReadAMinuteAfterTheRouterReadFetchesThoughTheRouterEntryStandsForTheHour() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = canned(200, HISTORY_BODY, seen);
+        var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
         readRouterAt(start, client);
         var later = start.plusSeconds(61);
         var week = weekAt(later, client);
         assertNotNull(week, "the 7d view never shows history more than a minute old");
         assertEquals(later, week.fetchedAt());
-        assertEquals(List.of("https://ollama.com/api/usage Bearer sk-secret",
-                "https://ollama.com/api/usage?range=7d Bearer sk-secret"), seen);
+        assertEquals(List.of(BALANCE, WEEK, WEEK), seen);
     }
 
     @Test
-    void aWeekReadThatFillsTheRouterEntryMovesTheGuardWithIt() {
+    void aWeekReadLeavesTheGuardAloneAndItsLimitsReachTheRouterAtItsNextRead() {
         var seen = new CopyOnWriteArrayList<String>();
         var start = AppClock.now();
-        var off = EventLogger.captureForTest(() -> weekAt(start, canned(200, HISTORY_BODY, seen)));
-        assertTrue(off.stream().anyMatch(e -> e.message().contains(GUARD_OFF)),
-                () -> "a 7d read without windows turns the guard off: " + off);
-
-        var withWindows = "{\"limits\":{\"weekly\":{\"usage\":0.4}},\"range\":\"7d\",\"buckets\":["
+        var withLimits = "{\"limits\":{\"weekly\":{\"usage\":0.4}},\"range\":\"7d\",\"buckets\":["
                 + "{\"from\":\"2026-10-14T00:00:00Z\",\"until\":\"2026-10-15T00:00:00Z\",\"request_count\":5}]}";
-        var later = start.plusSeconds(61);
-        var on = EventLogger.captureForTest(() -> weekAt(later, canned(200, withWindows, seen)));
-        assertTrue(on.stream().anyMatch(e -> e.message().contains("budget guard is back on")),
-                () -> "and one with windows turns it back on: " + on);
-        assertEquals(0.4, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
-        readRouterAt(later.plusSeconds(61), canned(200, LIVE_BODY, seen));
-        assertEquals(3, seen.size(), () -> "the router's minute TTL is back: " + seen);
+        var week = EventLogger.captureForTest(() -> weekAt(start, canned(200, withLimits, seen)));
+        assertTrue(week.stream().noneMatch(e -> e.message().contains("budget guard")), week::toString);
+        assertNull(SubscriptionUsage.snapshots().get(provider), "a history read is no router reading");
+
+        var router = readRouterAt(start.plusSeconds(30), routed(LEGACY_BALANCE, withLimits, seen));
+        assertNotNull(router);
+        assertEquals(Map.of("weekly", 0.4), router.windows());
+        assertEquals(List.of(WEEK, BALANCE), seen);
     }
 
     /** The router's read, synchronously: {@code current()} refreshes on a virtual thread the canned transport cannot reach. */
@@ -438,8 +630,16 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     private SubscriptionUsage.Snapshot weekAt(Instant at, OkHttpClient client) {
+        return rangeAt(Range.WEEK, at, client);
+    }
+
+    private SubscriptionUsage.Snapshot rangeAt(Range range, Instant at, OkHttpClient client) {
         return AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC),
-                () -> HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.WEEK)));
+                () -> HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), range)));
+    }
+
+    private static long balanceReads(List<String> seen) {
+        return seen.stream().filter(BALANCE::equals).count();
     }
 
     /** {@code noteFailure} acts on a usage source only for a provider the registry knows is on ollama.com. */
@@ -470,6 +670,8 @@ class SubscriptionUsageTest extends UnitTest {
         var key = "fake-ollama-key-" + UUID.randomUUID();
         var config = new ProviderConfig(provider, "https://ollama.com/v1", key, List.of());
         var clients = List.of(
+                routed(Map.of("/api/balance", new Reply(429, "{\"error\":\"slow down " + key + "\"}", key)),
+                        new CopyOnWriteArrayList<>()),
                 canned(401, "{\"error\":\"bad token Bearer " + key + "\"}", new CopyOnWriteArrayList<>()),
                 canned(500, "upstream echoed " + key, new CopyOnWriteArrayList<>()),
                 canned(200, "{\"echo\":\"" + key + "\"}", new CopyOnWriteArrayList<>()),
@@ -531,6 +733,38 @@ class SubscriptionUsageTest extends UnitTest {
     private static LlmException quotaFailure(String provider, String model, Remedy remedy) {
         return new LlmException.ClientError("HTTP 402 from " + provider,
                 new Failure(remedy, provider, model, null, null));
+    }
+
+    /** {@code retryAfter} null sends no {@code Retry-After} header. */
+    private record Reply(int code, String body, @Nullable String retryAfter) {
+
+        static Reply ok(String body) {
+            return new Reply(200, body, null);
+        }
+    }
+
+    /**
+     * Answers each path, {@code /api/balance} or {@code /api/usage}, with its reply and any other with a 404,
+     * recording each request's URL and Authorization header.
+     */
+    private static OkHttpClient routed(Map<String, Reply> byPath, List<String> seen) {
+        Interceptor routed = chain -> {
+            seen.add(chain.request().url() + " " + chain.request().header("Authorization"));
+            var reply = byPath.getOrDefault(chain.request().url().encodedPath(), new Reply(404, "not found", null));
+            var response = new Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(reply.code())
+                    .message("routed")
+                    .body(ResponseBody.create(reply.body(), null));
+            if (reply.retryAfter() != null) response.header("Retry-After", reply.retryAfter());
+            return response.build();
+        };
+        return new OkHttpClient.Builder().addInterceptor(routed).build();
+    }
+
+    private static OkHttpClient routed(String balance, String usage, List<String> seen) {
+        return routed(Map.of("/api/balance", Reply.ok(balance), "/api/usage", Reply.ok(usage)), seen);
     }
 
     /** Fails every call with {@code failure}, as a timeout or a dropped connection does. */

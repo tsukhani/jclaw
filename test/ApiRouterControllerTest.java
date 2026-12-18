@@ -4,9 +4,15 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.ApiRouterController.CloudUsageResponse;
 import controllers.ApiRouterController.UsageBucket;
+import llm.ProviderRegistry;
 import llm.routing.ClassifierHealth;
+import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
+import llm.routing.SubscriptionUsage;
 import llm.routing.SubscriptionUsage.Bucket;
+import llm.routing.SubscriptionUsage.Credit;
+import llm.routing.SubscriptionUsage.Group;
+import llm.routing.SubscriptionUsage.History;
 import llm.routing.SubscriptionUsage.Range;
 import llm.routing.SubscriptionUsage.Snapshot;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * JCLAW-1449: {@code GET /api/router/usage/ollama-cloud}. Only the refusals go over HTTP: a valid
  * range reads ollama.com with whatever {@code ollama-cloud} key is set, and a Play
  * request thread is out of reach of a canned transport. {@code SubscriptionUsageTest} covers the read.
+ * JF-1238: {@code GET /api/router/status} answers a seeded reading, which it serves without a read.
  */
 class ApiRouterControllerTest extends FunctionalTest {
 
@@ -127,22 +134,71 @@ class ApiRouterControllerTest extends FunctionalTest {
     @Test
     void noReadingIsAnEmptySnapshotForTheRequestedRange() {
         var view = CloudUsageResponse.of("ollama-cloud", Range.MONTH, null);
-        assertEquals(new CloudUsageResponse("ollama-cloud", "30d", 0, List.of(), null), view);
+        assertEquals(new CloudUsageResponse("ollama-cloud", "30d", 0, List.of(), List.of(), 0, null), view);
     }
 
     @Test
-    void aReadingCarriesItsRangeTotalBucketsAndFetchTime() {
+    void aReadingCarriesItsRangeTotalBucketsGroupsAndFetchTime() {
         var fetchedAt = Instant.parse("2026-10-15T13:17:00Z");
-        var snapshot = new Snapshot(Map.of(), "24h", 9, List.of(
-                new Bucket(Instant.parse("2026-10-15T11:00:00Z"), Instant.parse("2026-10-15T12:00:00Z"), 7, false),
-                new Bucket(Instant.parse("2026-10-15T12:00:00Z"), Instant.parse("2026-10-15T12:30:00Z"), 2, true)),
-                fetchedAt);
+        var glm = new Group("glm-5.4", 7, 0.02);
+        var snapshot = new Snapshot(Map.of(), Map.of(), null, new History("24h", 9, List.of(
+                new Bucket(Instant.parse("2026-10-15T11:00:00Z"), Instant.parse("2026-10-15T12:00:00Z"), 7, false, List.of(glm)),
+                new Bucket(Instant.parse("2026-10-15T12:00:00Z"), Instant.parse("2026-10-15T12:30:00Z"), 2, true, List.of())),
+                List.of(glm), 2), fetchedAt);
         var view = CloudUsageResponse.of("ollama-cloud", Range.DAY, snapshot);
-        assertEquals("24h", view.range());
-        assertEquals(9, view.total());
-        assertEquals(List.of(
-                new UsageBucket("2026-10-15T11:00:00Z", "2026-10-15T12:00:00Z", 7, false),
-                new UsageBucket("2026-10-15T12:00:00Z", "2026-10-15T12:30:00Z", 2, true)), view.buckets());
-        assertEquals("2026-10-15T13:17:00Z", view.fetchedAt());
+        assertEquals(new CloudUsageResponse("ollama-cloud", "24h", 9, List.of(
+                new UsageBucket("2026-10-15T11:00:00Z", "2026-10-15T12:00:00Z", 7, false, List.of(glm)),
+                new UsageBucket("2026-10-15T12:00:00Z", "2026-10-15T12:30:00Z", 2, true, List.of())),
+                List.of(glm), 2, "2026-10-15T13:17:00Z"), view);
+    }
+
+    @Test
+    void theStatusListsAProviderWithAUsageSourceThoughNoRouterListNamesItWithItsResetsAndCredit() {
+        var onOllama = "arc-oc-" + UUID.randomUUID().toString().substring(0, 8);
+        var elsewhere = "arc-x-" + UUID.randomUUID().toString().substring(0, 8);
+        register(onOllama, "https://ollama.com/v1");
+        register(elsewhere, "https://llm.example.invalid/v1");
+        try {
+            SubscriptionUsage.putSnapshotForTest(onOllama, new Snapshot(Map.of("session", 0.454, "weekly", 0.753),
+                    Map.of("session", Instant.parse("2026-12-17T19:30:00Z"), "weekly", Instant.parse("2026-12-21T00:00:00Z")),
+                    new Credit(null, null, null, null, 0.0), null, Instant.parse("2026-12-18T09:00:00Z")));
+            var response = GET("/api/router/status");
+            assertIsOk(response);
+            var providers = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("providers");
+            var listed = new java.util.HashMap<String, JsonElement>();
+            providers.forEach(p -> listed.put(p.getAsJsonObject().get("provider").getAsString(), p));
+
+            var expected = JsonParser.parseString("""
+                    {"provider":"%s","prepaid":%s,"usageSource":true,"windows":{"session":0.454,"weekly":0.753},
+                     "resetsAt":{"session":"2026-12-17T19:30:00Z","weekly":"2026-12-21T00:00:00Z"},
+                     "credit":{"includedUsd":null,"allowanceUsd":null,"periodFrom":null,"periodUntil":null,"purchasedUsd":0.0},
+                     "fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(onOllama,
+                    ModelRouter.isPrepaid(ProviderRegistry.get(onOllama).config())));
+            assertEquals(expected, listed.get(onOllama));
+            assertFalse(listed.containsKey(elsewhere), () -> "a provider off ollama.com on no list is not listed: " + listed.keySet());
+        } finally {
+            unregister(onOllama);
+            unregister(elsewhere);
+        }
+    }
+
+    private static void register(String name, String baseUrl) {
+        Tx.run(() -> {
+            ConfigService.set("provider." + name + ".baseUrl", baseUrl);
+            ConfigService.set("provider." + name + ".apiKey", "fake-key");
+            ConfigService.set("provider." + name + ".models", "[{\"id\":\"m1\"}]");
+            return null;
+        });
+        for (var i = 0; i < 50 && ProviderRegistry.get(name) == null; i++) ProviderRegistry.refresh();
+        assertNotNull(ProviderRegistry.get(name), name + " is registered");
+    }
+
+    private static void unregister(String name) {
+        Tx.run(() -> {
+            for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) ConfigService.delete("provider." + name + suffix);
+            return null;
+        });
+        ProviderRegistry.refresh();
+        SubscriptionUsage.clearForTest(name);
     }
 }

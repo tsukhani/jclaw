@@ -29,16 +29,16 @@ import java.util.concurrent.TimeUnit;
 /**
  * How much of each prepaid provider's quota is spent (JCLAW-1222), from two sources.
  *
- * <p><b>Proactive.</b> ollama.com answers {@code GET /api/usage}, undocumented, with what its own
- * settings page reads. On 2026-09-17 that was the fraction used of each quota window,
- * {@code {"limits":{"session":{"usage":0.017,…},"weekly":{"usage":0.631,…}}}}; on 2026-10-15 it was
- * request counts only, {@code {"range":"7d","totals":{"request_count":8341},"buckets":[…]}}, and
- * {@code range} takes {@code 24h}, {@code 7d} or {@code 30d} (JCLAW-1449). Every {@code limits.*.usage}
- * is read whenever a body carries it, so the budget guard returns by itself if the fractions do.
- * Routing reads the cached value and never waits on the fetch; a refresh starts in the background
- * once the value is a minute old, or an hour old while it carries no windows, since a read can then
- * only learn whether they returned. ollama.com answers that unparameterized read for range {@code 7d},
- * so one fetch fills both it and the 7d entry.
+ * <p><b>Proactive.</b> The router's read asks ollama.com's {@code GET /api/balance} (JF-1238). A plan with
+ * session and weekly limits answers {@code included.<window>.remaining_percent} and {@code resets_at} for each;
+ * a monthly plan answers its included and purchased credit and no windows. {@code GET /api/usage} carried the
+ * used fraction of each window as {@code limits.<window>.usage} on 2026-09-17 and request counts only from
+ * 2026-10-15 (JCLAW-1449), so the router's read also takes the 7d request history, through that view's own cache
+ * entry, and its {@code limits} win whenever a body carries them. Request history is read for {@code range}
+ * {@code 24h}, {@code 7d} or {@code 30d}, grouped by model. Routing reads the cached value and never waits on the
+ * fetch; a refresh starts in the background once the value is a minute old, or an hour old while it carries no
+ * windows. ollama.com allows an account 10 reads a minute across both endpoints, so a 429 stops every read of
+ * the provider until its {@code Retry-After} has passed.
  *
  * <p><b>Reactive.</b> A call that fails for exhausted credit marks what failed as unavailable for a
  * while. On a host with a usage source only the model is marked — Ollama answers 402 for a model
@@ -47,25 +47,82 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SubscriptionUsage {
 
+    /** One model's requests over a span; {@code usageUsd} is null for a legacy plan's requests, which carry counts only. */
+    public record Group(String model, long requestCount, @Nullable Double usageUsd) {}
+
     /** One span of request history, as {@code /api/usage} reports it; the newest may still be running. */
-    public record Bucket(Instant from, Instant until, long requestCount, boolean partial) {}
+    public record Bucket(Instant from, Instant until, long requestCount, boolean partial, List<Group> groups) {
+
+        public Bucket {
+            groups = List.copyOf(groups);
+        }
+    }
 
     /**
-     * @param windows used fraction of each quota window, in [0, 1], keyed by the provider's window name
-     * @param range   the history span the provider reported, null when the body carried no history
-     * @param total   requests over that span
-     * @param buckets request counts over that span, oldest first
+     * @param range                   the span the provider reported, null when the body named none
+     * @param total                   requests over that span
+     * @param buckets                 request counts over that span, oldest first
+     * @param groups                  the most-used models over the span, at most ten, in ollama.com's order
+     * @param otherModelsRequestCount requests by the models beyond {@code groups}
      */
-    public record Snapshot(Map<String, Double> windows, @Nullable String range, long total, List<Bucket> buckets,
-                           Instant fetchedAt) {
+    public record History(@Nullable String range, long total, List<Bucket> buckets, List<Group> groups,
+                          long otherModelsRequestCount) {
+
+        public History {
+            buckets = List.copyOf(buckets);
+            groups = List.copyOf(groups);
+        }
+    }
+
+    /**
+     * Each figure is null when the plan does not report it: a plan with session and weekly limits reports
+     * only the purchased balance.
+     *
+     * @param includedUsd  included credit left this period
+     * @param allowanceUsd included credit for the whole period
+     * @param periodFrom   start of the included period, inclusive
+     * @param periodUntil  end of the included period, exclusive
+     * @param purchasedUsd purchased credit left, unexpired only
+     */
+    public record Credit(@Nullable Double includedUsd, @Nullable Double allowanceUsd, @Nullable Instant periodFrom,
+                         @Nullable Instant periodUntil, @Nullable Double purchasedUsd) {}
+
+    /**
+     * @param windows  used fraction of each quota window, in [0, 1], keyed by the provider's window name
+     * @param resetsAt when each window resets, for the windows whose reset the provider reported
+     * @param credit   null when the reading carried no credit balance
+     * @param history  null when the reading carried no request history
+     */
+    public record Snapshot(Map<String, Double> windows, Map<String, Instant> resetsAt, @Nullable Credit credit,
+                           @Nullable History history, Instant fetchedAt) {
 
         public Snapshot {
             windows = Map.copyOf(windows);
-            buckets = List.copyOf(buckets);
+            resetsAt = Map.copyOf(resetsAt);
         }
 
         public Snapshot(Map<String, Double> windows, Instant fetchedAt) {
-            this(windows, null, 0, List.of(), fetchedAt);
+            this(windows, Map.of(), null, null, fetchedAt);
+        }
+
+        public @Nullable String range() {
+            return history != null ? history.range() : null;
+        }
+
+        public long total() {
+            return history != null ? history.total() : 0;
+        }
+
+        public List<Bucket> buckets() {
+            return history != null ? history.buckets() : List.of();
+        }
+
+        public List<Group> groups() {
+            return history != null ? history.groups() : List.of();
+        }
+
+        public long otherModelsRequestCount() {
+            return history != null ? history.otherModelsRequestCount() : 0;
         }
 
         /** The fullest window decides: whichever runs out first stops the provider. */
@@ -96,14 +153,20 @@ public final class SubscriptionUsage {
         }
     }
 
-    /** One cache entry: the router's own read ({@code range} null, no query parameter) or a requested span. */
+    /** One cache entry: the router's own read of {@code /api/balance} ({@code range} null), or one span of {@code /api/usage}. */
     private record Key(String provider, @Nullable Range range) {}
+
+    private record Balance(Map<String, Double> windows, Map<String, Instant> resetsAt, @Nullable Credit credit) {}
 
     static final Duration TTL = Duration.ofSeconds(60);
     /** How long the router's own read stands while its provider reports no quota windows. */
     static final Duration GUARD_OFF_RECHECK = Duration.ofHours(1);
     static final Duration MODEL_QUOTA_COOLDOWN = Duration.ofMinutes(60);
     static final Duration PROVIDER_QUOTA_COOLDOWN = Duration.ofMinutes(15);
+    /** A 429 whose {@code Retry-After} is missing or unreadable waits out the per-minute limit. */
+    static final Duration DEFAULT_RETRY_AFTER = TTL;
+    /** The header is the server's to set: a larger value would blind the guard past its hourly recheck. */
+    static final Duration MAX_RETRY_AFTER = GUARD_OFF_RECHECK;
     private static final long FETCH_TIMEOUT_MS = 5_000;
 
     private static final Map<Key, Snapshot> SNAPSHOTS = new ConcurrentHashMap<>();
@@ -112,6 +175,8 @@ public final class SubscriptionUsage {
     private static final Map<Key, Object> FETCH_LOCKS = new ConcurrentHashMap<>();
     private static final Set<Key> WARNED = ConcurrentHashMap.newKeySet();
     private static final Map<String, Instant> UNAVAILABLE_UNTIL = new ConcurrentHashMap<>();
+    /** Per provider, since ollama.com's limit is per account across both endpoints. */
+    private static final Map<String, Instant> RETRY_AFTER = new ConcurrentHashMap<>();
     /** Providers whose last router read carried no quota windows. */
     private static final Set<String> GUARD_OFF = ConcurrentHashMap.newKeySet();
     /** Providers already warned about it; never cleared, so the warning is once per process. */
@@ -186,14 +251,58 @@ public final class SubscriptionUsage {
 
     private static @Nullable Snapshot refreshNow(ProviderConfig config, @Nullable Range range) {
         var key = new Key(config.name(), range);
-        var attempted = AppClock.now();
-        LAST_ATTEMPT.put(key, attempted);
+        LAST_ATTEMPT.put(key, AppClock.now());
         var origin = origin(config.baseUrl());
-        if (origin == null) return null;
+        if (origin == null || backingOff(config.name())) return null;
+        return range == null ? refreshRouter(config, key, origin) : refreshHistory(config, key, range, origin);
+    }
+
+    /**
+     * The router's read: the windows of {@code /api/usage}'s {@code limits} when the 7d read carries any, else
+     * those of {@code /api/balance}. Without either, the last snapshot stands.
+     */
+    private static @Nullable Snapshot refreshRouter(ProviderConfig config, Key key, String origin) {
+        var root = get(config, key, origin + "/api/balance");
+        var balance = root != null ? balance(root) : null;
+        if (root != null && balance == null) warnOnce(key, "the response carried neither quota windows nor credit");
+        var week = history(config, Range.WEEK);
+        var usageWindows = week != null ? week.windows() : Map.<String, Double>of();
+        if (balance == null && usageWindows.isEmpty()) return null;
+        var windows = !usageWindows.isEmpty() ? usageWindows : balance != null ? balance.windows() : Map.<String, Double>of();
+        var resetsAt = new LinkedHashMap<String, Instant>();
+        if (balance != null) {
+            balance.resetsAt().forEach((window, at) -> {
+                if (windows.containsKey(window)) resetsAt.put(window, at);
+            });
+            WARNED.remove(key);
+        }
+        var snapshot = new Snapshot(windows, resetsAt, balance != null ? balance.credit() : null, null, AppClock.now());
+        SNAPSHOTS.put(key, snapshot);
+        noteGuard(config.name(), !windows.isEmpty());
+        return snapshot;
+    }
+
+    private static @Nullable Snapshot refreshHistory(ProviderConfig config, Key key, Range range, String origin) {
+        var root = get(config, key, origin + "/api/usage?range=" + range.param + "&group_by=model");
+        if (root == null) return null;
+        var windows = windows(root);
+        var history = requestHistory(root);
+        if (windows.isEmpty() && history == null) {
+            warnOnce(key, "the response carried neither usage windows nor request history");
+            return null;
+        }
+        var snapshot = new Snapshot(windows, Map.of(), null, history, AppClock.now());
+        SNAPSHOTS.put(key, snapshot);
+        WARNED.remove(key);
+        return snapshot;
+    }
+
+    /** One GET with the provider's key: the body as a JSON object, or null once {@code key}'s warning says why not. */
+    private static @Nullable JsonObject get(ProviderConfig config, Key key, String url) {
         try {
             // OkHttp refuses a key with a character a header cannot carry; that is a failed read, not a 500.
             var request = new Request.Builder()
-                    .url(origin + "/api/usage" + (range != null ? "?range=" + range.param : ""))
+                    .url(url)
                     .header(HttpKeys.AUTHORIZATION, HttpKeys.BEARER_PREFIX + config.apiKey())
                     .get()
                     .build();
@@ -201,33 +310,18 @@ public final class SubscriptionUsage {
             call.timeout().timeout(FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             try (var response = call.execute()) {
                 var body = response.body().string();
+                if (response.code() == 429) {
+                    var until = backOff(config.name(), response.header("Retry-After"));
+                    warnOnce(key, "HTTP 429, so no read of it before " + until);
+                    return null;
+                }
                 if (response.code() != 200) {
                     warnOnce(key, "HTTP " + response.code());
                     return null;
                 }
                 var root = jsonObject(body);
-                var windows = root != null ? windows(root) : Map.<String, Double>of();
-                var history = root != null ? requestHistory(root) : null;
-                if (windows.isEmpty() && history == null) {
-                    warnOnce(key, "the response carried neither usage windows nor request history");
-                    return null;
-                }
-                var now = AppClock.now();
-                var snapshot = history == null
-                        ? new Snapshot(windows, now)
-                        : new Snapshot(windows, history.range(), history.total(), history.buckets(), now);
-                SNAPSHOTS.put(key, snapshot);
-                WARNED.remove(key);
-                var twin = twin(key, snapshot);
-                if (twin != null) {
-                    // Snapshot before stamp: a reader finding the stamp fresh must find the snapshot too.
-                    SNAPSHOTS.put(twin, snapshot);
-                    LAST_ATTEMPT.put(twin, attempted);
-                    WARNED.remove(twin);
-                }
-                // The guard follows whatever the router's entry now holds, a 7d read's windows included.
-                if (range == null || twin != null) noteGuard(config.name(), !windows.isEmpty());
-                return snapshot;
+                if (root == null) warnOnce(key, "the response was not a JSON object");
+                return root;
             }
         } catch (IOException | RuntimeException e) {
             // An exception message is not ours to vouch for: keep the key out of the log whatever it says.
@@ -239,19 +333,70 @@ public final class SubscriptionUsage {
         }
     }
 
-    /** The router's entry for a 7d read, or the 7d entry for the router's, when the body reports 7d; else null. */
-    private static @Nullable Key twin(Key key, Snapshot snapshot) {
-        if (!Range.WEEK.param.equals(snapshot.range())) return null;
-        if (key.range() == null) return new Key(key.provider(), Range.WEEK);
-        return key.range() == Range.WEEK ? new Key(key.provider(), null) : null;
+    /** Stop reading {@code provider} until its {@code Retry-After}, in whole seconds as ollama.com sends it, has passed. */
+    private static Instant backOff(String provider, @Nullable String retryAfter) {
+        var wait = DEFAULT_RETRY_AFTER;
+        if (retryAfter != null) {
+            try {
+                wait = Duration.ofSeconds(Math.clamp(Long.parseLong(retryAfter.trim()), 1, MAX_RETRY_AFTER.toSeconds()));
+            } catch (NumberFormatException _) {
+                // An HTTP-date or garbage: the default wait stands.
+            }
+        }
+        var until = AppClock.now().plus(wait);
+        RETRY_AFTER.put(provider, until);
+        return until;
     }
 
-    private record History(@Nullable String range, long total, List<Bucket> buckets) {}
+    private static boolean backingOff(String provider) {
+        var until = RETRY_AFTER.get(provider);
+        if (until == null) return false;
+        if (until.isAfter(AppClock.now())) return true;
+        RETRY_AFTER.remove(provider, until);
+        return false;
+    }
+
+    /**
+     * An {@code /api/balance} body's windows, their resets and its credit; null when it carries none of them.
+     * Any object under {@code included} with a {@code remaining_percent} is a window, used = (100 − remaining) / 100.
+     */
+    private static @Nullable Balance balance(JsonObject root) {
+        var included = object(root, "included");
+        var purchased = object(root, "purchased");
+        var windows = new LinkedHashMap<String, Double>();
+        var resetsAt = new LinkedHashMap<String, Instant>();
+        if (included != null) {
+            for (var entry : included.entrySet()) {
+                if (!entry.getValue().isJsonObject()) continue;
+                var window = entry.getValue().getAsJsonObject();
+                var remaining = number(window, "remaining_percent");
+                if (remaining == null) continue;
+                windows.put(entry.getKey(), Math.clamp((100 - remaining) / 100, 0.0, 1.0));
+                var resets = instant(window, "resets_at");
+                if (resets != null) resetsAt.put(entry.getKey(), resets);
+            }
+        }
+        var period = included != null ? object(included, "period") : null;
+        var credit = new Credit(
+                included != null ? number(included, "balance_usd") : null,
+                included != null ? number(included, "allowance_usd") : null,
+                period != null ? instant(period, "from") : null,
+                period != null ? instant(period, "until") : null,
+                purchased != null ? number(purchased, "balance_usd") : null);
+        var hasCredit = credit.includedUsd() != null || credit.allowanceUsd() != null || credit.purchasedUsd() != null;
+        if (windows.isEmpty() && !hasCredit) return null;
+        return new Balance(windows, resetsAt, hasCredit ? credit : null);
+    }
 
     /** The body's request history, or null when it carries no {@code buckets}. */
     private static @Nullable History requestHistory(JsonObject root) {
         var buckets = buckets(root);
-        return buckets == null ? null : new History(string(root, "range"), total(root, buckets), buckets);
+        if (buckets == null) return null;
+        var totals = object(root, "totals");
+        var remainder = totals != null ? object(totals, "remainder") : null;
+        var other = remainder != null ? count(remainder) : null;
+        return new History(string(root, "range"), total(totals, buckets), buckets,
+                totals != null ? groups(totals) : List.of(), other != null ? other : 0);
     }
 
     /** Every {@code limits.<window>.usage} fraction in an {@code /api/usage} body; empty when there are none. */
@@ -261,15 +406,13 @@ public final class SubscriptionUsage {
     }
 
     private static Map<String, Double> windows(JsonObject root) {
-        var limits = root.get("limits");
-        if (limits == null || !limits.isJsonObject()) return Map.of();
+        var limits = object(root, "limits");
+        if (limits == null) return Map.of();
         var out = new LinkedHashMap<String, Double>();
-        for (var window : limits.getAsJsonObject().entrySet()) {
+        for (var window : limits.entrySet()) {
             if (!window.getValue().isJsonObject()) continue;
-            var usage = window.getValue().getAsJsonObject().get("usage");
-            if (usage == null || !usage.isJsonPrimitive() || !usage.getAsJsonPrimitive().isNumber()) continue;
-            var fraction = usage.getAsDouble();
-            if (Double.isFinite(fraction)) out.put(window.getKey(), Math.clamp(fraction, 0.0, 1.0));
+            var usage = number(window.getValue().getAsJsonObject(), "usage");
+            if (usage != null) out.put(window.getKey(), Math.clamp(usage, 0.0, 1.0));
         }
         return out;
     }
@@ -289,23 +432,48 @@ public final class SubscriptionUsage {
             var partial = bucket.get("partial");
             out.add(new Bucket(from, until, count,
                     partial != null && partial.isJsonPrimitive() && partial.getAsJsonPrimitive().isBoolean()
-                            && partial.getAsBoolean()));
+                            && partial.getAsBoolean(),
+                    groups(bucket)));
+        }
+        return out;
+    }
+
+    /** A summary's {@code groups}, skipping any entry without a model and a count; empty when it has none. */
+    private static List<Group> groups(JsonObject summary) {
+        var groups = summary.get("groups");
+        if (groups == null || !groups.isJsonArray()) return List.of();
+        var out = new ArrayList<Group>();
+        for (var element : groups.getAsJsonArray()) {
+            if (!element.isJsonObject()) continue;
+            var group = element.getAsJsonObject();
+            var model = string(group, "model");
+            var count = count(group);
+            if (model != null && count != null) out.add(new Group(model, count, number(group, "usage_usd")));
         }
         return out;
     }
 
     /** {@code totals.request_count}, or the buckets' sum when the body carries no total. */
-    private static long total(JsonObject root, List<Bucket> buckets) {
-        var totals = root.get("totals");
-        var total = totals != null && totals.isJsonObject() ? count(totals.getAsJsonObject()) : null;
+    private static long total(@Nullable JsonObject totals, List<Bucket> buckets) {
+        var total = totals != null ? count(totals) : null;
         return total != null ? total : buckets.stream().mapToLong(Bucket::requestCount).sum();
     }
 
     private static @Nullable Long count(JsonObject object) {
-        var count = object.get("request_count");
-        if (count == null || !count.isJsonPrimitive() || !count.getAsJsonPrimitive().isNumber()) return null;
-        var n = count.getAsDouble();
-        return Double.isFinite(n) && n >= 0 ? (long) n : null;
+        var n = number(object, "request_count");
+        return n != null && n >= 0 ? n.longValue() : null;
+    }
+
+    private static @Nullable Double number(JsonObject object, String field) {
+        var value = object.get(field);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return null;
+        var n = value.getAsDouble();
+        return Double.isFinite(n) ? n : null;
+    }
+
+    private static @Nullable JsonObject object(JsonObject object, String field) {
+        var value = object.get(field);
+        return value != null && value.isJsonObject() ? value.getAsJsonObject() : null;
     }
 
     private static @Nullable Instant instant(JsonObject object, String field) {
@@ -389,8 +557,13 @@ public final class SubscriptionUsage {
     }
 
     public static void putSnapshotForTest(String provider, Map<String, Double> windows) {
+        putSnapshotForTest(provider, new Snapshot(windows, AppClock.now()));
+    }
+
+    /** {@code snapshot} as the router's fresh reading of {@code provider}. */
+    public static void putSnapshotForTest(String provider, Snapshot snapshot) {
         var key = new Key(provider, null);
-        SNAPSHOTS.put(key, new Snapshot(windows, AppClock.now()));
+        SNAPSHOTS.put(key, snapshot);
         LAST_ATTEMPT.put(key, AppClock.now());
     }
 
@@ -400,11 +573,14 @@ public final class SubscriptionUsage {
         WARNED.removeIf(k -> k.provider().equals(provider));
         GUARD_OFF.remove(provider);
         GUARD_OFF_WARNED.remove(provider);
+        RETRY_AFTER.remove(provider);
         UNAVAILABLE_UNTIL.keySet().removeIf(k -> k.equals(provider) || k.startsWith(provider + "/"));
         FETCH_LOCKS.keySet().removeIf(k -> k.provider().equals(provider));
     }
 
+    /** Never stale while a 429 holds the provider off, so no read is started before its {@code Retry-After}. */
     private static boolean isStale(Key key) {
+        if (backingOff(key.provider())) return false;
         var last = LAST_ATTEMPT.get(key);
         var maxAge = key.range() == null && GUARD_OFF.contains(key.provider()) ? GUARD_OFF_RECHECK : TTL;
         return last == null || !last.plus(maxAge).isAfter(AppClock.now());
@@ -428,11 +604,12 @@ public final class SubscriptionUsage {
         return false;
     }
 
+    /** One warning per read and failure: a key warns again only after a read of it has succeeded. */
     private static void warnOnce(Key key, String why) {
         if (!WARNED.add(key)) return;
         var range = key.range();
         if (range == null) {
-            EventLogger.warn("router", "Could not read usage for provider '%s' (%s); its budget guard is blind until it can"
+            EventLogger.warn("router", "Could not read the balance for provider '%s' (%s); its budget guard is blind until it can"
                     .formatted(key.provider(), why));
         } else {
             EventLogger.warn("router", "Could not read the %s request history for provider '%s' (%s)"
