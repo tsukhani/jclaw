@@ -8,8 +8,11 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
+import services.ConversationQueue.Restored;
 import services.EventLogger;
+import services.InterruptedRequests;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +23,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -619,6 +623,163 @@ class ConversationQueueTest extends TransactionalUnitTest {
         } finally {
             ConversationQueue.forgetForTest(convId);
         }
+    }
+
+    // ── JF-1233: a sweep that takes the state between an acquire's map read and its lock ──
+
+    @Test
+    void aMessageWhoseStateASweepTookBeforeItsLockStillOwnsTheConversation() {
+        long convId = 8006L;
+        try {
+            long gen = ConversationQueue.callWithBeforeLockHookForTest(evictOnce(convId, () -> { }),
+                    () -> ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
+                            null));
+
+            assertTrue(gen >= 0, "A acquires");
+            assertTrue(ConversationQueue.isBusy(convId), "A's turn holds the conversation the queue knows");
+            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("B", "web", "admin", agent), null), "B waits behind A");
+            assertEquals(1, ConversationQueue.getQueueSize(convId));
+            assertEquals(List.of("B"), texts(ConversationQueue.drain(convId, gen)));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aNoticeHoldWhoseStateASweepTookBeforeItsLockStillHoldsTheConversation() {
+        long convId = 8007L;
+        try {
+            long held = ConversationQueue.callWithBeforeLockHookForTest(evictOnce(convId, () -> { }),
+                    () -> ConversationQueue.holdForNotice(convId));
+
+            assertTrue(held >= 0, "the hold takes the conversation");
+            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("B", "web", "admin", agent), null), "B waits behind the hold");
+            assertEquals(List.of("B"), texts(QueueSnapshots.waiting(convId)), "in the line the queue knows");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aRestoredLineWhoseStateASweepTookBeforeItsLockStillOwnsTheConversation() {
+        long convId = 8008L;
+        var restored = new QueuedMessage("R", "web", "admin", agent);
+        try {
+            var started = ConversationQueue.callWithBeforeLockHookForTest(evictOnce(convId, () -> { }),
+                    () -> ConversationQueue.tryAcquireRestoredLine(convId, "web",
+                            List.of(new Restored(restored, false, Instant.parse("2026-12-17T09:00:00Z")))));
+
+            assertNotNull(started, "R acquires");
+            assertSame(restored, started.message());
+            assertTrue(started.generation() >= 0);
+            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("B", "web", "admin", agent), null), "B waits behind R");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aRestoredLineOfPausedRequestsWhoseStateASweepTookBeforeItsLockStillWaits() {
+        long convId = 8011L;
+        var restored = new QueuedMessage("R", "web", "admin", agent);
+        try {
+            var started = ConversationQueue.callWithBeforeLockHookForTest(evictOnce(convId, () -> { }),
+                    () -> ConversationQueue.tryAcquireRestoredLine(convId, "web",
+                            List.of(new Restored(restored, true, Instant.parse("2026-12-17T09:00:00Z")))));
+
+            assertNull(started, "a paused request never starts by itself");
+            assertEquals(List.of(new ConversationQueue.WaitingRequest(restored, true)),
+                    ConversationQueue.waitingLine(convId, null, null, null), "R waits, paused, in the queue's line");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aRequestQueuedAgainAfterASweepTookItsStateWaitsBehindTheTurnThatTookTheConversationSince() {
+        // Negative, so a run handed the conversation finds no row and releases it without running a turn (JF-238).
+        long convId = -8009L;
+        var bGeneration = new AtomicLong(ConversationQueue.NOT_ACQUIRED);
+        var takes = new AtomicInteger();
+        try {
+            var requeued = ConversationQueue.callWithBeforeLockHookForTest(
+                    evictOnce(convId, () -> bGeneration.set(ConversationQueue.tryAcquireOwnership(convId,
+                            new QueuedMessage("B", "web", "admin", agent), null))),
+                    () -> ConversationQueue.queueAgain(convId, new QueuedMessage("Q", "web", "admin", agent), () -> {
+                        takes.incrementAndGet();
+                        return true;
+                    }));
+
+            assertTrue(bGeneration.get() >= 0, "test precondition: B took the conversation the sweep emptied");
+            assertEquals(InterruptedRequests.Requeue.QUEUED, requeued, "Q waits behind B, not running beside it");
+            assertEquals(1, takes.get(), "Q is taken off the Interrupted list once");
+            assertEquals(1, ConversationQueue.getQueueSize(convId));
+            assertEquals(List.of("Q"), texts(ConversationQueue.drain(convId, bGeneration.get())), "Q runs after B");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aStopReachesTheTurnWhoseStateASweepTookBeforeItsLock() {
+        long convId = 8012L;
+        var aCancel = new AtomicBoolean();
+        try {
+            long gen = ConversationQueue.callWithBeforeLockHookForTest(evictOnce(convId, () -> { }),
+                    () -> ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
+                            aCancel));
+            assertTrue(gen >= 0, "test precondition: A acquires");
+
+            assertTrue(ConversationQueue.stop(convId), "a Stop finds A's turn");
+            assertTrue(aCancel.get(), "and sets A's own flag");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aSweepLeavesTheBusyStateADeleteAndAnAcquirePutInPlaceOfTheOneItRead() {
+        long convId = 8010L;
+        var bGeneration = new AtomicLong(ConversationQueue.NOT_ACQUIRED);
+        var fired = new AtomicBoolean();
+        try {
+            ConversationQueue.releaseOwnership(convId, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("A", "web", "admin", agent), null));
+            ConversationQueue.callWithSweepHookForTest(id -> {
+                // Once: the sweep may read B's state in turn, which must not delete it again.
+                if (!id.equals(convId) || !fired.compareAndSet(false, true)) return;
+                ConversationQueue.forgetDeleted(List.of(convId));
+                bGeneration.set(ConversationQueue.tryAcquireOwnership(convId,
+                        new QueuedMessage("B", "web", "admin", agent), null));
+            }, () -> ConversationQueue.evictIdle(0));
+
+            assertTrue(bGeneration.get() >= 0, "test precondition: B took the conversation the delete emptied");
+            assertTrue(ConversationQueue.isBusy(convId), "B's turn still holds the conversation");
+            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("C", "web", "admin", agent), null), "C waits behind B");
+            assertEquals(List.of("C"), texts(ConversationQueue.drain(convId, bGeneration.get())));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    /**
+     * The hook an acquire runs between its map read and its lock: the first time only, the idle sweep takes the state
+     * it read, then {@code then} runs.
+     */
+    private static Runnable evictOnce(long convId, Runnable then) {
+        var fired = new AtomicBoolean();
+        return () -> {
+            if (!fired.compareAndSet(false, true)) return;
+            var flag = ConversationQueue.cancellationFlag(convId);
+            ConversationQueue.evictIdle(0);
+            assertNotSame(flag, ConversationQueue.cancellationFlag(convId),
+                    "test precondition: the sweep took the state");
+            then.run();
+        };
     }
 
     @Test

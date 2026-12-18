@@ -57,24 +57,27 @@ stores a captured value, so a test can fail either (JF-374); `SecretGrants.openF
 `SecretProxy.portForTest` and `caForTest` open a grant with no agent and read the proxy's port and CA, and
 `SkillLoader.callWithScanHookForTest` runs a hook in each skill scan once it has read the config, so a test can change
 what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
-run a hook before each kept file opens and each swap's move (JF-389). `SpeechEngines.callWithStubsForTest` binds
-the transcriber and synthesizer a voice turn uses, so a test drives `VoiceController.runTurn` with no ASR or TTS
-sidecar (JF-221), and `WaitingBeat.callWithIntervalForTest` how often a voice turn whose utterance waits in the queue
-tells the overlay it is still thinking, in place of every 30 s (JF-702), and
-`VoiceTurnSpeaker.callWithBackstopForTest` how long a voice turn's speaker waits on a silent reply stream before
-ending the turn, in place of 10 minutes (JF-702). `HarnessSandbox.callWithMainFenceProbeForTest`
-launches a stand-in for the probes of the Main Agent's user namespace, so a test takes the refusal a host with user
-namespaces turned off gets (JF-345), and, given one stand-in for the probe with `--perms` and one for the probe without
-it, the fence a bwrap older than 0.5.0 gets (JF-684), and given a third for the probe loading its signal filter, the
-refusal where bwrap cannot load one (JF-686); `HarnessSandbox.callWithDisplayEnvironmentForTest` stands in for
-JClaw's own environment and the user's home where the fence looks for the X and session manager cookies (`XAUTHORITY`,
-`ICEAUTHORITY`, `HOME`, the password database's home), so a test has it hide a cookie of its own rather than the
-operator's (JF-701); the files the running session names still come from `/proc` (JF-782), unless its overload is given
-a `SessionCookieScan` of the test's own, over a `proc` of its own whose reads a test can hold up (JF-826).
-`HarnessSandbox.callWithSandboxProgramForTest` launches a stand-in for `sandbox-exec` or `bwrap` in the readiness probes
-behind `availability`, whose bwrap success stays until `availabilityNow` outside it launches the host's own again,
-and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`,
-so a test has the sandbox or uv stop working and work again under `DependencyHealth`'s checks (JF-1053).
+run a hook before each kept file opens and each swap's move (JF-389). `ConversationQueue.callWithBeforeLockHookForTest`
+runs a hook in each acquire of a conversation, once it has its state from the queue's map and before it locks it, and
+`ConversationQueue.callWithSweepHookForTest` one in each idle sweep, with each conversation whose state it has read,
+before it locks that state, so a test lands a sweep, or a delete and an acquire, in either gap (JF-1233).
+`SpeechEngines.callWithStubsForTest` binds the transcriber and synthesizer a voice turn uses, so a test drives
+`VoiceController.runTurn` with no ASR or TTS sidecar (JF-221), and `WaitingBeat.callWithIntervalForTest` how often a
+voice turn whose utterance waits in the queue tells the overlay it is still thinking, in place of every 30 s (JF-702),
+and `VoiceTurnSpeaker.callWithBackstopForTest` how long a voice turn's speaker waits on a silent reply stream before
+ending the turn, in place of 10 minutes (JF-702). `HarnessSandbox.callWithMainFenceProbeForTest` launches a stand-in
+for the probes of the Main Agent's user namespace, so a test takes the refusal a host with user namespaces turned off
+gets (JF-345), and, given one stand-in for the probe with `--perms` and one for the probe without it, the fence a bwrap
+older than 0.5.0 gets (JF-684), and given a third for the probe loading its signal filter, the refusal where bwrap
+cannot load one (JF-686); `HarnessSandbox.callWithDisplayEnvironmentForTest` stands in for JClaw's own environment and
+the user's home where the fence looks for the X and session manager cookies (`XAUTHORITY`, `ICEAUTHORITY`, `HOME`, the
+password database's home), so a test has it hide a cookie of its own rather than the operator's (JF-701); the files the
+running session names still come from `/proc` (JF-782), unless its overload is given a `SessionCookieScan` of the
+test's own, over a `proc` of its own whose reads a test can hold up (JF-826).
+`HarnessSandbox.callWithSandboxProgramForTest` launches a stand-in for `sandbox-exec` or `bwrap` in the readiness
+probes behind `availability`, whose bwrap success stays until `availabilityNow` outside it launches the host's own
+again, and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`, so a test has the sandbox or uv stop working and
+work again under `DependencyHealth`'s checks (JF-1053).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and

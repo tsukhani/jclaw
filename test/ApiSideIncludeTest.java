@@ -2332,7 +2332,8 @@ class ApiSideIncludeTest extends FunctionalTest {
 
     /** Waits until {@code thread} waits for the parent's line, or has ended without reaching it. */
     private static void awaitAtTheLine(Thread thread) throws InterruptedException {
-        awaitBlockedIn(thread, ConversationQueue.class, "queueAgain");
+        // Queue again, as every acquire, takes the line's lock in this helper.
+        awaitBlockedIn(thread, ConversationQueue.class, "underLiveLock");
     }
 
     /** Waits until {@code thread} waits for a lock in {@code owner}'s {@code method}, or has ended short of it. */

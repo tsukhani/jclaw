@@ -41,7 +41,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Per-conversation message queue that serializes agent processing.
@@ -60,6 +62,8 @@ public class ConversationQueue {
     private static final String QUEUE = "queue";
 
     private static final ConcurrentHashMap<Long, QueueState> queues = new ConcurrentHashMap<>();
+    private static final ScopedValue<Runnable> BEFORE_LOCK_FOR_TEST = ScopedValue.newInstance();
+    private static final ScopedValue<Consumer<Long>> BEFORE_SWEEP_LOCK_FOR_TEST = ScopedValue.newInstance();
     /**
      * How many requests may wait. In a web conversation a Chat send past it is refused, so the operator chooses in the
      * Queue panel what goes (JF-228 D6). In any other conversation, whose Queue panel only lists the senders' messages
@@ -577,25 +581,16 @@ public class ConversationQueue {
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
                                            @Nullable Consumer<String> ownerNotice, boolean alwaysInterrupt) {
-        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
         boolean refusedWhenFull = refusedWhenFull(conversationChannel, message);
         boolean interrupts = alwaysInterrupt && refusedWhenFull;
-        @Nullable Long interruptedTurn = null;
-        @Nullable LineStore interruptLine = null;
 
         // All processing-flag + queue decisions must be atomic to prevent
         // TOCTOU races where two threads both believe they acquired the conversation.
         // We only DECIDE under the lock; the EventLogger emits (synchronous file-append
         // + a batched DB flush) happen AFTER releasing it, mirroring the "Message queued"
         // log below — never hold the ingress lock across that I/O.
-        boolean droppedOverflow = false;
-        boolean refused = false;
         var dropped = new ArrayList<Waiting>();
-        @Nullable RuntimeException storeFailure = null;
-        long acquired = NOT_ACQUIRED;
-        List<QueuedMessage> handed = List.of();
-        long handedGeneration = 0;
-        synchronized (state) {
+        var decided = underLiveLock(conversationId, state -> {
             state.lastActivityMs = System.currentTimeMillis();
 
             if (!state.processing && ownerCancel != null && CHANNEL_STOPS.containsKey(ownerCancel)) {
@@ -604,10 +599,11 @@ public class ConversationQueue {
                 markQueued(message);
                 state.processing = true;
                 state.generation = GENERATIONS.incrementAndGet();
-                handedGeneration = state.generation;
-                storeFailure = addWaiting(state, conversationId, message);
-                handed = handOver(state);
-            } else if (!state.processing) {
+                long generation = state.generation;
+                var storeFailure = addWaiting(state, conversationId, message);
+                return new Acquisition(NOT_ACQUIRED, storeFailure, new Handed(generation, handOver(state)), null);
+            }
+            if (!state.processing) {
                 noteBusy(state);
                 state.processing = true;
                 state.ownerCancel = ownerCancel != null ? ownerCancel : new AtomicBoolean(false);
@@ -620,53 +616,59 @@ public class ConversationQueue {
                 state.ownerMessage = message;
                 state.ownerStartedAt = AppClock.now();
                 state.generation = GENERATIONS.incrementAndGet();
-                acquired = state.generation;
-            } else if (interrupts) {
-                markQueued(message);
-                storeFailure = addWaiting(state, conversationId, message);
-                state.pending.addFirst(state.pending.removeLast());
-                interruptLine = takeLine(state);
-                // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
-                if (state.ownerCancel != null) interruptedTurn = state.ownerTurn;
-            } else if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
-                refused = true;
-            } else {
-                markQueued(message);
-                droppedOverflow = dropOldestWhenFull(state, conversationChannel, dropped);
-                // Written under the lock, so no drain can take the message before its row commits.
-                discardPending(waitingPendingIds(dropped));
-                storeFailure = addWaiting(state, conversationId, message);
+                return new Acquisition(state.generation, null, Handed.NONE, null);
             }
-        }
+            if (interrupts) {
+                markQueued(message);
+                var storeFailure = addWaiting(state, conversationId, message);
+                state.pending.addFirst(state.pending.removeLast());
+                // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
+                @Nullable Long stopped = state.ownerCancel != null ? Long.valueOf(state.ownerTurn) : null;
+                return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
+                        new Interrupt(state, takeLine(state), stopped));
+            }
+            if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
+                return new Acquisition(QUEUE_FULL, null, Handed.NONE, null);
+            }
+            markQueued(message);
+            dropOldestWhenFull(state, conversationChannel, dropped);
+            // Written under the lock, so no drain can take the message before its row commits.
+            discardPending(waitingPendingIds(dropped));
+            return new Acquisition(NOT_ACQUIRED, addWaiting(state, conversationId, message), Handed.NONE, null);
+        });
 
-        if (refused) {
+        if (decided.outcome() == QUEUE_FULL) {
             discardStaged(message);
             return QUEUE_FULL;
         }
         dropWaiters(conversationId, dropped);
         // Queued too: every tab open on the conversation re-reads its queue and shows the message waiting (JF-202).
         announceBusy(conversationId, true);
-        if (acquired != NOT_ACQUIRED) return acquired;
-        if (interrupts) {
-            storeLine(conversationId, state, interruptLine);
-            if (interruptedTurn != null) {
+        if (decided.outcome() != NOT_ACQUIRED) return decided.outcome();
+        var interrupt = decided.interrupt();
+        if (interrupt != null) {
+            storeLine(conversationId, interrupt.state(), interrupt.line());
+            var stopped = interrupt.stopped();
+            if (stopped != null) {
                 stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
-                        interruptedTurn, null, message);
+                        stopped, null, message);
             }
         }
 
+        var storeFailure = decided.storeFailure();
         if (storeFailure != null) {
             EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
                     "Queued message for conversation %d not stored; a restart drops it: %s"
                             .formatted(conversationId, storeFailure.getMessage()));
         }
 
-        if (!handed.isEmpty()) {
-            QueueDrainOrchestrator.runOwned(conversationId, handedGeneration, handed);
+        var handed = decided.handed();
+        if (!handed.messages().isEmpty()) {
+            QueueDrainOrchestrator.runOwned(conversationId, handed.generation(), handed.messages());
             return NOT_ACQUIRED;
         }
 
-        if (droppedOverflow) {
+        if (!dropped.isEmpty()) {
             EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
                     "Queue overflow for conversation %d, dropped oldest message".formatted(conversationId));
         }
@@ -677,6 +679,16 @@ public class ConversationQueue {
 
         return interrupts ? INTERRUPTING : NOT_ACQUIRED;
     }
+
+    /**
+     * What {@link #tryAcquireOwnership} decided under the lock: the generation it acquired, {@link #NOT_ACQUIRED} or
+     * {@link #QUEUE_FULL}, with what it does once the lock is let go.
+     */
+    private record Acquisition(long outcome, @Nullable RuntimeException storeFailure, Handed handed,
+                               @Nullable Interrupt interrupt) {}
+
+    /** A send Always interrupt put at the front: the line to store, and the turn to stop, null when none runs. */
+    private record Interrupt(QueueState state, @Nullable LineStore line, @Nullable Long stopped) {}
 
     /**
      * Under the state lock, as a message joins the line. A web conversation never drops a waiting request (D6): a Chat
@@ -738,13 +750,11 @@ public class ConversationQueue {
      */
     public static @Nullable RestoredStart tryAcquireRestoredLine(Long conversationId, String conversationChannel,
                                                                  List<Restored> restored) {
-        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
         var first = restored.getFirst().message();
-        @Nullable RestoredStart started = null;
         var dropped = new ArrayList<Waiting>();
-        boolean busy;
-        synchronized (state) {
+        var decided = underLiveLock(conversationId, state -> {
             noteBusy(state);
+            @Nullable RestoredStart started = null;
             var queued = new ArrayList<Waiting>();
             for (var r : restored) {
                 if (started == null && !state.processing && !r.paused()) {
@@ -774,8 +784,9 @@ public class ConversationQueue {
                 state.pending.remove(oldest.get());
                 dropped.add(oldest.get());
             }
-            busy = state.processing;
-        }
+            return new RestoredLine(started, state.processing);
+        });
+        var started = decided.started();
         if (!dropped.isEmpty()) {
             discardPending(waitingPendingIds(dropped));
             dropWaiters(conversationId, dropped);
@@ -785,9 +796,12 @@ public class ConversationQueue {
         }
         if (started != null) announceBusy(conversationId, true);
         // Paused ones only: nothing runs, but an open chat page lists them.
-        else if (!busy) announceBusy(conversationId, false);
+        else if (!decided.busy()) announceBusy(conversationId, false);
         return started;
     }
+
+    /** What {@link #tryAcquireRestoredLine} decided under the lock: what it started, and whether a turn holds it. */
+    private record RestoredLine(@Nullable RestoredStart started, boolean busy) {}
 
     /**
      * The current ownership generation, for a caller that holds the queue without having been handed its generation:
@@ -1218,12 +1232,8 @@ public class ConversationQueue {
      * @return the generation the hold owns, or {@link #NOT_ACQUIRED} when a turn holds the conversation already
      */
     public static long holdForNotice(Long conversationId) {
-        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
-        long held;
-        synchronized (state) {
-            if (state.processing) return NOT_ACQUIRED;
-            held = becomeHeld(state);
-        }
+        long held = underLiveLock(conversationId, state -> state.processing ? NOT_ACQUIRED : becomeHeld(state));
+        if (held == NOT_ACQUIRED) return NOT_ACQUIRED;
         announceBusy(conversationId, true);
         return held;
     }
@@ -1560,10 +1570,8 @@ public class ConversationQueue {
      * popping B and the caller actually starting to run B — letting C
      * overtake an older queued message.
      *
-     * <p>Does NOT remove the QueueState from the map — avoids a race between
-     * {@code remove()} and a concurrent {@code computeIfAbsent()} that would
-     * permanently orphan the conversation. Idle entries are harmless
-     * (processing=false) and will be reused on the next message.
+     * <p>Does NOT remove the QueueState from the map: the next message reuses
+     * it, and {@link #evictIdle} takes it once it has stood idle.
      *
      * <p>On Telegram, Slack and WhatsApp returns the front sender's unbroken run of waiting messages; elsewhere just
      * the next message.
@@ -1784,6 +1792,49 @@ public class ConversationQueue {
     /** Drops the conversation's in-memory state as a restart does, its owner and pending messages included; tests only. */
     public static void forgetForTest(Long conversationId) {
         queues.remove(conversationId);
+    }
+
+    /**
+     * Runs {@code body} once, under the lock of the conversation's state, made when it has none, and returns what it
+     * returns. {@link #evictIdle} and {@link #forgetDeleted} can take that state from the map between the lookup and
+     * the lock, so the lookup is made again, onto a fresh state, until the state locked is the one the map holds: no
+     * acquire changes a state that no later message, read or Stop would find.
+     */
+    private static <R> R underLiveLock(Long conversationId, Function<QueueState, R> body) {
+        while (true) {
+            var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
+            if (BEFORE_LOCK_FOR_TEST.isBound()) BEFORE_LOCK_FOR_TEST.get().run();
+            synchronized (state) {
+                if (queues.get(conversationId) == state) return body.apply(state);
+            }
+        }
+    }
+
+    /** {@link #underLiveLock} for a read, which makes no state: null when the conversation has none. */
+    private static <R> @Nullable R underLiveLockIfAny(Long conversationId, Function<QueueState, R> body) {
+        while (true) {
+            var state = queues.get(conversationId);
+            if (state == null) return null;
+            synchronized (state) {
+                if (queues.get(conversationId) == state) return body.apply(state);
+            }
+        }
+    }
+
+    /**
+     * Run {@code body} with {@code beforeLock} run by each acquire it makes, once the acquire has its state from the
+     * map and before it locks it, so a test can land an idle sweep in between.
+     */
+    public static <T> T callWithBeforeLockHookForTest(Runnable beforeLock, Supplier<T> body) {
+        return ScopedValue.where(BEFORE_LOCK_FOR_TEST, beforeLock).call(body::get);
+    }
+
+    /**
+     * Run {@code body} with {@code beforeLock} given each conversation whose state a sweep it makes has read, before
+     * the sweep locks that state, so a test can land a delete and an acquire in between.
+     */
+    public static <T> T callWithSweepHookForTest(Consumer<Long> beforeLock, Supplier<T> body) {
+        return ScopedValue.where(BEFORE_SWEEP_LOCK_FOR_TEST, beforeLock).call(body::get);
     }
 
     /**
@@ -2130,25 +2181,31 @@ public class ConversationQueue {
      * @return {@code FULL} at the limit, {@code GONE} when {@code take} was false, else {@code QUEUED} or {@code STARTED}
      */
     public static InterruptedRequests.Requeue queueAgain(Long conversationId, QueuedMessage message, BooleanSupplier take) {
-        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
-        Handed handed;
-        boolean busy;
-        @Nullable RuntimeException storeFailure;
-        synchronized (state) {
-            if (state.listedCount() >= MAX_QUEUE_SIZE) return InterruptedRequests.Requeue.FULL;
-            if (!take.getAsBoolean()) return InterruptedRequests.Requeue.GONE;
+        var decided = underLiveLock(conversationId, state -> {
+            if (state.listedCount() >= MAX_QUEUE_SIZE) return Requeued.REFUSED_FULL;
+            if (!take.getAsBoolean()) return Requeued.REFUSED_GONE;
             // No lastActivityMs stamp: evictIdle never takes a state with a request waiting or running.
-            storeFailure = addWaiting(state, conversationId, message);
-            handed = startIdle(state);
-            busy = state.processing;
-        }
+            var storeFailure = addWaiting(state, conversationId, message);
+            return new Requeued(storeFailure, startIdle(state), state.processing, null);
+        });
+        var refused = decided.refused();
+        if (refused != null) return refused;
+        var storeFailure = decided.storeFailure();
         if (storeFailure != null) {
             EventLogger.warn(QUEUE, message.agent().name, message.channelType(),
                     "Request queued again in conversation %d not stored; a restart drops it: %s"
                             .formatted(conversationId, storeFailure.getMessage()));
         }
-        afterChange(conversationId, busy, handed);
-        return handed.messages().isEmpty() ? InterruptedRequests.Requeue.QUEUED : InterruptedRequests.Requeue.STARTED;
+        afterChange(conversationId, decided.busy(), decided.handed());
+        return decided.handed().messages().isEmpty()
+                ? InterruptedRequests.Requeue.QUEUED : InterruptedRequests.Requeue.STARTED;
+    }
+
+    /** What {@link #queueAgain} decided under the lock; {@code refused} is null once the request joined the line. */
+    private record Requeued(@Nullable RuntimeException storeFailure, Handed handed, boolean busy,
+                            InterruptedRequests.@Nullable Requeue refused) {
+        static final Requeued REFUSED_FULL = new Requeued(null, Handed.NONE, false, InterruptedRequests.Requeue.FULL);
+        static final Requeued REFUSED_GONE = new Requeued(null, Handed.NONE, false, InterruptedRequests.Requeue.GONE);
     }
 
     /** A message {@link #waitingLine} lists, with the pause Chat's Queue panel gave it (JF-228). */
@@ -2269,24 +2326,25 @@ public class ConversationQueue {
      * a row is seen in one place or the other. Never call it holding a line's lock.
      */
     public static boolean holds(Long conversationId, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
-        var state = queues.get(conversationId);
-        if (state == null) {
-            // A read makes no line, which only evictIdle would take away. One made while the rows were read may have
-            // taken a copy from them, as Queue again takes an Interrupted entry, so it is read once it exists.
-            if (saved.getAsBoolean()) return true;
-            state = queues.get(conversationId);
-            if (state == null) return false;
+        var held = underLiveLockIfAny(conversationId, state -> holdsIn(state, copy, saved));
+        if (held != null) return held;
+        // A read makes no line, which only evictIdle would take away. One made while the rows were read may have
+        // taken a copy from them, as Queue again takes an Interrupted entry, so it is read once it exists.
+        if (saved.getAsBoolean()) return true;
+        held = underLiveLockIfAny(conversationId, state -> holdsIn(state, copy, saved));
+        return held != null && held;
+    }
+
+    /** Under {@code state}'s lock: {@link #holds}'s answer for a conversation that has a line. */
+    private static boolean holdsIn(QueueState state, Predicate<Message.@Nullable Kind> copy, BooleanSupplier saved) {
+        for (var waiting : state.pending) {
+            if (copy.test(waiting.message.kind())) return true;
         }
-        synchronized (state) {
-            for (var waiting : state.pending) {
-                if (copy.test(waiting.message.kind())) return true;
-            }
-            var owner = state.ownerMessage;
-            if (state.ownerRequestPending && owner != null && copy.test(owner.kind())) return true;
-            var writing = state.markerOwedRequest;
-            if (writing != null && copy.test(writing.kind())) return true;
-            return saved.getAsBoolean();
-        }
+        var owner = state.ownerMessage;
+        if (state.ownerRequestPending && owner != null && copy.test(owner.kind())) return true;
+        var writing = state.markerOwedRequest;
+        if (writing != null && copy.test(writing.kind())) return true;
+        return saved.getAsBoolean();
     }
 
     /**
@@ -2782,14 +2840,17 @@ public class ConversationQueue {
      * are quiescent (no pending messages, not processing, no cancellation
      * pending). Called by {@code jobs.ConversationQueueEvictionJob} (JCLAW-286).
      *
-     * <p>The per-state check runs under the state's monitor so a concurrent
-     * {@link #tryAcquire} that just did {@code computeIfAbsent} cannot lose
-     * its state to a racing eviction — the {@code synchronized (state)} block
-     * in {@code tryAcquire} stamps {@code lastActivityMs} and flips
-     * {@code processing}, both of which this sweep observes before removing.
+     * <p>The per-state check runs under the state's monitor, but an acquire reads
+     * its state from the map before it takes that monitor, so this sweep, as
+     * {@link #forgetDeleted} can, may remove a state an acquire is about to
+     * lock. Every acquire (a message's, a restored line's, a notice hold's and
+     * Queue again's) goes through {@link #underLiveLock}, which then locks a
+     * fresh state instead, kept until a sweep takes it in turn: none starts a
+     * turn on, holds, or queues a message in a state the map has dropped.
      *
-     * <p>{@link ConcurrentHashMap}'s entry iterator is safe for concurrent
-     * removal via {@link java.util.Iterator#remove()}.
+     * <p>A state is removed only while the map still holds it: between this
+     * sweep reading an entry and locking its state, a delete and an acquire
+     * can put a busy state in its place.
      *
      * @param olderThanMs idle threshold in ms — entries whose
      *                    {@code lastActivityMs} is older than
@@ -2800,16 +2861,15 @@ public class ConversationQueue {
     public static int evictIdle(long olderThanMs) {
         var threshold = System.currentTimeMillis() - olderThanMs;
         var evicted = 0;
-        var it = queues.entrySet().iterator();
-        while (it.hasNext()) {
-            var entry = it.next();
+        for (var entry : queues.entrySet()) {
             var state = entry.getValue();
+            if (BEFORE_SWEEP_LOCK_FOR_TEST.isBound()) BEFORE_SWEEP_LOCK_FOR_TEST.get().accept(entry.getKey());
             synchronized (state) {
                 if (state.lastActivityMs <= threshold
                         && state.pending.isEmpty()
                         && !state.processing
-                        && !state.cancelled.get()) {
-                    it.remove();
+                        && !state.cancelled.get()
+                        && queues.remove(entry.getKey(), state)) {
                     evicted++;
                 }
             }

@@ -691,6 +691,8 @@ class CapabilityRulesTest extends UnitTest {
                     "doomChildSetupForTest", "failChildDiscardForTest")),
             Map.entry("tools.JclawEditApprovals", Set.of("callWithWaitForTest", "callWithPlayModeForTest")),
             Map.entry("services.EventLogger", Set.of("captureForTest", "captureMatchingForTest")),
+            Map.entry("services.ConversationQueue",
+                    Set.of("callWithBeforeLockHookForTest", "callWithSweepHookForTest")),
             Map.entry("services.ConversationTurnStream",
                     Set.of("observeTerminalFramesForTest", "observeFramesForTest", "observeCuesForTest",
                             "shutdownForTest")),
