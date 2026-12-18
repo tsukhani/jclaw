@@ -530,12 +530,12 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         stepFailuresForTest.set(step == null || children <= 0 ? null : new StepFailures(step, children));
     }
 
-    /** Called inside the step's transaction, so the failure dooms it as a real one would. */
     private static @Nullable StepFailures afterOneFailure(@Nullable StepFailures asked, ChildSetupStep step) {
         if (asked == null || asked.step() != step) return asked;
         return asked.children() > 1 ? new StepFailures(step, asked.children() - 1) : null;
     }
 
+    /** Called inside the step's transaction, so the failure dooms it as a real one would. */
     static void failChildSetupStepIfAskedForTest(ChildSetupStep step) {
         var asked = stepFailuresForTest.get();
         if (asked == null || asked.step() != step) return;
@@ -1010,11 +1010,6 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         EventLogger.recordSubagentError(parentAgentName, childAgentName, null, mode, context, reason);
     }
 
-    /**
-     * Deletes, in a transaction of its own, what a spawn whose run row failed to record had committed: the child agent
-     * it created ({@code agentIsNew}), whose cascade takes the child's conversation, or for an {@code agent_spawn}
-     * hand-off only the hand-off conversation, never the operator's agent. A failed delete is logged and leaves them.
-     */
     /** The child's run row, or, when its transaction fails, the refusal once the child's other rows are discarded. */
     private static ChildSetup recordRun(JsonObject args, Agent parentAgent, @Nullable Long parentConvId,
                                         @Nullable Long parentTaskRunId, SubagentSpawnArgs parsed,
@@ -1031,6 +1026,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         }
     }
 
+    /**
+     * Deletes, in a transaction of its own, what a spawn whose run row failed to record had committed: the child agent
+     * it created ({@code agentIsNew}), whose cascade takes the child's conversation, or for an {@code agent_spawn}
+     * hand-off only the hand-off conversation, never the operator's agent. A failed delete is logged and leaves them.
+     */
     private static void discardChild(String parentAgentName, SubagentChildBootstrap.Bootstrap child, boolean agentIsNew,
                                      @Nullable Long parentConvId) {
         var agentId = child.childAgentId();
