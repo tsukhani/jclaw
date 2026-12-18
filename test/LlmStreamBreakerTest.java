@@ -94,6 +94,46 @@ class LlmStreamBreakerTest extends UnitTest {
     }
 
     @Test
+    void aServerErrorFrameInsideA200StreamRecordsAFailure() throws Exception {
+        var name = "jf75-in-band-500";
+        try (var server = openServer()) {
+            server.enqueue(errorFrame("{\"error\":{\"code\":500,\"message\":\"runner crashed\"}}"));
+
+            assertInstanceOf(LlmException.ServerError.class, streamAndAwait(name, server.url("/v1").toString()));
+
+            var stats = LlmResilience.breakerFor(name).stats();
+            assertEquals(1, stats.samples());
+            assertEquals(1, stats.failures(), "a crash reported mid-stream counts as a 5xx would");
+        } finally {
+            forget(name);
+        }
+    }
+
+    @Test
+    void aClientErrorFrameInsideA200StreamIsNotChargedToTheBreaker() throws Exception {
+        var name = "jf75-in-band-400";
+        try (var server = openServer()) {
+            server.enqueue(errorFrame("{\"error\":{\"code\":400,\"message\":\"bad request\"}}"));
+
+            assertInstanceOf(LlmException.ClientError.class, streamAndAwait(name, server.url("/v1").toString()));
+
+            var stats = LlmResilience.breakerFor(name).stats();
+            assertEquals(0, stats.samples(), "a request of ours the provider refused says nothing about its health");
+            assertEquals(0, stats.failures());
+        } finally {
+            forget(name);
+        }
+    }
+
+    private static MockResponse errorFrame(String errorJson) {
+        return new MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .body("data: " + errorJson + "\n\n")
+                .build();
+    }
+
+    @Test
     void anOpenBreakerFailsTheStreamBeforeTheWire() throws Exception {
         var name = "jclaw1169-open";
         try {

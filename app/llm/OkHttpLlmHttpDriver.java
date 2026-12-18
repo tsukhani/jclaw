@@ -1,5 +1,8 @@
 package llm;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import llm.LlmFailureClassifier.CallSite;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -21,6 +24,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -78,9 +82,11 @@ final class OkHttpLlmHttpDriver {
 
     /**
      * Streaming POST consuming {@code text/event-stream}. Yields each SSE
-     * event's {@code data:} field value (already-stripped) to {@code onEvent};
+     * event's {@code data:} field value (already-stripped) to {@code onEvent},
+     * except an error frame;
      * calls {@code onComplete} when the server closes the stream cleanly;
-     * calls {@code onError} on transport failure or non-200 HTTP status.
+     * calls {@code onError} on transport failure, a non-200 HTTP status, or an
+     * error frame inside the stream ({@link #inBandError}), which ends it.
      *
      * <p>The {@code [DONE]} sentinel is NOT filtered out here — LlmProvider's
      * OpenAI wire skips it before parsing.
@@ -112,18 +118,31 @@ final class OkHttpLlmHttpDriver {
         var req = builder.build();
 
         var done = new CountDownLatch(1);
+        // Canceling after an error frame still ends in onFailure; this keeps that from reporting twice.
+        var settled = new AtomicBoolean();
         var listener = new EventSourceListener() {
             @Override public void onEvent(EventSource es, @Nullable String id,
                                           @Nullable String type, String data) {
-                onEvent.accept(data);
+                if (settled.get()) return;
+                var inBand = inBandError(data, authHeader, site);
+                if (inBand == null) {
+                    onEvent.accept(data);
+                } else if (settled.compareAndSet(false, true)) {
+                    try { onError.accept(inBand); }
+                    finally {
+                        es.cancel();
+                        done.countDown();
+                    }
+                }
             }
             @Override public void onClosed(EventSource es) {
-                try { onComplete.run(); }
+                try { if (settled.compareAndSet(false, true)) onComplete.run(); }
                 finally { done.countDown(); }
             }
             @Override public void onFailure(EventSource es, @Nullable Throwable t,
                                             @Nullable Response resp) {
                 try {
+                    if (!settled.compareAndSet(false, true)) return;
                     if (resp != null && resp.code() != 200) {
                         var body = "";
                         try { body = resp.body().string(); }
@@ -151,15 +170,16 @@ final class OkHttpLlmHttpDriver {
             // navigation, etc.) would leak its connection for up to 180s.
             eventSource.cancel();
             Thread.currentThread().interrupt();
-            onError.accept(ie);
+            if (settled.compareAndSet(false, true)) onError.accept(ie);
         }
     }
 
     /**
      * Streaming POST consuming newline-delimited JSON (JCLAW-1158): Ollama's native
      * {@code /api/chat} answers one JSON object per line rather than SSE frames. Every non-blank
-     * line reaches {@code onLine}; {@code onComplete} runs when the body ends cleanly;
-     * {@code onError} on transport failure or a non-200 status. The same {@code client} and the same
+     * line but an error line reaches {@code onLine}; {@code onComplete} runs when the body ends cleanly;
+     * {@code onError} on transport failure, a non-200 status, or an error line ({@link #inBandError}),
+     * which ends the stream. The same {@code client} and the same
      * cancel contract as {@link #streamSse}: {@code publishCancel} gets the call's abort, which closes
      * the socket and unwinds the blocked read below as an {@link IOException}.
      */
@@ -182,7 +202,13 @@ final class OkHttpLlmHttpDriver {
             var source = resp.body().source();
             String line;
             while ((line = source.readUtf8Line()) != null) {
-                if (!line.isBlank()) onLine.accept(line);
+                if (line.isBlank()) continue;
+                var inBand = inBandError(line, authHeader, site);
+                if (inBand != null) {
+                    onError.accept(inBand);
+                    return;
+                }
+                onLine.accept(line);
             }
             onComplete.run();
         } catch (IOException | RuntimeException e) {
@@ -191,19 +217,58 @@ final class OkHttpLlmHttpDriver {
     }
 
     /**
-     * Classify a non-200 SSE status the way {@code LlmProvider.attemptRequest} classifies a
+     * Classify a non-200 streaming status the way {@code LlmProvider.attemptRequest} classifies a
      * single-shot one (JCLAW-1166), so a caller can tell a provider fault from a request of
-     * ours, and attach the remedy it needs (JCLAW-1134). The message keeps the body text:
-     * {@code ToolCapabilityMemo} matches on it.
-     *
-     * <p>The remedy is read off the raw body and the message off the sanitized one — redaction
-     * and the length cap can land mid-code, and only the sanitized copy may be surfaced.
+     * ours, and attach the remedy it needs (JCLAW-1134).
      */
     private static LlmProvider.LlmException classify(int status, String body, String authHeader,
                                                      CallSite site) {
+        return failureOf(status, "HTTP %d: ".formatted(status), body, authHeader, site);
+    }
+
+    /**
+     * The error a provider reported inside a 200 stream, or null when {@code payload} is not one: an
+     * object whose top-level {@code error} member is an object or a string. Ollama ends a failed
+     * generation with such an NDJSON line, and an OpenAI-compatible server such as llama.cpp with such
+     * an SSE frame, after the status has gone out. Its own numeric {@code code} stands in for the
+     * status when it is an HTTP error code, else 500, so a crash mid-reply fails as a 5xx would.
+     */
+    private static LlmProvider.@Nullable LlmException inBandError(String payload, String authHeader, CallSite site) {
+        // Every token chunk passes through here: parse again only a payload that names "error".
+        if (!payload.contains("\"error\"")) return null;
+        JsonElement parsed;
+        try {
+            parsed = JsonParser.parseString(payload);
+        } catch (RuntimeException _) {
+            return null; // malformed: the wire skips it
+        }
+        if (!parsed.isJsonObject()) return null;
+        var error = parsed.getAsJsonObject().get("error");
+        if (error == null || !(error.isJsonObject() || error.isJsonPrimitive() && error.getAsJsonPrimitive().isString())) {
+            return null;
+        }
+        return failureOf(statusOf(error), "Stream error: ", payload, authHeader, site);
+    }
+
+    private static int statusOf(JsonElement error) {
+        if (error.isJsonObject() && error.getAsJsonObject().get("code") instanceof JsonPrimitive code
+                && code.isNumber()) {
+            var status = code.getAsInt();
+            if (status >= 400 && status <= 599) return status;
+        }
+        return 500;
+    }
+
+    /**
+     * The remedy is read off the raw body and the message off the sanitized one — redaction
+     * and the length cap can land mid-code, and only the sanitized copy may be surfaced. The
+     * message keeps the body text: {@code ToolCapabilityMemo} matches on it.
+     */
+    private static LlmProvider.LlmException failureOf(int status, String messagePrefix, String body,
+                                                      String authHeader, CallSite site) {
         var failure = site.classifying(status, body);
         var sanitized = sanitizeErrorBody(body, authHeader);
-        var message = "HTTP %d: %s".formatted(status, sanitized);
+        var message = messagePrefix + sanitized;
         if (status == 429) return new LlmProvider.LlmException.RateLimited(message, null, failure);
         if (status >= 500) return new LlmProvider.LlmException.ServerError(message, null, failure);
         if (status >= 400) return new LlmProvider.LlmException.ClientError(message, failure, status, sanitized);
@@ -216,8 +281,8 @@ final class OkHttpLlmHttpDriver {
     }
 
     /**
-     * JCLAW-730: scrub the bearer key and cap the length of a non-200 SSE error
-     * body before it enters an {@link LlmProvider.LlmException} message (which
+     * JCLAW-730: scrub the bearer key and cap the length of a provider's error
+     * body, a non-200 answer's or one inside a stream, before it enters an {@link LlmProvider.LlmException} message (which
      * flows into event logs / the UI). {@code authHeader} is {@code "Bearer
      * <key>"}; a provider that echoes the request could otherwise surface the raw
      * key, and an oversized body would flood the logs.

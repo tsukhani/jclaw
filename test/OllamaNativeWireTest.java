@@ -27,11 +27,13 @@ import services.ConfigService;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 import utils.LatencyStats;
+import utils.Strings;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -310,6 +312,80 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertTrue(errors.isEmpty(), () -> "stream failed: " + errors);
         assertTrue(completed[0], "a body that ends cleanly completes the stream");
         return chunks;
+    }
+
+    // ─── An error line inside a 200 stream (JF-75) ───────────────────────
+
+    @Test
+    void anErrorLineAfterContentFailsTheStreamWithTheErrorItNamed() {
+        var outcome = streamOutcome("""
+                {"model":"m","message":{"role":"assistant","content":"Hel"},"done":false}
+                {"error":"runner crashed"}
+                {"model":"m","message":{"role":"assistant","content":"lo"},"done":false}
+                """);
+
+        assertEquals(List.of("Hel"), outcome.contents(), "nothing after the error line is read");
+        assertFalse(outcome.completed(), "an error line never completes the stream");
+        assertEquals(1, outcome.errors().size(), () -> "errors: " + outcome.errors());
+        var e = assertInstanceOf(LlmException.ServerError.class, outcome.errors().getFirst());
+        assertEquals("Stream error: {\"error\":\"runner crashed\"}", e.getMessage());
+    }
+
+    @Test
+    void anErrorLineEchoingTheProviderKeyReachesTheCallerRedacted() {
+        var outcome = streamOutcome("{\"error\":\"rejected key ollama-key for this model\"}\n");
+
+        var e = assertInstanceOf(LlmException.ServerError.class, outcome.errors().getFirst());
+        assertEquals("Stream error: {\"error\":\"rejected key <redacted> for this model\"}", e.getMessage());
+        assertFalse(outcome.completed());
+    }
+
+    @Test
+    void anOversizedErrorLineIsCappedAsANon200BodyIs() {
+        var line = "{\"error\":\"" + "x".repeat(600) + "\"}";
+        var outcome = streamOutcome(line + "\n");
+
+        var e = assertInstanceOf(LlmException.ServerError.class, outcome.errors().getFirst());
+        assertEquals("Stream error: " + line.substring(0, Strings.ERROR_SNIPPET_MAX_CHARS) + "…", e.getMessage());
+    }
+
+    @Test
+    void aNullErrorMemberIsNotAnError() {
+        var outcome = streamOutcome("""
+                {"model":"m","message":{"role":"assistant","content":"Hi"},"done":false,"error":null}
+                {"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}
+                """);
+
+        assertEquals(List.of(), outcome.errors());
+        assertTrue(outcome.completed());
+        assertEquals(Arrays.asList("Hi", null), outcome.contents());
+    }
+
+    @Test
+    void aLineThatIsNotJsonIsStillSkippedAndTheStreamCompletes() {
+        var outcome = streamOutcome("""
+                not json, "error"
+                {"model":"m","message":{"role":"assistant","content":"Hi"},"done":false}
+                {"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}
+                """);
+
+        assertEquals(List.of(), outcome.errors());
+        assertTrue(outcome.completed());
+        assertEquals(Arrays.asList("Hi", null), outcome.contents());
+    }
+
+    private record StreamOutcome(List<String> contents, boolean completed, List<Throwable> errors) { }
+
+    private StreamOutcome streamOutcome(String ndjson) {
+        var provider = provider("http://127.0.0.1:1/v1", true);
+        var contents = new ArrayList<String>();
+        var errors = new ArrayList<Throwable>();
+        var completed = new boolean[1];
+        new OllamaNativeWire(provider).stream(canned(_ -> reply(200, ndjson)), "{}",
+                new CallSite(provider.config().name(), "m", null),
+                chunk -> contents.add(chunk.choices().getFirst().delta().content()),
+                () -> completed[0] = true, errors::add, _ -> { }, null);
+        return new StreamOutcome(contents, completed[0], errors);
     }
 
     // ─── The toggle and the fallback, through the provider ───────────────
