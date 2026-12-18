@@ -15,6 +15,7 @@ import models.WhatsAppTransport;
 import org.jspecify.annotations.Nullable;
 import play.mvc.With;
 import services.EventLogger;
+import services.Tx;
 import utils.ApiResponses;
 
 import java.util.Objects;
@@ -260,9 +261,9 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         binding.delete();
         EventLogger.info(EVENT_CATEGORY_CHANNEL, agentName, CHANNEL_WHATSAPP,
                 "Binding %d deleted".formatted(id));
-        // JCLAW-449: close the WhatsApp-Web connection if the deleted binding had one, and remove its session folder.
-        WhatsAppCobaltRunner.deleted(id);
-        WhatsAppCobaltRunner.reconcile();
+        // JCLAW-449: close the WhatsApp-Web connection if the deleted binding had one, and remove its session folder;
+        // after the commit, so the close's wait holds no row lock and a rolled-back delete keeps both.
+        Tx.afterCommit(() -> WhatsAppCobaltRunner.deleted(id));
         ApiResponses.ok();
     }
 

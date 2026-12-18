@@ -37,7 +37,7 @@ const availableAgents = computed(() => {
 const { mutate, loading: saving, errorDetails: saveError } = useApiMutation()
 // The card switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateBinding, errorDetails: bindingError } = useApiMutation()
-const { mutate: mutatePairing } = useApiMutation()
+const { mutate: mutatePairing, errorDetails: pairingError } = useApiMutation()
 const { confirm } = useConfirm()
 
 const creating = ref(false)
@@ -446,6 +446,12 @@ const pairConnected = ref(false)
 const pairError = ref('')
 const pairProblem = ref('')
 const pairPollError = ref<ApiErrorDetails | null>(null)
+// The panel's request for a new attempt, refused or unanswered; a poll that succeeds after it leaves it shown.
+const pairStartError = ref<ApiErrorDetails | null>(null)
+const pairAlert = computed(() => pairPollError.value ?? pairStartError.value)
+// Only in place of the waiting line: never beside a code, a render error or Connected.
+const pairProblemShown = computed(() =>
+  pairConnected.value || pairError.value || pairImageUrl.value ? '' : pairProblem.value)
 const lastQrString = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 // Each poll, open and close begins a request, so only the newest poll of the panel open now may change it.
@@ -500,8 +506,12 @@ async function pollQr() {
     refresh() // pick up the now-paired state on the card
     return
   }
+  if (!result.qr) {
+    pairImageUrl.value = ''
+    lastQrString.value = ''
+  }
   // Re-render only when the rotating string actually changed.
-  if (result.qr && result.qr !== lastQrString.value) {
+  else if (result.qr !== lastQrString.value) {
     lastQrString.value = result.qr
     try {
       // Local render only — the raw pairing string never leaves the browser.
@@ -522,11 +532,13 @@ async function openPairing(binding: WhatsAppBindingSummary) {
   pairError.value = ''
   pairProblem.value = ''
   pairPollError.value = null
+  pairStartError.value = null
   lastQrString.value = ''
-  // A binding whose pairing gave up starts a new attempt; one already pairing is left alone. A failure here shows in
-  // the poll that follows, which reads the binding's state either way.
-  await mutatePairing(`/api/channels/whatsapp/bindings/${binding.id}/pair`, { method: 'POST' })
+  // A binding whose pairing gave up starts a new attempt; one already pairing is left alone. The poll runs either
+  // way, as it reads the binding's state.
+  const started = await mutatePairing(`/api/channels/whatsapp/bindings/${binding.id}/pair`, { method: 'POST' })
   if (!qrPolls.isCurrent(opened)) return
+  if (started === null) pairStartError.value = pairingError.value
   pollQr() // immediate first fetch, then on an interval
   pollTimer = setInterval(pollQr, 2000)
 }
@@ -540,10 +552,15 @@ function closePairing() {
   pairError.value = ''
   pairProblem.value = ''
   pairPollError.value = null
+  pairStartError.value = null
   lastQrString.value = ''
 }
 
-onBeforeUnmount(stopPoll)
+// Advancing the token too keeps a pair request still out from starting a poll on a page that has gone.
+onBeforeUnmount(() => {
+  stopPoll()
+  qrPolls.begin()
+})
 
 // Escape closes the pairing panel, as it does the app's other modals.
 function onPairingKeydown(e: KeyboardEvent) {
@@ -1240,23 +1257,24 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               class="w-56 h-56 bg-white p-2"
             >
             <p
-              v-else-if="pairProblem"
-              data-testid="pair-problem"
-              class="text-xs text-red-700 dark:text-red-400 text-center"
-            >
-              {{ pairProblem }}
-            </p>
-            <p
-              v-else
+              v-else-if="!pairProblem"
               class="text-xs text-fg-muted"
             >
               Waiting for a pairing code…
             </p>
+            <!-- Always rendered: a status region announces a change to its text, not its own arrival. -->
+            <p
+              data-testid="pair-problem"
+              role="status"
+              class="text-xs text-red-700 dark:text-red-400 text-center"
+            >
+              {{ pairProblemShown }}
+            </p>
             <!-- Under the last QR, which may still scan. No headline: under one, the alert drops a failure's only line
                  when no error envelope came back. -->
             <ApiErrorAlert
-              v-if="pairPollError"
-              :error="pairPollError"
+              v-if="pairAlert"
+              :error="pairAlert"
               class="text-center"
             />
           </div>

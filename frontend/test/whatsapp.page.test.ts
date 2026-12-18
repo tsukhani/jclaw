@@ -109,12 +109,28 @@ registerEndpoint('/api/channels/whatsapp/bindings/7/qr', async (event) => {
   return '<html><body>Error</body></html>'
 })
 
-registerEndpoint('/api/channels/whatsapp/bindings/7/pair', { method: 'POST', handler: () => ({ started: false }) })
+// A status set here answers the pair request with an error envelope; a request sent while `pairHeld` is set answers
+// once it resolves.
+let pairFailure: number | null = null
+let pairHeld: Promise<void> | null = null
+registerEndpoint('/api/channels/whatsapp/bindings/7/pair', {
+  method: 'POST',
+  handler: async (event: H3Event) => {
+    const failure = pairFailure
+    if (pairHeld) await pairHeld
+    if (failure === null) return { started: false }
+    const { setResponseStatus } = await import('h3')
+    setResponseStatus(event, failure)
+    return { code: 'internal_error', message: 'The pairing could not start.' }
+  },
+})
 
 beforeEach(() => {
   // useFetch caches by URL across mounts; clear so each test re-fetches.
   clearNuxtData()
   sentRequests.all = []
+  pairFailure = null
+  pairHeld = null
   bindingsResponse = []
   qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-abc' }
   qrPollCount = 0
@@ -421,8 +437,8 @@ describe('the pairing panel when WhatsApp sends no code (JF-1265)', () => {
   it('shows the problem in place of the waiting line', async () => {
     qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: null, problem: NO_CODE }
     const c = await openPanel()
-    await vi.waitFor(() => expect(c.find('[data-testid="pair-problem"]').exists()).toBe(true))
-    expect(c.find('[data-testid="pair-problem"]').text()).toBe(NO_CODE)
+    await vi.waitFor(() => expect(c.find('[data-testid="pair-problem"]').text()).toBe(NO_CODE))
+    expect(c.find('[data-testid="pair-problem"]').attributes('role')).toBe('status')
     expect(c.find('[role="dialog"]').text()).not.toContain('Waiting for a pairing code…')
     c.unmount()
   })
@@ -447,7 +463,7 @@ describe('the pairing panel when WhatsApp sends no code (JF-1265)', () => {
     await until(() => qrFetches.ofThisTest.settled >= 1)
     await flushPromises()
     expect(c.find('[role="dialog"]').text()).toContain('Waiting for a pairing code…')
-    expect(c.find('[data-testid="pair-problem"]').exists()).toBe(false)
+    expect(c.find('[data-testid="pair-problem"]').text()).toBe('')
     c.unmount()
   })
 
@@ -601,6 +617,7 @@ describe('a QR poll that fails shows its request in the pairing panel (JF-1214)'
   it('drops the alert on a switch to another binding, and ignores the late failure of the first one\'s poll', async () => {
     bindingsResponse = [WEB, binding({ id: 8, agentId: 2, agentName: 'main', transport: 'WHATSAPP_WEB', phoneNumberId: null })]
     const offOther = registerEndpoint('/api/channels/whatsapp/bindings/8/qr', () => ({ bindingId: 8, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-8' }))
+    const offOtherPair = registerEndpoint('/api/channels/whatsapp/bindings/8/pair', { method: 'POST', handler: () => ({ started: false }) })
     try {
       const c = await mount()
       unreachable.qr = true
@@ -626,6 +643,7 @@ describe('a QR poll that fails shows its request in the pairing panel (JF-1214)'
     }
     finally {
       offOther()
+      offOtherPair()
     }
   })
 
@@ -2066,5 +2084,116 @@ describe('the binding form says why a save was refused (JF-1163)', () => {
         c.unmount()
       }
     })
+  })
+})
+
+describe('the pair request the pairing panel sends as it opens (JF-1265)', () => {
+  const QR_GET = 'GET /api/channels/whatsapp/bindings/7/qr'
+  const NO_CODE = 'WhatsApp sent no pairing code. Close this panel and pair again in a few minutes; '
+    + 'WhatsApp may be limiting new connections.'
+  const IMG = 'img[alt="WhatsApp-Web pairing QR code"]'
+  const qrGets = () => sentRequests.all.filter(r => r === QR_GET).length
+  const pairPosts = () => sentRequests.all.filter(r => r.startsWith('POST ') && r.endsWith('/pair')).length
+  const pairButton = (c: VueWrapper) => c.find('[aria-label="Pair binding"]')
+  const cancel = (c: VueWrapper) => c.findAll('[role="dialog"] button').find(b => b.text() === 'Cancel')!
+
+  function held() {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { gate, release }
+  }
+
+  const mounted: VueWrapper[] = []
+  async function mount() {
+    bindingsResponse = [binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const c = await mountSuspended(WhatsApp)
+    mounted.push(c)
+    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    sentRequests.all = []
+    return c
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    mounted.splice(0).forEach(c => c.unmount())
+  })
+
+  it('starts no poll for a panel closed while its pair request is out', async () => {
+    const c = await mount()
+    const answer = held()
+    pairHeld = answer.gate
+    await pairButton(c).trigger('click')
+    await until(() => pairPosts() === 1)
+    await cancel(c).trigger('click')
+
+    answer.release()
+    await until(() => qrFetches.ofThisTest.settled === 0 && sentRequests.all.length === 1)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(qrGets()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('runs one interval for a panel closed and reopened while the first pair request is out', async () => {
+    const c = await mount()
+    const answer = held()
+    pairHeld = answer.gate
+    await pairButton(c).trigger('click')
+    await until(() => pairPosts() === 1)
+    await cancel(c).trigger('click')
+    await pairButton(c).trigger('click')
+    await until(() => pairPosts() === 2)
+
+    answer.release()
+    await until(() => qrFetches.ofThisTest.settled === 1)
+    await flushPromises()
+    expect(qrGets()).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    await until(() => qrFetches.ofThisTest.settled === 2)
+    await flushPromises()
+    expect(qrGets()).toBe(2)
+  })
+
+  it('starts no poll when the page goes while the pair request is out', async () => {
+    const c = await mount()
+    const answer = held()
+    pairHeld = answer.gate
+    await pairButton(c).trigger('click')
+    await until(() => pairPosts() === 1)
+    mounted.splice(0).forEach(m => m.unmount())
+
+    answer.release()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(qrGets()).toBe(0)
+  })
+
+  it('shows a refused pair request, and keeps it shown after the poll that follows', async () => {
+    const c = await mount()
+    pairFailure = 500
+    await pairButton(c).trigger('click')
+    await until(() => qrFetches.ofThisTest.settled === 1)
+    await flushPromises()
+    const alerts = c.findAll('[role="dialog"] [data-testid="api-error"]')
+    expect(alerts.map(a => a.findAll('p').map(p => p.text()))).toEqual([['The pairing could not start.']])
+    expect(c.find(IMG).exists()).toBe(true)
+  })
+
+  it('drops an earlier code and shows the problem once a poll answers with no code and a problem', async () => {
+    const c = await mount()
+    await pairButton(c).trigger('click')
+    await until(() => c.find(IMG).exists())
+
+    qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: null, problem: NO_CODE }
+    await vi.advanceTimersByTimeAsync(2000)
+    await until(() => !c.find(IMG).exists())
+    expect(c.find('[data-testid="pair-problem"]').text()).toBe(NO_CODE)
+    expect(c.find('[role="dialog"]').text()).not.toContain('Waiting for a pairing code…')
   })
 })

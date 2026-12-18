@@ -49,6 +49,8 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     @AfterEach
     void teardown() {
         WhatsAppCloudApiProbe.clearForTest();
+        // The WhatsApp-Web bindings these tests create register sessions a later class in this JVM would find.
+        WhatsAppCobaltRunner.stop();
     }
 
     private void login() {

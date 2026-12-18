@@ -49,6 +49,22 @@ class WhatsAppCobaltSessionTest extends UnitTest {
     }
 
     @Test
+    void withNoRootSetOrABlankOneTheSessionDirIsWhereExistingInstallsKeepIt() {
+        var key = WhatsAppCobaltSession.SESSION_ROOT_PROPERTY;
+        var saved = Play.configuration.getProperty(key);
+        var expected = Play.applicationPath.toPath().resolve("data/whatsapp-cobalt").resolve("7");
+        try {
+            Play.configuration.remove(key);
+            assertEquals(expected, new WhatsAppCobaltSession(7L).sessionDir());
+            Play.configuration.setProperty(key, "  ");
+            assertEquals(expected, new WhatsAppCobaltSession(7L).sessionDir());
+        } finally {
+            if (saved == null) Play.configuration.remove(key);
+            else Play.configuration.setProperty(key, saved);
+        }
+    }
+
+    @Test
     void inTestModeASessionWithNoStandInConnectsNowhere() {
         var binding = new WhatsAppBinding();
         binding.id = -1265L;
