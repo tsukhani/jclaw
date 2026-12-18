@@ -65,6 +65,15 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.find('[data-testid="self-edit-approval-task"]').element.closest('[aria-hidden="true"]')).not.toBeNull()
   })
 
+  it('says the run leaves its changes uncommitted and names the coding run that works on JClaw as a developer does',
+    async () => {
+      const c = await mountPrompt(editRequest())
+      expect(text(c, 'developer-path')).toBe(
+        'This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does, '
+        + 'in a worktree with its tests and commits, set acp.sandbox in Settings › Coding to Off and ask for a coding run '
+        + 'without this approval.')
+    })
+
   it('counts the request among its turn\'s once the turn has raised more than one', async () => {
     const c = await mountPrompt(editRequest({ ordinal: 2 }), 2)
     expect(text(c, 'count')).toBe('Request 2 of 2')

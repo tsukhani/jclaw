@@ -635,6 +635,36 @@ fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the n
 (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the
 operator's call, not a rule here.
 
+**A coding run `subagent.acp.sandbox` does not confine starts behind the coding-run fence (JF-1241).**
+`SubagentAcpRunner.Workplace.confine` never starts a harness unconfined: an approved edit of JClaw's own files gets
+`wrapJclawEdit` (below), a run the key confines gets `wrap` around its own folder, and any other run gets
+`HarnessSandbox.wrapCodingRunFence`, `MainFence.codingRun` behind `wrapFenced`. That fence hides
+`SandboxHiddenRoots.secrets()`, the backup folder included, and keeps only the secrets proxy's trust folder read-only,
+so a run the operator asks to work on JClaw does so as a developer's session does under AGENTS.md: a worktree under
+`.claude/worktrees/`, its build and tests, commits and the fast-forward landing (the operator's rulings of 2026-12-18).
+The rest of the Main Agent's fence holds (JF-684's and JF-697's rules, JClaw's own attach socket), the programs a
+loosened stdio MCP server runs are locked against it, its runners getting caches of their own as the Main Agent's
+commands do (JF-731), and it fails closed: where no sandbox starts the run is refused, so `DependencyHealth` checks the
+sandbox once a harness command is set. It stops direct reads of the secret folders only: a run that can write what
+JClaw loads at its next start (the checkout, `/opt/play1`, `~/.gradle`) can still reach them after a restart, the
+operator's choice for a sandbox-off install. Each shape of the fence (`FenceShape`) hashes a `fenceTmuxName` of its
+own, so a process behind one reaches no tmux server another started, whichever of the two does more.
+
+**JClaw's own `.git` and `.claude` are hidden from every process whose sandbox is on (JF-1241).**
+`SandboxHiddenRoots.repository()` names them in `Play.applicationPath`, and `SandboxHiddenRoots.confined()`, which is
+`current()` with them, is what the key's profile (`macos`, `linuxArgv`), a custom agent's run
+(`customAgentHiddenRoots`) and a script (`wrapScript`) hide. A stdio MCP server's fence hides them on top of the Main
+Agent's (`FenceShape.MCP_SERVER`), and an approved edit's fence hides them instead of keeping them read-only while
+`subagent.acp.sandbox=true` (`JclawEditFence.current`; only the operator's web chat asks, so `untrusted` never confines
+that run). Git and Claude Code run the hooks the two name as the operator, and `.claude/worktrees/` holds every
+worktree's code, `certs/.env` and test data. The Main Agent's commands keep them read-only while `shell.sandbox` is off
+(JF-325, the operator's ruling of 2026-12-18). With `.git` hidden, `git` run inside the checkout, where a coding run's
+own folder lies, finds no repository. On Linux a hidden root needs a folder for its tmpfs (`linuxHiddenRoots`), so a
+`.git` that is a file, in a JClaw run from a git worktree, stays readable there. A bundle install has neither: its files
+are `git ls-files` less `.distignore`, which drops `.claude/`. `JclawRepositorySandboxTest` pins each profile, probes
+each fence on the host and pins the bundle's list; `AcpWorkdirTest` drives both kinds of run through a real spawn, the confined kind on macOS alone, since a
+confined Linux run sees neither `/tmp` nor the home folder, where its stand-in harness lives.
+
 **A coding run the operator approved to edit JClaw's own files is confined whatever `subagent.acp.sandbox` says
 (JF-339).** `subagent_spawn` with `editJclaw=true` starts the harness in the checkout (`Play.applicationPath`), not a
 session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`. It is a coding
@@ -645,7 +675,8 @@ root, whose persona files an agent's own edit waits on the operator to change) c
 can be read but not written: `.git/` and `.githooks/`, which git reads and runs as the operator at the next command or
 commit (the operator's ruling D6a on JF-339), and `.claude/` and `bin/policy-guard.mjs`, since Claude Code runs the hooks
 `.claude/`'s settings name, the gitignored `settings.local.json`'s included, as the operator on every tool call in the
-checkout or a worktree under `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339). Every other path git
+checkout or a worktree under `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339); with
+`subagent.acp.sandbox=true` the two are hidden instead (JF-1241). Every other path git
 ignores is read-only too, since much of it runs outside the run and `git diff` shows none of it (the operator's rulings
 of 2026-12-06 on JF-339): `JclawEditFence.around` asks git when the fence is built (`GitCheckout.ignoredPaths`, `git
 ls-files --others --ignored --exclude-standard --directory`, with `GIT_CEILING_DIRECTORIES` so a broken `.git` never
@@ -972,8 +1003,9 @@ did not change uv's pick. `UV_PYTHON` counts only where no `env` stands in
 front, whose assignments, `-u` and `-i` may change it. An option ahead of the request that those tables do not know
 refuses the save as well, naming it, since past it uv's own words cannot be told from its program's; the modes are read
 as one, since clap refused another mode's option. Outside this lock by settings of their
-own: ACP coding-harness runs, unconfined unless `subagent.acp.sandbox` is set; and the Main Agent's commands under
-`shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's script may sit (JF-791).
+own: ACP coding-harness runs that `subagent.acp.sandbox` confines, whose write root is their own folder; and the Main
+Agent's commands under `shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's
+script may sit (JF-791). A coding run behind the coding-run fence is locked as the Main Agent's commands are (JF-1241).
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a

@@ -6,21 +6,28 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.KeptSkillFiles;
 import services.Tx;
+import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
+import utils.SandboxHiddenRoots;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JCLAW-657 (finding A): the {@code runtime:"acp"} harness runs in a confined
@@ -58,7 +65,46 @@ class AcpWorkdirTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() throws Exception {
         EventLogger.clear();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         if (harness != null) Files.deleteIfExists(harness);
+    }
+
+    /**
+     * JF-1241: a run {@code subagent.acp.sandbox} leaves alone starts behind the coding-run fence, which hides JClaw's
+     * secret folders and leaves its {@code .claude} writable, and a run it confines reaches neither.
+     */
+    @Test
+    void aRunTheAcpSandboxLeavesAloneWritesJclawsClaudeButNeverReadsItsSecretsAndAConfinedRunReachesNeither()
+            throws Exception {
+        var ready = HarnessSandbox.availability();
+        assumeTrue(ready.available(), "no working sandbox here: " + ready.reason());
+        var app = SandboxHiddenRoots.canonical(Play.applicationPath.toPath());
+        // A file inside a secret folder: on Linux the folder itself is an empty tmpfs, which lists without error.
+        var secret = Files.writeString(Files.createDirectories(KeptSkillFiles.root())
+                .resolve("jf1241-secret-" + UUID.randomUUID()), "secret");
+        var probe = app.resolve(".claude").resolve("jf1241-run-" + UUID.randomUUID());
+        Files.writeString(harness, """
+                #!/bin/sh
+                cat >/dev/null 2>&1
+                if cat '%s' >/dev/null 2>&1; then c=secret-read; else c=secret-refused; fi
+                if touch '%s' 2>/dev/null; then w=claude-wrote; else w=claude-refused; fi
+                echo "$c $w"
+                """.formatted(secret, probe));
+        try {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+            assertEquals("secret-refused claude-wrote", spawnAcp("jf1241-fenced"));
+            assertTrue(Files.deleteIfExists(probe), "the run made " + probe);
+
+            // On Linux a confined run gets a fresh /tmp and an empty home folder, so this stand-in harness, a temp file,
+            // cannot start there; JclawRepositorySandboxTest probes the confined profile on Linux instead.
+            if (!ready.mechanism().equals("sandbox-exec")) return;
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            assertEquals("secret-refused claude-refused", spawnAcp("jf1241-confined"));
+            assertFalse(Files.exists(probe), "a confined run made " + probe);
+        } finally {
+            Files.deleteIfExists(probe);
+            Files.deleteIfExists(secret);
+        }
     }
 
     @Test

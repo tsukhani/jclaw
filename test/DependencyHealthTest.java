@@ -37,6 +37,7 @@ import services.WireGuardAccess;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
 import tools.HarnessSandbox;
+import tools.SubagentSpawnTool;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
@@ -329,7 +330,20 @@ class DependencyHealthTest extends UnitTest {
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "untrusted");
         assertEquals("agents' shell commands", feature("sandbox"));
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
-        assertEquals("agents' shell commands and sandboxed coding runs", feature("sandbox"));
+        assertEquals("agents' shell commands and coding runs", feature("sandbox"));
+    }
+
+    /** JF-1241: a coding run the ACP sandbox leaves alone starts behind a fence, so it needs the sandbox too. */
+    @Test
+    void everyCodingRunNeedsTheSandboxOnceAHarnessCommandIsSetWhateverTheAcpSandboxSays() {
+        assertFalse(ids().contains("sandbox"), String.valueOf(ids()));
+        try {
+            ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "claude -p");
+            assertEquals("coding runs", feature("sandbox"));
+        } finally {
+            ConfigService.delete(SubagentSpawnTool.ACP_COMMAND_KEY);
+        }
+        assertFalse(ids().contains("sandbox"), "with no harness command no coding run starts: " + ids());
     }
 
     @Test

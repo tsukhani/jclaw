@@ -25,8 +25,31 @@ public final class SandboxHiddenRoots {
 
     private static final List<String> STATE_DIRS = List.of("data", "certs", "conf", "logs");
     private static final List<String> SECRET_STATE_DIRS = List.of("data", "certs", "logs");
+    private static final List<String> REPOSITORY_DIRS = List.of(".git", ".claude");
 
     private SandboxHiddenRoots() {}
+
+    /**
+     * {@link #current()} and {@link #repository()}: what a process whose sandbox is on may neither read nor write
+     * (JF-1241), an exec {@code shell.sandbox} confines, a custom agent's, a stdio MCP server behind its fence and a
+     * coding run {@code subagent.acp.sandbox} confines.
+     */
+    public static List<Path> confined() {
+        var roots = new LinkedHashSet<>(current());
+        roots.addAll(repository());
+        return List.copyOf(roots);
+    }
+
+    /**
+     * JClaw's own {@code .git} and {@code .claude} in its application folder, canonical, whether or not each exists: git
+     * runs the hooks and aliases {@code .git/config} names, and Claude Code the hooks {@code .claude/}'s settings name,
+     * as the operator in the checkout and in every worktree under {@code .claude/worktrees/}, each of which holds a
+     * checkout's code, {@code certs/.env} and test data of its own (JF-1241). A bundle install has neither.
+     */
+    public static List<Path> repository() {
+        var app = Play.applicationPath.toPath();
+        return REPOSITORY_DIRS.stream().map(name -> canonical(app.resolve(name))).toList();
+    }
 
     /**
      * {@code data/}, {@code certs/}, {@code conf/} and {@code logs/} under the application root

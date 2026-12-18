@@ -427,6 +427,14 @@ defineExpose({
         <p class="pt-3 text-xs text-fg-muted">
           JClaw asks about every run like this, whatever Tool Approvals is set to. Your answer covers this run only.
         </p>
+        <p
+          data-testid="self-edit-approval-developer-path"
+          class="pt-1 text-xs text-fg-muted"
+        >
+          This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does,
+          in a worktree with its tests and commits, set <strong class="font-medium">acp.sandbox</strong> in
+          Settings › Coding to Off and ask for a coding run without this approval.
+        </p>
 
         <!--
           Hidden while the region or a control in it shows a keyboard ring: painted after them, the fade washed out the

@@ -220,7 +220,7 @@ class HarnessSandboxTest extends UnitTest {
                     asMains.subList(at, at + 3).clear();
                 }
                 for (var own : HarnessSandbox.customAgentHiddenRoots()) {
-                    int at = SandboxHiddenRoots.current().contains(own) ? -1 : indexOfPair(asMains, "--tmpfs", own.toString());
+                    int at = SandboxHiddenRoots.confined().contains(own) ? -1 : indexOfPair(asMains, "--tmpfs", own.toString());
                     if (at >= 0) asMains.subList(at, at + 2).clear();
                 }
                 // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
@@ -784,7 +784,7 @@ class HarnessSandboxTest extends UnitTest {
             assertEquals(List.of("sandbox-exec", "-p", mainArgv.get(2), "/usr/bin/env",
                     "DIRHELPER_USER_DIR_SUFFIX=" + mainAttach, "true"), mainArgv);
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
-                    SandboxHiddenRoots.current(), false) + """
+                    SandboxHiddenRoots.confined(), false) + """
                     (deny network-outbound (remote unix-socket))
                     (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
                     (allow network-outbound (remote unix-socket (regex #"^%1$s/%2$s/\\.java_pid[0-9]+$")))
@@ -796,7 +796,7 @@ class HarnessSandboxTest extends UnitTest {
                     """.formatted(regexOf(folders.temp()), mainAttach, runFolders, pid) + trustRule, mainArgv.get(2));
             assertEquals(List.of("sandbox-exec", "-p", harnessArgv.get(2), "/usr/bin/env",
                     "DIRHELPER_USER_DIR_SUFFIX=" + harnessAttach, "true"), harnessArgv);
-            assertEquals(HarnessSandbox.macosProfile(session.toFile(), allowances, home, SandboxHiddenRoots.current(), false)
+            assertEquals(HarnessSandbox.macosProfile(session.toFile(), allowances, home, SandboxHiddenRoots.confined(), false)
                     + """
                     (deny network-outbound (remote unix-socket))
                     (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
@@ -812,7 +812,7 @@ class HarnessSandboxTest extends UnitTest {
                     pid) + trustRule, harnessArgv.get(2));
             assertEquals(List.of("sandbox-exec", "-p", deniedArgv.get(2), "true"), deniedArgv);
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
-                    SandboxHiddenRoots.current(), true) + """
+                    SandboxHiddenRoots.confined(), true) + """
                     (deny file-write-unlink file-link (vnode-type SOCKET))
                     %1$s(deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                     (deny lsopen)
@@ -2481,7 +2481,7 @@ class HarnessSandboxTest extends UnitTest {
             if (ready.mechanism().equals("sandbox-exec")) {
                 assertEquals(List.of("sandbox-exec", "-p", HarnessSandbox.scriptMacosProfile(
                         SandboxHiddenRoots.canonical(scratch), SandboxHiddenRoots.canonical(interpreter),
-                        System.getProperty("user.home"), SandboxHiddenRoots.current()), "/usr/bin/true"), first);
+                        System.getProperty("user.home"), SandboxHiddenRoots.confined()), "/usr/bin/true"), first);
             } else {
                 assertEquals(List.of("bwrap", "--unshare-user"), first.subList(0, 2), "argv=" + first);
                 assertTrue(first.contains("--unshare-net"), "argv=" + first);

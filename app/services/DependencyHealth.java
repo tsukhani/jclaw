@@ -290,9 +290,10 @@ public final class DependencyHealth {
     }
 
     /**
-     * What the OS sandbox confines now: a run either key confines, or any agent's {@code exec}, main's included, which
-     * runs under the key, the fence or the custom-agent sandbox ({@link ShellExecTool#confinement}) and is refused
-     * when the sandbox cannot start.
+     * What the OS sandbox confines now: a run either key confines, any agent's {@code exec}, main's included, which
+     * runs under the key, the fence or the custom-agent sandbox ({@link ShellExecTool#confinement}), and every coding
+     * run once a harness command is set, which {@code subagent.acp.sandbox} confines or the coding-run fence holds
+     * (JF-1241). Each is refused when the sandbox cannot start.
      */
     private static List<String> sandboxFeatures() {
         var out = new ArrayList<String>();
@@ -300,8 +301,9 @@ public final class DependencyHealth {
                 || Boolean.TRUE.equals(Tx.run(DependencyHealth::anAgentHasExec))) {
             out.add("agents' shell commands");
         }
-        if (HarnessSandbox.scope(HarnessSandbox.ACP_SANDBOX_KEY) != HarnessSandbox.Scope.OFF) {
-            out.add("sandboxed coding runs");
+        if (HarnessSandbox.scope(HarnessSandbox.ACP_SANDBOX_KEY) != HarnessSandbox.Scope.OFF
+                || !ConfigService.get(SubagentSpawnTool.ACP_COMMAND_KEY, "").isBlank()) {
+            out.add("coding runs");
         }
         return out;
     }

@@ -124,14 +124,16 @@ import java.util.regex.Pattern;
 public final class HarnessSandbox {
 
     /**
-     * {@code subagent.acp.sandbox} — tri-state, {@code false} by default:
+     * {@code subagent.acp.sandbox} — tri-state, {@code false} by default. A run it does not confine starts behind
+     * {@link #wrapCodingRunFence}, which hides only JClaw's secret folders, so it can work on JClaw's own code as a
+     * developer's session does; a run it confines writes only its own folder and reaches neither the secret folders nor
+     * JClaw's own {@code .git} and {@code .claude} (JF-1241):
      * <ul>
-     *   <li>{@code false} — never sandbox (the shipped default; the trusted
-     *       operator's coding runs stay fast and unconfined).</li>
-     *   <li>{@code true} — sandbox EVERY acp run.</li>
-     *   <li>{@code untrusted} — JCLAW-709: sandbox only runs whose ORIGIN is not
+     *   <li>{@code false} — confine no run (the shipped default).</li>
+     *   <li>{@code true} — confine EVERY acp run.</li>
+     *   <li>{@code untrusted} — JCLAW-709: confine only runs whose ORIGIN is not
      *       the operator's own web chat or voice mode (inbound Telegram/Slack, the
-     *       prompt-injection surface), leaving the operator's own runs unconfined.</li>
+     *       prompt-injection surface), leaving the operator's own runs behind the fence alone.</li>
      * </ul>
      */
     public static final String ACP_SANDBOX_KEY = "subagent.acp.sandbox";
@@ -776,6 +778,28 @@ public final class HarnessSandbox {
                     List.of(backups), ProcessHandle.current().pid());
         }
 
+        /**
+         * The fence of a coding run {@link #ACP_SANDBOX_KEY} leaves unconfined (JF-1241): it reads and writes all but
+         * JClaw's secret folders, the backup folder among them, so it can work on JClaw's code as a developer's session
+         * does, with a worktree under {@code .claude/worktrees/}, commits and builds. The secrets proxy's trust folder
+         * alone stays read-only.
+         */
+        public static MainFence codingRun(File workspaceRoot) {
+            var trust = SecretProxy.trustFolder();
+            var readOnly = trust == null ? List.<Path>of() : List.of(SandboxHiddenRoots.canonical(trust));
+            return new MainFence(readOnly, SandboxHiddenRoots.canonical(workspaceRoot.toPath()),
+                    SandboxHiddenRoots.secrets(), List.of(), ProcessHandle.current().pid());
+        }
+
+        /** This fence with {@code more}, canonical, neither readable nor writable either. */
+        public MainFence withHidden(List<Path> more) {
+            if (more.isEmpty()) return this;
+            var all = new LinkedHashSet<>(hidden);
+            all.addAll(more);
+            return new MainFence(readOnly, writable, List.copyOf(all), readable, jvmPid, launchServices, programs,
+                    ownFolders);
+        }
+
         /** This fence with {@code more} paths readable, never writable, after the ones it has. */
         public MainFence withReadable(List<Path> more) {
             if (more.isEmpty()) return this;
@@ -924,7 +948,22 @@ public final class HarnessSandbox {
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
                                             ProgramLock programs) {
-        return wrapFenced(argv, workspaceRoot, List.of(), false, environment, programs, List.of());
+        return wrapFenced(FenceShape.MAIN, argv, workspaceRoot, List.of(), false, environment, programs, List.of());
+    }
+
+    /**
+     * Wrap a coding run {@link #ACP_SANDBOX_KEY} does not confine (JF-1241) in {@link MainFence#codingRun}: it reads
+     * and writes all but JClaw's secret folders, JClaw's own {@code .git} and {@code .claude} included, so a run the
+     * operator asks to work on JClaw does so as a developer's session does. The rest of the Main Agent's fence holds,
+     * so the run starts no process outside it, and {@code programs} are locked against it as against the Main Agent's
+     * commands, since a loosened stdio MCP server runs them outside any fence (JF-731). It fails closed as
+     * {@link #wrapMainFence} does, and honors {@link #setCustomAgentOverrideForTest} the same way.
+     *
+     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
+     */
+    public static FencedStart wrapCodingRunFence(List<String> argv, File workspaceRoot, Map<String, String> environment,
+                                                 ProgramLock programs) {
+        return wrapFenced(FenceShape.CODING_RUN, argv, workspaceRoot, List.of(), false, environment, programs, List.of());
     }
 
     /**
@@ -967,19 +1006,49 @@ public final class HarnessSandbox {
     public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
                                             boolean mayOpenApps, Map<String, String> environment, ProgramLock programs,
                                             List<Path> ownFolders) {
-        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment, programs, ownFolders);
+        return wrapFenced(FenceShape.MCP_SERVER, argv, workspaceRoot, readable, mayOpenApps, environment, programs,
+                ownFolders);
+    }
+
+    /** Which fence built on the Main Agent's a process starts behind, and what sets its tmux folder apart. */
+    private enum FenceShape {
+        /** The Main Agent's commands (JF-325). */
+        MAIN(List.of()),
+        /** A stdio MCP server (JF-396), its sandbox on, so JClaw's own {@code .git} and {@code .claude} hidden (JF-1241). */
+        MCP_SERVER(List.of("hides-repository")),
+        /** A coding run the ACP sandbox leaves unconfined (JF-1241). */
+        CODING_RUN(List.of("coding-run"));
+
+        /**
+         * What {@link #fenceTmuxName} hashes for this shape: each fence that differs from the Main Agent's, in what it
+         * hides or may write, keeps a tmux folder of its own, so no process attaches to a server another fence started.
+         */
+        private final List<String> tmuxGrants;
+
+        FenceShape(List<String> tmuxGrants) {
+            this.tmuxGrants = tmuxGrants;
+        }
+
+        MainFence fence(File workspaceRoot) {
+            return switch (this) {
+                case MAIN -> MainFence.current(workspaceRoot);
+                case MCP_SERVER -> MainFence.current(workspaceRoot).withHidden(SandboxHiddenRoots.repository());
+                case CODING_RUN -> MainFence.codingRun(workspaceRoot);
+            };
+        }
     }
 
     @SuppressWarnings("java:S107") // one fence's whole shape, each part resolved by the caller
-    private static FencedStart wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable,
-                                          boolean launchServices, Map<String, String> environment,
-                                          ProgramLock programs, List<Path> ownFolders) {
+    private static FencedStart wrapFenced(FenceShape shape, List<String> argv, File workspaceRoot,
+                                          List<Path> extraReadable, boolean launchServices,
+                                          Map<String, String> environment, ProgramLock programs,
+                                          List<Path> ownFolders) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new FencedStart(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
-        var fence = MainFence.current(workspaceRoot).withReadable(extraReadable).withPrograms(programs)
+        var fence = shape.fence(workspaceRoot).withReadable(extraReadable).withPrograms(programs)
                 .withOwnFolders(ownFolders);
         if (launchServices) fence = fence.withLaunchServices();
         if (ready.mechanism().equals(BWRAP)) {
@@ -1004,7 +1073,8 @@ public final class HarnessSandbox {
                     RUNS_AS_ROOT, services, cookies, renamableFolders(cookies, UID)), bwrap, filter),
                     inside.environment());
         }
-        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices);
+        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices,
+                shape.tmuxGrants);
         // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
         return new FencedStart(mainFenceMacosArgv(argv, fence, tmux), Map.copyOf(environment));
     }
@@ -1043,10 +1113,16 @@ public final class HarnessSandbox {
      *         tmux meets the refused default folder
      */
     public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid, List<Path> readable, boolean launchServices) {
+        return fenceTmuxFolder(tempDir, jvmPid, readable, launchServices, List.of());
+    }
+
+    /** {@link #fenceTmuxFolder(String, long, List, boolean)} for a fence whose shape adds {@code shapeGrants}. */
+    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid, List<Path> readable, boolean launchServices,
+                                                 List<String> shapeGrants) {
         var lexical = SandboxHiddenRoots.lexical(tempDir);
         if (lexical == null || !lexical.isAbsolute()) return null;
         var temp = SandboxHiddenRoots.canonical(lexical);
-        var folder = temp.resolve(fenceTmuxName(jvmPid, readable, launchServices));
+        var folder = temp.resolve(fenceTmuxName(jvmPid, readable, launchServices, shapeGrants));
         try {
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
                 Files.deleteIfExists(folder);
@@ -1066,10 +1142,21 @@ public final class HarnessSandbox {
      * absolute path is, joined by NUL, so the Main Agent's commands reach no tmux server such a fence started.
      */
     public static String fenceTmuxName(long jvmPid, List<Path> readable, boolean launchServices) {
+        return fenceTmuxName(jvmPid, readable, launchServices, List.of());
+    }
+
+    /**
+     * {@link #fenceTmuxName(long, List, boolean)} with {@code shapeGrants}, names no absolute path is, hashed after
+     * {@code lsopen}: a fence that hides or may write what the Main Agent's does not (JF-1241) keeps a folder apart
+     * whichever of the two does more.
+     */
+    public static String fenceTmuxName(long jvmPid, List<Path> readable, boolean launchServices,
+                                       List<String> shapeGrants) {
         var name = FENCE_TMUX_PREFIX + jvmPid;
-        if (readable.isEmpty() && !launchServices) return name;
+        if (readable.isEmpty() && !launchServices && shapeGrants.isEmpty()) return name;
         var grants = new ArrayList<>(readable.stream().map(Path::toString).sorted().toList());
         if (launchServices) grants.add(LAUNCH_SERVICES_GRANT);
+        grants.addAll(shapeGrants);
         var joined = String.join("\0", grants);
         try {
             var digest = MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8));
@@ -1135,13 +1222,16 @@ public final class HarnessSandbox {
         }
 
         /**
-         * The fence for this install.
+         * The fence for this install. While {@link #ACP_SANDBOX_KEY} confines coding runs, JClaw's own {@code .git} and
+         * {@code .claude} are hidden from the run rather than read-only (JF-1241).
          *
          * @throws SandboxUnavailableException when the checkout is a git repository whose ignored paths git cannot list
          */
         public static JclawEditFence current() {
             var hidden = new LinkedHashSet<>(SandboxHiddenRoots.secrets());
             hidden.add(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot()));
+            // Only the operator's watched web chat starts this run, so only subagent.acp.sandbox=true confines it.
+            if (confines(ACP_SANDBOX_KEY, true)) hidden.addAll(SandboxHiddenRoots.repository());
             return around(Play.applicationPath.toPath(), List.copyOf(hidden));
         }
 
@@ -1597,7 +1687,7 @@ public final class HarnessSandbox {
     public static List<String> wrapScript(List<String> argv, Path scratch, Path interpreter) {
         var home = System.getProperty("user.home", "");
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
-        var hidden = SandboxHiddenRoots.current();
+        var hidden = SandboxHiddenRoots.confined();
         var root = SandboxHiddenRoots.canonical(scratch);
         var interpreterDir = SandboxHiddenRoots.canonical(interpreter);
         for (var rejected : new String[] {scriptFolderRejection("scratch folder", root, home, hidden),
@@ -2815,7 +2905,7 @@ public final class HarnessSandbox {
             if (unstartable != null) throw new SandboxUnavailableException(unstartable);
         }
         var attach = denyNetwork ? null : newAttachFolder(folders);
-        var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(), denyNetwork,
+        var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.confined(), denyNetwork,
                 sockets, folders, attach, ProcessHandle.current().pid());
         return sandboxExec(profile + macTrustFolderReadOnly(), attach, argv);
     }
@@ -3389,7 +3479,7 @@ public final class HarnessSandbox {
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
                                          List<String> ownRuntime, LinuxPids pids) {
         return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, System.getProperty("user.home", ""),
-                linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.current()), deniesNetwork(configKey), RUNS_AS_ROOT,
+                linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined()), deniesNetwork(configKey), RUNS_AS_ROOT,
                 ownRuntime, pids));
     }
 
@@ -3400,7 +3490,7 @@ public final class HarnessSandbox {
      * {@code /root} (JF-391).
      */
     public static List<Path> customAgentHiddenRoots() {
-        return customAgentHiddenRoots(SandboxHiddenRoots.current(), WorkspaceFiles.workspaceRoot(),
+        return customAgentHiddenRoots(SandboxHiddenRoots.confined(), WorkspaceFiles.workspaceRoot(),
                 SkillLoader.globalSkillsPath());
     }
 

@@ -10,6 +10,7 @@ import com.agentclientprotocol.sdk.spec.AcpSchema;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import llm.ProviderRegistry;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -24,6 +25,7 @@ import services.EventLogger;
 import services.NotificationBus;
 import services.SubagentRegistry;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
 import utils.SubprocessEnv;
@@ -87,17 +89,37 @@ final class SubagentAcpRunner {
         }
     }
 
+    /** A harness's start: its argv, and the whole environment the process starts with. */
+    record Launch(List<String> argv, Map<String, String> environment) {}
+
     /**
-     * Where a run's harness works, and the sandbox it starts in: the operator's {@code subagent.acp.sandbox} choice
-     * around its own folder, or, for a run the operator approved to edit JClaw's own files, always
-     * {@link HarnessSandbox#wrapJclawEdit} around the checkout.
+     * Where a run's harness works, and the sandbox it starts in: for a run the operator approved to edit JClaw's own
+     * files, always {@link HarnessSandbox#wrapJclawEdit} around the checkout; for one {@code subagent.acp.sandbox}
+     * confines, that sandbox around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence},
+     * never unconfined (JF-1241).
      */
     private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit) {
 
-        List<String> confine(List<String> argv, HarnessAdapter adapter, Long runId) {
-            return jclawEdit != null
-                    ? HarnessSandbox.wrapJclawEdit(argv, jclawEdit, adapter.sandboxAllowances())
-                    : HarnessSandbox.wrap(argv, dir, adapter, sandboxTrustedOrigin(runId));
+        /**
+         * {@code argv} in this run's sandbox, with the secret-filtered host environment and {@code environment} on top.
+         *
+         * @throws HarnessSandbox.SandboxUnavailableException when the run's sandbox cannot start here
+         */
+        Launch confine(List<String> argv, HarnessAdapter adapter, Long runId, @Nullable Map<String, String> environment) {
+            var whole = new LinkedHashMap<>(SubprocessEnv.filteredHostEnv());
+            if (environment != null) whole.putAll(environment);
+            if (jclawEdit != null) {
+                return new Launch(HarnessSandbox.wrapJclawEdit(argv, jclawEdit, adapter.sandboxAllowances()), whole);
+            }
+            var trusted = sandboxTrustedOrigin(runId);
+            if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, trusted)) {
+                return new Launch(HarnessSandbox.wrap(argv, dir, adapter, trusted), whole);
+            }
+            var programs = LoosenedServerPrograms.current();
+            // The fence locks the operator's caches a loosened MCP server starts from, so the run's runners get their own.
+            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(dir.toPath()));
+            var fenced = HarnessSandbox.wrapCodingRunFence(argv, WorkspaceFiles.workspaceRoot().toFile(), whole, programs);
+            return new Launch(fenced.argv(), fenced.environment());
         }
 
         /** JCLAW-709: a coding run is "trusted" for sandbox purposes only when its origin is
@@ -365,10 +387,12 @@ final class SubagentAcpRunner {
             // JCLAW-672: batch mode has no streaming adapter; sandbox with the
             // generic (no HOME allowances) profile when enabled. JCLAW-709: pass
             // the origin trust so the untrusted-only mode can confine this run.
-            var launched = place.confine(command, new GenericAdapter(), runId);
-            var pb = new ProcessBuilder(launched);
+            // JCLAW-779: the inherited host secrets are stripped; the model-override env wins.
+            var launch = place.confine(command, new GenericAdapter(), runId, env);
+            var pb = new ProcessBuilder(launch.argv());
             pb.directory(place.dir());
-            SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
+            pb.environment().clear();
+            pb.environment().putAll(launch.environment());
             proc = pb.start();
             // JCLAW-664: track the live process so SubagentRegistry.kill (and the
             // idle/ceiling timeout via requestStop) can force-terminate it and its
@@ -428,9 +452,12 @@ final class SubagentAcpRunner {
         boolean taskOnStdin = !argv.contains(task);
         Process proc = null;
         try {
-            var pb = new ProcessBuilder(place.confine(argv, adapter, runId));
+            // JCLAW-779: the inherited host secrets are stripped; the model-override env wins.
+            var launch = place.confine(argv, adapter, runId, env);
+            var pb = new ProcessBuilder(launch.argv());
             pb.directory(place.dir());
-            SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
+            pb.environment().clear();
+            pb.environment().putAll(launch.environment());
             proc = pb.start();
             // JCLAW-664: track the live process so SubagentRegistry.kill and the
             // idle/ceiling timeout (via requestStop) can force-terminate it and
@@ -491,9 +518,12 @@ final class SubagentAcpRunner {
         Process proc = null;
         OutputStream stdin = null;
         try {
-            var pb = new ProcessBuilder(place.confine(argv, adapter, runId));
+            // JCLAW-779: the inherited host secrets are stripped; the model-override env wins.
+            var launch = place.confine(argv, adapter, runId, env);
+            var pb = new ProcessBuilder(launch.argv());
             pb.directory(place.dir());
-            SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
+            pb.environment().clear();
+            pb.environment().putAll(launch.environment());
             proc = pb.start();
             // JCLAW-664: track the live process so the kill / idle-timeout paths can
             // force-terminate it and its descendants.
@@ -557,19 +587,22 @@ final class SubagentAcpRunner {
         var sandboxAdapter = resolveAdapter();
         var launchArgv = concat(List.of(acpCommand.strip().split("\\s+")),
                 model == null ? List.of() : HarnessModelBinding.acpArgs(harnessId, model));
-        var argv = place.confine(launchArgv, sandboxAdapter != null ? sandboxAdapter : new GenericAdapter(), runId);
-        var params = AgentParameters.builder(argv.getFirst()).args(argv.subList(1, argv.size())).env(env).build();
+        var launch = place.confine(launchArgv, sandboxAdapter != null ? sandboxAdapter : new GenericAdapter(), runId,
+                env);
+        var argv = launch.argv();
+        var params = AgentParameters.builder(argv.getFirst()).args(argv.subList(1, argv.size()))
+                .env(launch.environment()).build();
 
         // JCLAW-779: the SDK's StdioAcpClientTransport spawns the harness with
         // pb.environment().putAll(params.getEnv()) on top of the FULL inherited
         // host env — putAll never removes, so host secrets would survive. Override
-        // getProcessBuilder to hand it a secret-filtered base; the SDK then layers
-        // params.getEnv() (config wins) on top of the filtered env.
+        // getProcessBuilder to hand it an empty base; the SDK then puts the launch's
+        // whole environment, already secret-filtered, on it.
         var transport = new StdioAcpClientTransport(params) {
             @Override
             protected ProcessBuilder getProcessBuilder() {
                 var pb = super.getProcessBuilder();
-                SubprocessEnv.apply(pb);
+                pb.environment().clear();
                 return pb;
             }
         };
