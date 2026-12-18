@@ -90,7 +90,7 @@ Hover a line, or reach it with the keyboard, to see the message itself, its full
 
 <kbd>Tab</kbd> reaches the list of messages once. **Beginning**, **End** and **Hide outline** each have their own <kbd>Tab</kbd> stop. In the list, the arrow keys move between lines, <kbd>Home</kbd> and <kbd>End</kbd> go to the first and last, and <kbd>Escape</kbd> hides a preview. On a heading, <kbd>Left</kbd> folds its messages away and <kbd>Right</kbd> shows them again, as a click on the arrow beside it does. This browser remembers which topics you folded in each conversation.
 
-**Hide outline**, at the top of the **Outline** panel, hides it, and **Show outline**, the button at the left of the header, brings it back. This browser remembers the choice. On a narrow window, the outline opens over the conversation instead, and <kbd>Escape</kbd> closes it. When the **Activity** panel needs the room, the outline shrinks to a narrow column with **Beginning**, **End** and one mark for each topic and for Latest. **Expand outline** at its top opens the full outline.
+**Hide outline**, at the top of the **Outline** panel, hides it, and **Show outline**, the button at the left of the header, brings it back. This browser remembers the choice. On a narrow window, the outline opens over the conversation instead. Going to a message from it closes it, so the message shows. <kbd>Escape</kbd> closes it too. When the **Activity** panel needs the room, the outline shrinks to a narrow column with **Beginning**, **End** and one mark for each topic and for Latest. **Expand outline** at its top opens the full outline over the conversation, which closes the same way.
 
 ## Model and thinking for this conversation
 

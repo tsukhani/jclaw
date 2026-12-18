@@ -64,9 +64,10 @@ afterEach(() => {
 /**
  * Mounts the frame as chat.vue does: the page provides the shell, the toggles sit in the header. Its load window
  * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it. Given `outline`, the outline's
- * slots hold the page's own outline and slim column showing it.
+ * slots hold the page's own outline and slim column showing it. Vue Test Utils stubs `<Transition>` unless
+ * `realTransition` asks for the one the browser runs.
  */
-async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean, outline?: ConversationOutline } = {}) {
+async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean, outline?: ConversationOutline, realTransition?: boolean } = {}) {
   let shell!: ChatShellFrame
   const empty = ref(options.empty ?? false)
   const checklist = options.checklist ?? ref(null)
@@ -104,7 +105,7 @@ async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFram
       })
     },
   })
-  const wrapper = await mountSuspended(Page, { attachTo: document.body })
+  const wrapper = await mountSuspended(Page, { attachTo: document.body, ...(options.realTransition ? { global: { stubs: { transition: false } } } : {}) })
   mounted.push(wrapper)
   options.report?.(shell)
   await resize(options.size ?? { width: 1200 })
@@ -700,6 +701,30 @@ describe('ChatShell', () => {
 
     expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
     expect(active()).toBe('chat-outline-toggle')
+  })
+
+  it('reports a closed overlay as leaving until its slide-out takes it off the page, and an open or absent one as not', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 }, report: reportBoth('outline'), realTransition: true })
+    expect(shell.overlayLeaving('outline')).toBeNull()
+    await wrapper.find('#chat-outline-toggle').trigger('click')
+    await flushPromises()
+    expect(shell.overlayLeaving('outline')).toBeNull()
+
+    // Vue's Transition takes a closed overlay off the page two frames into its slide-out where no CSS transition runs.
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    await wrapper.find('#chat-outline-title-overlay').trigger('keydown', { key: 'Escape' })
+    let left = false
+    void shell.overlayLeaving('outline')!.then(() => (left = true))
+    await flushPromises()
+    expect(document.getElementById('chat-outline-panel-overlay')).not.toBeNull()
+    expect(left).toBe(false)
+
+    for (let i = 0; i < 4 && frames.length; i++) for (const cb of frames.splice(0)) cb(0)
+    await flushPromises()
+    expect(document.getElementById('chat-outline-panel-overlay')).toBeNull()
+    expect(left).toBe(true)
+    expect(shell.overlayLeaving('outline')).toBeNull()
   })
 
   it('marks no newcomer on an outline that was there when the conversation loaded', async () => {

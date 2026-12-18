@@ -97,6 +97,11 @@ export interface ChatShellApi {
   /** `opener` is the element id focus returns to when an overlay this opens closes. */
   toggle: (slot: ChatShellSlot, opener?: string) => void
   close: (slot: ChatShellSlot) => void
+  /**
+   * The slot's closed overlay still on the page, sliding out over the transcript: settles once it has left. Null when
+   * none is.
+   */
+  overlayLeaving: (slot: ChatShellSlot) => Promise<void> | null
   /** Opens the full outline as an overlay from the slim column (Expand, or → on a mark). */
   expandSlim: (opener: string) => void
   /** The open overlay: menus and tooltips inside it collide with its edges. */
@@ -407,6 +412,21 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     if (placement.value[slot] === 'none') openOverlay(slot, from ?? toggleId(slot))
   }
 
+  function overlayLeaving(slot: ChatShellSlot): Promise<void> | null {
+    if (overlayOpen.value === slot) return null
+    const el = document.getElementById(overlayPanelId(slot))
+    const parent = el?.parentNode
+    if (!el || !parent) return null
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (el.isConnected) return
+        observer.disconnect()
+        resolve()
+      })
+      observer.observe(parent, { childList: true })
+    })
+  }
+
   function expandSlim(from: string) {
     if (!tooShort.value) openOverlay('outline', from)
   }
@@ -469,6 +489,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     setBadge: (source, count, label) => badges.set(source, { count, label }),
     toggle,
     close,
+    overlayLeaving,
     expandSlim,
     dismissOverlay: () => shutOverlay(),
     reset,

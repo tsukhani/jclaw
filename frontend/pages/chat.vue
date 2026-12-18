@@ -2462,11 +2462,11 @@ function exportConversation() {
           :current-group="outlineCurrentGroup"
           :folded="outlineFolded"
           :running="outlineRunning"
-          @jump="jumpToPrompt"
-          @heading="jumpToGroup"
+          @jump="jumpToPrompt($event, mode)"
+          @heading="jumpToGroup($event, mode)"
           @fold="setOutlineFolded"
-          @start="jumpToStart"
-          @end="jumpToEnd"
+          @start="jumpToStart(mode)"
+          @end="jumpToEnd(mode)"
         />
       </template>
       <template #outlineSlim>

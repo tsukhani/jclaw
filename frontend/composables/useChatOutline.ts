@@ -28,6 +28,9 @@ export const HOLD_MS = 500
 export const FADE_MS = 1500
 export const HOLD_STILL_MS = 2000
 
+/** Where the outline a jump was made in sits, as the frame renders its slot: beside the chat, or in its drawer over it. */
+export type JumpFrom = 'docked' | 'overlay'
+
 export interface JumpHighlight {
   top: number
   left: number
@@ -113,7 +116,8 @@ const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedi
 
 /**
  * The chat's outline (JF-232): the open conversation's prompts from the server, whether the outline shows, which prompt
- * the reader is at, and the jumps. It reports to the side-panel frame and never moves focus.
+ * the reader is at, and the jumps. It reports to the side-panel frame and never moves focus, but for a jump made in its
+ * drawer, which the frame closes as Escape does (JF-1100).
  */
 export function useChatOutline(deps: UseChatOutlineDeps) {
   const { conversationId, rowsOf, messages, messagesEl, shell } = deps
@@ -421,6 +425,19 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const scroller = messagesEl.value
     if (!current() || !row || !scroller) return false
     deps.revealAt(offsetIn(scroller, row).top - JUMP_GAP_PX)
+    return flashShown(row, current)
+  }
+
+  /**
+   * Highlights `row` once it shows: a drawer the jump closed covers it until it has slid out, and would hide most of
+   * M1-52's hold (JF-1100). False when another jump took over meanwhile.
+   */
+  async function flashShown(row: HTMLElement, current: () => boolean): Promise<boolean> {
+    const leaving = shell.overlayLeaving('outline')
+    if (leaving) {
+      await leaving
+      if (!current() || !messagesEl.value?.contains(row)) return false
+    }
     flash(row)
     return true
   }
@@ -477,10 +494,11 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   /** Beginning (M1-41): the very top, every older page loaded, its first row highlighted as a jump's target is. */
   async function jumpToStart() {
     const token = ++jumps
-    if (!await loadEveryPage(() => token === jumps)) return
+    const current = () => token === jumps
+    if (!await loadEveryPage(current)) return
     deps.revealAt(0)
     const row = firstRow()
-    if (row) flash(row)
+    if (row && !await flashShown(row, current)) return
     say(BEGINNING)
   }
 
@@ -564,6 +582,11 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     say('Showing: the latest message')
   }
 
+  /** A jump made in the drawer closes it as Escape does, focus back on what opened it, so the row it lands on shows. */
+  function leaveDrawer(from: JumpFrom | undefined) {
+    if (from === 'overlay') shell.close('outline')
+  }
+
   return {
     outline: computed(() => outline.value),
     prompts,
@@ -579,11 +602,23 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     setFolded,
     highlight: readonly(highlight),
     reload: load,
-    jump,
+    jump: (prompt: OutlinePrompt, from?: JumpFrom) => {
+      leaveDrawer(from)
+      return jump(prompt)
+    },
     jumpToHeading,
-    jumpToGroup,
-    jumpToStart,
-    jumpToEnd,
+    jumpToGroup: (key: string, from?: JumpFrom) => {
+      leaveDrawer(from)
+      return jumpToGroup(key)
+    },
+    jumpToStart: (from?: JumpFrom) => {
+      leaveDrawer(from)
+      return jumpToStart()
+    },
+    jumpToEnd: (from?: JumpFrom) => {
+      leaveDrawer(from)
+      jumpToEnd()
+    },
   }
 }
 

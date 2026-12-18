@@ -3,8 +3,8 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
-import { OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
-import type { ChatShellFrame } from '~/composables/useChatShell'
+import { FADE_MS, HOLD_MS, OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
+import { SLOT_STORAGE_KEY, type ChatShellFrame } from '~/composables/useChatShell'
 import type { ConversationOutline, Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, streamOn } from './conversation-stream'
@@ -160,11 +160,13 @@ afterEach(() => {
 const load = (component: VueWrapper, id: number) => (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(id)
 
 /**
- * Mounts the page with `id` open. The frame is given the width a 1440 px window measures, where the outline docks, or
- * W 968, where it takes the slim column beside a rail that docked first.
+ * Mounts the page with `id` open. The frame is given the width a 1440 px window measures, where the outline docks,
+ * W 968, where it takes the slim column beside a rail that docked first, or a phone's 390, where it opens as a drawer.
+ * Vue Test Utils stubs `<Transition>` unless `realTransition` asks for the one the browser runs, under which a closed
+ * drawer stays on the page until its slide-out ends.
  */
-async function openConversation(id = ID, width = 1200): Promise<VueWrapper> {
-  const component = await mountSuspended(Chat, { attachTo: document.body })
+async function openConversation(id = ID, width = 1200, { realTransition = false } = {}): Promise<VueWrapper> {
+  const component = await mountSuspended(Chat, { attachTo: document.body, ...(realTransition ? { global: { stubs: { transition: false } } } : {}) })
   await flushPromises()
   const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
   shell.width.value = width
@@ -431,6 +433,7 @@ describe('Chat page — topic headings (JF-691)', () => {
     const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
     expect(highlight.style.top).toBe(`${before.indexOf(1220) * ROW_PX - 8}px`)
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Latest (not yet summarized)')
+    expect(document.activeElement).toBe(mark.element)
   })
 
   it('keeps a topic folded when its conversation opens again (D42)', async () => {
@@ -447,5 +450,181 @@ describe('Chat page — topic headings (JF-691)', () => {
     expect(topicRow(component, 31).attributes('aria-expanded')).toBe('false')
     expect(topicRow(component, 32).attributes('aria-expanded')).toBe('true')
     expect(component.find('#chat-outline-panel [data-prompt-id="1001"]').exists()).toBe(false)
+  })
+})
+
+describe('Chat page — a jump from the outline\'s drawer (JF-1100)', () => {
+  // Vue's Transition takes a closed drawer off the page two frames into its slide-out where, as in jsdom, no CSS
+  // transition runs. Held, the drawer stays on the page, covering the transcript, until a test runs them.
+  let frames: FrameRequestCallback[] = []
+  function holdFrames() {
+    frames = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => frames.push(cb))
+  }
+  async function runFrames() {
+    for (let i = 0; i < 4 && frames.length; i++) {
+      const due = frames
+      frames = []
+      for (const cb of due) cb(performance.now())
+    }
+    await flushPromises()
+  }
+  afterEach(() => vi.useRealTimers())
+
+  const drawer = () => document.getElementById('chat-outline-panel-overlay')
+  const inDrawer = (selector: string) => `#chat-outline-panel-overlay ${selector}`
+  const highlightOf = (component: VueWrapper) => component.find('[data-testid="chat-jump-highlight"]')
+  const scrollerOf = (component: VueWrapper) => component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+
+  /** A tap on `opener`, which takes focus as a tap on a button does, opens the drawer. */
+  async function openDrawer(component: VueWrapper, opener = '#chat-outline-toggle') {
+    const button = component.get(opener)
+    ;(button.element as HTMLElement).focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(drawer()).not.toBeNull()
+    expect(document.activeElement?.id).toBe('chat-outline-title-overlay')
+  }
+
+  it('closes the drawer on a click of a prompt, focus back on Show outline, and starts the highlight once the drawer has gone', async () => {
+    const component = await openConversation(ID, 390, { realTransition: true })
+    expect(component.find('#chat-outline-panel').exists()).toBe(false)
+    await openDrawer(component)
+    holdFrames()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    await component.get(inDrawer('[data-testid="chat-outline-prompt"][data-prompt-id="21"]')).trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(HOLD_MS + FADE_MS)
+
+    // Closed and still sliding out: the view has landed on row 21, which the drawer covers, so no highlight yet.
+    expect(component.get('#chat-outline-toggle').attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement?.id).toBe('chat-outline-toggle')
+    expect(scrollerOf(component).scrollTop).toBe(20 * ROW_PX - 24)
+    expect(drawer()).not.toBeNull()
+    expect(highlightOf(component).exists()).toBe(false)
+
+    await runFrames()
+
+    expect(drawer()).toBeNull()
+    const highlight = highlightOf(component).element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual([`${20 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 4 Dec 2024')
+    expect(document.activeElement?.id).toBe('chat-outline-toggle')
+
+    // M1-52's hold counts from the moment the row showed.
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1)
+    expect(highlight.classList.contains('opacity-100')).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(highlight.classList.contains('opacity-0')).toBe(true)
+  })
+
+  it.each([
+    ['Enter on Latest\'s heading', '[data-testid="chat-outline-latest"]', 'Showing: Prompt 1 about the webhook, 4 Dec 2024'],
+    ['a click of Beginning', '[data-testid="chat-outline-beginning"]', 'Showing: the beginning of the conversation'],
+  ])('closes the drawer on %s, focus back on Show outline, and highlights row 1 once the drawer has gone', async (how, selector, said) => {
+    const component = await openConversation(ID, 390, { realTransition: true })
+    await openDrawer(component)
+    holdFrames()
+
+    const control = component.get(inDrawer(selector))
+    if (how.startsWith('Enter')) {
+      ;(control.element as HTMLElement).focus()
+      await control.trigger('keydown', { key: 'Enter' })
+    }
+    else {
+      await control.trigger('click')
+    }
+    await flushPromises()
+
+    expect(document.activeElement?.id).toBe('chat-outline-toggle')
+    expect(scrollerOf(component).scrollTop).toBe(0)
+    expect(drawer()).not.toBeNull()
+    expect(highlightOf(component).exists()).toBe(false)
+
+    await runFrames()
+
+    expect(drawer()).toBeNull()
+    expect((highlightOf(component).element as HTMLElement).style.top).toBe('-8px')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe(said)
+  })
+
+  it('closes the drawer on End, focus back on Show outline, and goes to the newest row with no highlight', async () => {
+    const component = await openConversation(ID, 390, { realTransition: true })
+    scrollerOf(component).scrollTop = 0
+    await openDrawer(component)
+    holdFrames()
+
+    await component.get(inDrawer('[data-testid="chat-outline-end"]')).trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('chat-outline-toggle')
+    expect(component.get('#chat-outline-toggle').attributes('aria-expanded')).toBe('false')
+
+    await runFrames()
+
+    expect(drawer()).toBeNull()
+    expect(scrollerOf(component).scrollTop).toBe(ROWS.length * ROW_PX - VIEW_PX)
+    expect(highlightOf(component).exists()).toBe(false)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: the latest message')
+  })
+
+  it('closes the full outline Expand opened over the slim column, focus back on Expand, and highlights once it has gone', async () => {
+    longChecklist = [{ content: 'Run tests', status: 'in_progress', activeForm: 'Running tests' }]
+    const component = await openConversation(LONG, 968, { realTransition: true })
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    await openDrawer(component, '#chat-outline-expand')
+    holdFrames()
+
+    await component.get(inDrawer('[data-testid="chat-outline-prompt"][data-prompt-id="1201"]')).trigger('click')
+    await flushPromises()
+
+    const index = shownRows(component).indexOf(1201)
+    expect(index).toBeGreaterThan(0)
+    expect(document.activeElement?.id).toBe('chat-outline-expand')
+    expect(scrollerOf(component).scrollTop).toBe(index * ROW_PX - 24)
+    expect(drawer()).not.toBeNull()
+    expect(highlightOf(component).exists()).toBe(false)
+
+    await runFrames()
+
+    expect(drawer()).toBeNull()
+    expect(component.find('nav#chat-outline-panel [data-testid="chat-outline-slim-body"]').exists()).toBe(true)
+    expect((highlightOf(component).element as HTMLElement).style.top).toBe(`${index * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 201, 4 Dec 2024')
+  })
+
+  it('takes no second press on the drawer while it slides out, and the outline still opens from Show outline after', async () => {
+    const component = await openConversation(ID, 390, { realTransition: true })
+    await openDrawer(component)
+    holdFrames()
+
+    await component.get(inDrawer('[data-testid="chat-outline-prompt"][data-prompt-id="21"]')).trigger('click')
+    await flushPromises()
+    await component.get(inDrawer('[data-testid="chat-outline-prompt"][data-prompt-id="23"]')).trigger('click')
+    await flushPromises()
+    await runFrames()
+
+    expect((highlightOf(component).element as HTMLElement).style.top).toBe(`${20 * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 4 Dec 2024')
+    expect(localStorage.getItem(SLOT_STORAGE_KEY.outline)).toBe('open')
+    await openDrawer(component)
+  })
+
+  it('leaves focus on the prompt and highlights at once on Enter in the outline docked beside the chat', async () => {
+    const component = await openConversation(ID, 1200, { realTransition: true })
+    holdFrames()
+    const prompt = component.get('#chat-outline-panel [data-testid="chat-outline-prompt"][data-prompt-id="21"]')
+    ;(prompt.element as HTMLElement).focus()
+
+    await prompt.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(document.activeElement).toBe(prompt.element)
+    expect(component.get('#chat-outline-toggle').attributes('aria-expanded')).toBe('true')
+    expect(component.find('#chat-outline-panel').exists()).toBe(true)
+    expect(scrollerOf(component).scrollTop).toBe(20 * ROW_PX - 24)
+    expect((highlightOf(component).element as HTMLElement).style.top).toBe(`${20 * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 4 Dec 2024')
   })
 })
