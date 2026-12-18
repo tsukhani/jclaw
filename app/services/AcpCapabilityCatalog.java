@@ -3,6 +3,7 @@ package services;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Curated catalog of which coding harnesses speak Zed's Agent Client Protocol
@@ -63,7 +64,24 @@ public final class AcpCapabilityCatalog {
     private static final Classification NO_ACP =
             new Classification(NONE, "No ACP — runs via the stdin/stdout wrapper");
 
+    /** {@link #setLaunchCommandForTest}'s commands by harness id, an empty one meaning none. */
+    private static final Map<String, String> LAUNCH_COMMANDS_FOR_TEST = new ConcurrentHashMap<>();
+
     private AcpCapabilityCatalog() {}
+
+    /**
+     * Test seam: {@code id}'s {@link #stdioAcpLaunchCommand} is {@code command}, or none where it is empty, until
+     * {@link #clearLaunchCommandsForTest}. Process-wide, since a coding run starts on a thread of its own, where a scoped
+     * binding would not reach; one test class runs at a time in a test JVM.
+     */
+    public static void setLaunchCommandForTest(String id, String command) {
+        LAUNCH_COMMANDS_FOR_TEST.put(id, command);
+    }
+
+    /** Test seam: undoes every {@link #setLaunchCommandForTest}. */
+    public static void clearLaunchCommandsForTest() {
+        LAUNCH_COMMANDS_FOR_TEST.clear();
+    }
 
     /** The ACP launch command for a harness id, or {@code null} if it has none. */
     public static @Nullable String acpCommand(String id) {
@@ -79,6 +97,8 @@ public final class AcpCapabilityCatalog {
      * ACP via this command instead of the stdin/stdout wrapper."
      */
     public static @Nullable String stdioAcpLaunchCommand(String id) {
+        var forTest = LAUNCH_COMMANDS_FOR_TEST.get(id);
+        if (forTest != null) return forTest.isEmpty() ? null : forTest;
         var cap = CATALOG.get(id);
         if (cap == null || !STDIO.equals(cap.transport())) return null;
         var binary = cap.acpCommand().strip().split("\\s+")[0];

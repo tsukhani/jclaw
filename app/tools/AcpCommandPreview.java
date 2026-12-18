@@ -5,6 +5,7 @@ import services.AcpCapabilityCatalog;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * What a {@code runtime="acp"} spawn launches under the current Settings: the configured
@@ -22,9 +23,13 @@ import java.util.List;
  * @param env        names of the environment variables the override travels in, never values
  * @param rejection  why this harness cannot take the override, or {@code null} when it can
  * @param acpAdapter whether real ACP over stdio replaces {@code command} at launch
+ * @param permissionMode the permission mode JClaw starts the harness in ({@link HarnessPermissionMode}), whatever the
+ *                   harness's own settings say, or {@code null} where it leaves the harness's own: a flag in
+ *                   {@code effective} on a {@code claude -p} launch, a switch of the session over ACP
  */
 public record AcpCommandPreview(String command, String harness, String effective,
-                                List<String> env, @Nullable String rejection, boolean acpAdapter) {
+                                List<String> env, @Nullable String rejection, boolean acpAdapter,
+                                @Nullable String permissionMode) {
 
     public static AcpCommandPreview current() {
         var base = SubagentAcpRunner.resolveAcpCommand();
@@ -44,20 +49,30 @@ public record AcpCommandPreview(String command, String harness, String effective
      */
     public static AcpCommandPreview of(String harnessId, List<String> base, @Nullable HarnessModel model,
                                        @Nullable String acpLaunch) {
+        return of(harnessId, base, model, acpLaunch, HarnessSandbox.runsAsRoot());
+    }
+
+    /** {@link #of(String, List, HarnessModel, String)} for a JClaw that runs as root, or not. */
+    public static AcpCommandPreview of(String harnessId, List<String> base, @Nullable HarnessModel model,
+                                       @Nullable String acpLaunch, boolean runsAsRoot) {
         var command = String.join(" ", base);
         var launch = acpLaunch == null ? base : List.of(acpLaunch.strip().split("\\s+"));
-        var launched = String.join(" ", launch);
-        if (model == null) {
-            return new AcpCommandPreview(command, harnessId, launched, List.of(), null, acpLaunch != null);
-        }
-        var rejection = HarnessModelBinding.rejection(harnessId, model);
-        if (rejection != null) {
-            return new AcpCommandPreview(command, harnessId, launched, List.of(), rejection, acpLaunch != null);
-        }
+        var mode = base.isEmpty() ? null : HarnessPermissionMode.acpMode(harnessId);
+        var modeArgs = mode == null || acpLaunch != null ? List.<String>of()
+                : HarnessPermissionMode.wrapperArgs(harnessId, List.of());
+        var rootEnv = base.isEmpty() ? List.<String>of()
+                : List.copyOf(HarnessPermissionMode.env(harnessId, Map.of(), runsAsRoot).keySet());
+        var rejection = model == null ? null : HarnessModelBinding.rejection(harnessId, model);
         var argv = new ArrayList<>(launch);
-        argv.addAll(acpLaunch == null ? HarnessModelBinding.wrapperArgs(harnessId, model)
-                : HarnessModelBinding.acpArgs(harnessId, model));
-        return new AcpCommandPreview(command, harnessId, String.join(" ", argv),
-                List.copyOf(HarnessModelBinding.env(harnessId, model).keySet()), null, acpLaunch != null);
+        argv.addAll(modeArgs);
+        var env = new ArrayList<String>();
+        if (model != null && rejection == null) {
+            argv.addAll(acpLaunch == null ? HarnessModelBinding.wrapperArgs(harnessId, model)
+                    : HarnessModelBinding.acpArgs(harnessId, model));
+            env.addAll(HarnessModelBinding.env(harnessId, model).keySet());
+        }
+        env.addAll(rootEnv);
+        return new AcpCommandPreview(command, harnessId, String.join(" ", argv), List.copyOf(env), rejection,
+                acpLaunch != null, mode);
     }
 }

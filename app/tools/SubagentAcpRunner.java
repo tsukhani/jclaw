@@ -277,22 +277,28 @@ final class SubagentAcpRunner {
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                         HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
             }
-            var env = model == null ? Map.<String, String>of() : HarnessModelBinding.env(harnessId, model);
+            var env = HarnessPermissionMode.env(harnessId,
+                    model == null ? Map.of() : HarnessModelBinding.env(harnessId, model), HarnessSandbox.runsAsRoot());
             if (acpLaunch != null) {
                 return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
             }
-            var modelArgs = model == null ? List.<String>of() : HarnessModelBinding.wrapperArgs(harnessId, model);
+            var harnessArgs = HarnessPermissionMode.wrapperArgs(harnessId,
+                    model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model));
+            if (HarnessPermissionMode.acpMode(harnessId) != null) {
+                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, "harness permission mode "
+                        + HarnessPermissionMode.CLAUDE_MODE + " (--permission-mode)", null), -1);
+            }
             // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
             // line-by-line through the selected adapter.
             var mode = resolveAcpMode();
             if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
-                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
+                return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
             }
             var adapter = resolveAdapter();
             if (adapter == null) {
                 // No adapter registered for the configured harness — degrade to the
                 // one-shot batch path rather than fail the run.
-                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
+                return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
             }
             // JCLAW-665: rpc mode against a harness that advertises a bidirectional
             // session routes the harness's mid-run permission requests through the
@@ -300,9 +306,9 @@ final class SubagentAcpRunner {
             // capability-gated: any non-bidirectional harness — or json mode — falls
             // back to one-way streaming.
             if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
-                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, modelArgs, env);
+                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, harnessArgs, env);
             }
-            return runAcpStreaming(acpCommand, task, runId, adapter, place, modelArgs, env);
+            return runAcpStreaming(acpCommand, task, runId, adapter, place, harnessArgs, env);
         }
         if (inlineMode) {
             // JCLAW-267: inline runs in the parent Conversation (queue owned), with
@@ -458,8 +464,8 @@ final class SubagentAcpRunner {
      */
     private static AgentRunner.RunResult runAcpStreaming(List<String> command, String task,
                                                          Long runId, HarnessAdapter adapter, Workplace place,
-                                                         List<String> modelArgs, Map<String, String> env) {
-        var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), modelArgs);
+                                                         List<String> harnessArgs, Map<String, String> env) {
+        var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), harnessArgs);
         // The adapter delivers the task on stdin unless it placed it in the argv.
         boolean taskOnStdin = !argv.contains(task);
         Process proc = null;
@@ -521,8 +527,8 @@ final class SubagentAcpRunner {
      */
     private static AgentRunner.RunResult runAcpRpc(Long runId, List<String> command, String task,
                                                    HarnessAdapter adapter, Agent childAgent, Workplace place,
-                                                   List<String> modelArgs, Map<String, String> env) {
-        var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), modelArgs);
+                                                   List<String> harnessArgs, Map<String, String> env) {
+        var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), harnessArgs);
         boolean taskOnStdin = !argv.contains(task);
         // Route approval prompts to the PARENT conversation, so a
         // Telegram/Slack prompt reaches the operator where they're watching.
@@ -645,6 +651,13 @@ final class SubagentAcpRunner {
             var session = client.newSession(new AcpSchema.NewSessionRequest(place.dir().getAbsolutePath(), List.of()));
             if (model != null) {
                 var note = selectSessionModel(client, session, model.modelId());
+                synchronized (acc) {
+                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, note, null), seq.getAndIncrement());
+                }
+            }
+            var mode = HarnessPermissionMode.acpMode(harnessId);
+            if (mode != null) {
+                var note = HarnessPermissionMode.apply(client, session, mode);
                 synchronized (acc) {
                     dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP, note, null), seq.getAndIncrement());
                 }

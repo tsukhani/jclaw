@@ -74,6 +74,8 @@ interface CommandPreview {
   env: string[]
   rejection: string | null
   acpAdapter: boolean
+  /** The permission mode JClaw starts the harness in whatever its own settings say (JF-1249), or null where it leaves it. */
+  permissionMode?: string | null
 }
 const { data: previewData, refresh: refreshPreview }
   = useLazyFetch<CommandPreview>('/api/subagents/acp-command')
@@ -83,7 +85,7 @@ const { data: previewData, refresh: refreshPreview }
 const launch = computed(() => {
   const p = previewData.value
   if (!p || !p.command) return null
-  return p.effective !== p.command || p.env.length > 0 || !!p.rejection ? p : null
+  return p.effective !== p.command || p.env.length > 0 || !!p.rejection || !!p.permissionMode ? p : null
 })
 
 // Auto-detect the ACP coding harnesses installed on the host.
@@ -306,6 +308,15 @@ async function saveAcpModel(value: string) {
                     v-if="launch.acpAdapter"
                     class="ml-1"
                   >— real ACP over stdio replaces the command above</span>
+                </p>
+                <p
+                  v-if="launch.permissionMode"
+                  data-testid="acp-permission-mode"
+                  class="text-xs text-fg-muted"
+                >
+                  runs in <span class="font-mono text-fg-primary">{{ launch.permissionMode }}</span> mode, whatever
+                  the harness's own settings say: it asks no one before an action and runs no auto-mode review, so
+                  JClaw's sandbox around the run is its only limit
                 </p>
                 <p
                   v-if="launch.env.length"

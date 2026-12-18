@@ -85,6 +85,9 @@ no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a s
 adds variables to the environment a run starts from, as if JClaw's parent had exported them, so a test sees what each
 media run is given (JF-738). `LocalSidecarDaemon.callWithLaunchCommandForTest` launches a stand-in in place of a
 sidecar's `uv run serve.py`, so a test has a sidecar fail, hang or come up while it starts (JF-1054).
+`AcpCapabilityCatalog.setLaunchCommandForTest` sets the ACP launch command a coding run of a harness starts, or none, so
+a test drives a run against a stand-in ACP agent or down the `claude -p` path whatever this host has installed;
+process-wide, since the run starts on a thread of its own, and `clearLaunchCommandsForTest` undoes it (JF-1249).
 `BackgroundProcesses.callWithLsofForTest` runs another program in place of macOS's
 `lsof`, so a test has the listing of what the Main Agent's commands left running fail to start or outlast its timeout
 (JF-799). `DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest` sets how many rows a search index rebuild

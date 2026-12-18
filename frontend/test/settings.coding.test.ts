@@ -38,6 +38,7 @@ interface CommandPreview {
   env: string[]
   rejection: string | null
   acpAdapter: boolean
+  permissionMode: string | null
 }
 
 const Harness = defineComponent({
@@ -135,7 +136,10 @@ beforeEach(() => {
     { id: 'codex', name: 'Codex', command: 'codex exec', harness: 'codex', available: false, reason: 'codex not found on PATH', custom: false, acpSupport: 'none', acpDetail: 'No ACP — runs via the stdin/stdout wrapper' },
   ]
   // No model override: the launch is the configured command verbatim.
-  preview = { command: 'claude -p', harness: 'claude', effective: 'claude -p', env: [], rejection: null, acpAdapter: false }
+  preview = {
+    command: 'my-agent run', harness: 'generic', effective: 'my-agent run', env: [], rejection: null, acpAdapter: false,
+    permissionMode: null,
+  }
 })
 
 describe('SettingsCodingPanel — ACP harness detection', () => {
@@ -253,17 +257,18 @@ describe('SettingsCodingPanel — effective launch preview', () => {
     preview = {
       command: 'claude -p',
       harness: 'claude',
-      effective: 'claude -p --model qwen3.5:9b',
+      effective: 'claude -p --permission-mode bypassPermissions --model qwen3.5:9b',
       env: ['ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'],
       rejection: null,
       acpAdapter: false,
+      permissionMode: 'bypassPermissions',
     }
     const c = await mountSuspended(Harness)
     await flushPromises()
 
     const row = c.find('[data-testid="acp-launch-preview"]')
     expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('claude -p --model qwen3.5:9b')
+    expect(row.text()).toContain('claude -p --permission-mode bypassPermissions --model qwen3.5:9b')
     // The harness id is what picks --model over -m, so it's named beside the command.
     expect(row.text()).toContain('harness claude')
     expect(row.text()).toContain('ANTHROPIC_BASE_URL')
@@ -274,7 +279,7 @@ describe('SettingsCodingPanel — effective launch preview', () => {
   it('says when real ACP over stdio replaces the configured command', async () => {
     preview = {
       command: 'claude -p', harness: 'claude', effective: 'claude-agent-acp',
-      env: ['ANTHROPIC_MODEL'], rejection: null, acpAdapter: true,
+      env: ['ANTHROPIC_MODEL'], rejection: null, acpAdapter: true, permissionMode: 'bypassPermissions',
     }
     const c = await mountSuspended(Harness)
     await flushPromises()
@@ -284,11 +289,34 @@ describe('SettingsCodingPanel — effective launch preview', () => {
     expect(row.text()).toContain('replaces the command above')
   })
 
+  it('names the permission mode JClaw runs Claude Code in, and none for a harness it leaves alone', async () => {
+    preview = {
+      command: 'claude -p', harness: 'claude', effective: 'claude-agent-acp',
+      env: [], rejection: null, acpAdapter: true, permissionMode: 'bypassPermissions',
+    }
+    const claude = await mountSuspended(Harness)
+    await flushPromises()
+    expect(claude.find('[data-testid="acp-permission-mode"]').text().replace(/\s+/g, ' ')).toBe(
+      'runs in bypassPermissions mode, whatever the harness\'s own settings say: it asks no one before an action and '
+      + 'runs no auto-mode review, so JClaw\'s sandbox around the run is its only limit')
+    claude.unmount()
+
+    preview = {
+      command: 'codex exec', harness: 'codex', effective: 'codex exec -m gpt-5', env: [], rejection: null,
+      acpAdapter: false, permissionMode: null,
+    }
+    const codex = await mountSuspended(Harness)
+    await flushPromises()
+    expect(codex.find('[data-testid="acp-launch-preview"]').exists()).toBe(true)
+    expect(codex.find('[data-testid="acp-permission-mode"]').exists()).toBe(false)
+  })
+
   it('surfaces a harness that cannot take the override', async () => {
     preview = {
       command: 'opencode run', harness: 'opencode', effective: 'opencode run', env: [],
       rejection: 'harness \'opencode\' takes no model override from JClaw; set its model in the harness\'s own configuration.',
       acpAdapter: false,
+      permissionMode: null,
     }
     const c = await mountSuspended(Harness)
     await flushPromises()

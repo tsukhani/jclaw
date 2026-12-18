@@ -63,15 +63,13 @@ public final class ClaudeAdapter implements HarnessAdapter {
     }
 
     /**
-     * JCLAW-670: conservative default — file editing and search stay available
-     * (a coding run needs them) but arbitrary shell does not. Headless claude
-     * denies un-granted tools rather than prompting, so an ungranted Bash call
-     * fails that action cleanly instead of hanging the run. Override or relax
-     * via {@code subagent.acp.permissionArgs}.
+     * None: JClaw starts Claude Code in {@value HarnessPermissionMode#CLAUDE_MODE} (JF-1249), where an
+     * {@code --allowedTools} list, JCLAW-670's default here, restricts nothing. {@code subagent.acp.permissionArgs}
+     * still appends the operator's own flags.
      */
     @Override
     public List<String> defaultPermissionArgs() {
-        return List.of("--allowedTools", "Read,Edit,Write,Glob,Grep");
+        return List.of();
     }
 
     /** JCLAW-672: claude -p reads its own state dir and credentials. */

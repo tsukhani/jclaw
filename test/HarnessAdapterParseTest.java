@@ -212,14 +212,12 @@ class HarnessAdapterParseTest extends UnitTest {
 
     // ─── JCLAW-670: permission-flag composition ──────────────────────────────
 
+    /** JF-1249: Claude Code runs in bypassPermissions, where an allow list would restrict nothing, so none is added. */
     @org.junit.jupiter.api.Test
-    void claudeDefaultPermissionArgsAppendWhenUnconfigured() {
+    void claudeAddsNoPermissionArgsOfItsOwnWhenUnconfigured() {
         services.ConfigService.set(SubagentSpawnTool.ACP_PERMISSION_ARGS_KEY, "");
-        var argv = SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(),
-                java.util.List.of("claude", "-p"));
-        assertTrue(argv.contains("--allowedTools"), "conservative default present: " + argv);
-        assertFalse(String.join(" ", argv).contains("Bash"),
-                "shell stays outside the default grant: " + argv);
+        assertEquals(java.util.List.of("claude", "-p"),
+                SubagentSpawnTool.withPermissionArgs(new ClaudeAdapter(), java.util.List.of("claude", "-p")));
     }
 
     @org.junit.jupiter.api.Test

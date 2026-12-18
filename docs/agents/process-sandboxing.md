@@ -635,6 +635,10 @@ fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the n
 (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the
 operator's call, not a rule here.
 
+**Claude Code inside a coding run asks before nothing (JF-1249).** JClaw starts it in `bypassPermissions`
+(`HarnessPermissionMode`), so the sandbox each case below gives the run is the only thing limiting what an
+unreviewed action can do there.
+
 **A coding run `subagent.acp.sandbox` does not confine starts behind the coding-run fence (JF-1241).**
 `SubagentAcpRunner.Workplace.confine` never starts a harness unconfined: an approved edit of JClaw's own files gets
 `wrapJclawEdit` (below), or this fence in the checkout where its approved fence is a developer's (JF-1248), a run the

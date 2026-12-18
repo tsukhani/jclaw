@@ -1,0 +1,161 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Message;
+import models.SubagentRun;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
+import play.test.Fixtures;
+import services.AcpCapabilityCatalog;
+import services.AgentService;
+import services.ConfigService;
+import services.ConversationService;
+import services.EventLogger;
+import services.Tx;
+import tools.SubagentSpawnTool;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * JF-1249 through a real coding run of the {@code claude} harness: over ACP, against a stand-in agent, the session is in
+ * bypassPermissions when the task reaches it, and a harness that does not offer that mode gets no task; on the
+ * {@code claude -p} launches, the harness is started with the flag.
+ */
+class HarnessPermissionModeRunTest extends TransactionalUnitTest {
+
+    private Path dir;
+
+    @BeforeEach
+    void setup() throws Exception {
+        Fixtures.deleteDatabase();
+        EventLogger.clear();
+        ConfigService.clearCache();
+        llm.ProviderRegistry.refresh();
+        new jobs.ToolRegistrationJob().doJob();
+        // The stand-ins are what these tests watch; the sandbox around them has tests of its own.
+        ShellSandboxDefaults.resetUnconfined();
+        dir = Files.createTempDirectory("jf1249-run-");
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
+    }
+
+    @AfterEach
+    void teardown() throws Exception {
+        AcpCapabilityCatalog.clearLaunchCommandsForTest();
+        for (var key : List.of(SubagentSpawnTool.ACP_COMMAND_KEY, SubagentSpawnTool.ACP_HARNESS_KEY,
+                SubagentSpawnTool.ACP_MODE_KEY)) {
+            ConfigService.delete(key);
+        }
+        ShellSandboxDefaults.reset();
+        EventLogger.clear();
+        try (var files = Files.walk(dir)) {
+            for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        }
+    }
+
+    @Test
+    void aClaudeCodingRunOverAcpTakesItsTaskInBypassMode() throws Exception {
+        var log = standInAgent("config-option");
+        var result = spawn("jf1249-acp");
+        assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+        assertEquals("mode=bypassPermissions", result.get("reply").getAsString(), "the agent's mode when the task came");
+        assertEquals("harness permission mode bypassPermissions (session/set_config_option)", stepsOf(result).getFirst());
+        assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
+                "session/prompt"), Files.readAllLines(log, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aClaudeCodingRunWhoseHarnessOffersNoBypassFailsWithoutItsTask() throws Exception {
+        var log = standInAgent("no-bypass");
+        var result = spawn("jf1249-no-bypass");
+        assertEquals("FAILED", result.get("status").getAsString(), result.toString());
+        assertEquals("ACP harness failed: the coding harness does not offer the bypassPermissions permission mode JClaw"
+                + " runs it in (it offers default, acceptEdits, plan); a setting such as"
+                + " permissions.disableBypassPermissionsMode may disable it", result.get("error").getAsString());
+        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log, StandardCharsets.UTF_8),
+                "no task reached the harness");
+    }
+
+    @Test
+    void aClaudeCodingRunWithoutAcpStartsClaudeWithTheBypassFlag() throws Exception {
+        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "");
+        var harness = Files.writeString(dir.resolve("claude-stand-in.sh"), """
+                #!/bin/sh
+                cat >/dev/null 2>&1
+                printf '{"type":"result","result":"%s"}\\n' "$*"
+                """);
+        assertTrue(harness.toFile().setExecutable(true, false));
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+
+        ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "batch");
+        assertEquals("{\"type\":\"result\",\"result\":\"--permission-mode bypassPermissions\"}",
+                completed(spawn("jf1249-batch")).get("reply").getAsString().strip());
+
+        ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "json");
+        var streamed = completed(spawn("jf1249-json"));
+        assertEquals("--output-format stream-json --verbose --include-partial-messages --permission-mode bypassPermissions",
+                streamed.get("reply").getAsString());
+        assertEquals("harness permission mode bypassPermissions (--permission-mode)", stepsOf(streamed).getFirst());
+    }
+
+    // ==================== fixtures ====================
+
+    /** The claude harness's ACP launch, pointed at the stand-in agent in {@code variant}; returns its call log. */
+    private Path standInAgent(String variant) throws Exception {
+        assumeTrue(HarnessPermissionModeTest.nodeAvailable(), "node is not on PATH");
+        var agent = Files.writeString(dir.resolve("agent.mjs"), HarnessPermissionModeTest.STAND_IN);
+        var log = dir.resolve("calls.log");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "claude -p");
+        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "node " + agent + " " + log + " " + variant);
+        return log;
+    }
+
+    private static JsonObject completed(JsonObject result) {
+        assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+        return result;
+    }
+
+    /** The persisted transcript lines of the run {@code result} describes, in order. */
+    private static List<String> stepsOf(JsonObject result) {
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.findById(Long.parseLong(result.get("run_id").getAsString()));
+        List<Message> steps = Message.find("conversation = ?1 AND messageKind = ?2 order by id",
+                run.childConversation, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
+        return steps.stream().map(m -> m.content).toList();
+    }
+
+    /** Spawns a coding run under a fresh acp-granted agent and returns the tool's parsed result. */
+    private JsonObject spawn(String parentName) throws Exception {
+        var parent = AgentService.create(parentName, "test-provider", "test-model");
+        parent.enabled = true;
+        parent.acpAllowed = true;
+        parent.save();
+        ConversationService.create(parent, "web", "u-" + parentName);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        var parentId = parent.id;
+        var resultRef = new AtomicReference<String>();
+        var errorRef = new AtomicReference<Exception>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                var p = Tx.run(() -> (Agent) Agent.findById(parentId));
+                resultRef.set(new SubagentSpawnTool().execute("{\"task\":\"go\",\"runtime\":\"acp\"}", p));
+            } catch (Exception e) {
+                errorRef.set(e);
+            }
+        });
+        thread.join(30_000);
+        assertFalse(thread.isAlive(), "the coding run must end within 30 s");
+        if (errorRef.get() != null) throw errorRef.get();
+        return JsonParser.parseString(resultRef.get()).getAsJsonObject();
+    }
+}

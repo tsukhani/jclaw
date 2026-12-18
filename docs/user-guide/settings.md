@@ -892,7 +892,7 @@ To follow a run as it works, see [Watching a coding run](/guide#subagents-coding
 
 The **detected** row lists the harness CLIs found on this host's PATH. One click fills `subagent.acp.command` and `subagent.acp.harness`. The row also accepts a custom command, which is probed before it is stored.
 
-JClaw never writes the model override into `subagent.acp.command`: each harness takes it differently (a `--model` flag, an inline TOML provider block, or environment variables), so JClaw appends it at launch and the panel shows the resulting command underneath as **launches**. That line is also where you see a harness whose ACP adapter replaces the configured command entirely.
+JClaw never writes the model override into `subagent.acp.command`: each harness takes it differently (a `--model` flag, an inline TOML provider block, or environment variables), so JClaw appends it at launch and the panel shows the resulting command underneath as **launches**. That line is also where you see a harness whose ACP adapter replaces the configured command entirely. For Claude Code it also names the permission mode JClaw runs it in, `bypassPermissions`, whatever your own Claude Code settings say: see [Claude Code's permission mode](/guide#subagents-operator-setup).
 
 The spawning agent must also hold the `acp` grant (`acpAllowed` on its [Agents](/agents) page; the main agent always may), and each run is bounded by `subagent.maxWallClockSeconds` (default 1800). See [External coding harness](/guide#subagents-acp-harness) for the full setup.
 

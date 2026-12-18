@@ -415,6 +415,11 @@ public final class HarnessSandbox {
 
     private static final boolean RUNS_AS_ROOT = UID == 0;
 
+    /** Whether this JVM runs as root, as a JClaw in its Docker image does. */
+    public static boolean runsAsRoot() {
+        return RUNS_AS_ROOT;
+    }
+
     private static final int PROBE_LINE_LIMIT = 200;
 
     /** Only a success is kept: a host whose namespaces are fixed later is re-probed rather than refused for the JVM's life. */

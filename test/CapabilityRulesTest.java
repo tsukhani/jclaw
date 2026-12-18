@@ -725,6 +725,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest", "callWithDisplayEnvironmentForTest",
                     "callWithSandboxProgramForTest")),
             Map.entry("services.UvProbe", Set.of("callWithStandInForTest")),
+            Map.entry("services.AcpCapabilityCatalog", Set.of("setLaunchCommandForTest", "clearLaunchCommandsForTest")),
             Map.entry("tools.MainFenceSignalFilter", Set.of("callWithSourceForTest")));
 
     private static final DescribedPredicate<JavaAccess<?>> TEST_SEAM_ACCESS = seamAccess(TEST_SEAMS);
