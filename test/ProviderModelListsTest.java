@@ -211,4 +211,22 @@ class ProviderModelListsTest extends UnitTest {
             throw new IllegalStateException(e);
         }
     }
+
+    @Test
+    void aPriceMarkedAsTheOperatorsIsListedOnceAndTheListGoesWithItsLastField() {
+        var model = JsonParser.parseString("""
+                {"id":"m","operatorPrices":["promptPrice",7,null]}""").getAsJsonObject();
+
+        ProviderModelLists.markOperatorPrice(model, "completionPrice", true);
+        ProviderModelLists.markOperatorPrice(model, "completionPrice", true);
+        assertEquals(JsonParser.parseString("""
+                {"id":"m","operatorPrices":["completionPrice","promptPrice"]}"""), model);
+
+        ProviderModelLists.markOperatorPrice(model, "completionPrice", false);
+        ProviderModelLists.markOperatorPrice(model, "promptPrice", false);
+        assertEquals(JsonParser.parseString("{\"id\":\"m\"}"), model);
+
+        ProviderModelLists.markOperatorPrice(model, "cacheWritePrice", false);
+        assertEquals(JsonParser.parseString("{\"id\":\"m\"}"), model);
+    }
 }

@@ -395,7 +395,7 @@ When you choose a password it must be **at least 12 characters** (longer passphr
 
 ## Auto-update model prices
 
-A **Pricing** subsection at the top of LLM Providers, with one opt-in toggle: **Auto-update model prices nightly**. When on, JClaw fetches the community-maintained `model_prices_and_context_window.json` from `github.com/BerriAI/litellm` nightly and fills in missing prices on your configured models. It never overwrites prices you have set manually. Off by default; the toggle is explicit so the outbound GitHub call is a deliberate opt-in. A **Refresh now** button forces an immediate fetch; it is disabled while the toggle is off.
+A **Pricing** subsection at the top of LLM Providers, with one opt-in toggle: **Auto-update model prices nightly**. When on, JClaw keeps your configured models' prices current once a night. A provider that publishes prices in its own model list, as OpenRouter and Together do, sets them from that list; any price it leaves out, and every price of a provider that publishes none, comes from the community-maintained `model_prices_and_context_window.json` at `github.com/BerriAI/litellm`. A price you enter or change in a model's form is kept as you entered it, and the form says which ones those are; clear a price to let the refresh update it again. A model its provider no longer lists keeps the prices it has. If a provider's model list cannot be read on a night, that provider only gets its missing prices filled, and **Refresh now** names it. Off by default; the toggle is explicit so the outbound calls are a deliberate opt-in. A **Refresh now** button runs the refresh immediately; it is disabled while the toggle is off.
 
 ## LLM Providers
 

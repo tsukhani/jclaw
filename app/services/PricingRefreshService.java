@@ -4,45 +4,42 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import models.Config;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import services.discovery.DiscoveryResult;
 import services.discovery.ModelCatalogParser;
 import utils.GsonHolder;
 import utils.HttpFactories;
 import utils.HttpKeys;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Backfills missing pricing data on operator-configured models from
- * LiteLLM's community-maintained {@code model_prices_and_context_window.json}
- * (JCLAW-28 follow-up).
+ * Keeps the prices on operator-configured models current, from each provider's own model list and from LiteLLM's
+ * community-maintained {@code model_prices_and_context_window.json} (JCLAW-28 follow-up, JF-1267).
  *
- * <p>Why LiteLLM and not the providers themselves: most direct provider APIs
- * don't expose pricing in their {@code /v1/models} responses: Anthropic, Google
- * and Mistral direct all return bare model lists with no cost data. OpenRouter and Together AI are the exceptions — they publish
- * per-model pricing that {@link services.discovery.ModelCatalogParser#inferPrice} captures at
- * discovery time (OpenRouter via {@code pricing.{prompt,completion}},
- * Together via {@code pricing.{input,output}}), so this backfill normally
- * finds their prices already set and is a no-op for them. It still runs over
- * them, filling only any field discovery left unknown.
- *
- * <p>LiteLLM's hand-maintained catalog is the de-facto community source
- * (Vercel AI SDK, Helicone, Langfuse); it lives at the raw URL below.
+ * <p>Two sources, because most direct provider APIs don't expose pricing in their {@code /v1/models} responses:
+ * Anthropic, Google and Mistral direct all return bare model lists with no cost data. OpenRouter and Together AI are
+ * the exceptions: they publish per-model pricing that {@link services.discovery.ModelCatalogParser#inferPrice} reads
+ * (OpenRouter via {@code pricing.{prompt,completion}}, Together via {@code pricing.{input,output}}). A provider's own
+ * price wins wherever its list gives one, and LiteLLM's hand-maintained catalog, the de-facto community source (Vercel
+ * AI SDK, Helicone, Langfuse), covers the rest.
  *
  * <p>Two design constraints:
  *
  * <ol>
- *   <li><b>Operator-set values are sacrosanct.</b> A field that already has
- *       a non-{@code -1} value — including explicit {@code 0} for a known-free
- *       tier — is never overwritten. Operators can audit the saved
- *       {@code provider.{name}.models} JSON and trust it reflects their
- *       intent.</li>
+ *   <li><b>A price the operator entered is never replaced.</b> The model routes record which price fields the operator
+ *       entered ({@link ProviderModelLists#OPERATOR_PRICES}); every other price, the ones discovery and earlier refreshes
+ *       wrote included, is replaced with the current one. Discovery captured a price once, and before JF-1267 nothing
+ *       ever updated it: on 2026-12-18 10 of the 20 OpenRouter models still listed carried a stale one.</li>
  *   <li><b>Off by default.</b> JClaw is meant for general
  *       public use; phoning home to GitHub on a schedule is the kind of
  *       deployment-posture change that should be opt-in. The {@code refresh()}
@@ -76,6 +73,16 @@ public final class PricingRefreshService {
      * Enumerated rather than pattern-matched so adding a new provider is
      * an explicit decision.
      */
+    private static final List<String> PRICE_FIELDS =
+            List.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice");
+
+    /** Where LiteLLM's manifest keeps each price, per token. */
+    private static final Map<String, String> LITELLM_PRICE_KEYS = Map.of(
+            "promptPrice", "input_cost_per_token",
+            "completionPrice", "output_cost_per_token",
+            "cachedReadPrice", "cache_read_input_token_cost",
+            "cacheWritePrice", "cache_creation_input_token_cost");
+
     private static final Set<String> SKIPPED_PROVIDERS = Set.of(
             "ollama-cloud", "ollama-local", "lm-studio", "vllm", "llama-cpp", "loadtest-mock"
     );
@@ -113,12 +120,78 @@ public final class PricingRefreshService {
         if (!"true".equalsIgnoreCase(enabled)) {
             return new RefreshResult(true, 0, 0, List.of());
         }
-        var catalog = fetchLiteLlmCatalog();
-        if (catalog == null) {
-            return new RefreshResult(false, 0, 0,
-                    List.of("Failed to fetch LiteLLM pricing catalog from " + LITELLM_URL));
+        return refreshWith(fetchLiteLlmCatalog());
+    }
+
+    /**
+     * One run against {@code liteLlm}, LiteLLM's manifest, or null when it could not be fetched: each provider's own
+     * model list is read first, then every provider's prices are applied ({@link #applyPrices}). Public so a test runs
+     * the whole refresh without the GitHub fetch.
+     */
+    public static RefreshResult refreshWith(@Nullable JsonObject liteLlm) {
+        var warnings = new ArrayList<String>();
+        if (liteLlm == null) warnings.add("Failed to fetch LiteLLM pricing catalog from " + LITELLM_URL);
+        var listed = readProviderLists(warnings);
+        var applied = applyPrices(liteLlm == null ? new JsonObject() : liteLlm, listed);
+        warnings.addAll(applied.warnings());
+        return new RefreshResult(false, applied.providersScanned(), applied.modelsUpdated(), warnings);
+    }
+
+    /**
+     * The prices a provider's own model list gives today, by model id and price field. A field the list gives no
+     * price for is absent, so LiteLLM's price is used for it.
+     */
+    public record ListedPrices(Map<String, Map<String, Double>> byModel) {
+
+        /** From {@link ModelDiscoveryService#discover}'s models, whose unlisted prices read -1. */
+        public static ListedPrices of(List<Map<String, Object>> discovered) {
+            var byModel = new HashMap<String, Map<String, Double>>();
+            for (var model : discovered) {
+                if (!(model.get("id") instanceof String id) || id.isBlank()) continue;
+                var prices = new HashMap<String, Double>();
+                for (var field : PRICE_FIELDS) {
+                    if (model.get(field) instanceof Number price && price.doubleValue() >= 0) {
+                        prices.put(field, price.doubleValue());
+                    }
+                }
+                byModel.put(id, prices);
+            }
+            return new ListedPrices(byModel);
         }
-        return applyCatalog(catalog);
+    }
+
+    /**
+     * Read the model list of every refreshed provider that has a base URL and an API key. A list that cannot be read is
+     * a warning, and that provider is left out, so this run only fills its missing prices.
+     */
+    private static Map<String, ListedPrices> readProviderLists(List<String> warnings) {
+        var out = new HashMap<String, ListedPrices>();
+        for (var name : refreshedProviders()) {
+            var baseUrl = ConfigService.get("provider." + name + ".baseUrl");
+            var apiKey = ConfigService.get("provider." + name + ".apiKey");
+            if (baseUrl == null || baseUrl.isBlank() || apiKey == null || apiKey.isBlank()) continue;
+            switch (ModelDiscoveryService.discover(name, baseUrl, apiKey)) {
+                case DiscoveryResult.Ok(var models) -> out.put(name, ListedPrices.of(models));
+                case DiscoveryResult.Error(var _, var message) -> warnings.add(
+                        "%s: its model list could not be read (%s), so only its missing prices were filled"
+                                .formatted(name, message));
+            }
+        }
+        return out;
+    }
+
+    /** The providers a refresh covers: each with a stored model list, bar {@link #SKIPPED_PROVIDERS}. */
+    private static List<String> refreshedProviders() {
+        var keys = Tx.run(() -> Config.find("key LIKE ?1", "provider.%.models").<Config>fetch()
+                .stream()
+                .map(c -> c.key)
+                .toList());
+        var names = new ArrayList<String>();
+        for (var key : keys) {
+            var parts = key.split("\\.");
+            if (parts.length == 3 && !SKIPPED_PROVIDERS.contains(parts[1])) names.add(parts[1]);
+        }
+        return names;
     }
 
     /**
@@ -159,29 +232,32 @@ public final class PricingRefreshService {
      * LiteLLM's shape to exercise the apply logic without network.
      */
     public static RefreshResult applyCatalog(JsonObject catalog) {
-        var providerKeys = Tx.run(() ->
-                Config.find("key LIKE ?1", "provider.%.models").<Config>fetch()
-                        .stream()
-                        .map(c -> c.key)
-                        .toList()
-        );
+        return applyPrices(catalog, Map.of());
+    }
+
+    /**
+     * Apply {@code catalog}, LiteLLM's manifest, and {@code listed}, the provider lists read this run, to every
+     * refreshed provider's stored models.
+     *
+     * <p>A provider whose list was read has each price replaced by its current one, the list's where it gives one and
+     * LiteLLM's otherwise, except a price the operator entered ({@link ProviderModelLists#OPERATOR_PRICES}) and the
+     * prices of a model the list no longer has. A provider whose list was not read only has its missing prices filled
+     * from LiteLLM: without its list there is no telling which prices it publishes itself, and one night on LiteLLM's
+     * figures would replace them until the next.
+     */
+    public static RefreshResult applyPrices(JsonObject catalog, Map<String, ListedPrices> listed) {
         var warnings = new ArrayList<String>();
         int totalUpdated = 0;
         int scanned = 0;
-        for (var key : providerKeys) {
-            // key shape: provider.{name}.models — extract name
-            var parts = key.split("\\.");
-            if (parts.length != 3) continue;
-            var providerName = parts[1];
-            if (SKIPPED_PROVIDERS.contains(providerName)) continue;
+        for (var providerName : refreshedProviders()) {
             scanned++;
             try {
-                int updated = applyToProvider(providerName, catalog);
+                int updated = applyToProvider(providerName, catalog, listed.get(providerName));
                 totalUpdated += updated;
-                Logger.info("LiteLLM refresh: filled prices on %d model%s for %s",
+                Logger.info("Price refresh: updated prices on %d model%s for %s",
                         updated, updated == 1 ? "" : "s", providerName);
             } catch (Exception e) {
-                Logger.error(e, "LiteLLM refresh failed for provider %s", providerName);
+                Logger.error(e, "Price refresh failed for provider %s", providerName);
                 warnings.add(providerName + ": " + e.getMessage());
             }
         }
@@ -189,14 +265,13 @@ public final class PricingRefreshService {
     }
 
     /**
-     * Apply pricing to one provider's models config. Reads the JSON, fills
-     * missing prices on each model, writes back if any field was updated.
-     * Returns the count of models that received at least one new price.
+     * Apply pricing to one provider's models config, writing it back if any field changed. Returns the count of models
+     * whose prices changed.
      *
      * <p>In a transaction of its own, so one provider's failed write never dooms the refresh route's, nor the other
      * providers' writes with it (JF-1094).
      */
-    private static int applyToProvider(String providerName, JsonObject catalog) {
+    private static int applyToProvider(String providerName, JsonObject catalog, @Nullable ListedPrices listed) {
         return ProviderModelLists.locked(providerName, () -> Tx.inOwnTransaction(() -> {
             var configKey = ProviderModelLists.key(providerName);
             var raw = ConfigService.get(configKey);
@@ -207,7 +282,7 @@ public final class PricingRefreshService {
 
             int modelsUpdated = 0;
             for (var el : models) {
-                if (applyToModel(el, catalog)) modelsUpdated++;
+                if (applyToModel(el, catalog, listed)) modelsUpdated++;
             }
 
             if (modelsUpdated > 0) {
@@ -225,8 +300,8 @@ public final class PricingRefreshService {
         }
     }
 
-    /** Returns true if any field on the model was filled from the catalog. */
-    private static boolean applyToModel(JsonElement el, JsonObject catalog) {
+    /** Returns true if any price or capability on the model changed. */
+    private static boolean applyToModel(JsonElement el, JsonObject catalog, @Nullable ListedPrices listed) {
         if (!el.isJsonObject()) return false;
         var model = el.getAsJsonObject();
         var id = extractModelId(model);
@@ -238,15 +313,18 @@ public final class PricingRefreshService {
         // same model costs different amounts on Together and Azure, so a
         // cross-host match would import a number that is simply wrong.
         var priced = lookupCatalog(catalog, id);
-        if (priced != null) {
-            changed |= fillIfMissing(model, "promptPrice",
-                    extractPerMillion(priced, "input_cost_per_token"));
-            changed |= fillIfMissing(model, "completionPrice",
-                    extractPerMillion(priced, "output_cost_per_token"));
-            changed |= fillIfMissing(model, "cachedReadPrice",
-                    extractPerMillion(priced, "cache_read_input_token_cost"));
-            changed |= fillIfMissing(model, "cacheWritePrice",
-                    extractPerMillion(priced, "cache_creation_input_token_cost"));
+        var entered = ProviderModelLists.operatorPrices(model);
+        // A model its provider's list no longer has keeps its prices: that host quotes none today, and LiteLLM's
+        // would be another host's (deepseek/deepseek-r1, gone from OpenRouter, matched DeepSeek's own entry).
+        var own = listed == null ? null : listed.byModel().get(id);
+        for (var key : LITELLM_PRICE_KEYS.entrySet()) {
+            var field = key.getKey();
+            double litellm = priced == null ? -1 : extractPerMillion(priced, key.getValue());
+            if (listed == null) {
+                changed |= fillIfMissing(model, field, litellm);
+            } else if (own != null && !entered.contains(field)) {
+                changed |= replaceIfDifferent(model, field, own.getOrDefault(field, litellm));
+            }
         }
 
         // Capabilities match more loosely, because a capability belongs to the
@@ -381,15 +459,20 @@ public final class PricingRefreshService {
         }
     }
 
+    /** Set {@code field} to {@code current}, a price of -1 meaning none is known; true when the stored one differed. */
+    private static boolean replaceIfDifferent(JsonObject model, String field, double current) {
+        if (current < 0) return false;
+        if (model.get(field) instanceof JsonPrimitive stored && stored.isNumber() && stored.getAsDouble() == current) {
+            return false;
+        }
+        model.addProperty(field, current);
+        return true;
+    }
+
     /**
-     * Fill a price field on the model JSON only if the existing value is
-     * absent or {@code -1}. Returns true when a write happened — caller
-     * tallies this to know whether the provider's models JSON needs to be
-     * persisted.
-     *
-     * <p>Operator-set values (including explicit {@code 0} for known-free
-     * tiers) survive because the missing-or-{@code -1} guard treats both
-     * as "no value yet."
+     * Fill a price field on the model JSON only if the existing value is absent or {@code -1}, as a provider whose own
+     * list was not read gets. Returns true when a write happened — caller tallies this to know whether the provider's
+     * models JSON needs to be persisted.
      */
     private static boolean fillIfMissing(JsonObject model, String field, double newValue) {
         if (newValue < 0) return false;

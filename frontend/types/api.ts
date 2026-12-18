@@ -1507,6 +1507,8 @@ export interface ProviderModelDef {
   cachedReadPrice?: number | null
   cacheWritePrice?: number | null
   thinkingLevels?: string[]
+  /** The price fields the operator entered, which the price refresh never replaces (JF-1267). */
+  operatorPrices?: string[]
   [key: string]: unknown
 }
 

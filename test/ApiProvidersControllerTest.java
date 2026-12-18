@@ -793,7 +793,64 @@ class ApiProvidersControllerTest extends FunctionalTest {
         assertIsOk(PUT(MODELS_URL + "vendor/a", "application/json", "{\"promptPrice\":null,\"completionPrice\":2.5}"));
 
         assertEquals(json("[" + ENTRY_A.replace("\"promptPrice\":0.3,", "")
-                .replace("\"completionPrice\":1.2", "\"completionPrice\":2.5") + "]"), storedModels());
+                .replace("\"completionPrice\":1.2", "\"completionPrice\":2.5,\"operatorPrices\":[\"completionPrice\"]")
+                + "]"), storedModels());
+    }
+
+    @Test
+    void aPriceTheOperatorSetsIsRecordedAsTheirsAndOneTheyClearIsNotAnyMore() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A.replace("\"pricingNote\":\"kept\"", "\"pricingNote\":\"kept\",\"operatorPrices\":[\"promptPrice\"]") + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/a", "application/json", "{\"promptPrice\":null,\"cachedReadPrice\":0.03}"));
+
+        assertEquals(json("[" + ENTRY_A.replace("\"promptPrice\":0.3,", "")
+                .replace("\"pricingNote\":\"kept\"", "\"pricingNote\":\"kept\",\"cachedReadPrice\":0.03,"
+                        + "\"operatorPrices\":[\"cachedReadPrice\"]") + "]"), storedModels());
+    }
+
+    @Test
+    void pricesSentAsDiscoveredAreLeftForThePriceRefreshToKeepCurrent() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json",
+                "{\"promptPrice\":0.4,\"completionPrice\":1.6,\"priceSource\":\"discovered\"}"));
+
+        assertEquals(json("[{\"id\":\"vendor/b\",\"name\":\"B\",\"contextWindow\":1000,\"promptPrice\":0.4,"
+                + "\"completionPrice\":1.6}]"), storedModels());
+    }
+
+    @Test
+    void addingAModelRecordsItsPricesAsTheOperatorsUnlessTheyWereDiscovered() {
+        login();
+        configureProvider();
+
+        assertIsOk(POST("/api/providers/test-provider/models", "application/json",
+                "{\"id\":\"typed\",\"promptPrice\":1.5,\"completionPrice\":null,\"priceSource\":\"operator\"}"));
+        assertIsOk(POST("/api/providers/test-provider/models", "application/json",
+                "{\"id\":\"found\",\"promptPrice\":0.4,\"priceSource\":\"discovered\"}"));
+
+        var defaults = "\"contextWindow\":0,\"maxTokens\":0,\"supportsThinking\":false,\"supportsVision\":false,"
+                + "\"supportsAudio\":false,\"supportsVideo\":false";
+        assertEquals(json("[{\"id\":\"typed\",\"name\":\"typed\"," + defaults + ",\"promptPrice\":1.5,"
+                + "\"operatorPrices\":[\"promptPrice\"]},"
+                + "{\"id\":\"found\",\"name\":\"found\"," + defaults + ",\"promptPrice\":0.4}]"), storedModels());
+    }
+
+    @Test
+    void aPriceSourceOtherThanOperatorOrDiscoveredIsRefusedAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/b", "application/json", "{\"promptPrice\":0.4,\"priceSource\":\"litellm\"}");
+
+        assertEquals(List.of("400", "invalid_request", "'priceSource' must be \"operator\" or \"discovered\""),
+                statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
     }
 
     @Test
@@ -876,7 +933,8 @@ class ApiProvidersControllerTest extends FunctionalTest {
         assertEquals(json("[{\"id\":\"vendor/b\",\"name\":\"B Pro\",\"contextWindow\":1000000,\"maxTokens\":131072,"
                 + "\"supportsThinking\":true,\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"max\"],"
                 + "\"supportsVision\":true,\"supportsAudio\":true,\"supportsVideo\":true,\"supportsTools\":false,"
-                + "\"promptPrice\":0.3,\"completionPrice\":1.2,\"cachedReadPrice\":0.03,\"cacheWritePrice\":0.375}]"),
+                + "\"promptPrice\":0.3,\"completionPrice\":1.2,\"cachedReadPrice\":0.03,\"cacheWritePrice\":0.375,"
+                + "\"operatorPrices\":[\"cacheWritePrice\",\"cachedReadPrice\",\"completionPrice\",\"promptPrice\"]}]"),
                 storedModels());
     }
 

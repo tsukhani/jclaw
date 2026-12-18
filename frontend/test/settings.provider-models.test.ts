@@ -39,7 +39,7 @@ function requestPath(event: Parameters<typeof getRequestURL>[0]): string {
   return getRequestURL(event).pathname.replace(/^\/_/, '')
 }
 
-function serve(initial: Model[], perModelIds: string[]): Server {
+function serve(initial: Model[], perModelIds: string[], options: { priceRefresh?: boolean } = {}): Server {
   const server: Server = { models: initial.map(m => ({ ...m })), writes: [], refuseNext: null, discovered: [] }
   registerEndpoint('/api/agents', () => [])
   registerEndpoint('/api/channels', () => [])
@@ -56,6 +56,7 @@ function serve(initial: Model[], perModelIds: string[]): Server {
       { key: `provider.${PROVIDER}.baseUrl`, value: 'https://ollama.com/v1', updatedAt: '2026-12-06T00:00:00Z' },
       { key: `provider.${PROVIDER}.apiKey`, value: 'sk-****', updatedAt: '2026-12-06T00:00:00Z' },
       { key: `provider.${PROVIDER}.models`, value: JSON.stringify(server.models), updatedAt: '2026-12-06T00:00:00Z' },
+      ...(options.priceRefresh ? [{ key: 'pricing.refresh.enabled', value: 'true', updatedAt: '2026-12-06T00:00:00Z' }] : []),
     ] }),
   })
   registerEndpoint('/api/config', {
@@ -424,12 +425,46 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     expect(server.writes).toEqual([
       { method: 'POST', url: '/api/providers/ollama-cloud/models', body: { id: 'qwen3.5', name: 'Qwen 3.5',
         contextWindow: 131072, maxTokens: 32768, supportsThinking: true, supportsVision: true, supportsAudio: false,
-        supportsVideo: false, promptPrice: 0.4, completionPrice: 1.2 } },
+        supportsVideo: false, promptPrice: 0.4, completionPrice: 1.2, priceSource: 'discovered' } },
       { method: 'POST', url: '/api/providers/ollama-cloud/models', body: { id: 'deepseek/r1', name: 'DeepSeek R1',
         contextWindow: 163840, maxTokens: 32768, supportsThinking: true, alwaysThinks: true, supportsVision: false,
         supportsAudio: false, supportsVideo: false, supportsTools: false } },
     ])
     expect(server.models.map(m => m.id)).toEqual(['kimi-k2.5', 'glm-5', 'qwen3.5', 'deepseek/r1'])
+  })
+
+  it('theEditFormSaysWhichPricesTheNightlyRefreshKeepsAsEntered', async () => {
+    serve([{ ...KIMI, operatorPrices: ['completionPrice', 'promptPrice'] }, { ...GLM, operatorPrices: ['cacheWritePrice'] }],
+      [KIMI.id, GLM.id], { priceRefresh: true })
+    const component = await openModels()
+
+    await editModel(component, 'kimi-k2.5')
+    expect(component.find('[data-testid="entered-prices"]').text()).toBe('The nightly price refresh keeps the input and '
+      + 'output prices as you entered them and updates the others. Clear a price to let the refresh update it.')
+
+    await click(component, 'button[title="Cancel"]')
+    await editModel(component, 'glm-5')
+    expect(component.find('[data-testid="entered-prices"]').text()).toBe('The nightly price refresh keeps the cache '
+      + 'write price as you entered it and updates the others. Clear a price to let the refresh update it.')
+  })
+
+  it('theEditFormSaysTheRefreshUpdatesAModelsPricesWhenTheOperatorEnteredNone', async () => {
+    serve([KIMI], [KIMI.id], { priceRefresh: true })
+    const component = await openModels()
+
+    await editModel(component, 'kimi-k2.5')
+
+    expect(component.find('[data-testid="entered-prices"]').text()).toBe('The nightly price refresh keeps these prices '
+      + 'current. A price you change here is kept as you enter it.')
+  })
+
+  it('theEditFormSaysNothingAboutTheRefreshWhileItIsOff', async () => {
+    serve([{ ...KIMI, operatorPrices: ['promptPrice'] }], [KIMI.id])
+    const component = await openModels()
+
+    await editModel(component, 'kimi-k2.5')
+
+    expect(component.find('[data-testid="entered-prices"]').exists()).toBe(false)
   })
 
   it('addingADiscoveredModelSavesTheReasoningLevelsItsServerReports', async () => {
@@ -493,7 +528,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await settle()
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
-      body: { promptPrice: 0, completionPrice: 0 } }])
+      body: { promptPrice: 0, completionPrice: 0, priceSource: 'discovered' } }])
   })
 
   it('openingTheModelListKeepsLevelsAlreadySetAndAddsNoneToAModelThatDoesNotThink', async () => {
@@ -557,7 +592,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     expect(['qwen3.5', 'glm-5', 'llama-4'].filter(id => offered.some(t => t.includes(id)))).toEqual(['llama-4'])
   })
 
-  it('openingTheModelListFillsAMissingPriceWithAPutOfThatPriceAlone', async () => {
+  it('openingTheModelListFillsAMissingPriceWithAPutOfThatPriceAloneMarkedAsDiscovered', async () => {
     const unpriced: Model = { id: 'kimi-k2.5', name: 'Kimi K2.5', contextWindow: 262144, cachedReadPrice: 0.1 }
     const server = serve([unpriced], [unpriced.id])
     server.discovered = [{ id: 'kimi-k2.5', promptPrice: 1.5, completionPrice: 3, cachedReadPrice: 0.2, cacheWritePrice: -1 }]
@@ -567,7 +602,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await settle()
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/kimi-k2.5',
-      body: { promptPrice: 1.5, completionPrice: 3 } }])
+      body: { promptPrice: 1.5, completionPrice: 3, priceSource: 'discovered' } }])
   })
 
   it('openingAModelListLoadedBeforeAnotherChangeWritesNothingBack', async () => {

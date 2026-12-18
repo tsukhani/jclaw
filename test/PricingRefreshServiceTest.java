@@ -1,5 +1,7 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import mockwebserver3.MockResponse;
+import mockwebserver3.MockWebServer;
 import models.Config;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,7 @@ import services.PricingRefreshService;
 import services.Tx;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Unit tests for {@link services.PricingRefreshService}. The service does
@@ -139,9 +142,9 @@ class PricingRefreshServiceTest extends UnitTest {
     }
 
     @Test
-    void applyDoesNotOverwriteOperatorSetPrices() {
-        // Operator manually set prompt price to 99.99; the refresh must
-        // leave it alone even when LiteLLM has a different value.
+    void aProviderWhoseListWasNotReadKeepsItsStoredPricesAndHasOnlyItsMissingOnesFilled() {
+        // Without the provider's own list there is no telling which prices it publishes itself, so LiteLLM only
+        // fills the gaps: the stored 99.99 stays though LiteLLM says 2.5.
         seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","promptPrice":99.99}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
@@ -171,10 +174,7 @@ class PricingRefreshServiceTest extends UnitTest {
     }
 
     @Test
-    void applyPreservesOperatorSetZeroAsKnownFree() {
-        // Operator sets 0 deliberately for a known-free model. The refresh
-        // must NOT overwrite that with a non-zero LiteLLM value (LiteLLM
-        // can be wrong about free tiers, especially for new model IDs).
+    void aStoredZeroStaysWhenTheProvidersListWasNotRead() {
         seedProviderModels("custom-compat", """
                 [{"id":"gpt-4o","promptPrice":0,"completionPrice":0}]""");
         var c = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
@@ -297,6 +297,180 @@ class PricingRefreshServiceTest extends UnitTest {
                 [{"id":"gpt-4o","name":"GPT-4o","promptPrice":2.5,"completionPrice":10.0}]"""),
                 JsonParser.parseString(storedRow("provider.custom-compat.models")));
         assertEquals(unpriced, storedRow("provider.unwritable.models"));
+    }
+
+    // ─── applyPrices: replacing stale prices (JF-1267) ─────────────────
+
+    @Test
+    void aStoredPriceIsReplacedByThePriceTheProvidersOwnListGivesToday() {
+        seedProviderModels("openrouter", """
+                [{"id":"deepseek/deepseek-v4-pro","promptPrice":0.435,"completionPrice":0.87,"cachedReadPrice":0.003625}]""");
+        // LiteLLM's figure for the same model differs; the provider's own list wins where it gives a price.
+        var liteLlm = catalog("deepseek/deepseek-v4-pro", pricesJson(1.32e-6, 3.96e-6));
+        var listed = Map.of("openrouter", listedPrices("deepseek/deepseek-v4-pro",
+                Map.of("promptPrice", 0.888, "completionPrice", 1.508, "cachedReadPrice", 0.2)));
+
+        var result = PricingRefreshService.applyPrices(liteLlm, listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1, List.of()), result);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"deepseek/deepseek-v4-pro","promptPrice":0.888,"completionPrice":1.508,"cachedReadPrice":0.2}]"""),
+                JsonParser.parseString(storedRow("provider.openrouter.models")));
+    }
+
+    @Test
+    void aPriceTheOperatorEnteredStaysWhateverTheProvidersListGives() {
+        seedProviderModels("openrouter", """
+                [{"id":"vendor/m","promptPrice":5.0,"completionPrice":0.0,"cachedReadPrice":0.1,
+                  "operatorPrices":["completionPrice","promptPrice"]}]""");
+        var listed = Map.of("openrouter", listedPrices("vendor/m",
+                Map.of("promptPrice", 0.888, "completionPrice", 1.508, "cachedReadPrice", 0.2)));
+
+        var result = PricingRefreshService.applyPrices(new JsonObject(), listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1, List.of()), result);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"vendor/m","promptPrice":5.0,"completionPrice":0.0,"cachedReadPrice":0.2,
+                  "operatorPrices":["completionPrice","promptPrice"]}]"""),
+                JsonParser.parseString(storedRow("provider.openrouter.models")));
+    }
+
+    @Test
+    void whereTheProvidersListGivesNoPriceLiteLlmsReplacesTheStoredOne() {
+        seedProviderModels("custom-compat", """
+                [{"id":"gpt-4o","promptPrice":1.0,"completionPrice":4.0}]""");
+        var liteLlm = catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5));
+        var listed = Map.of("custom-compat", listedPrices("gpt-4o", Map.of()));
+
+        var result = PricingRefreshService.applyPrices(liteLlm, listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1, List.of()), result);
+        assertEquals(JsonParser.parseString("""
+                [{"id":"gpt-4o","promptPrice":2.5,"completionPrice":10.0}]"""),
+                JsonParser.parseString(storedRow("provider.custom-compat.models")));
+    }
+
+    @Test
+    void aPriceNoSourceGivesTodayIsKept() {
+        var stored = """
+                [{"id":"gone/model","promptPrice":2.0,"completionPrice":6.0}]""";
+        seedProviderModels("openrouter", stored);
+        var listed = Map.of("openrouter", listedPrices("other/model", Map.of("promptPrice", 1.0)));
+
+        var result = PricingRefreshService.applyPrices(new JsonObject(), listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 0, List.of()), result);
+        assertEquals(stored, storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aModelTheProvidersListNoLongerHasKeepsItsPricesThoughLiteLlmPricesItElsewhere() {
+        var stored = """
+                [{"id":"deepseek/deepseek-r1","promptPrice":0.7,"completionPrice":2.5}]""";
+        seedProviderModels("openrouter", stored);
+        var liteLlm = catalog("deepseek-r1", pricesJson(5.5e-7, 2.19e-6));
+        var listed = Map.of("openrouter", listedPrices("deepseek/deepseek-v4-pro", Map.of("promptPrice", 0.888)));
+
+        var result = PricingRefreshService.applyPrices(liteLlm, listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 0, List.of()), result);
+        assertEquals(stored, storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aPriceAlreadyCurrentIsNeitherCountedNorWritten() {
+        var stored = """
+                [{"id":"vendor/m","promptPrice":0.888,"completionPrice":1.508}]""";
+        seedProviderModels("openrouter", stored);
+        var listed = Map.of("openrouter", listedPrices("vendor/m", Map.of("promptPrice", 0.888, "completionPrice", 1.508)));
+
+        var result = PricingRefreshService.applyPrices(new JsonObject(), listed);
+
+        assertEquals(new PricingRefreshService.RefreshResult(false, 1, 0, List.of()), result);
+        assertEquals(stored, storedRow("provider.openrouter.models"));
+    }
+
+    @Test
+    void aRefreshReadsEachProvidersOwnListAndReplacesItsStalePrices() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse(200, """
+                    {"data":[{"id":"vendor/model","context_length":128000,
+                              "pricing":{"prompt":"0.000001","completion":"0.000002"}}]}"""));
+            configureProvider("custom-compat", server);
+            seedProviderModels("custom-compat", """
+                    [{"id":"vendor/model","promptPrice":0.435,"completionPrice":0.87}]""");
+
+            var result = PricingRefreshService.refreshWith(new JsonObject());
+
+            assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1, List.of()), result);
+            assertEquals(JsonParser.parseString("""
+                    [{"id":"vendor/model","promptPrice":1.0,"completionPrice":2.0}]"""),
+                    JsonParser.parseString(storedRow("provider.custom-compat.models")));
+        }
+    }
+
+    @Test
+    void aProviderWhoseListCannotBeReadIsAWarningAndOnlyHasItsMissingPricesFilled() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse(500, "{\"error\":\"down\"}"));
+            configureProvider("custom-compat", server);
+            seedProviderModels("custom-compat", """
+                    [{"id":"gpt-4o","promptPrice":1.0}]""");
+
+            var result = PricingRefreshService.refreshWith(catalog("gpt-4o", pricesJson(2.5e-6, 1.0e-5)));
+
+            assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1, List.of("custom-compat: its model list "
+                    + "could not be read (Provider returned HTTP 500), so only its missing prices were filled")), result);
+            assertEquals(JsonParser.parseString("""
+                    [{"id":"gpt-4o","promptPrice":1.0,"completionPrice":10.0}]"""),
+                    JsonParser.parseString(storedRow("provider.custom-compat.models")));
+        }
+    }
+
+    @Test
+    void aRefreshWithNoLiteLlmManifestSaysSoAndStillAppliesTheProvidersOwnList() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse(200, """
+                    {"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}"""));
+            configureProvider("custom-compat", server);
+            seedProviderModels("custom-compat", """
+                    [{"id":"vendor/model","promptPrice":0.435,"completionPrice":0.87}]""");
+
+            var result = PricingRefreshService.refreshWith(null);
+
+            assertEquals(new PricingRefreshService.RefreshResult(false, 1, 1,
+                    List.of("Failed to fetch LiteLLM pricing catalog from " + PricingRefreshService.LITELLM_URL)), result);
+            assertEquals(JsonParser.parseString("""
+                    [{"id":"vendor/model","promptPrice":1.0,"completionPrice":2.0}]"""),
+                    JsonParser.parseString(storedRow("provider.custom-compat.models")));
+        }
+    }
+
+    @Test
+    void listedPricesKeepOnlyThePricesAListGives() {
+        var listed = PricingRefreshService.ListedPrices.of(List.of(
+                Map.of("id", "a", "promptPrice", 0.5, "completionPrice", -1.0, "cachedReadPrice", 0.0),
+                Map.of("id", "", "promptPrice", 9.0),
+                Map.of("name", "no id", "promptPrice", 9.0)));
+
+        assertEquals(Map.of("a", Map.of("promptPrice", 0.5, "cachedReadPrice", 0.0)), listed.byModel());
+    }
+
+    private static PricingRefreshService.ListedPrices listedPrices(String id, Map<String, Double> prices) {
+        return new PricingRefreshService.ListedPrices(Map.of(id, prices));
+    }
+
+    private static void configureProvider(String name, MockWebServer server) {
+        var url = server.url("/").toString();
+        ConfigService.set("provider." + name + ".baseUrl", url.substring(0, url.length() - 1));
+        ConfigService.set("provider." + name + ".apiKey", "sk-test");
+    }
+
+    private static MockResponse jsonResponse(int code, String body) {
+        return new MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build();
     }
 
     private static String storedRow(String key) {

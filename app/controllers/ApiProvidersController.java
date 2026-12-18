@@ -305,7 +305,8 @@ public class ApiProvidersController extends Controller {
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = AddModelResponse.class)))
-    @Operation(summary = "Add a model to a provider by id; alwaysThinks or thinkingLevels need supportsThinking true")
+    @Operation(summary = "Add a model to a provider by id; a price sent is kept by the price refresh unless "
+            + "priceSource is \"discovered\"; alwaysThinks or thinkingLevels need supportsThinking true")
     @AgentAccess(value = OPEN,
             reason = "extends a provider's model list, which every model picker shows: the operator and main only "
                     + "(RequestPrincipal.requireOperatorOrMain); the baseUrl it dials stays behind SsrfGuard")
@@ -348,8 +349,9 @@ public class ApiProvidersController extends Controller {
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = UpdateModelResponse.class)))
     @Operation(summary = "Change one of a provider's models by its id, written into the path as it is, slashes "
-            + "included; only the fields sent change, a price sent as null is removed, and alwaysThinks or "
-            + "thinkingLevels need supportsThinking true")
+            + "included; only the fields sent change, a price sent as null is removed, a price sent is kept by the "
+            + "price refresh unless priceSource is \"discovered\", and alwaysThinks or thinkingLevels need "
+            + "supportsThinking true")
     @AgentAccess(value = OPEN,
             reason = "changes a model every model picker shows: the operator and main only "
                     + "(RequestPrincipal.requireOperatorOrMain); the list it writes passes the config write rules")
@@ -421,6 +423,11 @@ public class ApiProvidersController extends Controller {
      * A price that is null or negative is left unset, which update applies by removing it; {@code supportsTools} is
      * stored only as {@code false}, since unset reads as supported. {@code alwaysThinks} or a non-empty
      * {@code thinkingLevels} on a model that would not support thinking is refused with 400.
+     *
+     * <p>{@code priceSource} says whose prices the body carries: {@code "operator"}, the default, records each price
+     * it sets as entered by the operator, which no price refresh replaces; {@code "discovered"}, sent for prices read
+     * from the provider's model list, leaves them for the refresh to keep current (JF-1267). Any other value is
+     * refused with 400.
      */
     @SuppressWarnings("unused")
     public record ModelInfoRequest(String id,
@@ -437,7 +444,8 @@ public class ApiProvidersController extends Controller {
                                    @Nullable Double promptPrice,
                                    @Nullable Double completionPrice,
                                    @Nullable Double cachedReadPrice,
-                                   @Nullable Double cacheWritePrice) {}
+                                   @Nullable Double cacheWritePrice,
+                                   @Nullable String priceSource) {}
 
     /** The stored entry after the change, every key it holds included. */
     public record UpdateModelResponse(String provider, JsonObject model, int count) {}
@@ -624,6 +632,9 @@ public class ApiProvidersController extends Controller {
             List.of(KEY_SUPPORTS_THINKING, KEY_ALWAYS_THINKS, SUPPORTS_VISION, "supportsAudio", "supportsVideo");
     private static final List<String> PRICE_FIELDS =
             List.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice");
+    private static final String KEY_PRICE_SOURCE = "priceSource";
+    private static final String PRICE_SOURCE_OPERATOR = "operator";
+    private static final String PRICE_SOURCE_DISCOVERED = "discovered";
 
     /** A new entry: every field the Settings form always writes, at its default, then the body's fields. */
     private static JsonObject buildModelObject(JsonObject body, String id) {
@@ -667,10 +678,12 @@ public class ApiProvidersController extends Controller {
                 entry.remove(KEY_SUPPORTS_TOOLS);
             }
         }
+        var byOperator = pricesByOperator(body);
         for (var field : PRICE_FIELDS) {
             if (body.has(field)) {
                 entry.remove(field);
                 addPriceIfSet(entry, body, field);
+                ProviderModelLists.markOperatorPrice(entry, field, byOperator && entry.has(field));
             }
         }
         // alwaysThinks implies supportsThinking, and a ladder means nothing without it. A request setting either on a
@@ -717,6 +730,19 @@ public class ApiProvidersController extends Controller {
         return probe.has(KEY_THINKING_LEVELS);
     }
 
+    /** Whether the prices {@code body} sets are the operator's: see {@link ModelInfoRequest}'s {@code priceSource}. */
+    private static boolean pricesByOperator(JsonObject body) {
+        var source = body.get(KEY_PRICE_SOURCE);
+        if (source == null || source.isJsonNull()) return true;
+        var value = source.isJsonPrimitive() ? source.getAsString() : "";
+        if (PRICE_SOURCE_DISCOVERED.equals(value)) return false;
+        if (!PRICE_SOURCE_OPERATOR.equals(value)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "'priceSource' must be \"%s\" or \"%s\""
+                    .formatted(PRICE_SOURCE_OPERATOR, PRICE_SOURCE_DISCOVERED));
+        }
+        return true;
+    }
+
     private static void addPriceIfSet(JsonObject out, JsonObject body, String key) {
         double v = optPrice(body, key);
         if (v >= 0) out.addProperty(key, v);
@@ -735,8 +761,8 @@ public class ApiProvidersController extends Controller {
     }
 
     /**
-     * POST /api/providers/refresh-prices — manual trigger for the LiteLLM
-     * price refresh. Calls {@link PricingRefreshService#refresh()}
+     * POST /api/providers/refresh-prices — manual trigger for the price
+     * refresh. Calls {@link PricingRefreshService#refresh()}
      * synchronously so the operator gets immediate feedback rather than
      * waiting for the nightly job. Honors the same
      * {@code pricing.refresh.enabled} toggle as the scheduled job — when
@@ -745,9 +771,10 @@ public class ApiProvidersController extends Controller {
      * silently appearing to do nothing.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = RefreshPricesResponse.class)))
-    @Operation(summary = "Manually refresh LiteLLM model prices (synchronous)")
-    @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): pulls the LiteLLM price table from a "
-            + "fixed URL and rewrites every provider's model prices")
+    @Operation(summary = "Refresh model prices now from each provider's model list and LiteLLM's (synchronous); a "
+            + "price the operator entered is kept")
+    @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): reads each provider's model list with its "
+            + "key and the LiteLLM price table from a fixed URL, and rewrites every provider's model prices")
     public static void refreshPrices() {
         RequestPrincipal.requireOperatorOrMain("refresh the model prices");
         var result = PricingRefreshService.refresh();

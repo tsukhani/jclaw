@@ -5,10 +5,11 @@ import play.jobs.On;
 import services.PricingRefreshService;
 
 /**
- * Nightly refresh of model pricing data from LiteLLM's community manifest
- * (JCLAW-28 follow-up). Fires at 03:00 server time; the off-peak window
- * keeps the GitHub fetch out of operator-active hours and avoids any
- * possible thundering-herd effect on the LiteLLM repo.
+ * Nightly refresh of model pricing data from each provider's own model list
+ * and LiteLLM's community manifest (JCLAW-28 follow-up, JF-1267). Fires at
+ * 03:00 server time; the off-peak window keeps the fetches out of
+ * operator-active hours and avoids any possible thundering-herd effect on
+ * the LiteLLM repo.
  *
  * <p>The job itself is just a thin wrapper around
  * {@link PricingRefreshService#refresh()} — the service does the toggle

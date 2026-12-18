@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // LLM Providers settings panel (JCLAW-680 Stage 3).
 // Moved verbatim from pages/settings.vue: the provider list (Remote/Local
-// groups), per-provider enable/billing rows, the LiteLLM nightly price-refresh
+// groups), per-provider enable/billing rows, the nightly price-refresh
 // toggle, and the model-management + model-discovery panels. Reads the shared
 // config store + /api/providers billing projection through the injected context;
 // derives agent routing counts from its own (Nuxt-deduped) /api/agents fetch.
@@ -51,11 +51,10 @@ function subscriptionMonthlyFor(name: string): number {
   return providerInfoMap.value.get(name)?.subscriptionMonthlyUsd ?? 0
 }
 
-// JCLAW-28 follow-up: opt-in nightly LiteLLM pricing refresh. Off by
-// default — flipping on causes the LiteLlmPriceRefreshJob to fetch the
-// community pricing manifest each night and backfill missing prices on
-// operator-configured models. The Refresh now button below runs the
-// same code path synchronously for immediate feedback.
+// JCLAW-28 follow-up: opt-in nightly pricing refresh. Off by default — flipping
+// on causes the LiteLlmPriceRefreshJob to update operator-configured models'
+// prices each night, keeping any the operator entered (JF-1267). The Refresh now
+// button below runs the same code path synchronously for immediate feedback.
 const priceRefreshEnabled = computed(() =>
   configData.value?.entries?.find(e => e.key === 'pricing.refresh.enabled')?.value === 'true',
 )
@@ -252,6 +251,25 @@ function missingPrices(model: ProviderModelDef, discovered: DiscoveredModel): Re
   return out
 }
 
+/** Read from the provider's list, so the nightly price refresh keeps them current (JF-1267); typed ones it keeps. */
+const DISCOVERED_PRICES = { priceSource: 'discovered' } as const
+
+const PRICE_LABELS: Record<typeof PRICE_FIELDS[number], string> = {
+  promptPrice: 'input',
+  completionPrice: 'output',
+  cachedReadPrice: 'cache read',
+  cacheWritePrice: 'cache write',
+}
+
+/** The prices of the model being edited that the operator entered, as "the input price as you entered it", or null. */
+function enteredPrices(providerName: string): string | null {
+  const entered = getProviderModels(providerName).find(m => m.id === editingModelId.value)?.operatorPrices ?? []
+  const labels = PRICE_FIELDS.filter(f => entered.includes(f)).map(f => PRICE_LABELS[f])
+  if (labels.length === 0) return null
+  if (labels.length === 1) return `the ${labels[0]} price as you entered it`
+  return `the ${labels.slice(0, -1).join(', ')} and ${labels.at(-1)} prices as you entered them`
+}
+
 /** The reasoning-effort levels the provider itself reported for the model (llama-server's /props, JF-746). */
 function reportedLevels(discovered: DiscoveredModel): string[] {
   return discovered.thinkingDetectedFromProvider && discovered.supportsThinking ? discovered.thinkingLevels ?? [] : []
@@ -273,7 +291,7 @@ async function backfillConfiguredModels(providerName: string, discoveredMap: Map
     if (Object.keys(fill).length === 0) continue
     wrote = true
     saved = await providerSave.attempt(async () => {
-      await $fetch(modelUrl(providerName, model.id), { method: 'PUT', body: fill })
+      await $fetch(modelUrl(providerName, model.id), { method: 'PUT', body: { ...fill, ...DISCOVERED_PRICES } })
     })
     if (!saved) break
   }
@@ -650,6 +668,7 @@ async function addDiscoveredModels() {
       ...((m.completionPrice ?? -1) >= 0 ? { completionPrice: m.completionPrice } : {}),
       ...((m.cachedReadPrice ?? -1) >= 0 ? { cachedReadPrice: m.cachedReadPrice } : {}),
       ...((m.cacheWritePrice ?? -1) >= 0 ? { cacheWritePrice: m.cacheWritePrice } : {}),
+      ...(PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0) ? DISCOVERED_PRICES : {}),
     }))
   clearModelError()
   let saved = true
@@ -743,10 +762,10 @@ const groupedProviders = computed(() => {
         operator configures. Many provider APIs (Anthropic, Google and
         Mistral direct, etc.) don't return cost data in their /v1/models response,
         so operators see "$0.00" cost tracking until prices are filled. Toggling
-        this on schedules a nightly fetch from LiteLLM's community pricing
-        manifest to backfill the gaps; operator-set values are never overwritten.
-        Off by default — the toggle names the GitHub network call so the operator
-        opts in deliberately.
+        this on schedules a nightly refresh from each provider's own model list and
+        LiteLLM's community pricing manifest; a price the operator entered is kept
+        (JF-1267). Off by default — the toggle names the GitHub network call so the
+        operator opts in deliberately.
       -->
     <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2 first:pt-0">
       Pricing
@@ -777,11 +796,12 @@ const groupedProviders = computed(() => {
       />
       <div class="px-4 py-2.5 border-t border-border text-xs text-fg-muted space-y-2">
         <p>
-          Most provider APIs don't return pricing in their model lists. When this is on, JClaw fetches the community-maintained
+          When this is on, JClaw keeps your configured models' prices current once a night: from the provider's own model
+          list where it publishes prices, and otherwise from the community-maintained
           <span class="font-mono max-sm:[overflow-wrap:anywhere]">model_prices_and_context_window.json</span>
-          from
-          <span class="font-mono">github.com/BerriAI/litellm</span>
-          once a night and fills in missing prices on your configured models. Prices you've set manually are never overwritten.
+          at
+          <span class="font-mono">github.com/BerriAI/litellm</span>.
+          A price you enter in a model's form is kept as you entered it.
         </p>
         <div class="flex items-center gap-3">
           <button
@@ -1377,6 +1397,19 @@ const groupedProviders = computed(() => {
                     >
                   </label>
                 </div>
+                <p
+                  v-if="priceRefreshEnabled"
+                  data-testid="entered-prices"
+                  class="text-xs text-fg-muted"
+                >
+                  <template v-if="enteredPrices(name)">
+                    The nightly price refresh keeps {{ enteredPrices(name) }} and updates the others. Clear a price
+                    to let the refresh update it.
+                  </template>
+                  <template v-else>
+                    The nightly price refresh keeps these prices current. A price you change here is kept as you enter it.
+                  </template>
+                </p>
                 <div class="flex items-center justify-between">
                   <div class="flex items-center gap-3 flex-wrap">
                     <label
