@@ -319,6 +319,17 @@ describe('ChatQueueChannelSection: who sent each group, and the bot they wait on
     expect(w.find('[data-testid="queue-channel"] img').exists()).toBe(false)
   })
 
+  it('lets a name with no space wrap inside its group rather than widen the rail', async () => {
+    const name = 'MeiLinTanHarbourHotelGuestRelationsDeskKualaLumpur'
+    line = [message(91, 'Hi', 1, { senderName: name })]
+    const w = await mountQueue()
+
+    const [label, count] = w.findAll('[data-testid="queue-channel-group"] h4 > span')
+    expect(count!.text()).toBe(`· 1 message from ${name}`)
+    expect(count!.classes()).toEqual(['min-w-0', 'break-words', 'text-fg-muted'])
+    expect(label!.classes()).toEqual(['shrink-0', 'font-semibold', 'text-fg-strong'])
+  })
+
   it('says which bot the line waits on when its binding knows it', async () => {
     namedLine()
     bot = 'HarbourBookingsBot'
@@ -330,14 +341,22 @@ describe('ChatQueueChannelSection: who sent each group, and the bot they wait on
     expect(waiting.find('span').classes()).toEqual(['font-medium', 'text-fg-primary'])
   })
 
-  it.each([['slack', 'Slack', 'Harbour Bookings'], ['whatsapp', 'WhatsApp', 'Harbour Hotel']])(
-    'says which bot a %s line waits on when its binding knows it', async (ch, name, botName) => {
-      channel = ch
-      bot = botName
-      const w = await mountQueue()
+  it('says which bot a slack line waits on when its binding knows it', async () => {
+    channel = 'slack'
+    bot = 'Harbour Bookings'
+    const w = await mountQueue()
 
-      expect(w.find('[data-testid="queue-channel"] > p').text()).toBe(`Waiting on ${name} for @${botName}`)
-    })
+    expect(w.find('[data-testid="queue-channel"] > p').text()).toBe('Waiting on Slack for @Harbour Bookings')
+  })
+
+  it('names no bot on a whatsapp line, whose bot has no username', async () => {
+    channel = 'whatsapp'
+    bot = null
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-channel"] > p').text()).toBe('Waiting on WhatsApp')
+    expect(w.find('[data-testid="queue-channel"] > p span').exists()).toBe(false)
+  })
 
   it('names no bot while its binding has not learned one', async () => {
     bot = null

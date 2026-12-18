@@ -86,9 +86,9 @@ public final class TelegramBotIdentity {
     }
 
     /**
-     * Keep the username on the token's binding, where the Queue panel reads it (JF-889): once per token per JVM, on the
-     * {@code getMe} this class already made. Best effort in a transaction of its own, so a failure costs the inbound
-     * turn nothing.
+     * Keep the username on the token's binding, where the Queue panel reads it (JF-889): on the {@code getMe} this class
+     * already makes once per token, until {@link #forget}. Best effort in a transaction of its own, so a failure costs
+     * the inbound turn nothing.
      */
     private static void recordUsername(String botToken, String username) {
         try {
@@ -105,11 +105,20 @@ public final class TelegramBotIdentity {
         }
     }
 
-    /** Test-only: drop the cached identity and failure backoff for {@code botToken} so the next resolve re-fetches. */
-    static void clearForTest(String botToken) {
+    /**
+     * Drop what {@code botToken} resolved to, and its failure backoff, so the next resolve asks {@code getMe} again and
+     * names the binding that holds the token now. A binding created with the token, or switched to it, calls this: the
+     * cache outlives a deleted binding, and a resolve it answers stores no name.
+     */
+    public static void forget(@Nullable String botToken) {
         if (botToken == null) return;
         CACHE.remove(botToken);
         RETRY_AFTER.remove(botToken);
+    }
+
+    /** Test-only: {@link #forget}. */
+    static void clearForTest(String botToken) {
+        forget(botToken);
     }
 
     private static Identity resolveUncached(String botToken) {

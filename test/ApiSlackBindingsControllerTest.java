@@ -38,10 +38,13 @@ import java.util.stream.Collectors;
 class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     private static final Field AUTH_TESTER_FIELD;
+    private static final Field SCOPE_PROBER_FIELD;
     static {
         try {
             AUTH_TESTER_FIELD = SlackWebApi.class.getDeclaredField("authTester");
             AUTH_TESTER_FIELD.setAccessible(true);
+            SCOPE_PROBER_FIELD = SlackWebApi.class.getDeclaredField("scopeProber");
+            SCOPE_PROBER_FIELD.setAccessible(true);
         } catch (NoSuchFieldException e) {
             throw new IllegalStateException(e);
         }
@@ -630,5 +633,116 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         var response = PUT("/api/channels/slack/bindings/" + bindingId,
                 "application/json", "{\"ownerUserId\": \"\"}");
         assertEquals(400, response.status.intValue());
+    }
+
+    // ===== JF-889: the bot's name, which the Queue panel shows, is what auth.test last answered for the token =====
+
+    private static final SlackWebApi.AuthTestResult NAMED = new SlackWebApi.AuthTestResult(true, "UBOT889", "T889",
+            "Harbour", "Harbour Bookings", null);
+    private static final SlackWebApi.AuthTestResult REFUSED = new SlackWebApi.AuthTestResult(false, null, null, null,
+            null, "invalid_auth");
+
+    private Long seedNamedBinding(Long agentId, String token, String botName) {
+        var id = seedBinding(agentId, token);
+        Tx.run(() -> {
+            var b = (SlackBinding) SlackBinding.findById(id);
+            b.botName = botName;
+            b.save();
+        });
+        return id;
+    }
+
+    private static String storedBotName(Long bindingId) {
+        return Tx.run(() -> ((SlackBinding) SlackBinding.findById(bindingId)).botName);
+    }
+
+    /** Sends {@code request} with auth.test answering {@code answer} and the scope probe stubbed, counting probes. */
+    private static Sent sendWithAuthTest(SlackWebApi.AuthTestResult answer, Supplier<Http.Response> request) {
+        var calls = new AtomicInteger();
+        var liveAuth = swapAuthTester(token -> {
+            calls.incrementAndGet();
+            return answer;
+        });
+        var liveScopes = swapScopeProber(token -> null);
+        try {
+            return new Sent(request.get(), calls.get());
+        } finally {
+            swapAuthTester(liveAuth);
+            swapScopeProber(liveScopes);
+        }
+    }
+
+    private static SlackWebApi.ScopeProber swapScopeProber(SlackWebApi.ScopeProber next) {
+        try {
+            var previous = (SlackWebApi.ScopeProber) SCOPE_PROBER_FIELD.get(null);
+            SCOPE_PROBER_FIELD.set(null, next);
+            return previous;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void createStoresTheBotNameAuthTestGave() {
+        var agentId = seedAgent("sb-name-create");
+        login();
+        var body = """
+                {"botToken": "jf889-token-create", "signingSecret": "s", "agentId": %d}
+                """.formatted(agentId);
+        var sent = sendWithAuthTest(NAMED, () -> POST("/api/channels/slack/bindings", "application/json", body));
+        assertIsOk(sent.response());
+        var id = JsonParser.parseString(getContent(sent.response())).getAsJsonObject().get("id").getAsLong();
+        assertEquals("Harbour Bookings", storedBotName(id));
+    }
+
+    @Test
+    void aTokenChangeStoresTheNewBotsName() {
+        var bindingId = seedNamedBinding(seedAgent("sb-name-swap"), "jf889-token-old", "Old Bot");
+        login();
+        var sent = sendWithAuthTest(NAMED, () -> PUT("/api/channels/slack/bindings/" + bindingId,
+                "application/json", "{\"botToken\": \"jf889-token-new\"}"));
+        assertIsOk(sent.response());
+        assertEquals(List.of(1, "Harbour Bookings"), List.of(sent.authTests(), storedBotName(bindingId)));
+    }
+
+    @Test
+    void aTokenChangeWhoseProbeFailsClearsTheOldBotsName() {
+        var bindingId = seedNamedBinding(seedAgent("sb-name-swap-bad"), "jf889-token-old", "Old Bot");
+        login();
+        var sent = sendWithAuthTest(REFUSED, () -> PUT("/api/channels/slack/bindings/" + bindingId,
+                "application/json", "{\"botToken\": \"jf889-token-new\"}"));
+        assertIsOk(sent.response());
+        assertEquals(1, sent.authTests());
+        assertNull(storedBotName(bindingId));
+    }
+
+    @Test
+    void anUpdateThatKeepsTheTokenProbesNothingAndKeepsTheName() {
+        var bindingId = seedNamedBinding(seedAgent("sb-name-keep"), "jf889-token-kept", "Old Bot");
+        login();
+        var sent = sendWithAuthTest(NAMED, () -> PUT("/api/channels/slack/bindings/" + bindingId,
+                "application/json", "{\"botToken\": \"jf889-token-kept\", \"enabled\": false}"));
+        assertIsOk(sent.response());
+        assertEquals(List.of(0, "Old Bot"), List.of(sent.authTests(), storedBotName(bindingId)));
+    }
+
+    @Test
+    void aTestThatSucceedsRefreshesTheBotName() {
+        var bindingId = seedNamedBinding(seedAgent("sb-name-test"), "jf889-token-test", "Old Bot");
+        login();
+        var sent = sendWithAuthTest(NAMED, () -> POST("/api/channels/slack/bindings/" + bindingId + "/test",
+                "application/json", "{}"));
+        assertIsOk(sent.response());
+        assertEquals("Harbour Bookings", storedBotName(bindingId));
+    }
+
+    @Test
+    void aTestThatFailsKeepsTheBotName() {
+        var bindingId = seedNamedBinding(seedAgent("sb-name-test-bad"), "jf889-token-test", "Old Bot");
+        login();
+        var sent = sendWithAuthTest(REFUSED, () -> POST("/api/channels/slack/bindings/" + bindingId + "/test",
+                "application/json", "{}"));
+        assertIsOk(sent.response());
+        assertEquals(List.of(1, "Old Bot"), List.of(sent.authTests(), storedBotName(bindingId)));
     }
 }

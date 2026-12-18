@@ -167,8 +167,9 @@ watch([items, notes, bulkNote], () => {
             :class="[groupBox, 'mb-2']"
           >
             <h4 :class="headRow">
-              <!-- The space is the heading's words, read and copied; the flex gap draws it. -->
-              <span class="font-semibold text-fg-strong">{{ group.label }}</span>{{ ' ' }}<span class="text-fg-muted">· {{ countFrom(group.items) }}</span>
+              <!-- The space is the heading's words, read and copied; the flex gap draws it. min-w-0: a name with no
+                   space wraps inside the group, not past it (WCAG 1.4.10). -->
+              <span class="shrink-0 font-semibold text-fg-strong">{{ group.label }}</span>{{ ' ' }}<span class="min-w-0 break-words text-fg-muted">· {{ countFrom(group.items) }}</span>
             </h4>
             <ul class="px-2.5 pb-1.5">
               <li

@@ -139,6 +139,7 @@ public final class QueueDrainOrchestrator {
      * when none or several. Its name is the first message's: a member renamed mid-batch is still one member.
      */
     private static ConversationQueue.@Nullable QueuedMessage singleSender(List<ConversationQueue.QueuedMessage> drained) {
+        if (drained.isEmpty()) return null;
         var first = drained.getFirst();
         if (first.senderId() == null) return null;
         return drained.stream().allMatch(m -> Objects.equals(first.senderId(), m.senderId())) ? first : null;

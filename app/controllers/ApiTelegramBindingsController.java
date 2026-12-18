@@ -1,6 +1,7 @@
 package controllers;
 
 import channels.ChannelTransport;
+import channels.TelegramBotIdentity;
 import channels.TelegramPollingRunner;
 import channels.TelegramWebhookRegistrar;
 import com.google.gson.Gson;
@@ -155,6 +156,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         applyBindingSettingOverrides(binding, body);
         ensureWebhookSecret(binding);
         binding.save();
+        TelegramBotIdentity.forget(botToken);
 
         EventLogger.info(EVENT_CATEGORY_CHANNEL, agent.name, CHANNEL_TELEGRAM,
                 "Binding %d created (user=%s)".formatted(binding.id, telegramUserId));
@@ -203,6 +205,7 @@ public class ApiTelegramBindingsController extends ApiBindingController {
         }
         binding.botToken = newToken;
         binding.botUsername = null;
+        TelegramBotIdentity.forget(newToken);
     }
 
     @SuppressWarnings("java:S2259")

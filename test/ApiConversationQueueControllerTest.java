@@ -513,7 +513,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aSlackConversationNamesTheBotByTheNameAuthTestGaveItsBinding() {
+    void aSlackConversationNamesTheBotByTheNameItsBindingHolds() {
         var convo = seed("jf889-slack", "slack");
         Tx.run(() -> {
             var b = new SlackBinding();

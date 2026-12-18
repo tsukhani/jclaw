@@ -1,6 +1,7 @@
 import channels.TelegramBotIdentity;
 import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
@@ -92,6 +93,62 @@ class TelegramBotIdentityTest extends FunctionalTest {
         TelegramBotIdentity.resolve(OK_TOKEN);
 
         assertEquals("jclaw_id_bot", storedUsername(bindingId));
+    }
+
+    @Test
+    void aBindingRecreatedWithTheSameTokenIsNamedOnItsNextResolve() {
+        server.respondWith("getMe", 200, GET_ME_OK);
+        var first = bindToken(OK_TOKEN);
+        TelegramBotIdentity.resolve(OK_TOKEN);
+        Tx.run(() -> TelegramBinding.delete("id = ?1", first));
+        var agentId = enabledAgent();
+        login();
+        var created = POST("/api/channels/telegram/bindings", "application/json", """
+                {"botToken": "%s", "agentId": %d, "telegramUserId": "42", "enabled": false}
+                """.formatted(OK_TOKEN, agentId));
+        assertIsOk(created);
+        var recreated = JsonParser.parseString(getContent(created)).getAsJsonObject().get("id").getAsLong();
+
+        TelegramBotIdentity.resolve(OK_TOKEN);
+
+        assertEquals("jclaw_id_bot", storedUsername(recreated));
+    }
+
+    @Test
+    void aBindingSwitchedBackToATokenItHeldIsNamedOnItsNextResolve() {
+        server.respondWith("getMe", 200, GET_ME_OK);
+        var bindingId = bindToken(OK_TOKEN);
+        TelegramBotIdentity.resolve(OK_TOKEN);
+        login();
+        for (var token : new String[] {FAIL_TOKEN, OK_TOKEN}) {
+            assertIsOk(PUT("/api/channels/telegram/bindings/" + bindingId, "application/json",
+                    "{\"botToken\": \"%s\"}".formatted(token)));
+        }
+        assertNull(storedUsername(bindingId), "a token change clears the name the old token gave");
+
+        TelegramBotIdentity.resolve(OK_TOKEN);
+
+        assertEquals("jclaw_id_bot", storedUsername(bindingId));
+    }
+
+    private Long enabledAgent() {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf889-identity-" + java.util.UUID.randomUUID();
+            agent.modelProvider = "jf889-no-provider";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            seededAgents.add(agent.id);
+            return agent.id;
+        });
+    }
+
+    private void login() {
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", """
+                {"username": "admin", "password": "changeme"}
+                """));
     }
 
     @Test
