@@ -47,7 +47,7 @@ public final class LlmFailureClassifier {
             List.of("model_not_found", "model_not_available", "invalid_model", "unknown_model");
 
     private static final List<String> CONTEXT_CODES =
-            List.of("context_length_exceeded", "context_window_exceeded", "prompt_too_long");
+            List.of("context_length_exceeded", "context_window_exceeded", "prompt_too_long", "exceed_context_size_error");
 
     /**
      * Free-text fallbacks, consulted only for a 4xx and only after the code position has had its
@@ -61,7 +61,7 @@ public final class LlmFailureClassifier {
      */
     private static final List<String> CONTEXT_PHRASES = List.of("maximum context length",
             "context length exceeded", "context window", "prompt is too long", "too many tokens",
-            "reduce the length of the messages");
+            "reduce the length of the messages", "exceeds the available context size");
 
     private static final List<String> MODEL_PHRASES = List.of("model not found", "no such model",
             "unknown model", "invalid model", "model does not exist", "is not a valid model",

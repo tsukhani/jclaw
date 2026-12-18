@@ -117,6 +117,20 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSyncRoundLlamaCppRefusesUpFrontIsResentOnceWithoutTheOldestHistoryAndAnswers() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppUpFrontRefusal(), text("Answer from the smaller request."));
+        var provider = provider("primary", primary);
+
+        var outcome = runSyncLoop(provider, null, "web");
+
+        assertEquals("Answer from the smaller request.", outcome.content());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
+                sent(primary.bodies.get(1)), "the resend leaves out the oldest history");
+    }
+
+    @Test
     void aSyncRoundRefusedForLengthTwiceEndsTheTurnWithTheContextWindowMessage() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
@@ -402,6 +416,24 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFirstStreamedRoundLlamaCppRunsOutOfSharedMemoryIsRetriedUnchanged() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppSharedMemoryRunsOut(), text("Answer after the retry."));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the retry.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("user:" + OLDEST, "assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(1)), "the retry keeps the oldest history: the request fit");
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+    }
+
+    @Test
     void aFirstStreamedEmptyReplyAfterARecoveryIsRetriedWithinTheBudget() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), emptyReply("length"), text("Answer within the budget."));
@@ -560,6 +592,25 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 resulted in 100500 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}""");
     }
 
+    /** llama.cpp's refusal of a prompt longer than the slot's context (server-context.cpp at 90a6562cd). */
+    private static Reply llamaCppUpFrontRefusal() {
+        return new Reply(400, """
+                {"error":{"code":400,"message":"request (100500 tokens) exceeds the available context size \
+                (100000 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":100500,\
+                "n_ctx":100000}}""");
+    }
+
+    /**
+     * llama.cpp's shared KV pool running out after the stream opened: its first frame carries no text, then the
+     * error frame for every slot then processing, then the end of the stream (server-context.cpp at 90a6562cd).
+     */
+    private static Reply llamaCppSharedMemoryRunsOut() {
+        return new Reply(200, "data: {\"id\":\"c1\",\"model\":\"" + MODEL + "\",\"choices\":[{\"index\":0,"
+                + "\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n"
+                + "data: {\"error\":{\"code\":500,\"message\":\"Context size has been exceeded.\","
+                + "\"type\":\"server_error\"}}\n\n");
+    }
+
     private static Reply otherClientError() {
         return new Reply(400, """
                 {"error":{"message":"Invalid value for 'temperature'.","type":"invalid_request_error",\
@@ -605,6 +656,14 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             calls.add(label);
             var reply = replies[Math.min(next.getAndIncrement(), replies.length - 1)];
+            if (reply.status() == 200 && reply.body().startsWith("data: ")) {
+                var frames = reply.body().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, frames.length);
+                exchange.getResponseBody().write(frames);
+                exchange.close();
+                return;
+            }
             if (reply.status() == 200) {
                 LlmReplyFixture.send(exchange, reply.body());
                 return;

@@ -46,14 +46,15 @@ class StreamErrorFrameTest extends UnitTest {
     }
 
     @Test
-    void llamaCppsContextOverflowFrameFailsTheStream() throws Exception {
-        var overflow = "{\"error\":{\"code\":500,\"message\":\"Context size has been exceeded.\",\"type\":\"server_error\"}}";
-        var acc = streamed(frame(overflow));
+    void llamaCppsSharedMemoryRunningOutMidStreamIsAServerError() throws Exception {
+        var poolExhausted = "{\"error\":{\"code\":500,\"message\":\"Context size has been exceeded.\",\"type\":\"server_error\"}}";
+        var acc = streamed(frame(poolExhausted));
 
         assertEquals("", acc.content());
-        var e = assertInstanceOf(LlmException.ServerError.class, acc.error());
-        assertEquals("Stream error: " + overflow, e.getMessage());
-        assertEquals(Remedy.UNCLASSIFIED, e.failure().remedy(), "the classifier does not know llama.cpp's wording yet");
+        var e = assertInstanceOf(LlmException.ServerError.class, acc.error(),
+                "the shared KV pool ran out, not the request's window: a 5xx the turn retries unchanged");
+        assertEquals(Remedy.UNCLASSIFIED, e.failure().remedy());
+        assertEquals("Stream error: " + poolExhausted, e.getMessage());
     }
 
     @Test

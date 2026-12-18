@@ -125,6 +125,38 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     @Test
+    void llamaCppsUpFrontRefusalOfAPromptLongerThanTheSlotIsAContextOverflow() {
+        assertEquals(Remedy.CONTEXT_WINDOW_EXCEEDED, LlmFailureClassifier.classify(400,
+                "{\"error\":{\"code\":400,\"message\":\"request (300000 tokens) exceeds the available context size "
+                        + "(262144 tokens), try increasing it\",\"type\":\"exceed_context_size_error\","
+                        + "\"n_prompt_tokens\":300000,\"n_ctx\":262144}}"));
+    }
+
+    @Test
+    void llamaCppsRefusalTypeAloneIsAContextOverflowWhateverItsWording() {
+        assertEquals(Remedy.CONTEXT_WINDOW_EXCEEDED, LlmFailureClassifier.classify(400,
+                "{\"error\":{\"code\":400,\"message\":\"input (300000 tokens) is larger than the max context size "
+                        + "(262144 tokens). skipping\",\"type\":\"exceed_context_size_error\"}}"));
+    }
+
+    @Test
+    void llamaCppsRefusalProseAloneIsAContextOverflowOnA4xxOnly() {
+        var prose = "{\"error\":{\"message\":\"request (9 tokens) exceeds the available context size (8 tokens)\"}}";
+        assertEquals(Remedy.CONTEXT_WINDOW_EXCEEDED, LlmFailureClassifier.classify(400, prose));
+        assertEquals(Remedy.UNCLASSIFIED, LlmFailureClassifier.classify(500, prose));
+    }
+
+    @Test
+    void llamaCppsSharedMemoryRunningOutIsNotAContextOverflow() {
+        // llama.cpp raises this when the KV pool its slots share has no free cell, and fails every slot then
+        // processing: the request fit, so it is a server error to retry, not a refusal to trim for.
+        var poolExhausted = "{\"error\":{\"code\":500,\"message\":\"Context size has been exceeded.\","
+                + "\"type\":\"server_error\"}}";
+        assertEquals(Remedy.UNCLASSIFIED, LlmFailureClassifier.classify(500, poolExhausted));
+        assertEquals(Remedy.UNCLASSIFIED, LlmFailureClassifier.classify(400, poolExhausted));
+    }
+
+    @Test
     void anOrdinaryRateLimitStaysRateLimitedEvenWhenItsProseSaysQuota() {
         // The retry loop keys off exactly this: only the code position makes a 429 permanent,
         // and rate-limit copy has itself used the word "quota" (JCLAW-929).
