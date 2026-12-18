@@ -119,6 +119,9 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
 
     @Test
     void twoTurnsThatRecallDifferentMemoriesSendTheSameSystemMessage() throws Exception {
+        // setup()'s 20,000-token window is a compaction budget the whole tool catalog nearly fills: a second turn there
+        // trims its history, and the trim note changes the system message this test compares.
+        widenWindow(60_000);
         var conversationId = conversation("web", null);
 
         syncTurn(conversationId, "kayak");
@@ -314,6 +317,12 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         var f = ContextWindowManager.class.getDeclaredField(name);
         f.setAccessible(true);
         return f.getInt(null);
+    }
+
+    private void widenWindow(int window) {
+        ConfigService.set("provider." + provider + ".models", "[{\"id\":\"agent-model\",\"name\":\"Agent\","
+                + "\"contextWindow\":" + window + ",\"maxTokens\":4096}]");
+        ProviderRegistry.refresh();
     }
 
     private static String recalled(String... lines) {
