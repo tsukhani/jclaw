@@ -6,6 +6,7 @@ import Chat from '~/pages/chat.vue'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, streamOn } from './conversation-stream'
+import { until } from './until'
 
 /**
  * JF-688: a request waiting in a web conversation shows as the operator's bubble at the end of the chat with its status
@@ -610,7 +611,8 @@ describe('Chat page — a waiting request as the operator\'s bubble (JF-688)', (
 
     answer!()
     await vi.waitFor(() => expect(announcer(page).text()).toBe('Queued, position 2'), { timeout: 3000 })
-    for (let i = 0; i < 5; i++) await flushPromises()
+    await until(() => bubbleText(page).join() === ['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'].join()
+      && statuses(page).join() === ['Sending…', 'Queued · next', 'Queued · 2nd'].join())
     expect(bubbleText(page)).toEqual(['Compare these two configs', 'Then open a ticket', 'Also check the Slack binding'])
     expect(statuses(page)).toEqual(['Sending…', 'Queued · next', 'Queued · 2nd'])
 

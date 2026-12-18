@@ -5,6 +5,7 @@ import { setResponseStatus, type H3Event } from 'h3'
 import ChatScrapeJobCard from '~/components/chat/ChatScrapeJobCard.vue'
 import ChatScrapeJobNotice from '~/components/chat/ChatScrapeJobNotice.vue'
 import type { ScrapeJob, ScrapeJobState } from '~/types/api'
+import { until } from './until'
 
 /**
  * JCLAW-1273: the chat's card for a background scrape — it follows the job while it runs and reads the
@@ -45,13 +46,13 @@ describe('chat scrape job card', () => {
     const card = await mountSuspended(ChatScrapeJobCard, {
       props: { jobRef: { id: 31, url: 'https://docs.example.test/guide', folder: 'scrapes/31' } },
     })
-    await settle()
+    await until(() => card.element.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext') === '5 of 40 pages')
     expect(card.text()).toContain('Scraping docs.example.test/guide')
     expect(card.find('[role="progressbar"]').attributes('aria-valuetext')).toBe('5 of 40 pages')
     expect(card.find('a').attributes('href')).toBe('/scrapes/31')
 
     vi.advanceTimersByTime(3000)
-    await settle()
+    await until(() => card.text().includes('Scraped docs.example.test/guide'))
     expect(card.text()).toContain('Scraped docs.example.test/guide')
     expect(card.text()).toContain('Finished')
 
@@ -71,7 +72,7 @@ describe('chat scrape job card', () => {
     const card = await mountSuspended(ChatScrapeJobCard, {
       props: { jobRef: { id: 32, url: 'https://docs.example.test/guide', folder: 'scrapes/32' } },
     })
-    await settle()
+    await until(() => card.text().includes('Finished'))
 
     expect(card.text()).toContain('Finished')
     vi.advanceTimersByTime(9000)
@@ -89,7 +90,7 @@ describe('chat scrape job card', () => {
     const card = await mountSuspended(ChatScrapeJobCard, {
       props: { jobRef: { id: 33, url: 'https://docs.example.test/guide', folder: 'scrapes/33' } },
     })
-    await settle()
+    await until(() => card.text().includes('This scrape was deleted.'))
 
     expect(card.text()).toContain('This scrape was deleted.')
     expect(card.find('a').exists()).toBe(false)

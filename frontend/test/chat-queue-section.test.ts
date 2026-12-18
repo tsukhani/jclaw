@@ -11,6 +11,7 @@ import { useConfirm } from '~/composables/useConfirm'
 import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
+import { until } from './until'
 
 /**
  * The Queue section (JF-228) against a fake of the server's line: each write goes to the route the server serves, and
@@ -199,6 +200,14 @@ const button = (w: Wrapper, name: string) => {
 }
 const texts = (w: Wrapper) => w.findAll('[data-item-id]').map(li => li.find('p').text())
 const live = () => announced.at(-1)
+const ids = (w: Wrapper) => w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))
+const textOf = (w: Wrapper, selector: string) => {
+  const found = w.find(selector)
+  return found.exists() ? found.text() : null
+}
+const named = (w: Wrapper, name: string) => w.findAll('button').some(b => b.attributes('aria-label') === name)
+const moveMenuItems = () => document.querySelectorAll('[data-testid="queue-move-menu"] [role="menuitem"]').length
+const focusedOn = (selector: string) => document.activeElement?.matches(selector) === true
 
 beforeEach(() => {
   localStorage.clear()
@@ -344,7 +353,7 @@ describe('ChatQueueSection: what it shows', () => {
     ])
 
     await button(w, 'Pause all').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-testid="chat-rail-section-queue-count"]') === '3 paused')
     expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text())).toEqual([
       'Answering “Add the timeline as a table”',
       'All 3 paused',
@@ -358,14 +367,14 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]') === 'Paused')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/pause`, body: undefined }])
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
     expect(announced).toEqual(['Paused “Then open a JF ticket for…”'])
 
     await button(w, 'Resume: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]') !== 'Paused')
     expect(requests.at(-1)).toEqual({ method: 'POST', path: `${BASE}/44/resume`, body: undefined })
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).not.toBe('Paused')
     expect(announced).toEqual(['Paused “Then open a JF ticket for…”', 'Resumed “Then open a JF ticket for…”'])
@@ -375,12 +384,12 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause all').trigger('click')
-    await settle()
+    await until(() => named(w, 'Resume all'))
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/pause`, body: undefined }])
     expect(live()).toBe('Paused every waiting message.')
 
     await button(w, 'Resume all').trigger('click')
-    await settle()
+    await until(() => named(w, 'Pause all'))
     expect(requests.at(-1)).toEqual({ method: 'POST', path: `${BASE}/resume`, body: undefined })
     expect(live()).toBe('Resumed every paused message.')
     expect(button(w, 'Pause all').exists()).toBe(true)
@@ -410,7 +419,7 @@ describe('ChatQueueSection: its writes', () => {
     expect(announced).toEqual([])
 
     answer()
-    await settle()
+    await until(() => !w.find('[data-item-id="44"]').exists())
     expect(w.find('[data-item-id="44"]').exists()).toBe(false)
     expect(announced).toEqual(['Running “Then open a JF ticket for…” now'])
   })
@@ -420,7 +429,7 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => live() === 'Running “Then open a JF ticket for…” now')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/run`, body: {} }])
   })
@@ -435,7 +444,7 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => texts(w)[0] === 'Then open a JF ticket for the cert-renewal hook so this can\'t recur')
 
     expect(texts(w)[0]).toBe('Then open a JF ticket for the cert-renewal hook so this can\'t recur')
     expect(announced).toEqual(['“Then open a JF ticket for…” runs next'])
@@ -445,7 +454,7 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Cancel: Draft a short apology for the…').trigger('click')
-    await settle()
+    await until(() => ids(w).join() === '42,44')
 
     expect(useConfirm()._state.open).toBe(false)
     expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/43`, body: undefined }])
@@ -471,7 +480,7 @@ describe('ChatQueueSection: its writes', () => {
     await button(w, 'Clear all').trigger('click')
     await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
     useConfirm()._resolve(true)
-    await settle()
+    await until(() => w.findAll('[data-item-id]').length === 0)
 
     expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
     expect(w.find('[data-testid="queue-empty"]').exists()).toBe(false)
@@ -486,7 +495,7 @@ describe('ChatQueueSection: its writes', () => {
     await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
     expect(useConfirm()._state.message).toBe('Clear 3 waiting messages? They won’t run.')
     useConfirm()._resolve(true)
-    await settle()
+    await until(() => live() === 'Cleared 3 waiting messages.')
 
     expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
     expect(live()).toBe('Cleared 3 waiting messages.')
@@ -498,7 +507,7 @@ describe('ChatQueueSection: its writes', () => {
     const w = await mountQueue()
 
     await button(w, 'Clear all').trigger('click')
-    await settle()
+    await until(() => live() === 'Cleared 1 waiting message.')
 
     expect(useConfirm()._state.open).toBe(false)
     expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
@@ -515,7 +524,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowDown', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 2 of 3.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 1, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '42', '44'])
@@ -538,7 +547,7 @@ describe('ChatQueueSection: moving', () => {
 
     await pause.trigger('keydown', { key: 'ArrowUp', altKey: true })
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 3.')
 
     expect(requests.map(r => r.body)).toEqual([
       { to: 1, order: [42, 43, 44] },
@@ -552,7 +561,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Resume: Draft a short apology for the…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 3.')
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '42', '44'])
     expect(live()).toBe('Moved to position 1 of 3.')
@@ -563,7 +572,7 @@ describe('ChatQueueSection: moving', () => {
     drainFirst()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 2.')
 
     expect(requests).toEqual([
       { method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } },
@@ -579,9 +588,9 @@ describe('ChatQueueSection: moving', () => {
     drainFirst()
 
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => moveMenuItems() === 4)
     document.querySelector<HTMLElement>('[data-testid="queue-move-menu"] [role="menuitem"]')!.click()
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 2.')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 0, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '43'])
@@ -593,7 +602,7 @@ describe('ChatQueueSection: moving', () => {
     drainFirst()
 
     await button(w, 'Resume: Draft a short apology for the…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 2.')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 0, order: [42, 43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '44'])
@@ -610,7 +619,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it already ran or was canceled')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43'])
@@ -630,7 +639,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => ids(w).join() === '44')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44'])
@@ -646,7 +655,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-note"]') === 'Couldn’t move it: the line kept changing. Nothing changed.')
     await settle()
 
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 1, order: [42, 43, 44] }])
@@ -666,7 +675,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Couldn’t move “Then open a JF ticket for…”: JClaw didn’t answer')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
@@ -689,16 +698,16 @@ describe('ChatQueueSection: moving', () => {
     })
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
-    await settle()
+    await until(() => w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists())
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
     drainFirst()
     await rereadNow()
-    await settle()
+    await until(() => ids(w).join() === '43,44')
 
     await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 2.')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '43'])
@@ -718,16 +727,16 @@ describe('ChatQueueSection: moving', () => {
     })
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
-    await settle()
+    await until(() => w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists())
     line = line.filter(q => q.id !== 43)
     renumber()
     await rereadNow()
-    await settle()
+    await until(() => ids(w).join() === '42,44')
 
     await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
-    await settle()
+    await until(() => live() === 'Moved to position 2 of 2.')
 
     expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '44'])
@@ -743,13 +752,13 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => requests.length === 1)
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '44', '43'])
     expect(announced).toEqual([])
 
     answer()
-    await settle()
+    await until(() => announced.length === 1)
 
     expect(announced).toEqual(['Moved to position 2 of 3.'])
   })
@@ -762,7 +771,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => live() === 'Couldn’t move “Then open a JF ticket for…”: JClaw couldn’t save it')
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
     expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: JClaw couldn’t save it'])
@@ -773,7 +782,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => moveMenuItems() === 4)
     const menu = document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!
     const entries = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
 
@@ -791,7 +800,7 @@ describe('ChatQueueSection: moving', () => {
     expect(entries.map(e => ring.every(c => e.classList.contains(c)))).toEqual([true, true, true, true])
 
     entries[0]!.click()
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 3.' && ringed().length === 0)
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
@@ -803,7 +812,7 @@ describe('ChatQueueSection: moving', () => {
     const w = await mountQueue()
 
     await w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => moveMenuItems() === 4)
     const menu = document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!
 
     expect(menuLabel(menu))
@@ -825,7 +834,7 @@ describe('ChatQueueSection: moving', () => {
     expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
 
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     const lineBefore = w.find('[data-testid="queue-drop-line"]')
     expect(lineBefore.exists()).toBe(true)
     expect(lineBefore.text()).toBe('1Then open a JF ticket for the cert-renewal hook so this can\'t recur')
@@ -837,7 +846,7 @@ describe('ChatQueueSection: moving', () => {
     // a browser's click follows its pointerup.
     await nextTick()
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 3.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
@@ -854,7 +863,7 @@ describe('ChatQueueSection: moving', () => {
 
     await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 130 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 300 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
 
     const drop = w.find('[data-testid="queue-drop-line"]')
     // Behind the paused 43 and 44, which runs next, it would run second.
@@ -862,7 +871,7 @@ describe('ChatQueueSection: moving', () => {
     expect(w.findAll('li').map(li => li.attributes('data-testid')).filter(Boolean).at(-1)).toBe('queue-drop-line')
 
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 300 }))
-    await settle()
+    await until(() => live() === 'Moved to position 3 of 3.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 2, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '44', '42'])
@@ -881,11 +890,11 @@ describe('ChatQueueSection: moving', () => {
     onTestFinished(() => window.removeEventListener('keydown', beyond))
     await handle.trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(true)
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
-    await settle()
+    await until(() => !w.find('[data-testid="queue-drop-line"]').exists())
     expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
     expect(beyond).not.toHaveBeenCalled()
 
@@ -902,15 +911,15 @@ describe('ChatQueueSection: moving', () => {
     const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]')
     await handle.trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
     window.dispatchEvent(new PointerEvent('pointercancel'))
-    await settle()
+    await until(() => !w.find('[data-testid="queue-drop-line"]').exists())
 
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 270 }))
     // The item's handle is mounted again once the drag ends.
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => moveMenuItems() === 4)
 
     expect(menuLabel(document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!)).toBe('Move, now 3 of 3')
     expect(requests).toEqual([])
@@ -929,17 +938,19 @@ describe('ChatQueueSection: moving', () => {
 })
 
 describe('ChatQueueSection: tooltips during a drag', () => {
-  const hover = async (el: Element) => {
+  const hover = async (el: Element, landed?: () => boolean) => {
     el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await new Promise(resolve => setTimeout(resolve, 150))
-    await settle()
+    if (landed) await until(landed)
+    else await settle()
   }
   const tooltips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
 
   it('a hover on a handle with no drag opens its tooltip', async () => {
     const w = await mountQueue()
 
-    await hover(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
+    await hover(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element,
+      () => tooltips().join() === 'Drag to reorder, or click for Move')
 
     expect(tooltips()).toEqual(['Drag to reorder, or click for Move'])
   })
@@ -948,7 +959,7 @@ describe('ChatQueueSection: tooltips during a drag', () => {
     const w = await mountQueue()
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
     expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(true)
 
     await hover(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
@@ -966,15 +977,16 @@ describe('ChatQueueSection: tooltips during a drag', () => {
     })
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
     window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
-    await settle()
-    await hover(w.find('[data-testid="queue-clear-all"]').element)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+    await hover(w.find('[data-testid="queue-clear-all"]').element,
+      () => tooltips().join() === 'Clear all waiting (asks first when two or more wait)')
     expect(tooltips()).toEqual(['Clear all waiting (asks first when two or more wait)'])
     const tipBox = document.querySelector('[role="tooltip"]')!.closest('[data-side]')!.firstElementChild!
 
     tipBox.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientY: 200, pointerType: 'mouse' }))
-    await settle()
+    await until(() => w.find('[data-testid="queue-drop-line"] + [data-testid="queue-item-43"]').exists())
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
-    await settle()
+    await until(() => live() === 'Moved to position 2 of 3.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } }])
   })
@@ -989,7 +1001,7 @@ describe('ChatQueueSection: a write that fails', () => {
     const w = await mountQueue()
 
     await button(w, 'Resume: Draft a short apology for the…').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it already ran or was canceled')
 
     expect(w.find('[data-item-id="43"] [data-testid="queue-item-note"]').text())
       .toBe('Couldn’t resume it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
@@ -1008,7 +1020,7 @@ describe('ChatQueueSection: a write that fails', () => {
     const w = await mountQueue()
 
     await button(w, 'Resume: Draft a short apology for the…').trigger('click')
-    await settle()
+    await until(() => !w.find('[data-item-id="43"]').exists() && w.find('[data-testid="queue-bulk-note"]').exists())
 
     expect(w.find('[data-item-id="43"]').exists()).toBe(false)
     const note = w.find('[data-testid="queue-bulk-note"]')
@@ -1017,7 +1029,7 @@ describe('ChatQueueSection: a write that fails', () => {
     expect(note.find('button').exists()).toBe(false)
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => live() === 'Paused “Then open a JF ticket for…”')
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
   })
 
@@ -1028,12 +1040,12 @@ describe('ChatQueueSection: a write that fails', () => {
     }
     const w = await mountQueue()
     await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists())
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(true)
 
     line = line.filter(q => q.id !== 44)
     await rereadNow()
-    await settle()
+    await until(() => !w.find('[data-testid="queue-item-note"]').exists())
 
     expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
@@ -1052,7 +1064,7 @@ describe('ChatQueueSection: a write that fails', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t pause “Then open a JF ticket for…”: JClaw couldn’t save it')
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"] p').text())
       .toBe('Couldn’t pause it: JClaw couldn’t save it. Nothing changed.')
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').attributes('aria-label'))
@@ -1060,7 +1072,7 @@ describe('ChatQueueSection: a write that fails', () => {
     expect(live()).toBe('Couldn’t pause “Then open a JF ticket for…”: JClaw couldn’t save it')
 
     await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]') === 'Paused')
 
     expect(requests.map(r => r.path)).toEqual([`${BASE}/44/pause`, `${BASE}/44/pause`])
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(false)
@@ -1075,7 +1087,7 @@ describe('ChatQueueSection: a write that fails', () => {
     const w = await mountQueue()
 
     await button(w, 'Run now: Compare these two nginx configs and…').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-item-id="42"] [data-testid="queue-item-note"] p') === 'Couldn’t run it: JClaw couldn’t save it. Nothing changed.')
 
     expect(w.find('[data-item-id="42"] [data-testid="queue-item-sending"]').exists()).toBe(false)
     expect(w.find('[data-item-id="42"] [data-testid="queue-item-note"] p').text())
@@ -1086,22 +1098,23 @@ describe('ChatQueueSection: a write that fails', () => {
 
 describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => {
   const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element
-  async function pressFocused(w: Wrapper, name: string) {
+  async function pressFocused(w: Wrapper, name: string, landed: (pressed: Element) => boolean) {
     const el = button(w, name)
     ;(el.element as HTMLElement).focus()
     await el.trigger('click')
-    await settle()
+    await until(() => landed(el.element))
     return el.element
   }
 
   it('Pause turns into Resume on the button pressed, which keeps focus, and back', async () => {
     const w = await mountQueue({ attach: true })
 
-    const pressed = await pressFocused(w, 'Pause: Then open a JF ticket for…')
+    const pressed = await pressFocused(w, 'Pause: Then open a JF ticket for…',
+      el => el.getAttribute('aria-label') === 'Resume: Then open a JF ticket for…')
     expect(document.activeElement).toBe(pressed)
     expect(pressed.getAttribute('aria-label')).toBe('Resume: Then open a JF ticket for…')
 
-    await pressFocused(w, 'Resume: Then open a JF ticket for…')
+    await pressFocused(w, 'Resume: Then open a JF ticket for…', el => el.getAttribute('aria-label') === 'Pause: Then open a JF ticket for…')
     expect(document.activeElement).toBe(pressed)
     expect(pressed.getAttribute('aria-label')).toBe('Pause: Then open a JF ticket for…')
   })
@@ -1123,7 +1136,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     expect(document.activeElement).toBe(document.body)
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await settle()
+    await until(() => focusedOn('[data-side-id="9306"] [data-testid="queue-item-handle"]'))
     expect(document.activeElement).toBe(sideHandle().element)
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
     await settle()
@@ -1133,7 +1146,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   it('Pause all turns into Resume all on the button pressed, which keeps focus', async () => {
     const w = await mountQueue({ attach: true })
 
-    const pressed = await pressFocused(w, 'Pause all')
+    const pressed = await pressFocused(w, 'Pause all', el => el.getAttribute('aria-label') === 'Resume all')
 
     expect(document.activeElement).toBe(pressed)
     expect(pressed.getAttribute('aria-label')).toBe('Resume all')
@@ -1143,7 +1156,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   it('a canceled request hands focus to the next one\'s handle', async () => {
     const w = await mountQueue({ attach: true })
 
-    await pressFocused(w, 'Cancel: Draft a short apology for the…')
+    await pressFocused(w, 'Cancel: Draft a short apology for the…', () => focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]'))
 
     expect(document.activeElement).toBe(handle(w, 44))
   })
@@ -1151,7 +1164,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   it('the last request canceled hands focus to the one before it', async () => {
     const w = await mountQueue({ attach: true })
 
-    await pressFocused(w, 'Cancel: Then open a JF ticket for…')
+    await pressFocused(w, 'Cancel: Then open a JF ticket for…', () => focusedOn('[data-item-id="43"] [data-testid="queue-item-handle"]'))
 
     expect(document.activeElement).toBe(handle(w, 43))
   })
@@ -1161,7 +1174,8 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     renumber()
     const w = await mountQueue({ attach: true })
 
-    await pressFocused(w, 'Cancel: Then open a JF ticket')
+    await pressFocused(w, 'Cancel: Then open a JF ticket', () => w.findAll('[data-item-id]').length === 0
+      && focusedOn('[data-testid="queue-queued-toggle"]'))
 
     expect(w.findAll('[data-item-id]')).toHaveLength(0)
     expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
@@ -1170,7 +1184,9 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   it('a request Run now started hands focus to its neighbor\'s handle', async () => {
     const w = await mountQueue({ attach: true })
 
-    await pressFocused(w, 'Run now: Compare these two nginx configs and…')
+    await pressFocused(w, 'Run now: Compare these two nginx configs and…', () => textOf(w, '[data-testid="queue-running"] p')
+      === 'Compare these two nginx configs and tell me which one dropped the webhook location block'
+      && focusedOn('[data-item-id="43"] [data-testid="queue-item-handle"]'))
 
     expect(w.find('[data-testid="queue-running"] p').text())
       .toBe('Compare these two nginx configs and tell me which one dropped the webhook location block')
@@ -1188,10 +1204,12 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
       return { result: 'done' }
     }
     const w = await mountQueue({ attach: true })
-    const pause = await pressFocused(w, 'Pause: Then open a JF ticket for…')
+    const pause = await pressFocused(w, 'Pause: Then open a JF ticket for…',
+      () => w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists())
     expect(document.activeElement).toBe(pause)
 
-    await pressFocused(w, 'Retry: Then open a JF ticket for…')
+    await pressFocused(w, 'Retry: Then open a JF ticket for…',
+      () => pause.getAttribute('aria-label') === 'Resume: Then open a JF ticket for…' && document.activeElement === pause)
 
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(false)
     expect(document.activeElement).toBe(pause)
@@ -1210,7 +1228,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
 
     find(44)!.paused = true
     await rereadNow()
-    await settle()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]') === 'Paused')
 
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
     expect(document.activeElement).toBe(next)
@@ -1225,7 +1243,7 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     await settle()
 
     await button(w, 'Cancel: Draft a short apology for the…').trigger('click')
-    await settle()
+    await until(() => !w.find('[data-item-id="43"]').exists())
 
     expect(document.activeElement).toBe(elsewhere)
     elsewhere.remove()
@@ -1246,7 +1264,7 @@ describe('ChatQueueSection: a header action that fails', () => {
     const w = await mountQueue({ attach: true })
 
     await button(w, 'Pause all').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t pause them: JClaw couldn’t save them. Nothing changed.')
 
     const note = w.find('[data-testid="queue-bulk-note"]')
     expect(note.find('p').text()).toBe('Couldn’t pause them: JClaw couldn’t save them. Nothing changed.')
@@ -1256,7 +1274,7 @@ describe('ChatQueueSection: a header action that fails', () => {
 
     ;(retry.element as HTMLElement).focus()
     await retry.trigger('click')
-    await settle()
+    await until(() => focusedOn('button[aria-label="Resume all"]'))
 
     expect(requests.map(r => r.path)).toEqual([`${BASE}/pause`, `${BASE}/pause`])
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
@@ -1276,7 +1294,8 @@ describe('ChatQueueSection: a header action that fails', () => {
     expect(w.find('#chat-rail-queue-body').isVisible()).toBe(false)
 
     await button(w, 'Clear all').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-testid="queue-bulk-note"] p')
+      === 'Couldn’t clear them: a telegram conversation’s waiting messages are its senders’. Nothing changed.')
 
     const note = w.find('[data-testid="queue-bulk-note"]')
     expect(note.isVisible()).toBe(true)
@@ -1291,7 +1310,7 @@ describe('ChatQueueSection: a header action that fails', () => {
     const w = await mountQueue()
 
     await button(w, 'Clear all').trigger('click')
-    await settle()
+    await until(() => announced.length === 1)
 
     expect(announced).toEqual(['Cleared 1 waiting message.'])
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
@@ -1317,13 +1336,13 @@ describe('ChatQueueSection: while a Run now is being sent (M1-77, F24)', () => {
     expect(handle.attributes('aria-disabled')).toBe('true')
     expect(handle.attributes('aria-description')).toBe('Unavailable: it’s being sent now')
     await handle.trigger('click')
-    await settle()
+    await until(() => document.querySelector('[role="tooltip"]')?.textContent?.trim() === 'Reorder: it’s being sent now')
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
     expect([...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim()))
       .toEqual(['Reorder: it’s being sent now'])
     answer()
-    await settle()
+    await until(() => !w.find('[data-item-id="44"] [data-testid="queue-item-sending"]').exists())
   })
 
   it('Alt+↑ on it moves nothing, while the request beside it still moves', async () => {
@@ -1334,10 +1353,10 @@ describe('ChatQueueSection: while a Run now is being sent (M1-77, F24)', () => {
     expect(requests.map(r => r.path)).toEqual([`${BASE}/44/run`])
 
     await button(w, 'Pause: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowDown', altKey: true })
-    await settle()
+    await until(() => live() === 'Moved to position 2 of 3.')
     expect(requests.map(r => r.path)).toEqual([`${BASE}/44/run`, `${BASE}/42/move`])
     answer()
-    await settle()
+    await until(() => !w.find('[data-item-id="44"] [data-testid="queue-item-sending"]').exists())
   })
 })
 
@@ -1346,27 +1365,28 @@ describe('ChatQueueSection: the Move menu from a click', () => {
     const w = await mountQueue({ attach: true })
 
     await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
 
     expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
     expect(document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Move down Alt+↓')
   })
 
-  const tab = async (shiftKey = false) => {
+  const tab = async (landed: () => boolean, shiftKey = false) => {
     const from = document.activeElement!
     const press = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
     from.dispatchEvent(press)
-    await settle()
+    await until(landed)
     return press.defaultPrevented
   }
 
   it('Tab closes it and goes on to the control after the handle, not to the page\'s start', async () => {
     const w = await mountQueue({ attach: true })
     await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
     expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
 
-    expect(await tab()).toBe(true)
+    expect(await tab(() => document.querySelector('[data-testid="queue-move-menu"]') === null
+      && focusedOn('[data-item-id="42"] [data-testid="queue-item-attachments"]'))).toBe(true)
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
     expect(document.activeElement).toBe(w.find('[data-item-id="42"] [data-testid="queue-item-attachments"]').element)
@@ -1375,9 +1395,10 @@ describe('ChatQueueSection: the Move menu from a click', () => {
   it('Tab from the menu of a request with no file goes on to its sent time', async () => {
     const w = await mountQueue({ attach: true })
     await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
 
-    await tab()
+    await tab(() => document.querySelector('[data-testid="queue-move-menu"]') === null
+      && focusedOn('[data-item-id="44"] [data-testid="queue-item-meta"]'))
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
     expect(document.activeElement).toBe(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').element)
@@ -1387,9 +1408,10 @@ describe('ChatQueueSection: the Move menu from a click', () => {
     const w = await mountQueue({ attach: true })
     const handle = w.find('[data-item-id="42"] [data-testid="queue-item-handle"]')
     await handle.trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
 
-    expect(await tab(true)).toBe(true)
+    expect(await tab(() => document.querySelector('[data-testid="queue-move-menu"]') === null
+      && document.activeElement === handle.element, true)).toBe(true)
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
     expect(document.activeElement).toBe(handle.element)
@@ -1398,13 +1420,14 @@ describe('ChatQueueSection: the Move menu from a click', () => {
   it('goes to the next request\'s handle when a read takes its request from the line while it is open', async () => {
     const w = await mountQueue({ attach: true })
     await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
     expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
 
     line = line.filter(q => q.id !== 42)
     renumber()
     await rereadNow()
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-move-menu"]') === null
+      && focusedOn('[data-item-id="43"] [data-testid="queue-item-handle"]'))
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
     expect(document.activeElement).toBe(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
@@ -1414,10 +1437,10 @@ describe('ChatQueueSection: the Move menu from a click', () => {
     const w = await mountQueue({ attach: true })
     const handle = w.find('[data-item-id="42"] [data-testid="queue-item-handle"]')
     await handle.trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
 
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-move-menu"]') === null && document.activeElement === handle.element)
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
@@ -1464,13 +1487,13 @@ describe('ChatQueueSection: a subagent result waiting in line', () => {
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a ticket').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await settle()
+    await until(() => ids(w).join() === '44,42' && requests.length === 1)
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42'])
     const marks = w.findAll('[data-item-id]').map(li => li.findAll('span').map(s => s.text()).find(t => /^\d/.test(t)))
     expect(marks).toEqual(['2Runs in position 2.', '3Runs in position 3.'])
     answer()
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 2.')
   })
 })
 
@@ -1514,7 +1537,7 @@ describe('ChatQueueSection: a request that replies to a message', () => {
     }
 
     await button(w, 'Pause: Ship the first step tonight').trigger('click')
-    await settle()
+    await until(() => live() === 'Paused “Ship the first step tonight”')
     expect(announced).toEqual(['Paused “Ship the first step tonight”'])
   })
 
@@ -1597,7 +1620,7 @@ describe('ChatQueueSection: its tooltips', () => {
   const described = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim()
   const focusTip = async (el: Element) => {
     ;(el as HTMLElement).focus()
-    await settle()
+    await until(() => described(el) !== undefined)
   }
 
   // reka copies a tip's text into the span aria-describedby names once, as it opens, and that description outranks
@@ -1609,7 +1632,7 @@ describe('ChatQueueSection: its tooltips', () => {
     expect(described(pause.element)).toBe('Pause')
 
     await pause.trigger('click')
-    await settle()
+    await until(() => described(pause.element) === 'Resume')
 
     expect(pause.attributes('aria-label')).toBe('Resume: Then open a JF ticket for…')
     expect(described(pause.element)).toBe('Resume')
@@ -1621,7 +1644,7 @@ describe('ChatQueueSection: its tooltips', () => {
     await focusTip(all.element)
 
     await all.trigger('click')
-    await settle()
+    await until(() => described(all.element) === 'Resume all')
 
     expect(described(all.element)).toBe('Resume all')
   })
@@ -1638,14 +1661,14 @@ describe('ChatQueueSection: its tooltips', () => {
 
     await run.trigger('click')
     await vi.waitFor(() => expect(requests).toHaveLength(1))
-    await settle()
+    await until(() => described(run.element) === 'Run now (stops the current reply): it’s being sent now')
 
     expect(described(run.element)).toBe('Run now (stops the current reply): it’s being sent now')
     const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').element
     await focusTip(handle)
     expect(described(handle)).toBe('Reorder: it’s being sent now')
     answer()
-    await settle()
+    await until(() => !w.find('[data-item-id="44"] [data-testid="queue-item-sending"]').exists())
   })
 
   /**
@@ -1694,24 +1717,25 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
   })
   afterEach(() => restoreFocusVisible())
 
-  async function press(key: string) {
+  async function press(key: string, landed?: () => boolean) {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
-    await settle()
+    if (landed) await until(landed)
+    else await settle()
   }
   async function tabTo(el: HTMLElement) {
     await press('Tab')
     el.focus()
-    await settle()
+    await until(() => el.hasAttribute('aria-describedby'))
   }
 
   it('a move picked with the pointer hands focus back to the handle with no tip open', async () => {
     const w = await mountQueue({ attach: true })
     clickWithPointer(handle(w, 44))
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-move-menu"] [role="menuitem"]')?.textContent?.trim() === 'Move to top')
     expect(firstMove().textContent?.trim()).toBe('Move to top')
 
     clickWithPointer(firstMove())
-    await settle()
+    await until(() => live() === 'Moved to position 1 of 3.' && focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]'))
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
     expect(document.activeElement).toBe(handle(w, 44))
@@ -1721,10 +1745,11 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
   it('a move picked from the keyboard hands focus back to the handle with its tip open', async () => {
     const w = await mountQueue({ attach: true })
     await tabTo(handle(w, 44))
-    await press('Enter')
+    await press('Enter', () => document.activeElement === firstMove())
     expect(document.activeElement).toBe(firstMove())
 
-    await press('Enter')
+    await press('Enter', () => live() === 'Moved to position 1 of 3.' && focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]')
+      && tips().join() === 'Drag to reorder, or click for Move')
 
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
     expect(document.activeElement).toBe(handle(w, 44))
@@ -1735,7 +1760,7 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
     const w = await mountQueue({ attach: true })
 
     clickWithPointer(button(w, 'Cancel: Draft a short apology for the…').element)
-    await settle()
+    await until(() => focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]'))
 
     expect(document.activeElement).toBe(handle(w, 44))
     expect(tips()).toEqual([])
@@ -1749,7 +1774,7 @@ describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)
 
     await press('Enter')
     cancel.click()
-    await settle()
+    await until(() => focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]') && tips().join() === 'Drag to reorder, or click for Move')
 
     expect(document.activeElement).toBe(handle(w, 44))
     expect(tips()).toEqual(['Drag to reorder, or click for Move'])
@@ -1771,19 +1796,21 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
   })
   afterEach(() => restoreFocusVisible())
 
-  async function press(key: string, init: KeyboardEventInit = {}) {
+  async function press(key: string, init: KeyboardEventInit = {}, landed?: () => boolean) {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
-    await settle()
+    if (landed) await until(landed)
+    else await settle()
   }
   async function tabTo(el: HTMLElement, init: KeyboardEventInit = {}) {
     await press('Tab', init)
     el.focus()
-    await settle()
+    await until(() => el.hasAttribute('aria-describedby'))
   }
   /** The rail's scroll as the browser dispatches it once the column moved; jsdom neither lays out nor scrolls. */
-  async function scrollRail() {
+  async function scrollRail(landed?: () => boolean) {
     column().dispatchEvent(new Event('scroll'))
-    await settle()
+    if (landed) await until(landed)
+    else await settle()
   }
   /** Places the column's box and the element's, as the browser would lay them out. */
   function layOut(el: Element, top: number) {
@@ -1821,7 +1848,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     expect(tips()).toEqual([HANDLE_TIP])
 
     layOut(handle(w, 44), 477)
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(handle(w, 44))
   })
@@ -1832,7 +1859,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     await scrollRail()
     expect(tips()).toEqual([HANDLE_TIP])
 
-    await press('Escape')
+    await press('Escape', {}, () => tips().length === 0)
     expect(tips()).toEqual([])
     expect(handle(w, 44).getAttribute('aria-describedby')).toBeNull()
     expect(document.activeElement).toBe(handle(w, 44))
@@ -1852,7 +1879,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     expect(tips()).toEqual([HANDLE_TIP])
 
     column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(handle(w, 44))
@@ -1865,7 +1892,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     expect(tips()).toEqual(['Run now (stops the current reply)'])
 
     column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
@@ -1877,7 +1904,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
 
     w.find('[data-item-id="44"] [data-testid="queue-item-text"]').element
       .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
   })
@@ -1933,7 +1960,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     layOut(runNow(w), top)
 
     await press(key)
-    await scrollRail()
+    await scrollRail(kept ? undefined : () => tips().length === 0)
 
     expect(tips()).toEqual(kept ? ['Run now (stops the current reply)'] : [])
     expect(document.activeElement).toBe(runNow(w))
@@ -1947,7 +1974,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     await scrollRail()
     expect(tips()).toEqual(['Run now (stops the current reply)'])
 
-    await press('Escape')
+    await press('Escape', {}, () => tips().length === 0)
     expect(tips()).toEqual([])
     expect(runNow(w).getAttribute('aria-describedby')).toBeNull()
     expect(document.activeElement).toBe(runNow(w))
@@ -1966,7 +1993,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     expect(tips()).toEqual(['Run now (stops the current reply)'])
 
     column().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
@@ -1978,7 +2005,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     layOut(runNow(w), 300)
 
     column().dispatchEvent(new TouchEvent('touchstart', { bubbles: true }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
@@ -1990,7 +2017,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     layOut(runNow(w), 300)
 
     column().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
@@ -2002,15 +2029,15 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     expect(tips()).toEqual([HANDLE_TIP])
     const current = () => document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()
 
-    await press('ArrowDown')
+    await press('ArrowDown', {}, () => current() === 'Move to top' && tips().length === 0)
     expect(document.querySelector('[data-testid="queue-move-menu"]')).not.toBeNull()
     expect(current()).toBe('Move to top')
     expect(tips()).toEqual([])
 
-    await press('ArrowDown')
+    await press('ArrowDown', {}, () => current() === 'Move up Alt+↑')
     expect(current()).toBe('Move up Alt+↑')
 
-    await press('ArrowUp')
+    await press('ArrowUp', {}, () => current() === 'Move to top')
     expect(current()).toBe('Move to top')
   })
 
@@ -2019,7 +2046,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
 
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
   })
@@ -2045,7 +2072,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
 
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(runNow(w))
@@ -2061,7 +2088,7 @@ describe('ChatQueueSection: a focused control\'s tip through a rail scroll (JF-7
     handle(w, 44).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await vi.waitFor(() => expect(tips()).toEqual([HANDLE_TIP]))
 
-    await scrollRail()
+    await scrollRail(() => tips().length === 0)
 
     expect(tips()).toEqual([])
     expect(document.activeElement).toBe(handle(w, 44))

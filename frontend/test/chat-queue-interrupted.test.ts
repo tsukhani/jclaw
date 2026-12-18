@@ -13,6 +13,7 @@ import type {
   InterruptedRequestView,
   QueuedMessageView,
 } from '~/composables/useChatQueue'
+import { until } from './until'
 
 /**
  * The Queue section's Always interrupt, answered requests and Interrupted subpanel (JF-689) against a fake of the
@@ -153,6 +154,11 @@ const checkbox = (w: Wrapper) => w.find<HTMLInputElement>('[data-testid="queue-a
 const listed = (w: Wrapper) => w.findAll('[data-entry-id]').map(li =>
   `${li.find('[data-testid="queue-interrupted-text"]').text()} | ${li.find('[data-testid="queue-interrupted-reason"]').text()}`)
 const live = () => announced.at(-1)
+const focusedOn = (selector: string) => document.activeElement?.matches(selector) === true
+const textOf = (w: Wrapper, selector: string) => {
+  const found = w.find(selector)
+  return found.exists() ? found.text() : null
+}
 
 enableAutoUnmount(afterEach)
 
@@ -182,7 +188,7 @@ describe('Queue section — Always interrupt (M1-11)', () => {
     expect(checkbox(w).element.checked).toBe(false)
 
     await checkbox(w).setValue(true)
-    await settle()
+    await until(() => live() === 'Always interrupt is on: each message you send stops the reply and runs at once.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/always-interrupt`, body: { on: true } }])
     expect(checkbox(w).element.checked).toBe(true)
@@ -195,7 +201,7 @@ describe('Queue section — Always interrupt (M1-11)', () => {
     expect(checkbox(w).element.checked).toBe(true)
 
     await checkbox(w).setValue(false)
-    await settle()
+    await until(() => live() === 'Always interrupt is off: each message you send waits its turn.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/always-interrupt`, body: { on: false } }])
     expect(checkbox(w).element.checked).toBe(false)
@@ -207,7 +213,7 @@ describe('Queue section — Always interrupt (M1-11)', () => {
     override[`POST ${BASE}/always-interrupt`] = event => refuse(event, 500, 'internal_error', 'Boom.')
 
     await checkbox(w).setValue(true)
-    await settle()
+    await until(() => live() === 'Couldn’t turn Always interrupt on: JClaw couldn’t save it. Nothing changed.')
 
     expect(checkbox(w).element.checked).toBe(false)
     expect(w.find('[data-testid="queue-bulk-note"]').text())
@@ -216,7 +222,7 @@ describe('Queue section — Always interrupt (M1-11)', () => {
 
     override = {}
     await w.find('[data-testid="queue-bulk-retry"]').trigger('click')
-    await settle()
+    await until(() => live() === 'Always interrupt is on: each message you send stops the reply and runs at once.')
     expect(checkbox(w).element.checked).toBe(true)
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
   })
@@ -251,7 +257,7 @@ describe('Queue section — answered requests (M1-17, M1-18)', () => {
     const w = await mountQueue()
 
     await w.find('[data-testid="queue-remove-answered"]').trigger('click')
-    await settle()
+    await until(() => w.findAll('[data-testid="queue-answered"]').length === 0)
 
     expect(useConfirm()._state.open).toBe(false)
     expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/answered`, body: undefined }])
@@ -272,7 +278,7 @@ describe('Queue section — answered requests (M1-17, M1-18)', () => {
     const w = await mountQueue()
 
     await w.find('[data-testid="queue-remove-answered"]').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t remove them: JClaw couldn’t save them. Nothing changed.')
 
     expect(w.find('[data-testid="queue-bulk-note"]').text())
       .toBe('Couldn’t remove them: JClaw couldn’t save them. Nothing changed. Retry')
@@ -281,7 +287,7 @@ describe('Queue section — answered requests (M1-17, M1-18)', () => {
     expect(live()).toBe('Couldn’t remove them: JClaw couldn’t save them. Nothing changed.')
     override = {}
     await w.find('[data-testid="queue-bulk-retry"]').trigger('click')
-    await settle()
+    await until(() => w.findAll('[data-testid="queue-answered"]').length === 0)
     expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(0)
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
   })
@@ -295,7 +301,7 @@ describe('Queue section — answered requests (M1-17, M1-18)', () => {
     const w = await mountQueue()
 
     await w.find('[data-testid="queue-remove-answered"]').trigger('click')
-    await settle()
+    await until(() => w.findAll('[data-testid="queue-answered"]').length === 0)
 
     expect(w.findAll('[data-testid="queue-answered"]')).toHaveLength(0)
     expect(notePlace(w)).toBe('header')
@@ -345,7 +351,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Queue again: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => listed(w).length === 0)
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/interrupted/41/requeue`, body: undefined }])
     expect(listed(w)).toEqual([])
@@ -359,7 +365,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Queue again: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t queue “Rewrite the note” again: 20 messages are waiting. Cancel or run one first')
 
     expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
       .toBe('Couldn’t queue it again: 20 messages are waiting. Cancel or run one first.')
@@ -375,7 +381,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Queue again: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => live() === 'Couldn’t queue “Rewrite the note” again: its file “notes.txt” can no longer be found')
 
     expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
       .toBe('Couldn’t queue it again: its file “notes.txt” can no longer be found. Nothing changed.')
@@ -391,13 +397,14 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Queue again: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => textOf(w, '[data-testid="queue-interrupted-item-note"]')
+      === 'Couldn’t queue it again: JClaw couldn’t save it. Nothing changed. Retry')
 
     expect(w.find('[data-testid="queue-interrupted-item-note"]').text())
       .toBe('Couldn’t queue it again: JClaw couldn’t save it. Nothing changed. Retry')
     override = {}
     await w.find('[data-testid="queue-interrupted-item-retry"]').trigger('click')
-    await settle()
+    await until(() => listed(w).length === 0)
     expect(listed(w)).toEqual([])
   })
 
@@ -415,13 +422,13 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Dismiss: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => listed(w).length === 2)
     expect(requests.at(-1)).toEqual({ method: 'DELETE', path: `${BASE}/interrupted/41`, body: undefined })
     expect(listed(w)).toEqual(['Check the hook | Stopped', 'Count the retries | Stopped'])
     expect(live()).toBe('Dismissed “Rewrite the note”')
 
     await button(w, 'Dismiss: Check the hook').trigger('click')
-    await settle()
+    await until(() => listed(w).length === 1)
     expect(listed(w)).toEqual(['Count the retries | Stopped'])
     expect(w.find('[data-testid="queue-interrupted-note"]').text()).toBe(
       'Couldn’t dismiss “Check the hook”: it’s no longer listed: it was queued again or dismissed. Nothing changed.')
@@ -433,7 +440,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Queue again: Rewrite the note').trigger('click')
-    await settle()
+    await until(() => !w.find('[data-testid="queue-interrupted-toggle"]').exists())
 
     expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
     expect(w.find('[data-testid="queue-interrupted-note"]').text()).toBe(
@@ -447,7 +454,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
     const w = await mountQueue()
 
     await button(w, 'Clear interrupted requests').trigger('click')
-    await settle()
+    await until(() => !w.find('[data-testid="queue-interrupted-toggle"]').exists())
 
     expect(useConfirm()._state.open).toBe(false)
     expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/interrupted`, body: undefined }])
@@ -465,7 +472,7 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
       .toEqual(['Clear interrupted', 'Dismiss 2 interrupted requests? They won’t run.', 'Clear'])
     expect(requests).toEqual([])
     useConfirm()._resolve(true)
-    await settle()
+    await until(() => live() === 'Dismissed 2 interrupted requests.')
 
     expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/interrupted`, body: undefined }])
     expect(live()).toBe('Dismissed 2 interrupted requests.')
@@ -488,18 +495,19 @@ describe('Queue section — Interrupted (M1-19, M1-20, M1-69)', () => {
 describe('Queue section — where focus goes after an Interrupted write (WCAG 2.4.3)', () => {
   const action = (w: Wrapper, id: number, name: string) =>
     w.find(`[data-entry-id="${id}"] [data-action="${name}"]`).element
-  async function pressFocused(w: Wrapper, name: string) {
+  async function pressFocused(w: Wrapper, name: string, landed: () => boolean) {
     const el = button(w, name)
     ;(el.element as HTMLElement).focus()
     await el.trigger('click')
-    await settle()
+    await until(landed)
   }
 
   it('a dismissed request hands focus to the next one\'s Queue again', async () => {
     interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook'), stopped(39, 'Count the retries')]
     const w = await mountQueue(true)
 
-    await pressFocused(w, 'Dismiss: Check the hook')
+    await pressFocused(w, 'Dismiss: Check the hook',
+      () => listed(w).length === 2 && focusedOn('[data-entry-id="39"] [data-action="requeue"]'))
 
     expect(listed(w)).toEqual(['Rewrite the note | Stopped', 'Count the retries | Stopped'])
     expect(document.activeElement).toBe(action(w, 39, 'requeue'))
@@ -509,7 +517,8 @@ describe('Queue section — where focus goes after an Interrupted write (WCAG 2.
     interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
     const w = await mountQueue(true)
 
-    await pressFocused(w, 'Queue again: Check the hook')
+    await pressFocused(w, 'Queue again: Check the hook',
+      () => listed(w).length === 1 && focusedOn('[data-entry-id="41"] [data-action="requeue"]'))
 
     expect(listed(w)).toEqual(['Rewrite the note | Stopped'])
     expect(document.activeElement).toBe(action(w, 41, 'requeue'))
@@ -519,7 +528,8 @@ describe('Queue section — where focus goes after an Interrupted write (WCAG 2.
     interrupted = [stopped(41, 'Rewrite the note')]
     const w = await mountQueue(true)
 
-    await pressFocused(w, 'Dismiss: Rewrite the note')
+    await pressFocused(w, 'Dismiss: Rewrite the note', () => !w.find('[data-testid="queue-interrupted-toggle"]').exists()
+      && focusedOn('[data-testid="queue-queued-toggle"]'))
 
     expect(w.find('[data-testid="queue-interrupted-toggle"]').exists()).toBe(false)
     expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
@@ -530,7 +540,8 @@ describe('Queue section — where focus goes after an Interrupted write (WCAG 2.
     override[`POST ${BASE}/interrupted/41/requeue`] = event => refuse(event, 409, 'queue_full', '20 messages are waiting.')
     const w = await mountQueue(true)
 
-    await pressFocused(w, 'Queue again: Rewrite the note')
+    await pressFocused(w, 'Queue again: Rewrite the note',
+      () => live() === 'Couldn’t queue “Rewrite the note” again: 20 messages are waiting. Cancel or run one first')
 
     expect(document.activeElement).toBe(action(w, 41, 'requeue'))
   })

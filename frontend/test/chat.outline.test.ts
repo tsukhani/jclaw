@@ -8,6 +8,7 @@ import { SLOT_STORAGE_KEY, type ChatShellFrame } from '~/composables/useChatShel
 import type { ConversationOutline, Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, streamOn } from './conversation-stream'
+import { until } from './until'
 
 /**
  * JF-232 on the chat page itself: the outline lists the open conversation's prompts, and a jump finds its row by the
@@ -177,10 +178,7 @@ async function openConversation(id = ID, width = 1200, { realTransition = false 
   return component
 }
 
-/** A jump to row 1 loads two older pages, each over several fetches and ticks. */
-async function settle() {
-  for (let i = 0; i < 10; i++) await flushPromises()
-}
+const announcement = (component: VueWrapper) => component.find('[data-testid="chat-outline-announcer"]').text()
 
 const shownRows = (component: VueWrapper) => component.findAll('[data-testid="chat-messages-scroll"] [data-message-id]')
   .map(r => Number(r.attributes('data-message-id')))
@@ -247,7 +245,7 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(shownRows(component)).not.toContain(1001)
 
     await component.get('#chat-outline-panel [data-testid="chat-outline-latest"]').trigger('click')
-    await settle()
+    await until(() => announcement(component) === 'Showing: Long prompt 1, 4 Dec 2024')
 
     // Row 1 is the first prompt: the view puts it at the top, and the highlight wraps it as a prompt's jump does.
     expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
@@ -269,7 +267,7 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(shownRows(component)).not.toContain(1001)
 
     await mark.trigger('keydown', { key: 'Enter' })
-    await settle()
+    await until(() => announcement(component) === 'Showing: Long prompt 1, 4 Dec 2024')
 
     expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
@@ -285,7 +283,7 @@ describe('Chat page — the outline (JF-232)', () => {
     const component = await openConversation(LONG)
 
     await component.get('#chat-outline-panel [data-testid="chat-outline-beginning"]').trigger('click')
-    await settle()
+    await until(() => announcement(component) === 'Showing: the beginning of the conversation')
 
     expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
@@ -355,7 +353,7 @@ describe('Chat page — topic headings (JF-691)', () => {
     expect(shownRows(component)).not.toContain(1101)
 
     await topicRow(component, 32).trigger('click')
-    await settle()
+    await until(() => announcement(component) === 'Showing: Long topic two')
 
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
     const index = shownRows(component).indexOf(1101)
@@ -381,7 +379,7 @@ describe('Chat page — topic headings (JF-691)', () => {
     const component = await openConversation(LONG)
 
     await topicRow(component, 32).trigger('click')
-    await settle()
+    await until(() => announcement(component) === 'Showing: Long topic two')
 
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
     const index = shownRows(component).indexOf(1101)
@@ -406,7 +404,7 @@ describe('Chat page — topic headings (JF-691)', () => {
     const before = shownRows(component)
 
     await latest.trigger('click')
-    await settle()
+    await until(() => announcement(component) === 'Showing: Latest (not yet summarized)')
 
     expect(shownRows(component)).toEqual(before)
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
@@ -425,7 +423,7 @@ describe('Chat page — topic headings (JF-691)', () => {
 
     ;(mark.element as HTMLElement).focus()
     await mark.trigger('keydown', { key: 'Enter' })
-    await settle()
+    await until(() => announcement(component) === 'Showing: Latest (not yet summarized)')
 
     expect(shownRows(component)).toEqual(before)
     const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement

@@ -7,6 +7,7 @@ import { TooltipProvider } from 'reka-ui'
 import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { STEER_MISSED_NOTE, STEER_NOT_YOURS_NOTE, startedByLine, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
+import { until } from './until'
 
 /**
  * Steer in the Queue panel (JF-205, M1-24): the menu's two forms, what each sends, what the item says once the server
@@ -105,13 +106,16 @@ async function mountQueue({ attach = false } = {}) {
 type Wrapper = Awaited<ReturnType<typeof mountQueue>>
 const steerButton = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-steer"]`)
 const note = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-note"]`)
+const noteText = (w: Wrapper, id: number) => (note(w, id).exists() ? note(w, id).text() : null)
+const focusedOn = (selector: string) => document.activeElement?.matches(selector) === true
 
 /** Opens the item's Steer menu and picks `form`. */
-async function steer(w: Wrapper, id: number, form: 'redirect' | 'ask') {
+async function steer(w: Wrapper, id: number, form: 'redirect' | 'ask', landed?: () => boolean) {
   await steerButton(w, id).trigger('click')
-  await settle()
+  await until(() => document.querySelector(`[data-testid="queue-steer-${form}"]`) != null)
   document.querySelector<HTMLElement>(`[data-testid="queue-steer-${form}"]`)!.click()
-  await settle()
+  if (landed) await until(landed)
+  else await settle()
 }
 
 beforeEach(() => {
@@ -134,7 +138,7 @@ describe('Steer: the menu and its two forms', () => {
     expect(steerButton(w, 44).text()).toBe('Steer')
 
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => document.querySelectorAll('[data-testid="queue-steer-menu"] [role="menuitem"]').length === 2)
 
     const menu = document.querySelector<HTMLElement>('[data-testid="queue-steer-menu"]')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => [...i.querySelectorAll('span > span')].map(s => s.textContent)))
@@ -151,7 +155,7 @@ describe('Steer: the menu and its two forms', () => {
     expect(steerButton(w, 44).attributes('aria-haspopup')).toBe('menu')
 
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => document.querySelectorAll('[data-testid="queue-steer-menu"] [role="menuitem"]').length === 2)
 
     const items = [...document.querySelectorAll('[data-testid="queue-steer-menu"] [role="menuitem"]')]
     expect(items.map(i => ['aria-label', 'aria-labelledby', 'aria-describedby'].map(a => i.getAttribute(a))))
@@ -163,7 +167,7 @@ describe('Steer: the menu and its two forms', () => {
   it('a Redirect sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
     const w = await mountQueue()
 
-    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect', () => noteText(w, 44) === 'Steered as a Redirect: it joins before the reply’s next model call.')
 
     expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'redirect', turn: 41 } }])
     expect(note(w, 44).text()).toBe('Steered as a Redirect: it joins before the reply’s next model call.')
@@ -174,7 +178,7 @@ describe('Steer: the menu and its two forms', () => {
   it('an Ask sends its form and the turn the page shows, and the item then says it joins the reply', async () => {
     const w = await mountQueue()
 
-    await steer(w, 44, 'ask')
+    await steer(w, 44, 'ask', () => noteText(w, 44) === 'Steered as an Ask: it joins before the reply’s next model call.')
 
     expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'ask', turn: 41 } }])
     expect(note(w, 44).text()).toBe('Steered as an Ask: it joins before the reply’s next model call.')
@@ -189,7 +193,7 @@ describe('Steer: the menu and its two forms', () => {
     const w = await mountQueue()
     expect(steerButton(w, 44).attributes('aria-label')).toBe('Steer: From side conversation ‘Find which certbot…’')
 
-    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect', () => announced.length === 1)
 
     expect(announced).toEqual(['Redirected the reply with “From side conversation ‘Find which certbot…’”'])
   })
@@ -240,7 +244,7 @@ describe('Steer: unavailable, with its reason', () => {
 
     line = [item(44, TICKET, { steer: 'missed' })]
     await rereadNow()
-    await settle()
+    await until(() => announced.length === 1)
     await rereadNow()
     await settle()
 
@@ -256,7 +260,7 @@ describe('Steer: refused or failed', () => {
       'The running reply didn\'t start from you, so it can\'t take your message. It runs as its own turn.')
     const w = await mountQueue()
 
-    await steer(w, 44, 'ask')
+    await steer(w, 44, 'ask', () => noteText(w, 44) === STEER_NOT_YOURS_NOTE)
 
     expect(note(w, 44).text()).toBe(STEER_NOT_YOURS_NOTE)
     expect(note(w, 44).classes()).toContain('text-info')
@@ -268,13 +272,13 @@ describe('Steer: refused or failed', () => {
     refusal = refuse(500, 'internal_error', 'boom')
     const w = await mountQueue()
 
-    await steer(w, 44, 'ask')
+    await steer(w, 44, 'ask', () => noteText(w, 44) === 'Couldn’t steer it: JClaw couldn’t save it. Nothing changed. Retry')
 
     expect(note(w, 44).text()).toBe('Couldn’t steer it: JClaw couldn’t save it. Nothing changed. Retry')
     expect(note(w, 44).classes()).toContain('text-danger')
     refusal = null
     await note(w, 44).find('[data-testid="queue-item-retry"]').trigger('click')
-    await settle()
+    await until(() => noteText(w, 44) === 'Steered as an Ask: it joins before the reply’s next model call.')
     expect(requests.map(r => r.body)).toEqual([{ form: 'ask', turn: 41 }, { form: 'ask', turn: 41 }])
     expect(note(w, 44).text()).toBe('Steered as an Ask: it joins before the reply’s next model call.')
   })
@@ -283,7 +287,7 @@ describe('Steer: refused or failed', () => {
     refusal = refuse(409, 'steer_no_turn', 'No reply is running, or another one runs now: nothing was steered.')
     const w = await mountQueue()
 
-    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect', () => noteText(w, 44) === 'Couldn’t steer it: the reply it was for has ended. Nothing changed.')
 
     expect(note(w, 44).text()).toBe('Couldn’t steer it: the reply it was for has ended. Nothing changed.')
     expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
@@ -293,7 +297,8 @@ describe('Steer: refused or failed', () => {
     refusal = refuse(409, 'queue_item_gone', 'It\'s no longer waiting: it already ran or was canceled.')
     const w = await mountQueue()
 
-    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect',
+      () => noteText(w, 44) === 'Couldn’t steer it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
 
     expect(note(w, 44).text()).toBe('Couldn’t steer it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
     expect(note(w, 44).find('[data-testid="queue-item-retry"]').exists()).toBe(false)
@@ -313,10 +318,10 @@ describe('Steer: pressed twice before its answer', () => {
     }
     const w = await mountQueue()
 
-    await steer(w, 44, 'redirect')
+    await steer(w, 44, 'redirect', () => requests.length === 1)
     await steer(w, 44, 'redirect')
     answer()
-    await settle()
+    await until(() => announced.length === 1)
 
     expect(requests).toEqual([{ path: `${BASE}/44/steer`, body: { form: 'redirect', turn: 41 } }])
     expect(announced).toEqual([`Redirected the reply with “${SUBJECT}”`])
@@ -324,20 +329,21 @@ describe('Steer: pressed twice before its answer', () => {
 })
 
 describe('Steer: the open menu and focus', () => {
-  const tab = async (shiftKey = false) => {
+  const tab = async (landed: () => boolean, shiftKey = false) => {
     const press = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
     document.activeElement!.dispatchEvent(press)
-    await settle()
+    await until(landed)
     return press.defaultPrevented
   }
 
   it('Tab closes it and goes on to the control after Steer, not to the page\'s start', async () => {
     const w = await mountQueue({ attach: true })
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('data-testid') === 'queue-steer-redirect')
     expect(document.activeElement?.getAttribute('data-testid')).toBe('queue-steer-redirect')
 
-    expect(await tab()).toBe(true)
+    expect(await tab(() => document.querySelector('[data-testid="queue-steer-menu"]') === null
+      && focusedOn('[data-item-id="44"] [data-action="cancel"]'))).toBe(true)
 
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(document.activeElement).toBe(w.find('[data-item-id="44"] [data-action="cancel"]').element)
@@ -346,9 +352,10 @@ describe('Steer: the open menu and focus', () => {
   it('Shift+Tab closes it and goes back to Steer', async () => {
     const w = await mountQueue({ attach: true })
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('data-testid') === 'queue-steer-redirect')
 
-    expect(await tab(true)).toBe(true)
+    expect(await tab(() => document.querySelector('[data-testid="queue-steer-menu"]') === null
+      && focusedOn('[data-item-id="44"] [data-testid="queue-item-steer"]'), true)).toBe(true)
 
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(document.activeElement).toBe(steerButton(w, 44).element)
@@ -360,11 +367,11 @@ describe('Steer: the open menu and focus', () => {
     const ringed = () => [44, 45].filter(id => w.find(`[data-item-id="${id}"]`).classes().includes('ring-1'))
 
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => ringed().join() === '44')
     expect(ringed()).toEqual([44])
 
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-steer-menu"]') === null && ringed().length === 0)
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(ringed()).toEqual([])
   })
@@ -376,12 +383,12 @@ describe('Steer: made unavailable while its menu is open', () => {
     const w = await mountQueue({ attach: true })
     const ringed = () => [44, 45].filter(id => w.find(`[data-item-id="${id}"]`).classes().includes('ring-1'))
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => ringed().join() === '44')
     expect(ringed()).toEqual([44])
 
     line = [item(44, TICKET, { steerRefusal: 'not_yours' }), item(45, 'Also check the staging cert', { position: 2 })]
     await rereadNow()
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-steer-menu"]') === null && ringed().length === 0)
 
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(steerButton(w, 44).attributes('aria-disabled')).toBe('true')
@@ -389,7 +396,7 @@ describe('Steer: made unavailable while its menu is open', () => {
 
     line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
     await rereadNow()
-    await settle()
+    await until(() => steerButton(w, 44).exists() && steerButton(w, 44).attributes('aria-disabled') === undefined)
 
     expect(steerButton(w, 44).attributes('aria-disabled')).toBeUndefined()
     expect(steerButton(w, 44).attributes('aria-expanded')).toBe('false')
@@ -406,14 +413,14 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
     line = [item(44, TICKET), item(45, 'Also check the staging cert', { position: 2 })]
     const w = await mountQueue({ attach: true })
     await steerButton(w, 44).trigger('click')
-    await settle()
+    await until(() => document.activeElement?.getAttribute('data-testid') === 'queue-steer-redirect')
     expect(document.activeElement?.getAttribute('data-testid')).toBe('queue-steer-redirect')
     return w
   }
 
-  async function reread() {
+  async function reread(landed: () => boolean) {
     await rereadNow()
-    await settle()
+    await until(landed)
   }
 
   it('goes to its Steer, now unavailable, when a task\'s result reply takes over', async () => {
@@ -423,7 +430,8 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
       startedBy: { kind: 'task', name: 'Hourly occupancy digest' } }
     line = [item(44, TICKET, { steerRefusal: 'not_yours' }),
       item(45, 'Also check the staging cert', { position: 2, steerRefusal: 'not_yours' })]
-    await reread()
+    await reread(() => document.querySelector('[data-testid="queue-steer-menu"]') === null
+      && focusedOn('[data-item-id="44"] [data-testid="queue-item-steer"]'))
 
     expect(document.querySelector('[data-testid="queue-steer-menu"]')).toBeNull()
     expect(document.activeElement).toBe(steerButton(w, 44).element)
@@ -434,7 +442,7 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
     const w = await openMenu()
 
     running = null
-    await reread()
+    await reread(() => !steerButton(w, 44).exists() && focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]'))
 
     expect(steerButton(w, 44).exists()).toBe(false)
     expect(document.activeElement).toBe(handle(w, 44))
@@ -444,7 +452,7 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
     const w = await openMenu()
 
     line = [item(45, 'Also check the staging cert')]
-    await reread()
+    await reread(() => !w.find('[data-item-id="44"]').exists() && focusedOn('[data-item-id="45"] [data-testid="queue-item-handle"]'))
 
     expect(w.find('[data-item-id="44"]').exists()).toBe(false)
     expect(document.activeElement).toBe(handle(w, 45))
@@ -456,10 +464,10 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
     document.body.appendChild(elsewhere)
     onTestFinished(() => elsewhere.remove())
     elsewhere.focus()
-    await settle()
+    await until(() => document.querySelector('[data-testid="queue-steer-menu"]') === null)
 
     running = null
-    await reread()
+    await reread(() => !steerButton(w, 44).exists())
 
     expect(steerButton(w, 44).exists()).toBe(false)
     expect(document.activeElement).toBe(elsewhere)
