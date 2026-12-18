@@ -10,7 +10,10 @@ import ConversationReply from '~/components/ConversationReply.vue'
 import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vue'
 import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationLinks from '~/components/ConversationLinks.vue'
-import { computeUsageCostBreakdown, type MessageUsage } from '~/utils/usage-cost'
+import BilledCostChip from '~/components/BilledCostChip.vue'
+import {
+  addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, type MessageUsage,
+} from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 import { requestLabels, steeredOf, wordsOf } from '~/utils/steered-message'
@@ -71,10 +74,13 @@ const conversationStats = computed(() => {
   let outputTokens = 0
   let cachedTokens = 0
   let totalCost = 0
+  let listCost = 0
   let hypotheticalCost = 0
   let totalDurationMs = 0
   let totalOutputTokens = 0
   let hasCost = false
+  let hasListCost = false
+  const costSplit = emptyBilledSplit()
 
   // The side answers' calls are billed as the replies' are, each on the prices of the model that answered.
   const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
@@ -86,15 +92,21 @@ const conversationStats = computed(() => {
       totalDurationMs += usage.durationMs
       totalOutputTokens += usage.completion
     }
+    const cost = turnCost(usage)
+    addToBilledSplit(costSplit, usage, cost)
+    if (cost.amount !== null) {
+      totalCost += cost.amount
+      hasCost = true
+    }
     const breakdown = computeUsageCostBreakdown(usage)
     if (breakdown) {
-      totalCost += breakdown.total
+      listCost += breakdown.total
       // Re-price every input token at the uncached rate to get the cost
       // this turn *would* have been without caching.
       hypotheticalCost
         += ((usage.prompt || 0) / 1_000_000) * breakdown.effectivePromptPrice
           + breakdown.outputCost
-      hasCost = true
+      hasListCost = true
     }
   }
 
@@ -102,8 +114,9 @@ const conversationStats = computed(() => {
     ? (totalOutputTokens / totalDurationMs) * 1000
     : null
 
-  const savings = hasCost ? hypotheticalCost - totalCost : 0
-  const savingsPct = hasCost && hypotheticalCost > 0
+  // Caching's saving is a list-price figure on both sides, whatever the turns were billed.
+  const savings = hasListCost ? hypotheticalCost - listCost : 0
+  const savingsPct = hasListCost && hypotheticalCost > 0
     ? (savings / hypotheticalCost) * 100
     : 0
 
@@ -113,7 +126,8 @@ const conversationStats = computed(() => {
     cachedTokens,
     avgTokPerSec,
     totalCost: hasCost ? totalCost : null,
-    savings: hasCost && savings > 0 ? savings : null,
+    costSplit,
+    savings: hasListCost && savings > 0 ? savings : null,
     savingsPct,
     sideAnswerCount: sideAnswerUsages.value.length,
   }
@@ -368,12 +382,19 @@ function exportConversation() {
               {{ conversationStats.avgTokPerSec.toFixed(1) }} <span class="text-fg-muted">tok/s</span>
             </dd>
           </div>
-          <div v-if="conversationStats.totalCost !== null">
+          <div
+            v-if="conversationStats.totalCost !== null"
+            :title="formatBilledSplit(conversationStats.costSplit) ?? undefined"
+          >
             <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Cost
             </dt>
-            <dd class="mt-1 text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
-              {{ conversationStats.totalCost < 0.0001 ? '< $0.0001' : '$' + conversationStats.totalCost.toFixed(4) }}
+            <dd class="mt-1 flex flex-wrap items-baseline gap-1.5">
+              <span class="text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{{ conversationStats.totalCost < 0.0001 ? '< $0.0001' : '$' + conversationStats.totalCost.toFixed(4) }}</span>
+              <BilledCostChip
+                :split="conversationStats.costSplit"
+                aggregate
+              />
             </dd>
           </div>
           <div

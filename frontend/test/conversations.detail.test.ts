@@ -276,6 +276,19 @@ describe('Conversation detail page', () => {
     expect(stats(c)['Side answers']).toBeUndefined()
   })
 
+  it('totals a turn\'s bill where it recorded one, splits bills from estimates, and compares them with list price (JF-1229)',
+    async () => {
+      // PRICED_USAGE's list price × tokens is $0.066; a bill of $0.0792 is 20% over it. The saving stays list price's.
+      setupApi({ messages: [msg({ id: 1, usage: { ...PRICED_USAGE, costUsd: 0.0792 } }), msg({ id: 2, usage: PRICED_USAGE })] })
+      const c = await mountPage()
+
+      expect(stats(c)).toMatchObject({ Cost: '$0.1452▲ 20%', Saved: '$0.0720 (35%)' })
+      const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
+      expect(cell.attributes('title')).toBe('$0.0792 billed · $0.0660 estimated')
+      const chip = cell.find('[data-testid="billed-diff-chip"]')
+      expect(chip.attributes('aria-label')).toBe('Billed 20% above list price')
+    })
+
   it('omits cost entirely when the provider reported no pricing', async () => {
     setupApi({
       messages: [msg({

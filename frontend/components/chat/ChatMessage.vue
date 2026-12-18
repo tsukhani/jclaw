@@ -23,7 +23,7 @@ import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import {
-  formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows, type MessageUsage,
+  billedSplitOf, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows, type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
@@ -36,6 +36,7 @@ import { mcpImageFiles, withToolImages } from '~/utils/tool-images'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
+import BilledCostChip from '~/components/BilledCostChip.vue'
 import ChatAttachmentChip from '~/components/chat/ChatAttachmentChip.vue'
 import ChatAudioAttachment from '~/components/chat/ChatAudioAttachment.vue'
 import ChatGeneratedImage from '~/components/chat/ChatGeneratedImage.vue'
@@ -198,9 +199,29 @@ function speedLabel(tokensPerSecond: number | null): string {
 const USAGE_CARD_CLOSE_DELAY_MS = 200
 let usageCardCloseTimer: ReturnType<typeof setTimeout> | undefined
 
+// The cost chip's tip lies outside the card, so the pointer crossing onto it leaves the card: the card waits for the tip.
+let costTipOpen = false
+let pointerInCard = false
+let focusInCard = false
+// Only a card the keyboard opened takes focus, onto its cost chip; one the pointer opened leaves it in the message box.
+let openedByKeyboard = false
+const usagePill = ref<HTMLButtonElement | null>(null)
+let returningToPill = false
+
 function showUsageCard() {
   clearTimeout(usageCardCloseTimer)
   emit('set-tok-stats-hover-key', props.msg.id ?? props.msg._key ?? null)
+}
+
+function showUsageCardForPointer() {
+  openedByKeyboard = false
+  showUsageCard()
+}
+
+function showUsageCardForFocus(e: FocusEvent) {
+  if (returningToPill) return
+  openedByKeyboard = (e.target as Element).matches(':focus-visible')
+  showUsageCard()
 }
 
 function hideUsageCardSoon() {
@@ -208,8 +229,48 @@ function hideUsageCardSoon() {
   const key = props.msg.id ?? props.msg._key ?? null
   // The hover key is the transcript's: by now it may name another reply's card, which this one must not close.
   usageCardCloseTimer = setTimeout(() => {
-    if (props.tokStatsHoverKey === key) emit('set-tok-stats-hover-key', null)
+    if (props.tokStatsHoverKey === key && !costTipOpen) emit('set-tok-stats-hover-key', null)
   }, USAGE_CARD_CLOSE_DELAY_MS)
+}
+
+function onCardPointer(inside: boolean) {
+  pointerInCard = inside
+  if (inside) showUsageCard()
+  else hideUsageCardSoon()
+}
+
+function onCardFocus(inside: boolean) {
+  focusInCard = inside
+  if (inside) showUsageCard()
+  else emit('set-tok-stats-hover-key', null)
+}
+
+function onCostTip(open: boolean) {
+  costTipOpen = open
+  if (!open && !pointerInCard && !focusInCard) hideUsageCardSoon()
+}
+
+function onCardOpenAutoFocus(e: Event) {
+  if (!openedByKeyboard) e.preventDefault()
+}
+
+// The card is portaled to the page's end, so focus leaving it returns to its pill, from where Tab goes on, and the
+// pill's focus must not reopen it.
+function returnFocusToPill() {
+  returningToPill = true
+  usagePill.value?.focus()
+  returningToPill = false
+}
+
+function onCardTab(e: KeyboardEvent) {
+  if (e.key !== 'Tab') return
+  e.preventDefault()
+  returnFocusToPill()
+}
+
+function onCardCloseAutoFocus(e: Event) {
+  e.preventDefault()
+  if ((e.target as Element).contains(document.activeElement)) returnFocusToPill()
 }
 
 onBeforeUnmount(() => clearTimeout(usageCardCloseTimer))
@@ -819,13 +880,14 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                    as-child runs reka's toggle ahead of this @click, which undoes its close before Vue renders, so a
                    tap, whose mouseenter has already opened the card, leaves it open. -->
               <button
+                ref="usagePill"
                 type="button"
                 class="ml-1 px-2 py-0.5 text-xs font-mono tabular-nums text-fg-muted hover:text-fg-primary rounded-md transition-colors cursor-help select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                @mouseenter="showUsageCard"
+                @mouseenter="showUsageCardForPointer"
                 @mouseleave="hideUsageCardSoon"
-                @focus="showUsageCard"
+                @focus="showUsageCardForFocus"
                 @blur="emit('set-tok-stats-hover-key', null)"
-                @click="showUsageCard"
+                @click="showUsageCardForPointer"
               >
                 {{ formatTokensPerSec(msg.usage) }}
               </button>
@@ -840,11 +902,13 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
               :side-offset="8"
               :collision-padding="8"
               class="w-72 max-w-[calc(100vw-2rem)] max-h-(--reka-popover-content-available-height) overflow-y-auto p-4 rounded-[10px] border-neutral-200 dark:border-neutral-700/50"
-              @mouseenter="showUsageCard"
-              @mouseleave="hideUsageCardSoon"
-              @focusin="showUsageCard"
-              @focusout="emit('set-tok-stats-hover-key', null)"
-              @close-auto-focus="(event: Event) => event.preventDefault()"
+              @mouseenter="onCardPointer(true)"
+              @mouseleave="onCardPointer(false)"
+              @focusin="onCardFocus(true)"
+              @focusout="onCardFocus(false)"
+              @keydown.capture="onCardTab"
+              @open-auto-focus="onCardOpenAutoFocus"
+              @close-auto-focus="onCardCloseAutoFocus"
             >
               <!--
                 Rows sit 2px apart and groups 16px apart, so each group reads as one. A rule marks a change of
@@ -989,8 +1053,12 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                       <dt class="text-muted-foreground">
                         Cost
                       </dt>
-                      <dd class="tabular-nums text-amber-700 dark:text-amber-400">
-                        {{ formatUsageCost(msg.usage) }}
+                      <dd class="inline-flex items-baseline gap-1.5">
+                        <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ formatUsageCost(msg.usage) }}</span>
+                        <BilledCostChip
+                          :split="billedSplitOf([msg.usage])"
+                          @tip-open="onCostTip"
+                        />
                       </dd>
                     </div>
                   </dl>

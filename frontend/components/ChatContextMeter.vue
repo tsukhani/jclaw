@@ -8,6 +8,8 @@
 import {
   Popover, PopoverContent, PopoverTrigger,
 } from '~/components/ui/popover'
+import BilledCostChip from '~/components/BilledCostChip.vue'
+import type { BilledSplit } from '~/utils/usage-cost'
 
 const props = defineProps<{
   /** The latest call's prompt and completion: together, what the next reply starts from. */
@@ -33,6 +35,8 @@ const props = defineProps<{
   costLabel?: string | null
   /** Hover tooltip on the cost row — the per-component breakdown. */
   costTooltip?: string | null
+  /** How the cost divides between bills and estimates, for the chip beside it. */
+  costSplit?: BilledSplit | null
   /** Count of assistant replies contributing to costLabel. */
   turnCount?: number | null
   /** Count of `/btw` side answers contributing to costLabel and cumulativeTokens, beside the replies. */
@@ -123,15 +127,85 @@ const hasTotals = computed(() => props.userPromptCount != null || (props.turnCou
  * and blurring here also clears any residual focus ring in assistive tech.
  */
 const triggerButton = ref<HTMLButtonElement | null>(null)
+let leaving = false
 function handleMouseLeave() {
-  open.value = false
+  closeSoon()
+  leaving = true
   triggerButton.value?.blur()
+  leaving = false
+}
+function onTriggerBlur() {
+  if (!leaving) open.value = false
+}
+
+// The cost chip's tip lies outside the card, so the pointer crossing onto it leaves the card: the card waits for the tip.
+let costTipOpen = false
+let pointerInCard = false
+let focusInCard = false
+
+// The card sits 12px below the meter: closing the instant the pointer left gave it no way across into the card.
+const CARD_CLOSE_DELAY_MS = 200
+let closeTimer: ReturnType<typeof setTimeout> | undefined
+function closeSoon() {
+  clearTimeout(closeTimer)
+  closeTimer = setTimeout(() => {
+    if (!costTipOpen) open.value = false
+  }, CARD_CLOSE_DELAY_MS)
+}
+onBeforeUnmount(() => clearTimeout(closeTimer))
+
+// Only a card the keyboard opened takes focus, onto its cost chip; one the pointer opened leaves it in the message box.
+let openedByKeyboard = false
+let returningToTrigger = false
+function openForPointer() {
+  clearTimeout(closeTimer)
+  openedByKeyboard = false
+  open.value = true
+}
+function openForFocus(e: FocusEvent) {
+  if (returningToTrigger) return
+  openedByKeyboard = (e.target as Element).matches(':focus-visible')
+  open.value = true
+}
+function onOpenAutoFocus(event: Event) {
+  if (!openedByKeyboard) event.preventDefault()
+}
+
+// The card is portaled to the page's end, so focus leaving it returns to the meter, from where Tab goes on, and the
+// meter's focus must not reopen it.
+function returnFocusToTrigger() {
+  returningToTrigger = true
+  triggerButton.value?.focus()
+  returningToTrigger = false
+}
+function onCardTab(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  event.preventDefault()
+  returnFocusToTrigger()
 }
 
 // Closed by the pointer leaving, the primitive focuses the trigger, whose focus handler reopens the card: it stuck
 // open, having taken focus from the message box.
-function keepFocusWhereItIs(event: Event) {
+function onCloseAutoFocus(event: Event) {
   event.preventDefault()
+  if ((event.target as Element).contains(document.activeElement)) returnFocusToTrigger()
+}
+
+function onCardPointer(inside: boolean) {
+  pointerInCard = inside
+  if (inside) {
+    clearTimeout(closeTimer)
+    open.value = true
+  }
+  else closeSoon()
+}
+function onCardFocus(inside: boolean) {
+  focusInCard = inside
+  open.value = inside
+}
+function onCostTip(tipOpen: boolean) {
+  costTipOpen = tipOpen
+  if (!tipOpen && !pointerInCard && !focusInCard) closeSoon()
 }
 </script>
 
@@ -143,10 +217,10 @@ function keepFocusWhereItIs(event: Event) {
         type="button"
         class="inline-flex items-center gap-2.5 px-2.5 py-1 rounded-md hover:bg-muted
                focus:outline-hidden focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring transition-colors"
-        @mouseenter="open = true"
+        @mouseenter="openForPointer"
         @mouseleave="handleMouseLeave"
-        @focus="open = true"
-        @blur="open = false"
+        @focus="openForFocus"
+        @blur="onTriggerBlur"
       >
         <!--
           A header narrower than 44rem has no room for both counts beside the agent select; the name and the card
@@ -181,11 +255,13 @@ function keepFocusWhereItIs(event: Event) {
       align="end"
       :side-offset="12"
       class="w-72 max-w-[calc(100vw-2rem)] p-4 overflow-hidden rounded-[10px] border-neutral-200 dark:border-neutral-700/50"
-      @mouseenter="open = true"
-      @mouseleave="open = false"
-      @focusin="open = true"
-      @focusout="open = false"
-      @close-auto-focus="keepFocusWhereItIs"
+      @mouseenter="onCardPointer(true)"
+      @mouseleave="onCardPointer(false)"
+      @focusin="onCardFocus(true)"
+      @focusout="onCardFocus(false)"
+      @keydown.capture="onCardTab"
+      @open-auto-focus="onOpenAutoFocus"
+      @close-auto-focus="onCloseAutoFocus"
     >
       <div class="grid gap-4 text-xs">
         <div>
@@ -317,8 +393,14 @@ function keepFocusWhereItIs(event: Event) {
                 <dt class="text-muted-foreground">
                   Cost
                 </dt>
-                <dd class="tabular-nums">
-                  {{ costLabel }}
+                <dd class="inline-flex items-baseline gap-1.5">
+                  <span class="tabular-nums">{{ costLabel }}</span>
+                  <BilledCostChip
+                    v-if="costSplit"
+                    :split="costSplit"
+                    aggregate
+                    @tip-open="onCostTip"
+                  />
                 </dd>
               </div>
             </dl>

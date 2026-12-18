@@ -45,6 +45,8 @@ export interface MessageUsage {
   completionPrice?: number
   cachedReadPrice?: number
   cacheWritePrice?: number
+  /** What the provider billed for the turn, in USD; absent when it reported no cost. */
+  costUsd?: number
   /** JCLAW-107: the modelProvider this turn ran on, override-aware. */
   modelProvider?: string
   /** JCLAW-107: the modelId this turn ran on, override-aware. */
@@ -167,12 +169,173 @@ export function usagePricing(usage: MessageUsage): UsagePricing {
   return prices.some(p => p > 0) ? 'priced' : 'free'
 }
 
-/** Compact cost label, e.g. "$0.0049" or "< $0.0001". Returns null when pricing missing. */
+/** Compact cost label, e.g. "$0.0049" or "< $0.0001", from {@link turnCost}. Returns null when the cost is unknown. */
 export function formatUsageCost(usage: MessageUsage): string | null {
-  const b = computeUsageCostBreakdown(usage)
-  if (b === null) return null
-  if (b.total < 0.0001) return '< $0.0001'
-  return '$' + b.total.toFixed(4)
+  const { amount } = turnCost(usage)
+  if (amount === null) return null
+  if (amount < 0.0001) return '< $0.0001'
+  return '$' + amount.toFixed(4)
+}
+
+// 30 days of live turns to 2026-12-18: 27 of 61 with a bill and a list price matched to 8 decimals; the rest differed by ≥17.9% and ≥$0.00048.
+export const BILLED_DIFF_MIN_PERCENT = 1
+export const BILLED_DIFF_MIN_USD = 0.0001
+
+/** One turn's cost: the provider's bill when the turn recorded one, else list price × tokens. */
+export interface TurnCost {
+  /** The cost shown; null when neither is known. */
+  amount: number | null
+  billed: number | null
+  /** List price × tokens; null when the turn recorded no list price. */
+  estimate: number | null
+}
+
+export function turnCost(usage: MessageUsage): TurnCost {
+  const estimate = computeUsageCostBreakdown(usage)?.total ?? null
+  // A model priced at 0 reads $0.00 whatever it reports, as the Free section counts it (JF-1225).
+  const billed = usagePricing(usage) !== 'free' && usage.costUsd !== undefined && usage.costUsd > 0 ? usage.costUsd : null
+  return { amount: billed ?? estimate, billed, estimate }
+}
+
+/** How a set of turns' cost divides between bills and estimates, and the bills that can be checked against list price. */
+export interface BilledSplit {
+  billed: number
+  billedTurns: number
+  /** List price × tokens of the turns that recorded no bill. */
+  estimated: number
+  estimatedTurns: number
+  /** The turns with both a bill and a list price: their bills, and list price × tokens for the same turns. */
+  comparedBilled: number
+  comparedEstimate: number
+  comparedTurns: number
+  /** The providers that billed, in the order first seen. */
+  billedBy: string[]
+}
+
+export function emptyBilledSplit(): BilledSplit {
+  return {
+    billed: 0, billedTurns: 0, estimated: 0, estimatedTurns: 0,
+    comparedBilled: 0, comparedEstimate: 0, comparedTurns: 0, billedBy: [],
+  }
+}
+
+export function addToBilledSplit(split: BilledSplit, usage: MessageUsage, cost: TurnCost = turnCost(usage)): void {
+  if (cost.billed === null) {
+    if (cost.estimate !== null) {
+      split.estimated += cost.estimate
+      split.estimatedTurns++
+    }
+    return
+  }
+  split.billed += cost.billed
+  split.billedTurns++
+  const provider = usage.modelProvider ?? 'the provider'
+  if (!split.billedBy.includes(provider)) split.billedBy.push(provider)
+  if (cost.estimate !== null) {
+    split.comparedBilled += cost.billed
+    split.comparedEstimate += cost.estimate
+    split.comparedTurns++
+  }
+}
+
+export function billedSplitOf(usages: MessageUsage[]): BilledSplit {
+  const split = emptyBilledSplit()
+  for (const u of usages) addToBilledSplit(split, u)
+  return split
+}
+
+export function mergeBilledSplits(a: BilledSplit, b: BilledSplit): BilledSplit {
+  return {
+    billed: a.billed + b.billed,
+    billedTurns: a.billedTurns + b.billedTurns,
+    estimated: a.estimated + b.estimated,
+    estimatedTurns: a.estimatedTurns + b.estimatedTurns,
+    comparedBilled: a.comparedBilled + b.comparedBilled,
+    comparedEstimate: a.comparedEstimate + b.comparedEstimate,
+    comparedTurns: a.comparedTurns + b.comparedTurns,
+    billedBy: [...a.billedBy, ...b.billedBy.filter(p => !a.billedBy.includes(p))],
+  }
+}
+
+/** "$0.1680 billed · $0.1000 estimated"; null when no turn recorded a bill. */
+export function formatBilledSplit(split: BilledSplit): string | null {
+  if (split.billedTurns === 0) return null
+  const parts = [`${formatCostUsd(split.billed)} billed`]
+  if (split.estimatedTurns > 0) parts.push(`${formatCostUsd(split.estimated)} estimated`)
+  return parts.join(' · ')
+}
+
+/**
+ * How the bills differ from list price × tokens for the same turns, when by at least both limits; 'unlisted' when no
+ * billed turn has a list price to compare with. Null when nothing is billed or the difference is within the limits.
+ */
+export type BilledDiff
+  = | { kind: 'higher' | 'lower', billed: number, estimate: number, usd: number, percent: number }
+    | { kind: 'unlisted', billed: number }
+
+// Rounded to a billionth so a sum that lands on a limit, as 0.101 − 0.1 does, counts as reaching it.
+const atLeast = (value: number, limit: number) => Math.round(Math.abs(value) * 1e9) >= Math.round(limit * 1e9)
+
+export function billedDiff(split: BilledSplit): BilledDiff | null {
+  if (split.comparedTurns > 0) {
+    const usd = split.comparedBilled - split.comparedEstimate
+    const percent = split.comparedEstimate > 0 ? (usd / split.comparedEstimate) * 100 : Math.sign(usd) * Infinity
+    if (!atLeast(usd, BILLED_DIFF_MIN_USD) || !atLeast(percent, BILLED_DIFF_MIN_PERCENT)) return null
+    return { kind: usd > 0 ? 'higher' : 'lower', billed: split.comparedBilled, estimate: split.comparedEstimate, usd, percent }
+  }
+  return split.billedTurns > 0 ? { kind: 'unlisted', billed: split.billed } : null
+}
+
+/** The chip's text, its accessible name, and its tone: amber for a bill above list price, muted otherwise. */
+export interface BilledDiffChip {
+  text: string
+  label: string
+  tone: 'warn' | 'muted'
+}
+
+export function billedDiffChip(diff: BilledDiff): BilledDiffChip {
+  if (diff.kind === 'unlisted') return { text: 'billed', label: 'Billed cost, with no list price to compare', tone: 'muted' }
+  const whole = Math.round(Math.abs(diff.percent))
+  const higher = diff.kind === 'higher'
+  const capped = whole > 999
+  return {
+    text: `${higher ? '▲' : '▼'} ${capped ? '>999' : whole}%`,
+    label: `Billed ${capped ? 'over 999' : whole}% ${higher ? 'above' : 'below'} list price`,
+    tone: higher ? 'warn' : 'muted',
+  }
+}
+
+function listNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? 'the provider'
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+
+const turnsLabel = (n: number) => `${n} turn${n === 1 ? '' : 's'}`
+
+/** The chip's tooltip, one line each; `aggregate` for a total over many turns, which leads with the split. */
+export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: boolean): string[] {
+  const lines: string[] = []
+  if (aggregate) lines.push(formatBilledSplit(split) ?? '')
+  const by = `Billed by ${listNames(split.billedBy)}`
+  if (diff.kind === 'unlisted') {
+    lines.push(aggregate ? `${by} for ${turnsLabel(split.billedTurns)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`)
+    lines.push(aggregate ? 'Their models have no list price to compare against.' : 'This model has no list price to compare against.')
+    return lines
+  }
+  const n = split.comparedTurns
+  lines.push(aggregate ? `${by} for ${turnsLabel(n)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`)
+  const same = n === 1 ? 'that turn' : 'the same turns'
+  lines.push(aggregate ? `List price × tokens for ${same}: ${formatCostUsd(diff.estimate)}` : `List price × tokens: ${formatCostUsd(diff.estimate)}`)
+  const sign = diff.usd > 0 ? '+' : '−'
+  const percent = Number.isFinite(diff.percent)
+    ? ` (${sign}${Math.abs(diff.percent).toLocaleString('en-US', { maximumFractionDigits: 1 })}%)`
+    : ''
+  lines.push(`Difference: ${sign}${formatCostUsd(Math.abs(diff.usd))}${percent}`)
+  const left = split.billedTurns - n
+  if (aggregate && left > 0) {
+    lines.push(left === 1 ? '1 billed turn has no list price and is left out.' : `${left} billed turns have no list price and are left out.`)
+  }
+  return lines
 }
 
 /** One provider-specific metric, formatted for display. */
@@ -330,6 +493,7 @@ export interface ConversationCostBreakdown {
   total: number
   turnCount: number
   perModel: ConversationCostPerModel[]
+  split: BilledSplit
 }
 
 /**
@@ -337,9 +501,8 @@ export interface ConversationCostBreakdown {
  * embedded pricing. Pricing is frozen at emission time (see
  * `UsageMetricsBuilder.buildUsageJson`), so this function does not need to re-resolve
  * ModelInfo or consult the provider registry — it just calls
- * `computeUsageCostBreakdown` per turn and sums the results. Turns whose
- * usage lacks pricing (returned null from the per-turn computation) contribute
- * zero to the totals but still count toward the per-model turn count so a
+ * {@link turnCost} per turn and sums the results. Turns whose cost is unknown
+ * contribute zero to the totals but still count toward the per-model turn count so a
  * free-tier regime like Ollama shows "3 turns, $0.00" in the breakdown.
  *
  * Input is a list of `MessageUsage` objects — one per assistant message in
@@ -348,12 +511,14 @@ export interface ConversationCostBreakdown {
  */
 export function computeConversationCost(usages: MessageUsage[]): ConversationCostBreakdown {
   const byModel = new Map<string, ConversationCostPerModel>()
+  const split = emptyBilledSplit()
   let grandTotal = 0
   let turnCount = 0
   for (const u of usages) {
     turnCount++
-    const turn = computeUsageCostBreakdown(u)
-    const turnTotal = turn?.total ?? 0
+    const cost = turnCost(u)
+    addToBilledSplit(split, u, cost)
+    const turnTotal = cost.amount ?? 0
     grandTotal += turnTotal
     const key = u.modelId ?? '(unknown)'
     const existing = byModel.get(key)
@@ -374,6 +539,7 @@ export function computeConversationCost(usages: MessageUsage[]): ConversationCos
     total: grandTotal,
     turnCount,
     perModel: Array.from(byModel.values()),
+    split,
   }
 }
 
@@ -382,7 +548,7 @@ export function computeConversationCost(usages: MessageUsage[]): ConversationCos
  * "< $0.0001" for sub-tenth-cent totals. Returns null when the conversation
  * has zero turns (fresh/empty); "$0.00" when none was paid.
  */
-export function formatConversationCost(breakdown: ConversationCostBreakdown): string | null {
+export function formatConversationCost(breakdown: Omit<ConversationCostBreakdown, 'split'>): string | null {
   if (breakdown.turnCount === 0) return null
   if (breakdown.total === 0) return '$0.00'
   if (breakdown.total < 0.0001) return '< $0.0001'
@@ -401,7 +567,7 @@ function formatPerModelCost(total: number): string {
  *   ollama-cloud/kimi-k2: $0.00 / 3 turns
  *   openrouter/google-flash-preview: $0.0149 / 4 turns
  */
-export function formatConversationCostTooltip(breakdown: ConversationCostBreakdown, unit = 'turn'): string {
+export function formatConversationCostTooltip(breakdown: Omit<ConversationCostBreakdown, 'split'>, unit = 'turn'): string {
   return breakdown.perModel
     .map((pm) => {
       const label = pm.modelProvider ? `${pm.modelProvider}/${pm.modelId}` : pm.modelId
@@ -442,8 +608,9 @@ export interface FleetCostPerModel {
   modelId: string
   modelProvider?: string
   turnCount: number
-  /** Turns that ran with no recorded price ({@link usagePricing}); their cost is unknown, not 0. */
+  /** Turns that ran with no recorded price ({@link usagePricing}) and no bill; their cost is unknown, not 0. */
   unpricedTurns: number
+  split: BilledSplit
   total: number
   prompt: number
   completion: number
@@ -511,6 +678,7 @@ export interface FleetCostFilter {
  * per-dimension aggregation row uses.
  */
 interface TurnContribution {
+  cost: TurnCost
   turnTotal: number
   prompt: number
   completion: number
@@ -565,9 +733,10 @@ function upsertAggregate<K, R extends AggregateCounters>(
 }
 
 function turnContribution(usage: MessageUsage): TurnContribution {
-  const turn = computeUsageCostBreakdown(usage)
+  const cost = turnCost(usage)
   return {
-    turnTotal: turn?.total ?? 0,
+    cost,
+    turnTotal: cost.amount ?? 0,
     prompt: usage.prompt ?? 0,
     completion: usage.completion ?? 0,
     reasoning: usage.reasoning ?? 0,
@@ -593,7 +762,7 @@ export function computeFleetCost(
   const perAgent = new Map<number, FleetCostPerAgent>()
   const perChannel = new Map<string, FleetCostPerChannel>()
   const perModel = new Map<string, FleetCostPerModel>()
-  const totals: TurnContribution = { turnTotal: 0, prompt: 0, completion: 0, reasoning: 0, cached: 0 }
+  const totals = { turnTotal: 0, prompt: 0, completion: 0, reasoning: 0, cached: 0 }
   let turnCount = 0
   let firstPrompt = 0
   let firstCached = 0
@@ -622,8 +791,12 @@ export function computeFleetCost(
     // Per-model. Use modelId as key, falling back to '(unknown)' for rows
     // that pre-date JCLAW-107's model-identity capture.
     const modelKey = usage.modelId ?? '(unknown)'
-    upsertAggregate(perModel, modelKey, t, () => ({ modelId: modelKey, modelProvider: usage.modelProvider, unpricedTurns: 0, ...newCounters(t) }))
-    if (usagePricing(usage) === 'unpriced') perModel.get(modelKey)!.unpricedTurns++
+    upsertAggregate(perModel, modelKey, t, () => ({
+      modelId: modelKey, modelProvider: usage.modelProvider, unpricedTurns: 0, split: emptyBilledSplit(), ...newCounters(t),
+    }))
+    const model = perModel.get(modelKey)!
+    if (usagePricing(usage) === 'unpriced' && t.cost.billed === null) model.unpricedTurns++
+    addToBilledSplit(model.split, usage, t.cost)
   }
 
   return {

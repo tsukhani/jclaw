@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import axe from 'axe-core'
 import ChatContextMeter from '~/components/ChatContextMeter.vue'
+import { billedSplitOf } from '~/utils/usage-cost'
 
 /**
  * JCLAW-314 — ChatContextMeter coverage.
@@ -19,6 +20,12 @@ async function openCard(props: MeterProps) {
   const trigger = component.find('button')
   await trigger.trigger('mouseenter')
   return { component, trigger }
+}
+
+/** The pointer leaves the meter, and the card closes once the pointer has had its moment to cross into it. */
+async function closeCard(trigger: { trigger: (event: string) => Promise<void> }) {
+  await trigger.trigger('mouseleave')
+  await new Promise(resolve => setTimeout(resolve, 250))
 }
 
 /** The hover card's rows as label → value, read from the teleported popover. */
@@ -56,13 +63,13 @@ describe('ChatContextMeter — percentage rendering at 0 / 50 / 95 percent', () 
     const bar = document.body.querySelector<HTMLElement>('[data-testid="context-card-bar"]')!
     expect(bar.style.width).toBe('50%')
     expect(bar.classList.contains('bg-ok')).toBe(true)
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('draws no card bar when there is nothing to fill toward', async () => {
     const { trigger } = await openCard({ promptTokens: 150, completionTokens: 0 })
     expect(document.body.querySelector('[data-testid="context-card-bar"]')).toBeNull()
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('renders the red coloring at 95 percent of the model window', async () => {
@@ -89,7 +96,7 @@ describe('ChatContextMeter — filling toward the summary point', () => {
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 28,204 tokens right now. '
       + 'At about 150,000, JClaw summarizes the oldest messages to make room.')
     expect(rows()['Model\'s limit']).toBe('1,048,576 tokens')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('turns amber at 80 percent of the summary point and not one token before', async () => {
@@ -122,7 +129,7 @@ describe('ChatContextMeter — filling toward the summary point', () => {
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 1,200 tokens right now. '
       + 'This model can take 100,000 at most.')
     expect(rows()['Model\'s limit']).toBeUndefined()
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('says only what it holds when neither a summary point nor a window is known', async () => {
@@ -131,19 +138,19 @@ describe('ChatContextMeter — filling toward the summary point', () => {
     expect(component.find('[data-testid="context-readout"]').text()).toBe('150 / —')
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 150 tokens right now.')
     expect(text('context-percent')).toBeUndefined()
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('names only the summary point past 80% and past 100%, with no count of messages a summary needs', async () => {
     const near = await openCard({ promptTokens: 55_589, completionTokens: 0, contextWindow: 131_072, compactAt: 65_536, compactionCount: 1 })
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 55,589 tokens right now. '
       + 'At about 65,536, JClaw summarizes the oldest messages to make room.')
-    await near.trigger.trigger('mouseleave')
+    await closeCard(near.trigger)
 
     const past = await openCard({ promptTokens: 70_000, completionTokens: 0, contextWindow: 131_072, compactAt: 65_536 })
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 70,000 tokens right now. '
       + 'At about 65,536, JClaw summarizes the oldest messages to make room.')
-    await past.trigger.trigger('mouseleave')
+    await closeCard(past.trigger)
   })
 
   it('says the last reply\'s reading is out of date once its oldest messages were summarized after it', async () => {
@@ -153,7 +160,7 @@ describe('ChatContextMeter — filling toward the summary point', () => {
 
     expect(text('context-summary')).toBe('The agent\'s last reply reread 68,316 tokens of this conversation. Its oldest '
       + 'messages have since been summarized, so the next reply starts from a shorter conversation.')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('says the oldest messages are left out when the chat comes near the model\'s own limit', async () => {
@@ -161,14 +168,14 @@ describe('ChatContextMeter — filling toward the summary point', () => {
 
     expect(text('context-summary')).toBe('The agent rereads this conversation every time it answers: 90,000 tokens right now. '
       + 'This model can take 100,000 at most. This close to the model\'s limit, the oldest messages are left out of what it reads.')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('says there is nothing to measure before the first reply', async () => {
     const { trigger } = await openCard({ promptTokens: 0, completionTokens: 0, contextWindow: 100_000, compactAt: 50_000 })
 
     expect(text('context-summary')).toBe('Nothing to measure until the agent replies.')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 })
 
@@ -198,7 +205,7 @@ describe('ChatContextMeter — the conversation so far', () => {
 
     expect(rows().Replies).toBe('3')
     expect(rows().Cost).toBe('$0.0042')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('says how many side answers the totals include, after the replies, only when there are any', async () => {
@@ -207,14 +214,40 @@ describe('ChatContextMeter — the conversation so far', () => {
     })
     expect(rows()).toMatchObject({ 'Replies': '2', 'Side answers': '1', 'Cost': '$0.2370' })
     expect(Object.keys(rows()).filter(k => k === 'Replies' || k === 'Side answers')).toEqual(['Replies', 'Side answers'])
-    await some.trigger.trigger('mouseleave')
+    await closeCard(some.trigger)
 
     const none = await openCard({
       promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.2040', turnCount: 2, sideAnswerCount: 0,
     })
     expect(rows()['Side answers']).toBeUndefined()
     expect(rows().Replies).toBe('2')
-    await none.trigger.trigger('mouseleave')
+    await closeCard(none.trigger)
+  })
+
+  it('puts a chip beside the cost that compares the bills with list price on focus (JF-1229)', async () => {
+    // A bill 18% over its list price × tokens of $0.10, a reply with only list price, and a bill with no list price.
+    const listed = { prompt: 1_000_000, completion: 0, total: 1_000_000, reasoning: 0, cached: 0, durationMs: 1,
+      promptPrice: 0.1, completionPrice: 0, modelProvider: 'openrouter', modelId: 'z-ai/glm-5.3-flash' }
+    const costSplit = billedSplitOf([{ ...listed, costUsd: 0.118 }, listed,
+      { prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1, modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
+    const { component } = await openCard({
+      promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.2680', costSplit, turnCount: 3,
+    })
+
+    expect(rows().Cost).toBe('$0.2680▲ 18%')
+    const chip = document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')!
+    expect(chip.getAttribute('aria-label')).toBe('Billed 18% above list price')
+    chip.focus()
+    chip.dispatchEvent(new FocusEvent('focus'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
+      '$0.1680 billed · $0.1000 estimated',
+      'Billed by openrouter for 1 turn: $0.1180',
+      'List price × tokens for that turn: $0.1000',
+      'Difference: +$0.0180 (+18%)',
+      '1 billed turn has no list price and is left out.',
+    ].join('\n'))
+    component.unmount()
   })
 
   it('shows the totals for side answers alone, with no reply and no cost to count', async () => {
@@ -224,19 +257,19 @@ describe('ChatContextMeter — the conversation so far', () => {
     expect(document.body.textContent).toContain('So far in this conversation')
     expect(rows()['Side answers']).toBe('1')
     expect(rows().Replies).toBeUndefined()
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('shows the tokens processed, with what that number counts, only when there are any', async () => {
     const some = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000, cumulativeTokens: 9_876 })
     expect(rows()['Tokens processed']).toBe('9,876')
     expect(document.body.textContent).toContain('Tokens processed counts every reread, as providers bill it.')
-    await some.trigger.trigger('mouseleave')
+    await closeCard(some.trigger)
 
     const none = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000, cumulativeTokens: 0 })
     expect(rows()['Tokens processed']).toBeUndefined()
     expect(document.body.textContent).not.toContain('counts every reread')
-    await none.trigger.trigger('mouseleave')
+    await closeCard(none.trigger)
   })
 
   it('shows messages, your messages and summaries, zero included', async () => {
@@ -247,17 +280,17 @@ describe('ChatContextMeter — the conversation so far', () => {
     expect(rows()['All saved messages']).toBe('1,234')
     expect(rows()['Your messages']).toBe('56')
     expect(rows()['Summarized so far']).toBe('Not yet')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 
   it('counts summaries in words: once, then a number of times', async () => {
     const once = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000, compactionCount: 1 })
     expect(rows()['Summarized so far']).toBe('Once')
-    await once.trigger.trigger('mouseleave')
+    await closeCard(once.trigger)
 
     const twice = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000, compactionCount: 2 })
     expect(rows()['Summarized so far']).toBe('2 times')
-    await twice.trigger.trigger('mouseleave')
+    await closeCard(twice.trigger)
   })
 
   it('shows no count it has no value for, rather than a zero', async () => {
@@ -269,7 +302,7 @@ describe('ChatContextMeter — the conversation so far', () => {
     expect(rows()['Your messages']).toBeUndefined()
     expect(rows()['Summarized so far']).toBeUndefined()
     expect(document.body.textContent).not.toContain('So far in this conversation')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 })
 
@@ -277,7 +310,7 @@ describe('ChatContextMeter — trigger button interactions', () => {
   it('opens the popover on mouseenter and closes on mouseleave', async () => {
     const { component, trigger } = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000 })
     expect(component.html() + document.body.innerHTML).toContain('Conversation memory')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
     // We don't assert focus because Popover's Teleport + jsdom focus handling is unreliable.
     await trigger.trigger('focus')
     await trigger.trigger('blur')
@@ -296,7 +329,7 @@ describe('ChatContextMeter — trigger button interactions', () => {
       await trigger.trigger('mouseenter')
       expect(text('context-summary')).toBeDefined()
 
-      await trigger.trigger('mouseleave')
+      await closeCard(trigger)
       await new Promise(resolve => setTimeout(resolve, 50))
 
       expect(document.activeElement).toBe(composer)
@@ -305,6 +338,91 @@ describe('ChatContextMeter — trigger button interactions', () => {
     finally {
       component.unmount()
       composer.remove()
+    }
+  })
+
+  it('stays open while the pointer crosses from the meter into the card, and closes once it has left both', async () => {
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: 50_000 },
+      attachTo: document.body,
+    })
+    const trigger = component.find('button')
+    try {
+      await trigger.trigger('mouseenter')
+      await trigger.trigger('mouseleave')
+      const content = document.body.querySelector('[data-slot="popover-content"]')!
+      content.dispatchEvent(new MouseEvent('mouseenter'))
+      await new Promise(resolve => setTimeout(resolve, 250))
+      expect(text('context-summary')).toBeDefined()
+
+      content.dispatchEvent(new MouseEvent('mouseleave'))
+      await new Promise(resolve => setTimeout(resolve, 250))
+      expect(text('context-summary')).toBeUndefined()
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('leaves focus in the message box when the pointer opens a card holding a chip, and keeps it open while the chip\'s tip is', async () => {
+    const composer = document.createElement('textarea')
+    document.body.appendChild(composer)
+    composer.focus()
+    const costSplit = billedSplitOf([{ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
+      modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.0500', costSplit, turnCount: 1 },
+      attachTo: document.body,
+    })
+    const trigger = component.find('button')
+    const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')
+    try {
+      await trigger.trigger('mouseenter')
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(chip()).not.toBeNull()
+      expect(document.activeElement).toBe(composer)
+
+      chip()!.focus()
+      chip()!.dispatchEvent(new FocusEvent('focus'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      document.body.querySelector('[data-slot="popover-content"]')!.dispatchEvent(new MouseEvent('mouseleave'))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(text('context-summary')).toBeDefined()
+    }
+    finally {
+      component.unmount()
+      composer.remove()
+    }
+  })
+
+  it('opens from the keyboard onto its cost chip, keeps the card past the tip\'s Escape, and hands focus back on Tab', async () => {
+    const costSplit = billedSplitOf([{ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
+      modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.0500', costSplit, turnCount: 1 },
+      attachTo: document.body,
+    })
+    const trigger = component.find('button').element as HTMLButtonElement
+    const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')
+    const tip = () => document.body.querySelector('[role="tooltip"]')?.textContent
+    try {
+      trigger.focus()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(document.activeElement).toBe(chip())
+      expect(tip()).toBe('$0.0500 billed\nBilled by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.')
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(tip()).toBeUndefined()
+      expect(text('context-summary')).toBeDefined()
+
+      chip()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(document.activeElement).toBe(trigger)
+      expect(text('context-summary')).toBeUndefined()
+    }
+    finally {
+      component.unmount()
     }
   })
 
@@ -348,7 +466,7 @@ describe('ChatContextMeter — trigger button interactions', () => {
   it('formats sub-1% usage with one decimal place in the percent label', async () => {
     const { trigger } = await openCard({ promptTokens: 200, completionTokens: 0, contextWindow: 100_000 })
     expect(text('context-percent')).toBe('0.2% full')
-    await trigger.trigger('mouseleave')
+    await closeCard(trigger)
   })
 })
 

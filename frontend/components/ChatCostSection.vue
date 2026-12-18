@@ -18,9 +18,11 @@ import {
   InformationCircleIcon, TableCellsIcon, TrashIcon,
 } from '@heroicons/vue/24/outline'
 import type { Agent } from '~/types/api'
+import BilledCostChip from '~/components/BilledCostChip.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
   computeFleetCost,
+  formatBilledSplit,
   formatCostUsd,
   formatStatCurrency,
   listChannelsInRows,
@@ -379,6 +381,14 @@ const perTokenBreakdown = computed<FleetCostBreakdown>(() =>
 const unfilteredPerTokenBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(perTokenRows.value, filter.value),
 )
+
+function perModelCostTitle(m: FleetCostPerModel): string | undefined {
+  const lines = [
+    formatBilledSplit(m.split),
+    m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.turnCount} turns ran with no recorded price, so their cost is unknown` : null,
+  ].filter(Boolean)
+  return lines.length ? lines.join('\n') : undefined
+}
 
 const freeBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(freeRows.value, filter.value),
@@ -1771,11 +1781,17 @@ defineExpose({ refresh })
                     {{ m.cached.toLocaleString() }}
                   </td>
                   <td
-                    class="px-3 py-2 text-right font-mono text-emerald-700 dark:text-emerald-400"
-                    :title="m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.turnCount} turns ran with no recorded price, so their cost is unknown` : undefined"
+                    class="px-3 py-2 text-right font-mono"
+                    :title="perModelCostTitle(m)"
                     :data-testid="`per-token-cost-${m.modelId}`"
                   >
-                    {{ m.unpricedTurns === m.turnCount ? '—' : formatCostUsd(m.total) }}
+                    <span class="inline-flex items-baseline justify-end gap-1.5">
+                      <span class="text-emerald-700 dark:text-emerald-400">{{ m.unpricedTurns === m.turnCount ? '—' : formatCostUsd(m.total) }}</span>
+                      <BilledCostChip
+                        :split="m.split"
+                        aggregate
+                      />
+                    </span>
                   </td>
                 </tr>
               </tbody>

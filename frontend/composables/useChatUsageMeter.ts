@@ -1,5 +1,8 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
-import { computeConversationCost, formatConversationCost, formatConversationCostTooltip, type MessageUsage } from '~/utils/usage-cost'
+import {
+  computeConversationCost, formatBilledSplit, formatConversationCost, formatConversationCostTooltip, mergeBilledSplits,
+  type BilledSplit, type MessageUsage,
+} from '~/utils/usage-cost'
 import type { Message } from '~/types/api'
 import type { MessageUsageRow } from '~/utils/conversation-messages'
 
@@ -28,6 +31,7 @@ export interface ConversationCostSummary {
   turnCount: number
   /** Side answers counted in the cost, beside the replies. */
   sideAnswerCount: number
+  split: BilledSplit
 }
 
 export interface ContextUsage {
@@ -180,12 +184,14 @@ export function useChatUsageMeter(
       perModel: [],
     })
     if (label === null) return null
+    const split = mergeBilledSplits(replyCost.split, sideCost.split)
     return {
       label,
-      tooltip: [formatConversationCostTooltip(replyCost), formatConversationCostTooltip(sideCost, 'side answer')]
+      tooltip: [formatBilledSplit(split), formatConversationCostTooltip(replyCost), formatConversationCostTooltip(sideCost, 'side answer')]
         .filter(Boolean).join('\n'),
       turnCount: replyCost.turnCount,
       sideAnswerCount: sideCost.turnCount,
+      split,
     }
   })
 

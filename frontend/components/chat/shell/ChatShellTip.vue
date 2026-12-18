@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A reka tooltip that stays inside the slot its trigger sits in, docked or overlay, else inside the overlay host, so
 // from a docked slot that runs beside the composer it never lands on the composer.
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
 import { CHAT_SHELL } from '~/composables/useChatShell'
 import { useTipThroughFocusScroll } from '~/composables/useTipThroughFocusScroll'
@@ -53,6 +53,8 @@ const boundary = computed(() => {
 // reka opens a tooltip on hover and keyboard focus only, so an aria-disabled control reveals its reason on a click
 // or tap through this.
 const shown = ref(false)
+const emit = defineEmits<{ 'open-change': [open: boolean] }>()
+watch(shown, open => emit('open-change', open))
 defineExpose({
   reveal: () => {
     shown.value = true

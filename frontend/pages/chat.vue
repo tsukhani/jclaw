@@ -1525,6 +1525,7 @@ function exportConversation() {
                 :compaction-count="meterConversation?.compactionCount ?? null"
                 :cost-label="conversationCostSummary?.label ?? null"
                 :cost-tooltip="conversationCostSummary?.tooltip ?? null"
+                :cost-split="conversationCostSummary?.split ?? null"
                 :turn-count="conversationCostSummary?.turnCount ?? null"
                 :side-answer-count="conversationCostSummary?.sideAnswerCount ?? null"
               />

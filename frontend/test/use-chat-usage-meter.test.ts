@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { Message } from '~/types/api'
-import type { MessageUsage } from '~/utils/usage-cost'
+import { billedSplitOf, type MessageUsage } from '~/utils/usage-cost'
 import { useChatUsageMeter, type UseChatUsageMeter } from '~/composables/useChatUsageMeter'
 import type { MessageUsageRow } from '~/utils/conversation-messages'
 
@@ -112,6 +112,21 @@ describe('useChatUsageMeter', () => {
       tooltip: 'ollama-cloud/kimi-k2.5: $0.2040 / 2 turns\nfallback/other-model: $0.0330 / 1 side answer',
       turnCount: 2,
       sideAnswerCount: 1,
+      split: billedSplitOf([REPLY as MessageUsage, REPLY as MessageUsage, SIDE]),
+    })
+  })
+
+  it('totals a reply\'s bill where it recorded one, and opens the tooltip with the billed and estimated split (JF-1229)', () => {
+    // REPLY's list price × tokens is $0.102; its bill here is 20% over, at $0.1224.
+    const billed = { ...REPLY, costUsd: 0.1224 } as MessageUsage
+    const { api } = mountMeter([assistant(billed), user(), assistant(REPLY)], false, [], [SIDE])
+
+    expect(api.conversationCostSummary.value).toEqual({
+      label: '$0.2574',
+      tooltip: '$0.1224 billed · $0.1350 estimated\nollama-cloud/kimi-k2.5: $0.2244 / 2 turns\nfallback/other-model: $0.0330 / 1 side answer',
+      turnCount: 2,
+      sideAnswerCount: 1,
+      split: billedSplitOf([billed, REPLY as MessageUsage, SIDE]),
     })
   })
 
@@ -121,6 +136,7 @@ describe('useChatUsageMeter', () => {
     expect(api.conversationCumulativeTokens.value).toBe(21_000)
     expect(api.conversationCostSummary.value).toEqual({
       label: '$0.0660', tooltip: 'fallback/other-model: $0.0660 / 2 side answers', turnCount: 0, sideAnswerCount: 2,
+      split: billedSplitOf([SIDE, SIDE]),
     })
   })
 

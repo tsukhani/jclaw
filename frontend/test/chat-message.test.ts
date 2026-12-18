@@ -581,6 +581,149 @@ describe('ChatMessage usage card', () => {
     }
   })
 
+  // 1M tokens read at $0.10/M and 300 written for nothing: list price × tokens is $0.10.
+  const listed = {
+    prompt: 1_000_000, completion: 300, total: 1_000_300, reasoning: 0, cached: 0, lastPrompt: 1_000_000,
+    lastCompletion: 300, calls: 1, lastWriteMs: 1_000, durationMs: 2_000, promptPrice: 0.1, completionPrice: 0,
+    modelProvider: 'openrouter', modelId: 'z-ai/glm-5.3-flash',
+  }
+  const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="usage-card"] [data-testid="billed-diff-chip"]')
+  const tipText = () => document.body.querySelector('[role="tooltip"]')?.textContent
+
+  async function focusChip() {
+    chip()!.focus()
+    chip()!.dispatchEvent(new FocusEvent('focus'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  it('shows a turn\'s bill as its cost, with a chip that tells on focus how it differs from list price (JF-1229)', async () => {
+    const { c, rows } = await openCard(41, { ...listed, costUsd: 0.118 })
+
+    expect(rows.Cost).toBe('$0.1180▲ 18%')
+    expect(chip()!.getAttribute('aria-label')).toBe('Billed 18% above list price')
+    expect(chip()!.className).toContain('text-amber-800')
+    await focusChip()
+    expect(tipText()).toBe('Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
+    c.unmount()
+  })
+
+  it('marks a lower bill with a muted down arrow, and a bill matching list price with no chip', async () => {
+    const lower = await openCard(42, { ...listed, costUsd: 0.093 })
+    expect(lower.rows.Cost).toBe('$0.0930▼ 7%')
+    expect(chip()!.getAttribute('aria-label')).toBe('Billed 7% below list price')
+    expect(chip()!.className).toContain('text-fg-muted')
+    expect(chip()!.className).not.toContain('amber')
+    lower.c.unmount()
+
+    const same = await openCard(43, { ...listed, costUsd: 0.1 })
+    expect(same.rows.Cost).toBe('$0.1000')
+    expect(chip()).toBeNull()
+    same.c.unmount()
+  })
+
+  it('shows the bill of a model with no list price with a "billed" chip that says there is nothing to compare', async () => {
+    const { promptPrice: _p, completionPrice: _c, ...unlisted } = listed
+    const { c, rows, lines } = await openCard(44, { ...unlisted, modelId: 'openrouter/auto', costUsd: 0.0141256 })
+
+    expect(lines).toContain('Speed and cost')
+    expect(rows.Cost).toBe('$0.0141billed')
+    expect(chip()!.getAttribute('aria-label')).toBe('Billed cost, with no list price to compare')
+    await focusChip()
+    expect(tipText()).toBe('Billed by openrouter: $0.0141\nThis model has no list price to compare against.')
+    c.unmount()
+  })
+
+  it('shows no cost and no chip for a model priced at 0, whatever it billed', async () => {
+    const { c, rows } = await openCard(45, {
+      ...listed, promptPrice: 0, completionPrice: 0, modelProvider: 'llama-cpp', modelId: 'qwen4-35b-a3b', costUsd: 0.0227,
+    })
+    expect(rows.Cost).toBeUndefined()
+    expect(chip()).toBeNull()
+    c.unmount()
+  })
+
+  it('leaves focus in the message box when the pointer opens a card holding a chip', async () => {
+    const composer = document.createElement('textarea')
+    document.body.appendChild(composer)
+    composer.focus()
+    const c = await mountSuspended(ChatMessage, {
+      props: props(msg({ id: 46, usage: { ...listed, costUsd: 0.118 } }), {
+        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
+      }),
+      attachTo: document.body,
+    })
+    const trigger = c.findAll('button').find(b => b.text() === '300.0 tok/s')!
+    try {
+      await trigger.trigger('mouseenter')
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(chip()).not.toBeNull()
+      expect(document.activeElement).toBe(composer)
+      expect(tipText()).toBeUndefined()
+    }
+    finally {
+      c.unmount()
+      composer.remove()
+    }
+  })
+
+  it('stays open while the chip\'s tip is, though the pointer has left the card for the tip', async () => {
+    const c = await mountSuspended(ChatMessage, {
+      props: props(msg({ id: 47, usage: { ...listed, costUsd: 0.118 } }), {
+        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
+      }),
+      attachTo: document.body,
+    })
+    const trigger = c.findAll('button').find(b => b.text() === '300.0 tok/s')!
+    const card = () => document.body.querySelector('[data-testid="usage-card"]')
+    try {
+      await trigger.trigger('mouseenter')
+      await focusChip()
+      expect(tipText()).toContain('Billed by openrouter')
+
+      document.body.querySelector('[data-slot="popover-content"]')!.dispatchEvent(new MouseEvent('mouseleave'))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(card()).not.toBeNull()
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(tipText()).toBeUndefined()
+      expect(card()).not.toBeNull()
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(card()).toBeNull()
+      expect(document.activeElement).toBe(trigger.element)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('opens from the keyboard onto its chip, and hands focus back to the pill on Tab without reopening', async () => {
+    const c = await mountSuspended(ChatMessage, {
+      props: props(msg({ id: 48, usage: { ...listed, costUsd: 0.118 } }), {
+        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
+      }),
+      attachTo: document.body,
+    })
+    const trigger = c.findAll('button').find(b => b.text() === '300.0 tok/s')!
+    const card = () => document.body.querySelector('[data-testid="usage-card"]')
+    try {
+      ;(trigger.element as HTMLButtonElement).focus()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(document.activeElement).toBe(chip())
+      expect(tipText()).toBe('Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
+
+      chip()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(document.activeElement).toBe(trigger.element)
+      expect(card()).toBeNull()
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
   it('keeps the card another reply\'s pill opened when the pointer moves on to it from this one', async () => {
     // One hover key for the transcript, as chat.vue holds it.
     function setKey(key: number | null) {
