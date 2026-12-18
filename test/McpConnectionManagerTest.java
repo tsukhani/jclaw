@@ -264,30 +264,11 @@ class McpConnectionManagerTest extends UnitTest {
         var subject = "MCP server '" + name + "'";
         var held = seedHeldServer(name);
         Files.createFile(held.release());
-        // Its grant is the one write between attaching the client and the READY check: the server dies there.
+        // With no agent the connect writes no grant, and killAtItsGrant's insert listener never fires.
         Tx.run(() -> seedAgent("grantee"));
-        var seen = new AtomicReference<McpClient.State>();
-        var failure = new AtomicReference<Throwable>();
         // No reconnect within the test: one that worked would end the outage.
         McpConnectionManager.setBackoff(60_000, 60_000);
-        hookInserts();
-        onInsert.set(event -> {
-            if (!(event.getEntity() instanceof AgentSkillAllowedTool grant)
-                    || !grant.skillName.equals(McpAllowlist.SKILL_PREFIX + name)) return;
-            onInsert.set(null);
-            // Nothing is thrown into the connect: a failure here is thrown once the connect is done.
-            try {
-                kill(held.started().getFirst());
-                awaitTrue("the client to see its server die", 5_000,
-                        () -> clientState(name) != McpClient.State.READY);
-                seen.set(clientState(name));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                failure.set(e);
-            } catch (Throwable e) {
-                failure.set(e);
-            }
-        });
+        var grantKill = killAtItsGrant(held);
 
         try {
             var sent = alertsNaming(name, () -> {
@@ -296,10 +277,7 @@ class McpConnectionManagerTest extends UnitTest {
                 OperatorAlerts.restartForTest();
                 assertEquals(subject, outageRecord(breaker), "control: the outage outlived the restart");
                 awaitFirstConnect(held.server());
-                if (failure.get() != null) {
-                    throw new AssertionError("killing the server at its grant failed", failure.get());
-                }
-                assertEquals(McpClient.State.DISCONNECTED, seen.get(), "control: the server died at its grant");
+                grantKill.assertTheServerDiedAtItsGrant();
                 assertEquals(McpServer.Status.DISCONNECTED, McpConnectionManager.status(name));
                 assertEquals(subject, outageRecord(breaker));
                 assertTrue(OperatorAlerts.outageAnnounced(breaker));
@@ -311,6 +289,83 @@ class McpConnectionManagerTest extends UnitTest {
             onInsert.set(null);
             McpConnectionManager.stop(name);
         }
+    }
+
+    private record OutageKept(CircuitBreaker.State breaker, boolean announced, @Nullable String record,
+                              List<OperatorAlerts.Sent> sent) {}
+
+    @Test
+    void aReconnectWhoseServerDiesBeforeTheReadyCheckKeepsTheBreakerOpenAndTheOutageAnnouncedAndSendsNothing()
+            throws Exception {
+        var name = "reconnect-dies-" + System.nanoTime();
+        var breaker = "mcp:" + name;
+        var subject = "MCP server '" + name + "'";
+        var held = seedHeldServer(name);
+        var grantKill = new AtomicReference<GrantKill>();
+        var breakerAfter = new AtomicReference<CircuitBreaker.State>();
+        var announcedAfter = new AtomicReference<Boolean>();
+        var recordAfter = new AtomicReference<@Nullable String>();
+
+        try {
+            var sent = alertsNaming(name, () -> {
+                connectTripAndKill(held, () -> {
+                    // With no agent the reconnect writes no grant, and killAtItsGrant's insert listener never fires.
+                    Tx.run(() -> seedAgent("grantee"));
+                    grantKill.set(killAtItsGrant(held));
+                });
+                // No later reconnect within the test: one that worked would end the outage.
+                McpConnectionManager.setBackoff(60_000, 60_000);
+                Files.createFile(held.release());
+                awaitState(name, McpServer.Status.DISCONNECTED, 10);
+                grantKill.get().assertTheServerDiedAtItsGrant();
+                breakerAfter.set(McpConnectionManager.breaker(name).state());
+                announcedAfter.set(OperatorAlerts.outageAnnounced(breaker));
+                recordAfter.set(outageRecord(breaker));
+            });
+
+            assertEquals(new OutageKept(CircuitBreaker.State.OPEN, true, subject, List.of(new OperatorAlerts.Sent(
+                            "JClaw alert: " + BreakerAlarms.describe(subject, tripped()), true))),
+                    new OutageKept(breakerAfter.get(), announcedAfter.get(), recordAfter.get(), sent),
+                    "a reconnect whose client is not READY at publish ends no outage: only the trip alert went out");
+        } finally {
+            onInsert.set(null);
+            McpConnectionManager.stop(name);
+            CircuitBreakers.remove(breaker);
+        }
+    }
+
+    /** What {@link #killAtItsGrant} saw: the client's state once its server died, or why the kill failed. */
+    private record GrantKill(AtomicReference<McpClient.State> seen, AtomicReference<Throwable> failure) {
+        void assertTheServerDiedAtItsGrant() {
+            if (failure.get() != null) throw new AssertionError("killing the server at its grant failed", failure.get());
+            assertEquals(McpClient.State.DISCONNECTED, seen.get(), "control: the server died at its grant");
+        }
+    }
+
+    /**
+     * Has {@link #hookInserts}'s listener kill {@code held}'s newest process at the next grant of its server's tools, the
+     * one write between attaching the client and the READY check, and wait until the client sees it die. Nothing is
+     * thrown into the connect: a failure is kept for {@link GrantKill#assertTheServerDiedAtItsGrant}.
+     */
+    @SuppressWarnings("java:S2142") // the listener runs inside the grant's open H2 transaction, which an interrupt kills
+    private static GrantKill killAtItsGrant(HeldServer held) {
+        var name = held.server().name;
+        var grantKill = new GrantKill(new AtomicReference<>(), new AtomicReference<>());
+        hookInserts();
+        onInsert.set(event -> {
+            if (!(event.getEntity() instanceof AgentSkillAllowedTool grant)
+                    || !grant.skillName.equals(McpAllowlist.SKILL_PREFIX + name)) return;
+            onInsert.set(null);
+            try {
+                kill(held.started().getLast());
+                awaitTrue("the client to see its server die", 5_000,
+                        () -> clientState(name) != McpClient.State.READY);
+                grantKill.seen().set(clientState(name));
+            } catch (Throwable e) {
+                grantKill.failure().set(e);
+            }
+        });
+        return grantKill;
     }
 
     /** What {@link #hookInserts}'s listener runs for each insert, while a test sets it. */
@@ -705,17 +760,26 @@ class McpConnectionManagerTest extends UnitTest {
      * reconnect's CONNECTED write waited on the row.
      */
     private <T> T reconnectWithTheBreakerOpen(HeldServer held, Callable<T> whileHeld) throws Exception {
+        connectTripAndKill(held, () -> { });
+        var seen = answerTheHandshakeWithTheRowHeld(held, whileHeld);
+        awaitState(held.server().name, McpServer.Status.CONNECTED, 10);
+        return seen;
+    }
+
+    /**
+     * Connects {@code held}, runs {@code afterConnect}, opens the breaker with three failures and kills the process, and
+     * returns once the watchdog's reconnect has started process 2, whose handshake waits for {@code held}'s release.
+     */
+    private void connectTripAndKill(HeldServer held, ThrowingAction afterConnect) throws Exception {
         var name = held.server().name;
         Files.createFile(held.release());
         McpConnectionManager.connect(held.server());
         awaitState(name, McpServer.Status.CONNECTED, 10);
         Files.delete(held.release());
+        afterConnect.run();
         for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
         kill(held.started().getFirst());
         awaitStarted(held, 2);
-        var seen = answerTheHandshakeWithTheRowHeld(held, whileHeld);
-        awaitState(name, McpServer.Status.CONNECTED, 10);
-        return seen;
     }
 
     /**

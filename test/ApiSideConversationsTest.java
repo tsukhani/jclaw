@@ -21,6 +21,7 @@ import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.NotificationBus;
 import services.SessionCompactor;
 import services.TimezoneResolver;
@@ -42,7 +43,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -63,6 +66,8 @@ class ApiSideConversationsTest extends FunctionalTest {
     /** One call per row, as a turn saves each call it runs. */
     private static final String TOOL_CALL =
             "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"noop\",\"arguments\":\"{}\"}}";
+    private static final String TOOL_CALL_COMPLETION = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+            + "\"content\":null,\"tool_calls\":[" + TOOL_CALL + "]},\"finish_reason\":\"tool_calls\"}]}";
     private static final String CHECKED = "Check the archive table.";
     /** Steered into a turn as an Ask by {@link #compactedParent}, so its row holds it inside the Ask's framing. */
     private static final String MAY = "Only the rows from May?";
@@ -401,35 +406,60 @@ class ApiSideConversationsTest extends FunctionalTest {
             throws Exception {
         var turns = new CopyOnWriteArrayList<JsonObject>();
         var summaries = new CopyOnWriteArrayList<JsonObject>();
-        // Long replies, so that the side's own rows reach /compact's summary minimum as the parent's do.
         try (var model = summarizing(turns, summaries, LONG_REPLY)) {
-            ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
-            // An hour back, so a copied request dated at the side's own time would show another minute in the quote.
-            var chat = compactedParent(model, Clock.offset(SUB_MICROSECOND, Duration.ofHours(-1)));
-            var parentAck = loaded(chat.conversationId()).getLast();
-            var side = new Seeded(chat.agentId(), startSide(chat));
-            nextTurn(side);
-            var ack = json(POST("/api/chat/turn", "application/json", turnBody(side, "/compact"))).get("content")
-                    .getAsString();
-            assertTrue(ack.startsWith("> Conversation Compacted"), "test precondition: " + ack);
-            nextTurn(side);
+            var compacted = compactedSide(model, () -> { });
 
             assertEquals(2, summaries.size(), "the parent's summary call, then the side's");
             var sideCompaction = summaries.get(1);
-            var steered = ConversationQueue.SteerForm.ASK.content(MAY);
-            var copied = quoted(chat, ASKED, ASKED) + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n"
-                    + quoted(chat, steered, MAY);
-            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copied, quote(system(sideCompaction)),
+            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copiedRequests(compacted.parent()),
+                    quote(system(sideCompaction)),
                     "the side's compaction sends its turn's prompt, which quotes the requests it copied from the parent "
                             + "in the operator's own words, at the times they were sent there");
             var sent = wire(sideCompaction);
-            assertEquals(List.of("user " + KEPT, "assistant Moved.", parentAck, "user " + PROMPT,
+            assertEquals(List.of("user " + KEPT, "assistant Moved.", compacted.parentAck(), "user " + PROMPT,
                             "assistant " + LONG_REPLY), sent.subList(1, sent.size() - 1),
                     "and summarizes the side's own rows up to its latest request, none of the copied ones");
             assertEquals(3, turns.size(), "the side's first turn, its second, then the one after its compaction");
-            assertEquals(SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copied + "\n\n" + quoted(chat, KEPT, KEPT)
-                            + "\n\n" + quoted(side, PROMPT, PROMPT), quote(system(turns.getLast())),
+            assertEquals(quoteAfterTheSidesCompaction(compacted), quote(system(turns.getLast())),
                     "the side's next turn still quotes the copied requests, then the ones of its own it summarized");
+        }
+    }
+
+    @Test
+    void aCompactionInASideThatFallsBackToTheTranscriptLeavesItsNextTurnQuotingTheCopiedRequestsAtTheTimesTheyWereSent()
+            throws Exception {
+        var turns = new CopyOnWriteArrayList<JsonObject>();
+        var summaries = new CopyOnWriteArrayList<JsonObject>();
+        var callATool = new AtomicBoolean();
+        try (var model = summarizing(turns, summaries, LONG_REPLY, callATool)) {
+            var compacted = new AtomicReference<CompactedSide>();
+            var retries = EventLogger.captureMatchingForTest(
+                    e -> e.message().startsWith("Compaction reply for conversation "), _ -> {
+                        try {
+                            compacted.set(compactedSide(model, () -> callATool.set(true)));
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                    });
+
+            assertEquals(List.of("INFO compaction Compaction reply for conversation "
+                            + compacted.get().side().conversationId() + " called a tool; retrying without tools"),
+                    retries.stream().map(e -> e.level() + " " + e.category() + " " + e.message()).toList(),
+                    "the side's summary call on its turn's request got a tool call back, and retried on the transcript");
+            assertEquals(3, summaries.size(),
+                    "the parent's summary call, the side's on its turn's request, then the side's fallback");
+            assertTrue(carriesTools(summaries.get(1)), "test precondition: the side's call carried its turn's tools");
+            var fallback = summaries.get(2);
+            var last = wire(fallback).getLast();
+            assertEquals(List.of(false, true, 0L), List.of(carriesTools(fallback),
+                            last.startsWith("user ") && last.endsWith(SessionCompactor.TRANSCRIPT_END),
+                            toolCallBlocks(fallback)),
+                    "the fallback is a transcript request: no tools, a last user message ending the transcript, and no "
+                            + "tool-call block");
+            assertEquals(3, turns.size(), "the side's first turn, its second, then the one after its compaction");
+            assertEquals(quoteAfterTheSidesCompaction(compacted.get()), quote(system(turns.getLast())),
+                    "the side's next turn quotes the requests it copied from the parent, at the times they were sent "
+                            + "there, then the ones of its own it summarized");
         }
     }
 
@@ -1069,14 +1099,28 @@ class ApiSideConversationsTest extends FunctionalTest {
     /** {@link #summarizing(List)} recording the summary calls in {@code summaries} and answering the others {@code reply}. */
     private static HeldModel summarizing(List<JsonObject> turns, List<JsonObject> summaries, String reply)
             throws IOException {
+        return summarizing(turns, summaries, reply, new AtomicBoolean());
+    }
+
+    /**
+     * {@link #summarizing(List, List, String)} answering the first summary call that carries tools once
+     * {@code callATool} is set with a tool call, as a summary model sent the turn's own request may, and clearing it.
+     */
+    private static HeldModel summarizing(List<JsonObject> turns, List<JsonObject> summaries, String reply,
+                                         AtomicBoolean callATool) throws IOException {
         return HeldModel.replying(request -> {
             if (request.toString().contains(SummaryFixture.SUMMARY_REQUEST_MARK)) {
                 summaries.add(request);
+                if (carriesTools(request) && callATool.compareAndSet(true, false)) return TOOL_CALL_COMPLETION;
                 return completion(SummaryFixture.asSummary("Move the rest of the year."));
             }
             turns.add(request);
             return completion(reply);
         });
+    }
+
+    private static boolean carriesTools(JsonObject request) {
+        return request.get("tools") instanceof JsonArray tools && !tools.isEmpty();
     }
 
     /**
@@ -1114,6 +1158,49 @@ class ApiSideConversationsTest extends FunctionalTest {
         assertEquals(List.of("user " + KEPT, "assistant Moved.", "assistant " + ack), loaded(chat.conversationId()),
                 "test precondition: the summary ends before the latest request");
         return chat;
+    }
+
+    /** A parent {@link #compactedSide} compacted, its side, and the parent's last loaded row, its {@code /compact} ack. */
+    private record CompactedSide(Seeded parent, Seeded side, String parentAck) {}
+
+    /**
+     * {@link #compactedParent} under a quote budget with its rows saved an hour back, so that a copied request dated at
+     * the side's own time would show another minute in the quote; then a side of it, given a second turn, compacted with
+     * {@code /compact} once {@code beforeCompact} has run, and given one more. {@code model} replies
+     * {@link #LONG_REPLY}, so that the side's own rows reach {@code /compact}'s summary minimum as the parent's do.
+     */
+    private CompactedSide compactedSide(HeldModel model, Runnable beforeCompact) throws InterruptedException {
+        ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
+        var chat = compactedParent(model, Clock.offset(SUB_MICROSECOND, Duration.ofHours(-1)));
+        var parentAck = loaded(chat.conversationId()).getLast();
+        var side = new Seeded(chat.agentId(), startSide(chat));
+        nextTurn(side);
+        beforeCompact.run();
+        var ack = json(POST("/api/chat/turn", "application/json", turnBody(side, "/compact"))).get("content")
+                .getAsString();
+        assertTrue(ack.startsWith("> Conversation Compacted"), "test precondition: " + ack);
+        nextTurn(side);
+        return new CompactedSide(chat, side, parentAck);
+    }
+
+    /** The requests a side of {@code chat} copies as a quote shows them: the operator's words, at the parent's times. */
+    private static String copiedRequests(Seeded chat) {
+        var steered = ConversationQueue.SteerForm.ASK.content(MAY);
+        return quoted(chat, ASKED, ASKED) + "\n\n" + quoted(chat, CHECKED, CHECKED) + "\n\n" + quoted(chat, steered, MAY);
+    }
+
+    /** What the side's turn after its compaction quotes: the copied requests, then the ones of its own it summarized. */
+    private static String quoteAfterTheSidesCompaction(CompactedSide compacted) {
+        return SessionCompactor.VERBATIM_USER_HEADER + "\n\n" + copiedRequests(compacted.parent()) + "\n\n"
+                + quoted(compacted.parent(), KEPT, KEPT) + "\n\n" + quoted(compacted.side(), PROMPT, PROMPT);
+    }
+
+    /** How many of {@code request}'s messages are a tool call or a tool's result. */
+    private static long toolCallBlocks(JsonObject request) {
+        return request.getAsJsonArray("messages").asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(m -> m.get("tool_calls") instanceof JsonArray calls && !calls.isEmpty()
+                        || "tool".equals(m.get("role").getAsString()))
+                .count();
     }
 
     /** Starts a side of {@code chat} on {@link #PROMPT} and waits for its first turn to end; the side's id. */
