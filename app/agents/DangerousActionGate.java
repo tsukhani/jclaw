@@ -348,8 +348,9 @@ public final class DangerousActionGate {
 
     /**
      * {@link #withSender(String, Supplier)} with the member's display name as the channel sent it (Telegram's first
-     * and last name, WhatsApp's push name, Slack's {@code user_profile}), which the queue records beside the id for
-     * the Queue panel (JF-889); null binds none. A name is text the member chose: never markup, never a trust input.
+     * and last name, WhatsApp's push name, Slack's {@code user_profile} or {@code users.info}), which the queue records
+     * beside the id for the Queue panel (JF-889); null binds none. A name is text the member chose: never markup, never
+     * a trust input.
      */
     public static <T> T withSender(@Nullable String senderId, @Nullable String senderName, Supplier<T> body) {
         var previousId = SENDER_ID.get();

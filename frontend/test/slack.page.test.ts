@@ -153,6 +153,18 @@ describe('slack bindings page — Request URL + setup (JCLAW-441)', () => {
     expect(text).toContain('!reset')
   })
 
+  it('lists every bot token scope JClaw uses, users:read for the Queue\'s sender names among them (JF-1246)', async () => {
+    const c = await mountSuspended(Slack)
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    const scopes = c.find('[data-testid="setup-scopes"]')
+    expect(scopes.findAll('code').map(code => code.text())).toEqual([
+      'chat:write', 'assistant:write', 'files:read', 'files:write', 'im:write', 'channels:read', 'groups:read',
+      'users:read', 'channels:history', 'groups:history', 'im:history', 'mpim:history',
+    ])
+    expect(scopes.find('[aria-label="Copy users:read"]').exists()).toBe(true)
+  })
+
   it('shows the owner user id on the card when set', async () => {
     bindingsResponse = [binding({ id: 7, ownerUserId: 'UOWNER123', botUserId: 'UBOT' })]
     const c = await mountSuspended(Slack)
@@ -314,6 +326,29 @@ describe('slack bindings page — health probe (JCLAW-441)', () => {
     await nextTick()
     expect(probeCalls).toBe(1)
     expect(c.find('[data-testid="probe-result-7"]').text()).toBe('OK — connected as UBOTOK in Acme')
+  })
+
+  it('shows the scope the bot token lacks under an ok probe, and nothing when it lacks none (JF-1246)', async () => {
+    const warning = 'This Slack app is missing the users:read scope, so the Queue cannot show who sent a waiting '
+      + 'message. Add users:read under OAuth & Permissions → Bot Token Scopes, then reinstall the app to the '
+      + 'workspace: Slack grants a new scope only when the app is reinstalled.'
+    bindingsResponse = [binding({ id: 7 })]
+    probeResponse = { ok: true, botUserId: 'UBOTOK', teamId: 'T1', teamName: 'Acme', error: null, scopeWarning: warning }
+    const c = await mountSuspended(Slack)
+    await c.find('[title^="Test binding"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+    const result = c.find('[data-testid="probe-result-7"]')
+    expect(result.findAll('p').map(p => p.text())).toEqual(['OK — connected as UBOTOK in Acme', warning])
+    expect(result.find('[data-testid="probe-scope-warning-7"]').text()).toBe(warning)
+
+    probeResponse = { ok: true, botUserId: 'UBOTOK', teamId: 'T1', teamName: 'Acme', error: null, scopeWarning: null }
+    await c.find('[title^="Test binding"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(probeCalls).toBe(2)
+    expect(c.find('[data-testid="probe-result-7"]').findAll('p').map(p => p.text()))
+      .toEqual(['OK — connected as UBOTOK in Acme'])
   })
 
   it('renders the error reason when the probe reports not-ok', async () => {

@@ -4,6 +4,7 @@ import channels.SlackApprovalService.Outcome;
 import controllers.WebhookIngressGate;
 import models.Agent;
 import models.SlackBinding;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,13 +43,22 @@ class WebhookSlackControllerTest extends FunctionalTest {
     private static final String SIGNING_SECRET = "slack-signing-secret-fixture";
     private static final String BOT_USER_ID = "UBOT0001";
 
+    /** A served message without a {@code user_profile} looks up its sender's name. */
+    private SlackUserInfoFixture slackUsers;
+
     @BeforeEach
     void setup() {
+        slackUsers = SlackUserInfoFixture.namingNoOne();
         Fixtures.deleteDatabase();
         // JCLAW-783: clear the shared ingress-gate counters so a flood case doesn't
         // bleed into unrelated cases. Safe in @BeforeEach: the play1 runner
         // serializes functional tests, and no unit test touches this gate's map.
         WebhookIngressGate.resetForTest();
+    }
+
+    @AfterEach
+    void putBackUsersInfo() {
+        slackUsers.close();
     }
 
     /** Seed an enabled binding (with a cached bot user id) and return its id. */

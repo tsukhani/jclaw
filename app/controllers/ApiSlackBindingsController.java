@@ -224,28 +224,45 @@ public class ApiSlackBindingsController extends ApiBindingController {
     }
 
     /**
+     * What Test answers: {@code auth.test}'s verdict, and {@code scopeWarning} naming a scope the token lacks
+     * (JF-1246: {@code users:read}, which the Queue's sender names need), or null.
+     */
+    private record ProbeView(boolean ok, @Nullable String botUserId, @Nullable String teamId,
+                             @Nullable String teamName, @Nullable String botName, @Nullable String error,
+                             @Nullable String scopeWarning) {
+        static ProbeView of(SlackWebApi.AuthTestResult result, @Nullable String scopeWarning) {
+            return new ProbeView(result.ok(), result.botUserId(), result.teamId(), result.teamName(),
+                    result.botName(), result.error(), scopeWarning);
+        }
+    }
+
+    /**
      * Health-probe a binding against the live Slack API ({@code auth.test}) so a
      * bad/revoked token surfaces here rather than at the next send. Refreshes the
      * cached {@code botUserId}/{@code teamId} on success. HTTP stays 200 and the
      * {@code ok} flag carries the verdict, mirroring Telegram's {@code test()}.
+     * A token that passes is also checked for {@code users:read}, with a
+     * {@code users.info} lookup of the bot's own user.
      */
     @SuppressWarnings("java:S2259")
-    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SlackWebApi.AuthTestResult.class)))
-    @AgentAccess(value = OPERATOR_ONLY, reason = "spends a live auth.test against the stored Slack token")
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ProbeView.class)))
+    @AgentAccess(value = OPERATOR_ONLY, reason = "spends a live auth.test and users.info against the stored Slack token")
     public static void test(Long id) {
         var binding = SlackBinding.<SlackBinding>findById(id);
         if (binding == null) notFound();
         var result = SlackWebApi.authTest(binding.botToken);
+        String scopeWarning = null;
         if (result.ok()) {
             binding.botUserId = result.botUserId();
             binding.teamId = result.teamId();
             binding.botName = result.botName();
             binding.save();
+            scopeWarning = SlackWebApi.memberNameScopeWarning(binding.botToken, result.botUserId());
         }
         EventLogger.info(EVENT_CATEGORY_CHANNEL,
                 binding.agent != null ? binding.agent.name : null, CHANNEL_SLACK,
                 "Binding %d health probe: %s".formatted(id, result.ok() ? "ok" : "error"));
-        renderJSON(gson.toJson(result));
+        renderJSON(gson.toJson(ProbeView.of(result, scopeWarning)));
     }
 
     @SuppressWarnings("java:S2259")

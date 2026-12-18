@@ -329,7 +329,7 @@ class ChannelInboundOrderTest extends UnitTest {
         var binding = slackBinding();
         var channel = "D1024" + System.nanoTime();
         var otherChannel = "D2048" + System.nanoTime();
-        try {
+        try (var _ = SlackUserInfoFixture.namingNoOne()) {
             var first = slackEvent(channel, "1.0001");
             InboundOrder.shared().submit("slack", SlackInbound.chatKey(binding.id,
                     channels.SlackChannel.parseEvent(first, binding.botUserId)), "test-held", () -> {

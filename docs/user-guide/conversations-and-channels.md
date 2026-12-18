@@ -212,7 +212,7 @@ The transport must match the **Socket Mode** switch in the Slack app's own setti
 - To **Events API**: turn Socket Mode off, paste the binding's two Request URLs into **Event Subscriptions** and **Interactivity & Shortcuts**, and check that **signingSecret** matches the Signing Secret under **Basic Information → App Credentials**.
 - To **Socket Mode**: turn Socket Mode on, and give the binding an **appToken** with the `connections:write` scope (**Basic Information → App-Level Tokens**).
 
-Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. A pass also fills in the card's **Bot user**.
+Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. When the token passes, **Test** also checks that the app has the `users:read` scope, which the Queue needs to show who sent a waiting message, and says so when it is missing: add `users:read` under **OAuth & Permissions → Bot Token Scopes**, then reinstall the app to the workspace, because Slack grants a new scope only when the app is reinstalled. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. A pass also fills in the card's **Bot user**.
 
 ### WhatsApp
 

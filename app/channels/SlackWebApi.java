@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.slack.api.Slack;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.response.auth.AuthTestResponse;
+import com.slack.api.methods.response.users.UsersInfoResponse;
 import com.slack.api.model.Conversation;
 import com.slack.api.model.ConversationType;
 import com.slack.api.model.block.LayoutBlock;
@@ -428,5 +429,74 @@ public final class SlackWebApi {
         var name = Stream.of(resp.getAppName(), resp.getUser())
                 .filter(n -> n != null && !n.isBlank()).findFirst().orElse(null);
         return new AuthTestResult(true, resp.getUserId(), resp.getTeamId(), resp.getTeam(), name, null);
+    }
+
+    /**
+     * What {@code users.info} answered for one member: the name to show, null when Slack named no one, and Slack's
+     * error code, or the failure's message, when the call failed.
+     */
+    public record UserNameLookup(@Nullable String name, @Nullable String error) {}
+
+    /** Test seam: the {@code users.info} call, swappable so tests name members without the network — mirrors
+     *  {@link AuthTester}. */
+    @FunctionalInterface
+    public interface UserInfoFetcher {
+        UserNameLookup fetch(String botToken, String userId);
+    }
+
+    static UserInfoFetcher userInfoFetcher = SlackWebApi::userInfoLive;
+
+    private static UserNameLookup userInfoLive(String botToken, String userId) {
+        try {
+            return userNameResult(slack.methods(botToken).usersInfo(r -> r.user(userId)));
+        } catch (IOException | SlackApiException e) {
+            return failed(e);
+        }
+    }
+
+    /**
+     * What {@code users.info} answered, as a lookup returns it: the profile's display name, else its real name, else
+     * the user's real name; Slack's error code when the call was refused, {@code missing_scope} without
+     * {@code users:read}.
+     */
+    public static UserNameLookup userNameResult(UsersInfoResponse resp) {
+        if (!resp.isOk()) return new UserNameLookup(null, String.valueOf(resp.getError()));
+        var user = resp.getUser();
+        if (user == null) return new UserNameLookup(null, null);
+        var profile = user.getProfile();
+        var name = Stream.of(profile == null ? null : profile.getDisplayName(),
+                        profile == null ? null : profile.getRealName(), user.getRealName())
+                .filter(n -> n != null && !n.isBlank()).map(String::strip).findFirst().orElse(null);
+        return new UserNameLookup(name, null);
+    }
+
+    /** {@code fetcher}'s answer for {@code userId}, a failure it throws answered as one it reports. */
+    static UserNameLookup userName(UserInfoFetcher fetcher, String botToken, String userId) {
+        try {
+            return fetcher.fetch(botToken, userId);
+        } catch (RuntimeException e) {
+            return failed(e);
+        }
+    }
+
+    private static UserNameLookup failed(Exception e) {
+        return new UserNameLookup(null, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+    }
+
+    /**
+     * The binding Test's warning when {@code botToken} lacks {@code users:read}, which {@code auth.test} cannot show,
+     * found by looking up the bot's own user; null when the lookup works or fails for another reason.
+     */
+    public static @Nullable String memberNameScopeWarning(String botToken, @Nullable String botUserId) {
+        if (botToken == null || botToken.isBlank() || botUserId == null || botUserId.isBlank()) return null;
+        if (!missingScope(userName(userInfoFetcher, botToken, botUserId).error())) return null;
+        return "This Slack app is missing the users:read scope, so the Queue cannot show who sent a waiting message. "
+                + "Add users:read under OAuth & Permissions → Bot Token Scopes, then reinstall the app to the "
+                + "workspace: Slack grants a new scope only when the app is reinstalled.";
+    }
+
+    /** Whether a lookup's {@code error} is Slack's refusal for want of a scope. */
+    static boolean missingScope(@Nullable String error) {
+        return ERR_MISSING_SCOPE.equals(error);
     }
 }

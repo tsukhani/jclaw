@@ -4,12 +4,14 @@ import agents.ToolRegistry;
 import channels.Channel.SendResult;
 import channels.ChannelTransport;
 import channels.SlackInbound;
+import channels.SlackMemberNames;
 import channels.WhatsAppCobaltChannel;
 import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.Conversation;
+import models.PendingInbound;
 import models.SlackBinding;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
@@ -19,12 +21,14 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -56,6 +60,107 @@ class ChannelQueueSenderNameTest extends UnitTest {
                 if (b != null) b.delete();
                 return null;
             });
+        }
+    }
+
+    @Test
+    void aSlackMembersFirstWaitingMessageIsUnnamedAndTheirNextCarriesTheNameUsersInfoGaveThroughARestart()
+            throws Exception {
+        var agent = agent("jf1246-named-");
+        var channelId = "C1246" + System.nanoTime();
+        var binding = slackBinding(agent, botToken());
+        var convo = busyConversation(agent, "slack", channelId, null);
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.named("Mei Lin"))) {
+            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U601", null));
+            awaitHeld(binding, "U601");
+            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U601", null));
+
+            assertEquals(Arrays.asList(null, "Mei Lin"), waitingSenderNames(convo, "slack", 2));
+            assertEquals(List.of("U601"), slack.asked());
+            assertEquals(Arrays.asList(null, "Mei Lin"), restoredSenderNames(convo, 2));
+        } finally {
+            forget(convo, binding);
+        }
+    }
+
+    @Test
+    void aSlackMembersMessageSentWhileTheirNameIsLookedUpStartsNoSecondLookup() throws Exception {
+        var agent = agent("jf1246-inflight-");
+        var channelId = "C1246" + System.nanoTime();
+        var binding = slackBinding(agent, botToken());
+        var convo = busyConversation(agent, "slack", channelId, null);
+        var answer = new CountDownLatch(1);
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> {
+            awaitLatch(answer);
+            return SlackUserInfoFixture.named("Arjun Nair");
+        })) {
+            try {
+                SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U602", null));
+                SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U602", null));
+                assertEquals(Arrays.asList(null, null), waitingSenderNames(convo, "slack", 2));
+            } finally {
+                answer.countDown();
+            }
+            awaitHeld(binding, "U602");
+            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U602", null));
+
+            assertEquals(Arrays.asList(null, null, "Arjun Nair"), waitingSenderNames(convo, "slack", 3));
+            assertEquals(List.of("U602"), slack.asked());
+        } finally {
+            forget(convo, binding);
+        }
+    }
+
+    @Test
+    void aSlackEventThatCarriesAUserProfileIsNamedFromItAndLooksNothingUp() throws Exception {
+        var agent = agent("jf1246-profile-");
+        var channelId = "C1246" + System.nanoTime();
+        var binding = slackBinding(agent, botToken());
+        var convo = busyConversation(agent, "slack", channelId, null);
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.named("Someone Else"))) {
+            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U603", profile("Mei Lin", "Mei Lin Tan")));
+
+            assertEquals(List.of("Mei Lin"), waitingSenderNames(convo, "slack", 1));
+            assertEquals(List.of(), slack.asked());
+            assertNull(SlackMemberNames.held(binding.id, binding.teamId, "U603"));
+        } finally {
+            forget(convo, binding);
+        }
+    }
+
+    @Test
+    void aSlackLookupThatFailsOrLacksTheScopeLeavesTheMessagesUnnamedAndWarnsOnceForTheBinding() throws Exception {
+        var agent = agent("jf1246-failed-");
+        var channelId = "C1246" + System.nanoTime();
+        var binding = slackBinding(agent, botToken());
+        var convo = busyConversation(agent, "slack", channelId, null);
+        var warningsAbout = "Slack binding " + binding.id + " ";
+        try (var slack = SlackUserInfoFixture.answering((_, userId) -> {
+            if ("U604".equals(userId)) return SlackUserInfoFixture.refused("missing_scope");
+            throw new IllegalStateException("connection reset");
+        })) {
+            var warnings = EventLogger.captureMatchingForTest(
+                    e -> "WARN".equals(e.level()) && e.message().startsWith(warningsAbout), _ -> {
+                        try {
+                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
+                            awaitHeld(binding, "U604");
+                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U605", null));
+                            awaitHeld(binding, "U605");
+                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
+
+                            assertEquals(Arrays.asList(null, null, null), waitingSenderNames(convo, "slack", 3));
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+
+            assertEquals(List.of("U604", "U605"), slack.asked());
+            assertEquals(List.of("Slack binding " + binding.id + " cannot look up its members' names: the Slack app "
+                            + "is missing the users:read scope. Add it under OAuth & Permissions → Bot Token Scopes, "
+                            + "then reinstall the app to the workspace."),
+                    warnings.stream().map(EventLogger.Captured::message).toList());
+        } finally {
+            forget(convo, binding);
         }
     }
 
@@ -191,18 +296,64 @@ class ChannelQueueSenderNameTest extends UnitTest {
 
     /** No owner, so any member who mentions the bot in a channel is served; a blank token keeps every send local. */
     private static SlackBinding slackBinding(Agent agent) {
+        return slackBinding(agent, "");
+    }
+
+    /**
+     * A message that waits sends nothing to Slack, since a send needs a turn or a thread, so a token here only lets the
+     * member-name lookup run, against {@link SlackUserInfoFixture}.
+     */
+    private static SlackBinding slackBinding(Agent agent, String botToken) {
         return Tx.run(() -> {
-            SlackBinding stale = SlackBinding.findByBotToken("");
+            SlackBinding stale = SlackBinding.findByBotToken(botToken);
             if (stale != null) stale.delete();
             var b = new SlackBinding();
             b.agent = Agent.findById(agent.id);
-            b.botToken = "";
+            b.botToken = botToken;
+            b.teamId = "T1246";
             b.signingSecret = "jf889-signing-secret";
             b.transport = ChannelTransport.HTTP;
             b.botUserId = SLACK_BOT;
             b.enabled = true;
             b.save();
             return b;
+        });
+    }
+
+    private static String botToken() {
+        return "xoxb-" + "jf1246-" + System.nanoTime();
+    }
+
+    /** Waits until the member's lookup has left its answer, a failure's included. */
+    private static void awaitHeld(SlackBinding binding, String userId) throws InterruptedException {
+        assertTrue(await(() -> SlackMemberNames.held(binding.id, binding.teamId, userId) != null),
+                "the lookup of " + userId + " answered");
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The stored rows' sender names once {@code count} are stored, as a restart restores them. */
+    private static List<@Nullable String> restoredSenderNames(Conversation convo, int count) throws InterruptedException {
+        assertTrue(await(() -> Tx.run(() -> PendingInbound.count("conversation.id = ?1", convo.id)) == count),
+                "every waiting message is stored");
+        var restored = Tx.run(() -> ConversationQueue.restoreLine(
+                PendingInbound.find("conversation.id = ?1 ORDER BY id", convo.id).fetch()));
+        return restored.stream().map(r -> r.message().senderName()).toList();
+    }
+
+    private static void forget(Conversation convo, SlackBinding binding) {
+        ConversationQueue.forgetForTest(convo.id);
+        Tx.run(() -> {
+            SlackBinding b = SlackBinding.findById(binding.id);
+            if (b != null) b.delete();
+            return null;
         });
     }
 

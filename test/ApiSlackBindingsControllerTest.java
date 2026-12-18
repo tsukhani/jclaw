@@ -1,5 +1,6 @@
 import channels.ChannelTransport;
 import channels.SlackWebApi;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.SlackBinding;
@@ -656,8 +657,18 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         return Tx.run(() -> ((SlackBinding) SlackBinding.findById(bindingId)).botName);
     }
 
-    /** Sends {@code request} with auth.test answering {@code answer} and the scope probe stubbed, counting probes. */
+    /**
+     * Sends {@code request} with auth.test answering {@code answer}, users.info naming the bot and the scope probe
+     * stubbed, counting probes.
+     */
     private static Sent sendWithAuthTest(SlackWebApi.AuthTestResult answer, Supplier<Http.Response> request) {
+        try (var _ = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.named("Harbour Bookings"))) {
+            return sendWithAuthTestAndUsersInfo(answer, request);
+        }
+    }
+
+    private static Sent sendWithAuthTestAndUsersInfo(SlackWebApi.AuthTestResult answer,
+                                                     Supplier<Http.Response> request) {
         var calls = new AtomicInteger();
         var liveAuth = swapAuthTester(token -> {
             calls.incrementAndGet();
@@ -669,6 +680,75 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         } finally {
             swapAuthTester(liveAuth);
             swapScopeProber(liveScopes);
+        }
+    }
+
+    private static final String USERS_READ_MISSING = "This Slack app is missing the users:read scope, so the Queue "
+            + "cannot show who sent a waiting message. Add users:read under OAuth & Permissions → Bot Token Scopes, "
+            + "then reinstall the app to the workspace: Slack grants a new scope only when the app is reinstalled.";
+
+    @Test
+    void aTestWhoseTokenLacksUsersReadSaysToAddItAndReinstallTheApp() {
+        var bindingId = seedNamedBinding(seedAgent("sb-users-read-missing"), "jf1246-token-scopeless", "Old Bot");
+        login();
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.refused("missing_scope"))) {
+            var sent = sendWithAuthTestAndUsersInfo(NAMED, () -> POST(
+                    "/api/channels/slack/bindings/" + bindingId + "/test", "application/json", "{}"));
+
+            assertIsOk(sent.response());
+            assertEquals(JsonParser.parseString("""
+                    {"ok":true,"botUserId":"UBOT889","teamId":"T889","teamName":"Harbour","botName":"Harbour Bookings",
+                     "error":null,"scopeWarning":"%s"}""".formatted(USERS_READ_MISSING)),
+                    JsonParser.parseString(getContent(sent.response())));
+            assertEquals(List.of("UBOT889"), slack.asked(), "users.info asks about the bot's own user");
+        }
+    }
+
+    @Test
+    void aTestWhoseTokenHasUsersReadWarnsOfNothing() {
+        var bindingId = seedNamedBinding(seedAgent("sb-users-read-ok"), "jf1246-token-scoped", "Old Bot");
+        login();
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.named("Harbour Bookings"))) {
+            var sent = sendWithAuthTestAndUsersInfo(NAMED, () -> POST(
+                    "/api/channels/slack/bindings/" + bindingId + "/test", "application/json", "{}"));
+
+            assertIsOk(sent.response());
+            assertEquals(JsonParser.parseString("""
+                    {"ok":true,"botUserId":"UBOT889","teamId":"T889","teamName":"Harbour","botName":"Harbour Bookings",
+                     "error":null,"scopeWarning":null}"""), JsonParser.parseString(getContent(sent.response())));
+            assertEquals(List.of("UBOT889"), slack.asked());
+        }
+    }
+
+    @Test
+    void aTestWhoseUsersInfoCallFailsOtherwiseWarnsOfNothing() {
+        var bindingId = seedNamedBinding(seedAgent("sb-users-read-down"), "jf1246-token-down", "Old Bot");
+        login();
+        try (var _ = SlackUserInfoFixture.answering((_, _) -> {
+            throw new IllegalStateException("connection reset");
+        })) {
+            var sent = sendWithAuthTestAndUsersInfo(NAMED, () -> POST(
+                    "/api/channels/slack/bindings/" + bindingId + "/test", "application/json", "{}"));
+
+            assertIsOk(sent.response());
+            assertEquals(JsonNull.INSTANCE,
+                    JsonParser.parseString(getContent(sent.response())).getAsJsonObject().get("scopeWarning"));
+        }
+    }
+
+    @Test
+    void aTestWhoseTokenFailsAsksUsersInfoNothing() {
+        var bindingId = seedNamedBinding(seedAgent("sb-users-read-refused"), "jf1246-token-refused", "Old Bot");
+        login();
+        try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.refused("missing_scope"))) {
+            var sent = sendWithAuthTestAndUsersInfo(REFUSED, () -> POST(
+                    "/api/channels/slack/bindings/" + bindingId + "/test", "application/json", "{}"));
+
+            assertIsOk(sent.response());
+            assertEquals(JsonParser.parseString("""
+                    {"ok":false,"botUserId":null,"teamId":null,"teamName":null,"botName":null,
+                     "error":"invalid_auth","scopeWarning":null}"""), JsonParser.parseString(getContent(sent.response())));
+            assertEquals(List.of(), slack.asked());
         }
     }
 

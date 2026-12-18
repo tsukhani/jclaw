@@ -80,6 +80,8 @@ public final class SlackInbound {
         // lazy agent association is re-resolved inside a fresh tx on that thread.
         var botToken = binding.botToken;
         var teamId = binding.teamId;
+        var senderName = message.userName() != null ? message.userName()
+                : SlackMemberNames.nameOrFill(bindingId, teamId, botToken, message.userId());
         // JCLAW-1061: the access policy above already established whether this is the owner —
         // with an owner configured it serves nobody else. Carry that answer to the dangerous-
         // action gate instead of letting it re-ask the operator to confirm their own identity.
@@ -88,7 +90,7 @@ public final class SlackInbound {
                 && binding.ownerUserId.equals(message.userId());
         InboundOrder.shared().submit(CHANNEL_SLACK, chatKey(bindingId, message), "slack-inbound",
                 () -> DangerousActionGate.withOwnerInitiated(ownerInitiated, CHANNEL_SLACK, message.channelId(),
-                        () -> DangerousActionGate.withSender(message.userId(), message.userName(),
+                        () -> DangerousActionGate.withSender(message.userId(), senderName,
                                 () -> processMessage(bindingId, botToken, teamId, message, parent))));
     }
 

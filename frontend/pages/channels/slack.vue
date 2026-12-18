@@ -15,6 +15,7 @@ interface ProbeResult {
   teamId: string | null
   teamName: string | null
   error: string | null
+  scopeWarning?: string | null
 }
 
 const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
@@ -328,11 +329,13 @@ async function copyText(text: string) {
 // shared files, JCLAW-344), files:write + im:write (upload generated files,
 // JCLAW-345; im:write opens a DM channel for the upload, and for a proactive send
 // that falls back to the owner user id, JCLAW-1018), channels:read + groups:read
-// (conversations.list, to deliver to a channel by name), and each *:history so
+// (conversations.list, to deliver to a channel by name), users:read (users.info,
+// for the sender's name the Queue shows over a waiting message, since Slack's
+// message events carry none, JF-1246), and each *:history so
 // the matching message.* event is delivered. No app_mention: parseEvent handles
 // only `message` events, so the bot reacts to messages in the channels it's
 // invited to (via message.channels), not to app_mention events.
-const SETUP_SCOPES = ['chat:write', 'assistant:write', 'files:read', 'files:write', 'im:write', 'channels:read', 'groups:read', 'channels:history', 'groups:history', 'im:history', 'mpim:history']
+const SETUP_SCOPES = ['chat:write', 'assistant:write', 'files:read', 'files:write', 'im:write', 'channels:read', 'groups:read', 'users:read', 'channels:history', 'groups:history', 'im:history', 'mpim:history']
 const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'message.mpim']
 </script>
 
@@ -590,6 +593,13 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
           >
             {{ probeResults[b.id]?.error ?? 'Probe failed.' }}
           </p>
+          <p
+            v-if="probeResults[b.id]?.scopeWarning"
+            :data-testid="`probe-scope-warning-${b.id}`"
+            class="mt-1 text-amber-700 dark:text-amber-300"
+          >
+            {{ probeResults[b.id]?.scopeWarning }}
+          </p>
         </div>
       </div>
     </div>
@@ -662,7 +672,10 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
         </p>
         <div class="text-fg-strong">
           OAuth &amp; Permissions → Bot Token Scopes
-          <div class="mt-1 space-y-1">
+          <div
+            data-testid="setup-scopes"
+            class="mt-1 space-y-1"
+          >
             <div
               v-for="v in SETUP_SCOPES"
               :key="v"
