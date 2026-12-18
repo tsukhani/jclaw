@@ -13,10 +13,19 @@ const SHA = /^[0-9a-f]{40}$/;
 
 /**
  * Jenkins' address and its Authorization header, from the jenkins MCP server Claude Code is configured with: the
- * server's URL less its /mcp-server/mcp path, and the value of its --header argument. Null when it holds neither.
+ * server's URL less its /mcp-server/mcp path, and its Authorization header, from an http server's url and headers or
+ * from an mcp-remote server's arguments and --header. Null when it holds neither.
  */
 export function jenkinsFrom(claudeJson) {
-  const args = claudeJson?.mcpServers?.jenkins?.args;
+  const server = claudeJson?.mcpServers?.jenkins;
+  if (typeof server?.url === "string" && server.headers && typeof server.headers === "object") {
+    if (!/^https?:\/\//.test(server.url)) return null;
+    const key = Object.keys(server.headers).find((k) => k.toLowerCase() === "authorization");
+    const authorization = key === undefined ? "" : String(server.headers[key]).trim();
+    if (!authorization) return null;
+    return { base: server.url.replace(/\/mcp-server\/mcp\/?$/, ""), authorization };
+  }
+  const args = server?.args;
   if (!Array.isArray(args)) return null;
   const header = args[args.indexOf("--header") + 1];
   const url = args.find((a) => typeof a === "string" && /^https?:\/\//.test(a));

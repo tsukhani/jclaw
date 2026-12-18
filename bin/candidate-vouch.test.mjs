@@ -28,6 +28,19 @@ test("Jenkins' address and header come from the jenkins MCP server's arguments",
     { base: "https://ci.example.com", authorization: "Bearer t" });
 });
 
+test("an http jenkins MCP server gives its url and Authorization header, whatever the header's case", () => {
+  const http = (server) => ({ mcpServers: { jenkins: { type: "http", ...server } } });
+  deepStrictEqual(jenkinsFrom(http({ url: "https://jenkins.example.com/mcp-server/mcp", headers: { Authorization: AUTH } })),
+    { base: "https://jenkins.example.com", authorization: AUTH });
+  deepStrictEqual(jenkinsFrom(http({ url: "https://ci.example.com/mcp-server/mcp/", headers: { authorization: " Bearer t " } })),
+    { base: "https://ci.example.com", authorization: "Bearer t" });
+  strictEqual(jenkinsFrom(http({ url: "https://j.example.com/mcp-server/mcp" })), null);
+  strictEqual(jenkinsFrom(http({ url: "https://j.example.com/mcp-server/mcp", headers: { "X-Other": "1" } })), null);
+  strictEqual(jenkinsFrom(http({ url: "https://j.example.com/mcp-server/mcp", headers: { Authorization: "  " } })), null);
+  strictEqual(jenkinsFrom(http({ headers: { Authorization: AUTH } })), null);
+  strictEqual(jenkinsFrom(http({ url: "ftp://j.example.com/mcp-server/mcp", headers: { Authorization: AUTH } })), null);
+});
+
 test("a config without the server, its URL or an Authorization header gives no Jenkins", () => {
   strictEqual(jenkinsFrom({}), null);
   strictEqual(jenkinsFrom(null), null);
