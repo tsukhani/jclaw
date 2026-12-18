@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { getQuery, setResponseStatus, type H3Event } from 'h3'
 import Scrapes from '~/pages/scrapes/index.vue'
 import type { ScrapeJob, ScrapeJobState } from '~/types/api'
+import { until } from './until'
 
 /** JCLAW-1273: the Scrapes list — its rows, the actions each state allows, and when it polls. */
 
@@ -21,6 +22,15 @@ function job(id: number, state: ScrapeJobState, extra: Partial<ScrapeJob> = {}):
 
 async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
+}
+
+function textOf(page: VueWrapper, selector: string) {
+  const found = page.find(selector)
+  return found.exists() ? found.text() : ''
+}
+
+function hasRow(page: VueWrapper, id: number) {
+  return page.find(`[data-testid="scrape-row-${id}"]`).exists()
 }
 
 function listing(...jobs: ScrapeJob[]) {
@@ -49,7 +59,7 @@ describe('Scrapes page', () => {
       job(3, 'SUCCEEDED', { egress: null })))
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => textOf(page, '[data-testid="scrape-proxy-1"]') === 'proxy')
 
     const badge = page.find('[data-testid="scrape-proxy-1"]')
     expect(badge.text()).toBe('proxy')
@@ -62,7 +72,7 @@ describe('Scrapes page', () => {
     registerEndpoint('/api/scrape-jobs', listing(job(1, 'SUCCEEDED', { egress: ['http://gw.dataimpulse.com:823#mobile'] })))
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => page.find('[data-testid="scrape-proxy-1"]').exists())
 
     expect(page.find('[data-testid="scrape-proxy-1"]').attributes('title'))
       .toBe('Went through DataImpulse Mobile plan, gw.dataimpulse.com:823')
@@ -72,7 +82,7 @@ describe('Scrapes page', () => {
     registerEndpoint('/api/scrape-jobs', listing(job(1, 'RUNNING'), job(2, 'INTERRUPTED')))
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => textOf(page, '[data-testid="scrape-row-1"]').includes('site1.test/docs'))
 
     const row = page.find('[data-testid="scrape-row-1"]')
     expect(row.text()).toContain('site1.test/docs')
@@ -91,7 +101,7 @@ describe('Scrapes page', () => {
     registerEndpoint('/api/scrape-jobs', listing(job(1, 'RUNNING'), job(2, 'PAUSED'), job(3, 'SUCCEEDED'), job(4, 'PENDING')))
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => hasRow(page, 1) && hasRow(page, 4))
 
     const buttons = (id: number) => page.find(`[data-testid="scrape-row-${id}"]`).findAll('button').map(b => b.text())
     expect(buttons(1)).toEqual(['Pause', 'Stop'])
@@ -110,14 +120,14 @@ describe('Scrapes page', () => {
     })
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => hasRow(page, 1))
     expect(calls).toBe(1)
 
     vi.advanceTimersByTime(3000)
-    await settle()
+    await until(() => calls >= 2)
     expect(calls).toBe(2)
     vi.advanceTimersByTime(3000)
-    await settle()
+    await until(() => textOf(page, '[data-testid="scrape-row-1"]').includes('Finished'))
     expect(calls).toBe(3)
     expect(page.find('[data-testid="scrape-row-1"]').text()).toContain('Finished')
 
@@ -136,7 +146,7 @@ describe('Scrapes page', () => {
     })
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => hasRow(page, 1))
     page.unmount()
     vi.advanceTimersByTime(9000)
     await settle()
@@ -152,9 +162,9 @@ describe('Scrapes page', () => {
     } })
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => hasRow(page, 1))
     await page.find('[data-testid="scrape-row-1"]').findAll('button')[0]!.trigger('click')
-    await settle()
+    await until(() => paused)
 
     expect(paused).toBe(true)
     page.unmount()
@@ -168,15 +178,15 @@ describe('Scrapes page', () => {
     } })
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => hasRow(page, 3))
     await page.find('[data-testid="scrape-row-3"]').find('button').trigger('click')
-    await settle()
-
     const { _state, _resolve } = useConfirm()
+    await until(() => _state.open)
+
     expect(_state.open).toBe(true)
     expect(_state.message).toContain('site3.test/docs')
     _resolve(true)
-    await settle()
+    await until(() => page.text().includes('pause or stop it before deleting it'))
 
     expect(page.text()).toContain('pause or stop it before deleting it')
     page.unmount()
@@ -191,11 +201,12 @@ describe('Scrapes page', () => {
     })
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => page.find('[data-testid="scrapes-empty"]').exists())
     await page.find('#scrapes-state-filter').setValue('PAUSED')
-    await settle()
+    await until(() => queries.at(-1)?.state === 'PAUSED')
     await page.find('#scrapes-agent-filter').setValue('1')
-    await settle()
+    await until(() => queries.at(-1)?.state === 'PAUSED' && queries.at(-1)?.agentId === '1'
+      && textOf(page, '[data-testid="scrapes-empty"]').includes('No scrapes match these filters'))
 
     expect(queries.at(-1)).toMatchObject({ state: 'PAUSED', agentId: '1' })
     expect(page.find('[data-testid="scrapes-empty"]').text()).toContain('No scrapes match these filters')
@@ -206,7 +217,7 @@ describe('Scrapes page', () => {
     registerEndpoint('/api/scrape-jobs', listing())
 
     const page = await mountSuspended(Scrapes)
-    await settle()
+    await until(() => textOf(page, '[data-testid="scrapes-empty"]').includes('ask an agent to scrape a site in the background'))
 
     expect(page.find('[data-testid="scrapes-empty"]').text()).toContain('ask an agent to scrape a site in the background')
     page.unmount()

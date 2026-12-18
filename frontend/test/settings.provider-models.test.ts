@@ -3,8 +3,10 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { getRequestURL, readBody, setResponseStatus } from 'h3'
+import { isDeepStrictEqual } from 'node:util'
 import { clearNuxtData } from '#app'
 import Settings from '~/pages/settings.vue'
+import { until } from './until'
 
 /**
  * JF-721: the LLM Providers panel changes a provider's models one at a time through
@@ -115,19 +117,43 @@ function serve(initial: Model[], perModelIds: string[]): Server {
   return server
 }
 
-async function openModels(): Promise<VueWrapper> {
+async function openProviders(): Promise<VueWrapper> {
   const component = await mountSuspended(Settings)
   ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-  await flushPromises()
-  await flushPromises()
+  await until(() => component.find('button[title="Manage models"]').exists())
+  return component
+}
+
+async function openModels(): Promise<VueWrapper> {
+  const component = await openProviders()
   await component.find('button[title="Manage models"]').trigger('click')
-  await settle()
+  await until(() => listedIds(component).length > 0)
   return component
 }
 
 /** The ids the expanded model list shows, in order. */
 function listedIds(component: VueWrapper): string[] {
   return component.findAll('span.text-sm.text-fg-strong.font-mono').map(s => s.text())
+}
+
+function lists(component: VueWrapper, ids: string[]) {
+  return isDeepStrictEqual(listedIds(component), ids)
+}
+
+function hasError(component: VueWrapper) {
+  return component.find('[data-testid="api-error"]').exists()
+}
+
+function offers(component: VueWrapper, id: string) {
+  return component.findAll('button[type="button"]').some(b => b.text().includes(id))
+}
+
+function editing(component: VueWrapper) {
+  return component.find(`#model-name-${PROVIDER}`).exists()
+}
+
+function discovering(component: VueWrapper) {
+  return component.findAll('button').some(b => b.text() === 'Add Selected')
 }
 
 async function editModel(component: VueWrapper, id: string) {
@@ -146,12 +172,10 @@ async function settle() {
 
 async function click(component: VueWrapper, selector: string) {
   await component.find(selector).trigger('click')
-  await settle()
 }
 
 async function addSelected(component: VueWrapper) {
   await component.findAll('button').find(b => b.text() === 'Add Selected')!.trigger('click')
-  await settle()
 }
 
 describe('Settings LLM Providers: model changes go through the per-model routes (JF-721)', () => {
@@ -168,6 +192,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await editModel(component, 'kimi-k2.5')
     await component.find<HTMLInputElement>(`#model-name-${PROVIDER}`).setValue('Kimi K2.5 Turbo')
     await click(component, 'button[title="Save"]')
+    await until(() => lists(component, ['kimi-k2.5', 'glm-5']))
 
     expect(server.writes).toEqual([
       { method: 'PUT', url: '/api/providers/ollama-cloud/models/kimi-k2.5', body: { name: 'Kimi K2.5 Turbo' } },
@@ -183,6 +208,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
 
     await editModel(component, 'kimi-k2.5')
     await click(component, 'button[title="Save"]')
+    await settle()
 
     expect(server.writes).toEqual([])
     expect(component.find(`#model-name-${PROVIDER}`).exists()).toBe(false)
@@ -202,6 +228,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await component.find<HTMLInputElement>(`#model-price-in-${PROVIDER}`).setValue('-1')
     await component.find<HTMLInputElement>(`#model-cache-read-${PROVIDER}`).setValue('0.15')
     await click(component, 'button[title="Save"]')
+    await until(() => server.writes.length > 0 && !editing(component))
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/kimi-k2.5', body: {
       contextWindow: 1000000,
@@ -222,6 +249,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await editModel(component, 'kimi-k2.5')
     await component.find<HTMLInputElement>(`#model-thinking-${PROVIDER}`).setValue(false)
     await click(component, 'button[title="Save"]')
+    await until(() => server.writes.length > 0 && !editing(component))
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/kimi-k2.5', body: {
       supportsThinking: false,
@@ -238,6 +266,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await editModel(component, 'minimax/minimax-m4:floor')
     await component.find<HTMLInputElement>(`#model-maxtok-${PROVIDER}`).setValue('131072')
     await click(component, 'button[title="Save"]')
+    await until(() => server.writes.length > 0 && !editing(component))
 
     expect(server.writes).toEqual([{ method: 'PUT',
       url: '/api/providers/ollama-cloud/models/minimax/minimax-m4%3Afloor', body: { maxTokens: 131072 } }])
@@ -261,6 +290,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     await editModel(component, 'kimi-k2.5')
     await component.find<HTMLInputElement>(`#model-name-${PROVIDER}`).setValue('Kimi')
     await click(component, 'button[title="Save"]')
+    await until(() => hasError(component))
 
     expect(component.find('[data-testid="api-error"]').text()).toContain('Provider \'ollama-cloud\' lists no model \'kimi-k2.5\'')
     expect(component.find<HTMLInputElement>(`#model-name-${PROVIDER}`).element.value).toBe('Kimi')
@@ -272,11 +302,12 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     server.models.push({ ...GLM })
 
     await click(component, 'button[title="Add model"]')
+    await until(() => component.find(`#addmodel-id-${PROVIDER}`).exists())
     await component.find<HTMLInputElement>(`#addmodel-id-${PROVIDER}`).setValue('new-model-v1')
     await component.find<HTMLInputElement>(`#addmodel-name-${PROVIDER}`).setValue('New Model v1')
     const submit = component.findAll('button[title="Add model"]').find(b => b.attributes('disabled') === undefined)
     await submit!.trigger('click')
-    await settle()
+    await until(() => lists(component, ['kimi-k2.5', 'glm-5', 'new-model-v1']))
 
     expect(server.writes).toEqual([{ method: 'POST', url: '/api/providers/ollama-cloud/models', body: {
       id: 'new-model-v1',
@@ -307,6 +338,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
 
     await editModel(component, 'kimi-k2.5')
     await click(component, 'button[title="Delete model"]')
+    await until(() => lists(component, ['zeta-1', 'glm-5']))
 
     expect(server.writes).toEqual([{ method: 'DELETE', url: '/api/providers/ollama-cloud/models/kimi-k2.5' }])
     expect(listedIds(component)).toEqual(['zeta-1', 'glm-5'])
@@ -334,6 +366,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
 
     await editModel(component, 'kimi-k2.5')
     await click(component, 'button[title="Delete model"]')
+    await until(() => hasError(component) && component.find('[data-testid="model-references"]').exists())
 
     expect(server.writes).toEqual([{ method: 'DELETE', url: '/api/providers/ollama-cloud/models/kimi-k2.5' }])
     expect(component.find('[data-testid="api-error"]').text()).toContain(
@@ -358,8 +391,10 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
 
     await editModel(component, 'kimi-k2.5')
     await click(component, 'button[title="Delete model"]')
+    await until(() => component.findAll('[data-testid="model-references"] li').length === 1 && hasError(component))
     expect(component.findAll('[data-testid="model-references"] li')).toHaveLength(1)
     await click(component, 'button[title="Cancel"]')
+    await until(() => !component.find('[data-testid="model-references"]').exists() && !hasError(component))
 
     expect(component.find('[data-testid="model-references"]').exists()).toBe(false)
     expect(component.find('[data-testid="api-error"]').exists()).toBe(false)
@@ -376,16 +411,15 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
         supportsThinking: true, thinkingDetectedFromProvider: true, alwaysThinks: true,
         toolsDetectedFromProvider: true, supportsTools: false },
     ]
-    const component = await mountSuspended(Settings)
-    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-    await flushPromises()
-    await flushPromises()
+    const component = await openProviders()
     server.models.push({ ...GLM })
     await click(component, 'button[title="Discover models from provider"]')
+    await until(() => offers(component, 'deepseek/r1'))
     for (const id of ['qwen3.5', 'deepseek/r1']) {
       await component.findAll('button[type="button"]').find(b => b.text().includes(id))!.trigger('click')
     }
     await addSelected(component)
+    await until(() => server.writes.length >= 2 && !discovering(component))
 
     expect(server.writes).toEqual([
       { method: 'POST', url: '/api/providers/ollama-cloud/models', body: { id: 'qwen3.5', name: 'Qwen 3.5',
@@ -406,13 +440,12 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
         supportsThinking: true, thinkingDetectedFromProvider: true, thinkingLevels: ['low', 'high', 'xhigh'],
         promptPrice: -1, completionPrice: -1, cachedReadPrice: -1, cacheWritePrice: -1 },
     ]
-    const component = await mountSuspended(Settings)
-    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-    await flushPromises()
-    await flushPromises()
+    const component = await openProviders()
     await click(component, 'button[title="Discover models from provider"]')
+    await until(() => offers(component, 'qwen4-35b-a3b'))
     await component.findAll('button[type="button"]').find(b => b.text().includes('qwen4-35b-a3b'))!.trigger('click')
     await addSelected(component)
+    await until(() => server.writes.length > 0 && !discovering(component))
 
     expect(server.writes).toEqual([
       { method: 'POST', url: MODELS_URL, body: { id: 'qwen4-35b-a3b', name: 'qwen4-35b-a3b', contextWindow: 0,
@@ -426,11 +459,9 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     const server = serve([tuned], [tuned.id])
     server.discovered = [{ id: 'kimi-k2.5', name: 'Kimi K2.5', supportsThinking: true, thinkingDetectedFromProvider: true,
       thinkingLevels: ['low', 'high'] }]
-    const component = await mountSuspended(Settings)
-    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-    await flushPromises()
-    await flushPromises()
+    const component = await openProviders()
     await click(component, 'button[title="Discover models from provider"]')
+    await until(() => component.text().includes('All available models are already configured'))
 
     expect(component.findAll('button[type="button"]').some(b => b.text().includes('kimi-k2.5'))).toBe(false)
     expect(server.writes).toEqual([])
@@ -445,6 +476,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
       thinkingLevels: ['low', 'high', 'max'], promptPrice: -1, completionPrice: -1 }]
 
     await openModels()
+    await settle()
 
     expect(server.writes).toEqual([])
     expect(server.models).toEqual([qwen])
@@ -457,6 +489,8 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
       thinkingLevels: ['low', 'high'], promptPrice: 0, completionPrice: 0 }]
 
     await openModels()
+    await until(() => server.writes.length > 0)
+    await settle()
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/qwen4-35b-a3b',
       body: { promptPrice: 0, completionPrice: 0 } }])
@@ -470,6 +504,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     server.discovered = [{ id: tuned.id, ...reported }, { id: plain.id, ...reported }]
 
     await openModels()
+    await settle()
 
     expect(server.writes).toEqual([])
     expect(server.models).toEqual([tuned, plain])
@@ -482,11 +517,9 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
       { id: 'glm-5', name: 'GLM 5' },
       { id: 'llama-4', name: 'Llama 4' },
     ]
-    const component = await mountSuspended(Settings)
-    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-    await flushPromises()
-    await flushPromises()
+    const component = await openProviders()
     await click(component, 'button[title="Discover models from provider"]')
+    await until(() => offers(component, 'llama-4'))
     for (const id of ['qwen3.5', 'glm-5', 'llama-4']) {
       await component.findAll('button[type="button"]').find(b => b.text().includes(id))!.trigger('click')
     }
@@ -507,6 +540,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     })
     try {
       await addSelected(component)
+      await until(() => hasError(component) && component.text().includes('1 selected'))
     }
     finally {
       post()
@@ -529,6 +563,8 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     server.discovered = [{ id: 'kimi-k2.5', promptPrice: 1.5, completionPrice: 3, cachedReadPrice: 0.2, cacheWritePrice: -1 }]
 
     await openModels()
+    await until(() => server.writes.length > 0)
+    await settle()
 
     expect(server.writes).toEqual([{ method: 'PUT', url: '/api/providers/ollama-cloud/models/kimi-k2.5',
       body: { promptPrice: 1.5, completionPrice: 3 } }])
@@ -541,13 +577,11 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
       { id: 'kimi-k2.5', promptPrice: 1.5, completionPrice: 3 },
       { id: 'junk-1', promptPrice: 9, completionPrice: 9 },
     ]
-    const component = await mountSuspended(Settings)
-    ;(component.vm as unknown as { activeSectionId: string }).activeSectionId = 'providers'
-    await flushPromises()
-    await flushPromises()
+    const component = await openProviders()
     server.models = [{ id: 'kimi-k2.5', promptPrice: 1.5, completionPrice: 3 }]
 
     await click(component, 'button[title="Manage models"]')
+    await until(() => lists(component, ['kimi-k2.5']))
 
     expect(server.writes).toEqual([])
     expect(listedIds(component)).toEqual(['kimi-k2.5'])

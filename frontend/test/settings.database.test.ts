@@ -8,6 +8,7 @@ import { clearNuxtData } from '#app'
 import SettingsDatabasePanel from '~/components/settings/SettingsDatabasePanel.vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import { sectionGroups } from '~/components/settings/sections'
+import { until } from './until'
 
 /**
  * Settings → Database (JCLAW-1165). What is covered is the gate around each destructive
@@ -150,8 +151,17 @@ async function settle() {
 
 async function mount() {
   const c = await mountSuspended(Harness)
-  await settle()
+  await until(() => c.find('[data-testid="db-health"] dl').exists())
   return c
+}
+
+function dialogText() {
+  return document.querySelector('[role="dialog"]')?.textContent ?? ''
+}
+
+function statusText(c: Awaited<ReturnType<typeof mount>>) {
+  const line = c.find('[role="status"]')
+  return line.exists() ? line.text() : ''
 }
 
 beforeEach(() => {
@@ -203,7 +213,7 @@ describe('Settings → Database', () => {
   it('backs up on demand and reports the new file and its passed check', async () => {
     const c = await mount()
     await c.find('[data-testid="db-backup-now"]').trigger('click')
-    await settle()
+    await until(() => statusText(c).startsWith('Backed up to'))
     expect(posts.map(p => p.url)).toEqual(['/api/system/database/backups'])
     expect(c.find('[role="status"]').text())
       .toBe('Backed up to jclaw-20260909T140000Z.zip (59.1 MB). Checked: a copy of it kept a test write across a reopen.')
@@ -218,7 +228,7 @@ describe('Settings → Database', () => {
     }
     const c = await mount()
     await c.find('[data-testid="db-backup-now"]').trigger('click')
-    await settle()
+    await until(() => statusText(c).startsWith('Backed up to'))
     const line = c.find('[role="status"] span')
     expect(line.classes()).toContain('text-red-700')
     expect(line.text()).toBe('Backed up to jclaw-20260909T140000Z.check-failed.zip (59.1 MB), but it failed its check: a copy'
@@ -231,7 +241,7 @@ describe('Settings → Database', () => {
     backupAnswer = { ...passedBackup, check: 'NOT_RUN', checkDetail: 'the copy could not be unpacked: No space left on device' }
     const c = await mount()
     await c.find('[data-testid="db-backup-now"]').trigger('click')
-    await settle()
+    await until(() => statusText(c).startsWith('Backed up to'))
     expect(c.find('[role="status"]').text())
       .toBe('Backed up to jclaw-20260909T140000Z.zip (59.1 MB). Not checked: the copy could not be unpacked: No space left on device.')
   })
@@ -253,7 +263,7 @@ describe('Settings → Database', () => {
   it('confirms a restore by naming the backup, and a cancelled dialog issues no request', async () => {
     const c = await mount()
     await c.find('[data-testid="db-restore-jclaw-20260908T120000Z.zip"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('jclaw-20260908T120000Z.zip'))
     const dialog = document.querySelector('[role="dialog"]')
     expect(dialog?.textContent).toContain('jclaw-20260908T120000Z.zip')
     expect(dialog?.textContent).toContain('Everything written since then is lost')
@@ -262,9 +272,9 @@ describe('Settings → Database', () => {
     expect(posts).toEqual([])
 
     await c.find('[data-testid="db-restore-jclaw-20260908T120000Z.zip"]').trigger('click')
-    await settle()
+    await until(() => dialogButton('Restore') !== null)
     dialogButton('Restore')!.click()
-    await settle()
+    await until(() => posts.length > 0 && c.text().includes('Waiting for the backend to stop'))
     expect(posts).toEqual([{ url: '/api/system/database/restore?id=jclaw-20260908T120000Z.zip', body: {} }])
     expect(c.text()).toContain('Waiting for the backend to stop')
   })
@@ -298,10 +308,10 @@ describe('Settings → Database', () => {
     const c2 = await mount()
     expect(c2.find('[data-testid="db-clean"]').attributes('disabled')).toBeUndefined()
     await c2.find('[data-testid="db-clean"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('2 files'))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('2 files')
     dialogButton('Delete')!.click()
-    await settle()
+    await until(() => c2.text().includes('Removed 2 files; 310.9 MB reclaimed'))
     expect(posts.map(p => p.url)).toEqual(['/api/system/database/repair/clean'])
     expect(c2.text()).toContain('Removed 2 files; 310.9 MB reclaimed')
   })
@@ -313,7 +323,7 @@ describe('Settings → Database', () => {
     const input = c.find('input[aria-label="Backups to keep"]')
     await input.setValue('14')
     await input.trigger('keydown.enter')
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([{ url: '/api/config', body: { key: 'db.backup.retention', value: '14' } }])
   })
 })
@@ -343,12 +353,12 @@ describe('Settings → Database — the backup schedule', () => {
 
     await c.find('#db-schedule-time').setValue('04:15')
     await c.find('[data-testid="db-schedule-save"]').trigger('click')
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([{ url: '/api/config', body: { key: 'db.backup.schedule', value: '04:15' } }])
 
     posts = []
     await c.find('[data-testid="db-schedule-off"]').trigger('click')
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([{ url: 'DELETE /api/config/db.backup.schedule', body: null }])
   })
 
@@ -365,7 +375,7 @@ describe('Settings → Database — the backup schedule', () => {
       const c = await mount()
 
       await c.find('[data-testid="db-schedule-off"]').trigger('click')
-      await settle()
+      await until(() => c.text().includes('/api/config/db.backup.schedule'))
 
       expect(c.text()).toContain('/api/config/db.backup.schedule')
       expect((c.find('#db-schedule-time').element as HTMLInputElement).value).toBe('03:30')
@@ -480,10 +490,10 @@ describe('Settings → Database — the credentials\' old copies (JCLAW-1455)', 
     expect(c.find('[data-testid="db-compaction-reason"]').text()).toContain('still holds the plaintext')
 
     await c.find('[data-testid="db-compact"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('row for row'))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('row for row')
     dialogButton('Compact')!.click()
-    await settle()
+    await until(() => posts.length > 0 && c.text().includes('Waiting for the backend to stop'))
     expect(posts).toEqual([{ url: '/api/system/database/compact', body: {} }])
     expect(c.text()).toContain('Waiting for the backend to stop')
   })
@@ -509,10 +519,10 @@ describe('Settings → Database — the credentials\' old copies (JCLAW-1455)', 
     expect(c.find('[data-testid="db-unencrypted"]').text()).toContain('the upgrade kept')
 
     await c.find('[data-testid="db-delete-unencrypted"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('jclaw-0.19.40-20261015T000000Z.mv.db'))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('jclaw-0.19.40-20261015T000000Z.mv.db')
     dialogButton('Delete')!.click()
-    await settle()
+    await until(() => c.text().includes('Deleted 2 unencrypted backups.'))
     expect(posts.map(p => p.url)).toEqual(unencryptedIds.map(id => `DELETE ${id}`))
     expect(c.text()).toContain('Deleted 2 unencrypted backups.')
   })
@@ -560,11 +570,11 @@ describe('Settings → Database — what a compaction would free (JF-495)', () =
       .toBe('Compaction would free about 1.3 GB of the 1.6 GB file (79%).')
 
     await c.find('[data-testid="db-compact"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('Rewrites the data file with only its live data, freeing about 1.3 GB.'))
     expect(document.querySelector('[role="dialog"]')?.textContent)
       .toContain('Rewrites the data file with only its live data, freeing about 1.3 GB.')
     dialogButton('Compact')!.click()
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([{ url: '/api/system/database/compact', body: {} }])
   })
 
@@ -589,7 +599,7 @@ describe('Settings → Database — what a compaction would free (JF-495)', () =
     expect(reason).toContain('Compaction would free about 1.3 GB of the 1.6 GB file (79%).')
 
     await c.find('[data-testid="db-compact"]').trigger('click')
-    await settle()
+    await until(() => dialogText().includes('Rewrites the data file'))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'Rewrites the data file with only its live data, freeing about 1.3 GB and removing the old copies of the stored credentials.')
   })
@@ -605,7 +615,7 @@ describe('Settings → Database — what a compaction would free (JF-495)', () =
     await percent.setValue('40')
     await mb.setValue('250')
     await mb.trigger('keydown.enter')
-    await settle()
+    await until(() => posts.length >= 2)
     expect(posts).toEqual([
       { url: '/api/config', body: { key: 'db.compaction.flagAtPercent', value: '40' } },
       { url: '/api/config', body: { key: 'db.compaction.flagAtMb', value: '250' } },
@@ -619,7 +629,7 @@ describe('Settings → Database — what a compaction would free (JF-495)', () =
     const mb = c.find('input[aria-label="Least a compaction must free to flag it, in MB"]')
     await mb.setValue('0')
     await mb.trigger('keydown.enter')
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([{ url: '/api/config', body: { key: 'db.compaction.flagAtMb', value: '0' } }])
   })
 
@@ -658,8 +668,9 @@ describe('Settings → Database — a config save that fails', () => {
     const input = c.find('input[aria-label="Backups to keep"]')
     await input.setValue('14')
     await input.trigger('keydown.enter')
-    await settle()
   }
+
+  const failed = (c: Awaited<ReturnType<typeof mount>>) => c.find('[role="status"] .text-red-700').exists()
 
   const failureText = (c: Awaited<ReturnType<typeof mount>>) =>
     c.find('[role="status"] .text-red-700').text()
@@ -668,6 +679,7 @@ describe('Settings → Database — a config save that fails', () => {
     unreachable.add('/api/config')
     const c = await mount()
     await saveRetention(c)
+    await until(() => failed(c))
 
     const shown = failureText(c)
     expect(shown).toContain('/api/config')
@@ -685,6 +697,7 @@ describe('Settings → Database — a config save that fails', () => {
     })
     const c = await mount()
     await saveRetention(c)
+    await until(() => failed(c))
 
     const shown = failureText(c)
     expect(shown).toContain('/api/config')
@@ -702,6 +715,7 @@ describe('Settings → Database — a config save that fails', () => {
     })
     const c = await mount()
     await saveRetention(c)
+    await until(() => failed(c))
 
     expect(failureText(c)).toBe('Retention must be between 1 and 365.')
   })

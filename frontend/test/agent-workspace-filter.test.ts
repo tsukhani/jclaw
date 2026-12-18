@@ -3,10 +3,12 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { getQuery, setResponseStatus } from 'h3'
+import { isDeepStrictEqual } from 'node:util'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 import { formatSize } from '~/utils/format'
 import { isTextFile, workspaceEntryStyle } from '~/utils/workspace-files'
+import { until } from './until'
 
 /**
  * The filter bar asks the server for the entries whose names match anywhere in the workspace
@@ -39,7 +41,6 @@ async function settle() {
 async function typeFilter(component: VueWrapper, text: string) {
   await component.find('[data-testid="workspace-filter"]').setValue(text)
   vi.advanceTimersByTime(400)
-  await settle()
 }
 
 function found(entries: WorkspaceEntry[], matches: number, shown = matches): WorkspaceMatches {
@@ -66,6 +67,18 @@ function deferred<T>() {
 function rowPaths(component: VueWrapper) {
   return component.findAll('[data-testid^="ws-row-"]').map(r => r.attributes('data-testid')!.replace('ws-row-', ''))
 }
+
+function shows(component: VueWrapper, paths: string[]) {
+  return isDeepStrictEqual(rowPaths(component), paths)
+}
+
+function emptyText(component: VueWrapper) {
+  const empty = component.find('[data-testid="workspace-empty"]')
+  return empty.exists() ? empty.text() : null
+}
+
+const TREE = ['docs', 'archive.zip', 'notes.md', 'SOUL.md']
+const GUIDE_ROWS = ['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md']
 
 describe('workspace entry style', () => {
   it('reads text files by extension or well-known name, case-insensitively', () => {
@@ -104,7 +117,7 @@ describe('AgentWorkspaceManager filter and colours', () => {
 
   it('colours folders, text files and binaries differently, with a distinct icon per kind', async () => {
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 31 } })
-    await settle()
+    await until(() => component.find('[data-testid="ws-row-docs"] [data-kind="dir"]').exists())
 
     const folder = component.find('[data-testid="ws-row-docs"] [data-kind="dir"]')
     const text = component.find('[data-testid="ws-row-notes.md"] [data-kind="text"]')
@@ -119,32 +132,35 @@ describe('AgentWorkspaceManager filter and colours', () => {
 
   it('shows the server\'s matches under their folders, opened, and the tree again once cleared', async () => {
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 31 } })
-    await settle()
-    expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    await until(() => shows(component, TREE))
+    expect(rowPaths(component)).toEqual(TREE)
 
     await typeFilter(component, 'guide')
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
+    await until(() => shows(component, GUIDE_ROWS))
+    expect(rowPaths(component)).toEqual(GUIDE_ROWS)
     expect(component.find('[data-testid="ws-row-docs"] button').attributes('aria-expanded')).toBe('true')
     expect(component.find('[data-testid="ws-size-docs"]').text()).toBe(formatSize(30))
 
     await typeFilter(component, ' ZIP ')
+    await until(() => shows(component, ['archive.zip']))
     expect(rowPaths(component)).toEqual(['archive.zip'])
 
     await typeFilter(component, 'nothing-here')
+    await until(() => emptyText(component) === 'Nothing matches the filter.')
     expect(rowPaths(component)).toEqual([])
     expect(component.find('[data-testid="workspace-empty"]').text()).toBe('Nothing matches the filter.')
     expect(queries).toEqual(['guide', 'zip', 'nothing-here'])
 
     await component.find('[data-testid="workspace-filter-clear"]').trigger('click')
-    await settle()
-    expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    await until(() => shows(component, TREE))
+    expect(rowPaths(component)).toEqual(TREE)
     expect(queries).toHaveLength(3)
     component.unmount()
   })
 
   it('asks the server once for a burst of keystrokes', async () => {
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 31 } })
-    await settle()
+    await until(() => shows(component, TREE))
     const input = component.find('[data-testid="workspace-filter"]')
     await input.setValue('g')
     await input.setValue('gu')
@@ -152,12 +168,12 @@ describe('AgentWorkspaceManager filter and colours', () => {
     vi.advanceTimersByTime(250)
     await settle()
     expect(queries).toEqual([])
-    expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    expect(rowPaths(component)).toEqual(TREE)
 
     vi.advanceTimersByTime(100)
-    await settle()
+    await until(() => shows(component, GUIDE_ROWS))
     expect(queries).toEqual(['gui'])
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
+    expect(rowPaths(component)).toEqual(GUIDE_ROWS)
     component.unmount()
   })
 
@@ -165,15 +181,16 @@ describe('AgentWorkspaceManager filter and colours', () => {
     const reply = deferred<WorkspaceMatches>()
     registerEndpoint('/api/agents/33/workspace-tree', event => typeof getQuery(event).q === 'string' ? reply.promise : LISTING)
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 33 } })
-    await settle()
+    await until(() => shows(component, TREE))
 
     await typeFilter(component, 'guide')
+    await until(() => emptyText(component) === 'Searching…')
     expect(rowPaths(component)).toEqual([])
     expect(component.find('[data-testid="workspace-empty"]').text()).toBe('Searching…')
 
     reply.resolve(GUIDE)
-    await settle()
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
+    await until(() => shows(component, GUIDE_ROWS))
+    expect(rowPaths(component)).toEqual(GUIDE_ROWS)
     component.unmount()
   })
 
@@ -185,10 +202,12 @@ describe('AgentWorkspaceManager filter and colours', () => {
       return typeof q === 'string' ? SEARCHES[q] : LISTING
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 34 } })
-    await settle()
+    await until(() => shows(component, TREE))
 
     await typeFilter(component, 'guide')
+    await until(() => emptyText(component) === 'Searching…')
     await typeFilter(component, 'zip')
+    await until(() => shows(component, ['archive.zip']))
     expect(rowPaths(component)).toEqual(['archive.zip'])
 
     slow.resolve(GUIDE)
@@ -204,16 +223,17 @@ describe('AgentWorkspaceManager filter and colours', () => {
       return { type: 'error', code: 'internal_error', message: 'Could not read the workspace: denied' }
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 35 } })
-    await settle()
+    await until(() => shows(component, TREE))
 
     await typeFilter(component, 'guide')
+    await until(() => component.find('[data-testid="api-error"]').exists())
     expect(component.find('[data-testid="api-error"]').text()).toContain('Could not read the workspace: denied')
     expect(component.find('[data-testid="workspace-empty"]').exists()).toBe(false)
 
     await component.find('[data-testid="workspace-filter-clear"]').trigger('click')
-    await settle()
+    await until(() => !component.find('[data-testid="api-error"]').exists() && shows(component, TREE))
     expect(component.find('[data-testid="api-error"]').exists()).toBe(false)
-    expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    expect(rowPaths(component)).toEqual(TREE)
     component.unmount()
   })
 
@@ -221,9 +241,10 @@ describe('AgentWorkspaceManager filter and colours', () => {
     const two = found([file('a.log'), file('b.log')], 1500, 2)
     registerEndpoint('/api/agents/36/workspace-tree', event => typeof getQuery(event).q === 'string' ? two : LISTING)
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 36 } })
-    await settle()
+    await until(() => shows(component, TREE))
 
     await typeFilter(component, 'log')
+    await until(() => shows(component, ['a.log', 'b.log']))
 
     expect(rowPaths(component)).toEqual(['a.log', 'b.log'])
     expect(component.find('[data-testid="workspace-row-cap"]').text())
@@ -239,7 +260,7 @@ describe('AgentWorkspaceManager filter and colours', () => {
     const narrowed = found(many.entries.filter(entry => entry.name.includes('bulk-09')), 100)
     registerEndpoint('/api/agents/32/workspace-tree', event => typeof getQuery(event).q === 'string' ? narrowed : many)
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 32 } })
-    await settle()
+    await until(() => rowPaths(component).length === 1000)
     expect(rowPaths(component)).toHaveLength(1000)
     expect(component.find('[data-testid="workspace-row-cap"]').text())
       .toBe('Showing the first 1,000 of 1,500 rows. Collapse folders or use the filter to see the rest.')
@@ -250,6 +271,7 @@ describe('AgentWorkspaceManager filter and colours', () => {
     expect(scroll.find('[data-testid="workspace-row-cap"]').exists()).toBe(false)
 
     await typeFilter(component, 'bulk-09')
+    await until(() => rowPaths(component).length === 100)
     expect(rowPaths(component)).toHaveLength(100)
     expect(component.find('[data-testid="workspace-row-cap"]').exists()).toBe(false)
     component.unmount()

@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import type { H3Event } from 'h3'
 import { getQuery } from 'h3'
 import ScrapeJobDetail from '~/pages/scrapes/[id].vue'
 import type { ScrapeJob, ScrapeJobPage, ScrapeJobState } from '~/types/api'
+import { until } from './until'
 
 /** JCLAW-1273: a scrape job's detail view — its pages by cursor, the viewer, and what its state says. */
 
@@ -31,6 +32,15 @@ function page(index: number, extra: Partial<ScrapeJobPage> = {}): ScrapeJobPage 
 
 async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
+}
+
+function textOf(view: VueWrapper, selector: string) {
+  const found = view.find(selector)
+  return found.exists() ? found.text() : ''
+}
+
+function pageRows(view: VueWrapper) {
+  return view.findAll('[data-testid^="scrape-page-"]').length
 }
 
 beforeEach(() => {
@@ -59,11 +69,11 @@ describe('Scrape job detail', () => {
     })
 
     const view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => pageRows(view) === 2)
     expect(view.findAll('[data-testid^="scrape-page-"]')).toHaveLength(2)
 
     vi.advanceTimersByTime(3000)
-    await settle()
+    await until(() => pageRows(view) === 3 && textOf(view, '[data-testid="scrape-job-header"]').includes('Finished'))
     expect(cursors).toEqual([0, 2])
     expect(view.findAll('[data-testid^="scrape-page-"]')).toHaveLength(3)
 
@@ -86,7 +96,7 @@ describe('Scrape job detail', () => {
     })
 
     const view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => pageRows(view) === 250)
 
     expect(requests).toEqual(['0/200', '200/200'])
     expect(view.findAll('[data-testid^="scrape-page-"]')).toHaveLength(250)
@@ -99,13 +109,13 @@ describe('Scrape job detail', () => {
     registerEndpoint('/api/scrape-jobs/7/pages/101/content', () => ({ id: 101, url: 'https://docs.example.test/p1', format: 'markdown', content: '# Install\n\nRun the thing.' }))
 
     const view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => textOf(view, '[data-testid="scrape-page-2"]').includes('Blocked (TURNSTILE)'))
     const blocked = view.find('[data-testid="scrape-page-2"]')
     expect(blocked.text()).toContain('Blocked (TURNSTILE)')
     expect(blocked.attributes('disabled')).toBeDefined()
 
     await view.find('[data-testid="scrape-page-1"]').trigger('click')
-    await settle()
+    await until(() => view.find('[data-testid="scrape-page-markdown"]').exists() && view.find('[data-testid="scrape-page-markdown"]').html().includes('<h3>Install</h3>'))
 
     expect(view.find('[data-testid="scrape-page-markdown"]').html()).toContain('<h3>Install</h3>')
     expect(view.find('a[download]').exists()).toBe(false)
@@ -117,7 +127,7 @@ describe('Scrape job detail', () => {
     registerEndpoint('/api/scrape-jobs/7/pages', () => [page(1)])
     registerEndpoint('/api/scrape-jobs/7', () => job('PAUSED'))
     let view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => textOf(view, '[data-testid="scrape-job-header"]').includes('Paused. Resuming continues from the 2 pages it has.'))
     expect(view.find('[data-testid="scrape-job-header"]').text()).toContain('Paused. Resuming continues from the 2 pages it has.')
     expect(view.text()).not.toContain('Failed')
     view.unmount()
@@ -126,7 +136,7 @@ describe('Scrape job detail', () => {
     registerEndpoint('/api/scrape-jobs/8/pages', () => [page(1)])
     registerEndpoint('/api/scrape-jobs/8', () => job('INTERRUPTED', { id: 8, interruptions: 3 }))
     view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => textOf(view, '[data-testid="scrape-job-header"]').includes('Interrupted'))
     const header = view.find('[data-testid="scrape-job-header"]').text()
     expect(header).toContain('Interrupted')
     expect(header).toContain('Restarts of JClaw stopped this scrape 3 times')
@@ -151,7 +161,7 @@ describe('Scrape job detail', () => {
       registerEndpoint('/api/scrape-jobs/7/pages', () => [])
       registerEndpoint('/api/scrape-jobs/7', () => job('SUCCEEDED', { egress }))
       const view = await mountSuspended(ScrapeJobDetail)
-      await settle()
+      await until(() => textOf(view, '[data-testid="scrape-proxy"]') === expected)
       expect(view.find('[data-testid="scrape-proxy"]').text()).toBe(expected)
       view.unmount()
     }
@@ -163,7 +173,7 @@ describe('Scrape job detail', () => {
     registerEndpoint('/api/scrape-jobs/9', () => job('SUCCEEDED', { id: 9, interruptions: 1, stopReason: 'page budget (500) reached', combinedFile: 'scrapes/9/combined.md' }))
 
     const view = await mountSuspended(ScrapeJobDetail)
-    await settle()
+    await until(() => textOf(view, '[data-testid="scrape-job-header"]').includes('Finished'))
 
     const header = view.find('[data-testid="scrape-job-header"]').text()
     expect(header).toContain('Finished')

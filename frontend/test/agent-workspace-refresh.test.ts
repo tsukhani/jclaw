@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { createError } from 'h3'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceListing } from '~/types/api'
+import { until } from './until'
 
 /**
  * The workspace tree refreshes on its own.
@@ -43,6 +44,15 @@ async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
 }
 
+function hasRow(component: VueWrapper, name: string) {
+  return component.find(`[data-testid="ws-row-${name}"]`).exists()
+}
+
+function totalText(component: VueWrapper) {
+  const total = component.find('[data-testid="workspace-total"]')
+  return total.exists() ? total.text() : null
+}
+
 function defineVisibility(state: 'visible' | 'hidden') {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
 }
@@ -72,12 +82,12 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     })
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 21 } })
-    await settle()
+    await until(() => totalText(component) === 'Total 1.0 KB')
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(false)
     expect(component.find('[data-testid="workspace-total"]').text()).toBe('Total 1.0 KB')
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => hasRow(component, 'report.pdf'))
 
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(true)
     expect(component.find('[data-testid="workspace-total"]').text()).toBe('Total 2.0 KB')
@@ -92,7 +102,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     })
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 22 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     expect(calls).toBe(1)
 
     setVisibility('hidden')
@@ -101,11 +111,11 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     expect(calls).toBe(1)
 
     setVisibility('visible')
-    await settle()
+    await until(() => calls >= 2)
     expect(calls).toBe(2)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => calls >= 3)
     expect(calls).toBe(3)
     component.unmount()
   })
@@ -118,7 +128,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     })
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 23 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     expect(calls).toBe(1)
 
     component.unmount()
@@ -137,13 +147,13 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     })
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 24 } })
-    await settle()
+    await until(() => seen >= 1)
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => seen >= 2)
     expect(seen).toBe(2)
 
     newer.resolve(listingOf('notes.md', 'report.pdf'))
-    await settle()
+    await until(() => totalText(component) === 'Total 2.0 KB')
     expect(component.find('[data-testid="workspace-total"]').text()).toBe('Total 2.0 KB')
 
     older.resolve(listingOf('notes.md'))
@@ -162,10 +172,11 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     })
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 26 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     expect(component.find('[data-testid="ws-row-notes.md"]').exists()).toBe(true)
 
     vi.advanceTimersByTime(REFRESH_MS)
+    await until(() => seen >= 2)
     await settle()
     // ofetch retries a GET once on a 500, so the poll costs two requests here, not one.
     expect(seen).toBeGreaterThanOrEqual(2)
@@ -179,7 +190,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     registerEndpoint('/api/agents/25/workspace-tree', () => listingOf('notes.md'))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 25 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
 
     vi.advanceTimersByTime(REFRESH_MS)
     expect(component.text()).not.toContain('Loading…')
@@ -195,7 +206,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
       return calls === 1 ? listingOf('notes.md') : listingOf('notes.md', 'report.pdf')
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 62 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     const list = component.find('[data-testid="workspace-scroll"]')
 
     await list.trigger('pointerenter')
@@ -205,7 +216,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(false)
 
     await list.trigger('pointerleave')
-    await settle()
+    await until(() => hasRow(component, 'report.pdf'))
     expect(calls).toBe(2)
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(true)
     component.unmount()
@@ -218,7 +229,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
       return listingOf('notes.md', 'report.pdf')
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 63 }, attachTo: document.body })
-    await settle()
+    await until(() => hasRow(component, 'report.pdf'))
     const notesLink = component.find('[data-testid="ws-download-notes.md"]').element as HTMLElement
     const reportLink = component.find('[data-testid="ws-download-report.pdf"]').element as HTMLElement
 
@@ -229,7 +240,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     expect(calls).toBe(1)
 
     reportLink.blur()
-    await settle()
+    await until(() => calls >= 2)
     expect(calls).toBe(2)
     component.unmount()
   })
@@ -241,7 +252,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
       return listingOf('notes.md', 'report.pdf')
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 65 }, attachTo: document.body })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     const list = component.find('[data-testid="workspace-scroll"]')
     const link = component.find('[data-testid="ws-download-notes.md"]').element as HTMLElement
     // jsdom matches :focus-visible on any focus; a browser does not on the focus a mouse click gives.
@@ -251,11 +262,11 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     await list.trigger('pointerenter')
     link.focus()
     await list.trigger('pointerleave')
-    await settle()
+    await until(() => calls >= 2)
     expect(calls).toBe(2)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => calls >= 3)
     expect(calls).toBe(3)
     component.unmount()
   })
@@ -269,9 +280,9 @@ describe('AgentWorkspaceManager auto-refresh', () => {
       return seen === 2 ? inFlight.promise : listingOf('notes.md', 'report.pdf', 'later.txt')
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 64 } })
-    await settle()
+    await until(() => hasRow(component, 'notes.md'))
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => seen >= 2)
     expect(seen).toBe(2)
 
     const list = component.find('[data-testid="workspace-scroll"]')
@@ -281,7 +292,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(false)
 
     await list.trigger('pointerleave')
-    await settle()
+    await until(() => hasRow(component, 'later.txt'))
     expect(seen).toBe(3)
     expect(component.find('[data-testid="ws-row-later.txt"]').exists()).toBe(true)
     component.unmount()

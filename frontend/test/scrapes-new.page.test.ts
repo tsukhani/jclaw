@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mountSuspended, mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
 import NewScrape from '~/pages/scrapes/new.vue'
+import { until } from './until'
 
 /**
  * JCLAW-1273: the New scrape form — what it starts from, the agent ceilings it shows but does not
@@ -11,10 +11,6 @@ import NewScrape from '~/pages/scrapes/new.vue'
 
 const { navigateToMock } = vi.hoisted(() => ({ navigateToMock: vi.fn().mockResolvedValue(undefined) }))
 mockNuxtImport('navigateTo', () => navigateToMock)
-
-async function settle() {
-  for (let i = 0; i < 4; i++) await flushPromises()
-}
 
 function config(entries: Record<string, string>) {
   registerEndpoint('/api/config', () => ({ entries: Object.entries(entries).map(([key, value]) => ({ key, value, updatedAt: '2026-09-22T10:00:00Z' })) }))
@@ -34,7 +30,7 @@ describe('New scrape form', () => {
     config({ 'web_scrape.job.max-pages': '300', 'web_scrape.language': 'ja', 'web_scrape.respect-robots': 'false' })
 
     const form = await mountSuspended(NewScrape)
-    await settle()
+    await until(() => form.find('#scrape-maxPages').exists() && (form.find('#scrape-maxPages').element as HTMLInputElement).value === '300')
 
     expect((form.find('#scrape-maxPages').element as HTMLInputElement).value).toBe('300')
     expect((form.find('#scrape-maxDepth').element as HTMLInputElement).value).toBe('2')
@@ -61,7 +57,7 @@ describe('New scrape form', () => {
     } })
 
     const form = await mountSuspended(NewScrape)
-    await settle()
+    await until(() => form.find('#scrape-url').exists())
     expect(form.text().toLowerCase()).not.toContain('proxy url')
     expect(form.find('input[id*="concurrency"]').exists()).toBe(false)
 
@@ -69,7 +65,7 @@ describe('New scrape form', () => {
     await form.find('#scrape-maxPages').setValue(2000)
     await form.find('#scrape-agent').setValue('2')
     await form.find('form').trigger('submit')
-    await settle()
+    await until(() => navigateToMock.mock.calls.length > 0)
 
     expect(sent).toMatchObject({ url: 'https://docs.example.test/', maxPages: 2000, agentId: 2, format: 'markdown' })
     expect(Object.keys(sent ?? {}).some(key => /proxy|concurrency/i.test(key))).toBe(false)
@@ -86,14 +82,14 @@ describe('New scrape form', () => {
     } })
 
     const form = await mountSuspended(NewScrape)
-    await settle()
+    await until(() => form.find('#scrape-url').exists())
     await form.find('#scrape-url').setValue('https://shop.example.test/')
     await form.findAll('button').find(b => b.text() === 'Add field')!.trigger('click')
     const [name, selector] = form.findAll('input[aria-label$="field 1"]')
     await name!.setValue('price')
     await selector!.setValue('div[[')
     await form.find('form').trigger('submit')
-    await settle()
+    await until(() => form.find('[data-testid="scrape-extract-error"]').exists())
 
     expect(form.find('[data-testid="scrape-extract-error"]').text()).toContain('extract field \'price\'')
     expect(selector!.attributes('aria-invalid')).toBe('true')
@@ -105,7 +101,8 @@ describe('New scrape form', () => {
     config({})
 
     const form = await mountSuspended(NewScrape)
-    await settle()
+    const start = () => form.findAll('button').find(b => b.text() === 'Start scrape')
+    await until(() => start()?.attributes('disabled') !== undefined)
 
     expect(form.findAll('button').find(b => b.text() === 'Start scrape')!.attributes('disabled')).toBeDefined()
     form.unmount()

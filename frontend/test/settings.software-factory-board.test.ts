@@ -10,6 +10,7 @@ import {
   boardGroups, elapsed, groupStories, mergedLabel, outsideBadge, outsideDetail, outsideSpoken, storyDetail, treeGutter, treeStem,
   waitingRows, type BoardBlocker, type BoardStory, type OutsideStoryRow, type StatusView, type StoryRow,
 } from '~/components/settings/factory-board'
+import { until } from './until'
 
 /**
  * The Software Factory panel past Setup (JCLAW-1394): status strip and its confirmations, the
@@ -167,11 +168,39 @@ function closePeek() {
 // Unmounted after each test: a live panel keeps its status interval and visibility listener.
 let mounted: Array<{ unmount: () => void }> = []
 
-async function mount() {
+type Mounted = Awaited<ReturnType<typeof mountSuspended<typeof Harness>>>
+
+function statusSettled(c: Mounted) {
+  const pending = c.find('[data-testid="factory-status-pending"]')
+  return !pending.exists() || pending.text() !== 'Loading…'
+}
+
+async function mount(ready: (c: Mounted) => boolean = statusSettled) {
   const c = await mountSuspended(Harness)
   mounted.push(c)
-  await settle()
+  await until(() => ready(c))
   return c
+}
+
+function dialogText() {
+  return document.querySelector('[role="dialog"]')?.textContent ?? ''
+}
+
+function logText() {
+  return peek('factory-log-text')?.textContent ?? null
+}
+
+function viewText() {
+  return peek('factory-story-view')?.textContent ?? ''
+}
+
+function textOf(c: Mounted, selector: string) {
+  const found = c.find(selector)
+  return found.exists() ? found.text() : ''
+}
+
+function settingsLoaded(c: Mounted) {
+  return c.find('[data-testid="factory-setting-FACTORY_CPUS"]').exists()
 }
 
 function setVisibility(state: 'visible' | 'hidden') {
@@ -427,7 +456,7 @@ describe('Settings — Software Factory panel', () => {
     expect(c.findAll('[aria-pressed="true"]')).toHaveLength(0)
 
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 1')
     expect(peek('factory-log-text')!.textContent).toBe('tail 1')
   })
 
@@ -478,6 +507,7 @@ describe('Settings — Software Factory panel', () => {
 
     const before = statusGets
     await vi.advanceTimersByTimeAsync(5_000)
+    await until(() => statusGets > before)
     await settle()
     expect(statusGets).toBeGreaterThan(before)
     expect(c.find('[data-testid="factory-story-JCLAW-6"]').exists()).toBe(false)
@@ -500,7 +530,7 @@ describe('Settings — Software Factory panel', () => {
   ])('%s asks first: cancel sends nothing, confirm posts', async (testid, confirmLabel, path, warning) => {
     const c = await mount()
     await c.find(`[data-testid="${testid}"]`).trigger('click')
-    await settle()
+    await until(() => dialogText().includes(warning))
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(warning)
     dialogButton('Cancel')!.click()
     await settle()
@@ -508,9 +538,9 @@ describe('Settings — Software Factory panel', () => {
 
     const before = statusGets
     await c.find(`[data-testid="${testid}"]`).trigger('click')
-    await settle()
+    await until(() => dialogButton(confirmLabel) !== null)
     dialogButton(confirmLabel)!.click()
-    await settle()
+    await until(() => posts.length > 0)
     expect(posts).toEqual([path])
     await vi.waitFor(() => expect(statusGets).toBeGreaterThan(before))
   })
@@ -518,9 +548,9 @@ describe('Settings — Software Factory panel', () => {
   it('shows the message and output tail of a failed control action', async () => {
     const c = await mount()
     await c.find('[data-testid="factory-harness-stop"]').trigger('click')
-    await settle()
+    await until(() => dialogButton('Stop') !== null)
     dialogButton('Stop')!.click()
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-action-result"]').includes('Harness stop failed.'))
     const result = c.find('[data-testid="factory-action-result"]')
     expect(result.text()).toContain('Harness stop failed.')
     expect(result.text()).toContain('launchctl: no such service')
@@ -531,9 +561,9 @@ describe('Settings — Software Factory panel', () => {
     const c = await mount()
     expect(c.find('[data-testid="factory-gateway"]').text()).toContain('paused')
     await c.find('[data-testid="factory-harness-start"]').trigger('click')
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-action-result"] [role="status"]') === 'Done.')
     await c.find('[data-testid="factory-gateway-resume"]').trigger('click')
-    await settle()
+    await until(() => c.text().includes('Done: gateway/resume.'))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(posts).toEqual(['harness/start', 'gateway/resume'])
     expect(c.text()).toContain('Done: gateway/resume.')
@@ -543,7 +573,7 @@ describe('Settings — Software Factory panel', () => {
     status = installed({ harness: { state: 'stopped', pid: null } })
     const c = await mount()
     await c.find('[data-testid="factory-harness-start"]').trigger('click')
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-action-result"] [role="status"]') === 'Done.')
     expect(c.find('[data-testid="factory-action-result"] [role="status"]').text()).toBe('Done.')
   })
 
@@ -556,7 +586,7 @@ describe('Settings — Software Factory panel', () => {
   })
 
   it('validates settings, accepting 1 beside 0, and PUTs only the changed keys as strings', async () => {
-    const c = await mount()
+    const c = await mount(c => statusSettled(c) && settingsLoaded(c))
     expect(c.find('[data-testid="factory-settings"]').text()).toContain('Changes apply once the factory is idle.')
     const save = c.find('[data-testid="factory-settings-save"]')
     const cpus = c.find('[data-testid="factory-setting-FACTORY_CPUS"]')
@@ -591,7 +621,7 @@ describe('Settings — Software Factory panel', () => {
     const c = await mount()
     expect(sheet()).toBeNull()
     await c.find('[data-testid="factory-story-JCLAW-3"]').trigger('click')
-    await settle()
+    await until(() => peek('factory-story-view') !== null)
     expect(c.find('[data-testid="factory-story-JCLAW-3"]').attributes('aria-pressed')).toBe('true')
     expect(c.find('[data-testid="factory-story-view"]').exists()).toBe(false)
     expect(peek('factory-story-view')).not.toBeNull()
@@ -603,7 +633,7 @@ describe('Settings — Software Factory panel', () => {
   it('shows No logs yet without a request for a story with no logs', async () => {
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-3"]').trigger('click')
-    await settle()
+    await until(() => viewText().includes('No logs yet.'))
     expect(peek('factory-story-view')!.textContent).toContain('No logs yet.')
     expect(logGets).toBe(0)
   })
@@ -612,7 +642,7 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 1')
     expect([...sheet()!.querySelectorAll('[data-testid^="factory-log-tab-"]')].map(t => t.textContent!.trim()))
       .toEqual(['JCLAW-2.log', 'JCLAW-2-review.log'])
     expect(peek('factory-log-tab-JCLAW-2.log')!.getAttribute('aria-pressed')).toBe('true')
@@ -620,13 +650,13 @@ describe('Settings — Software Factory panel', () => {
     expect(peek('factory-log-text')!.textContent).toBe('tail 1')
 
     await vi.advanceTimersByTimeAsync(3_000)
-    await settle()
+    await until(() => logText() === 'tail 2')
     expect(logGets).toBe(2)
     expect(peek('factory-log-text')!.textContent).toBe('tail 2')
 
     status = installed({ board: { ...installed().board!, stories: stories().map(s => s.key === 'JCLAW-2' ? { ...s, state: 'review' as const } : s) } })
     await vi.advanceTimersByTimeAsync(2_000)
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-group-review"]').includes('JCLAW-2'))
     expect(c.find('[data-testid="factory-group-review"]').text()).toContain('JCLAW-2')
     await vi.advanceTimersByTimeAsync(10_000)
     await settle()
@@ -639,7 +669,7 @@ describe('Settings — Software Factory panel', () => {
     await mount()
     const afterMount = statusGets
     await vi.advanceTimersByTimeAsync(5_000)
-    await settle()
+    await until(() => statusGets >= afterMount + 1)
     expect(statusGets).toBe(afterMount + 1)
 
     setVisibility('hidden')
@@ -648,24 +678,24 @@ describe('Settings — Software Factory panel', () => {
     expect(statusGets).toBe(afterMount + 1)
 
     setVisibility('visible')
-    await settle()
+    await until(() => statusGets >= afterMount + 2)
     expect(statusGets).toBe(afterMount + 2)
     await vi.advanceTimersByTimeAsync(5_000)
-    await settle()
+    await until(() => statusGets >= afterMount + 3)
     expect(statusGets).toBe(afterMount + 3)
   })
 
   it('shows Setup and a loading line until the status arrives, with no strip, form or board', async () => {
     let open!: () => void
     statusGate = new Promise(r => (open = r))
-    const c = await mount()
+    const c = await mount(() => statusGets > 0)
     expect(c.find('[data-testid="factory-status-pending"]').text()).toBe('Loading…')
     expect(c.text()).toContain('Setup')
     for (const id of ['factory-status', 'factory-settings', 'factory-board']) {
       expect(c.find(`[data-testid="${id}"]`).exists(), id).toBe(false)
     }
     open()
-    await settle()
+    await until(() => c.find('[data-testid="factory-status"]').exists())
     expect(c.find('[data-testid="factory-status"]').exists()).toBe(true)
   })
 
@@ -695,14 +725,14 @@ describe('Settings — Software Factory panel', () => {
 
   it('accepts 6 CPUs and shows the server\'s refusal of a saved value', async () => {
     refuseSettings = true
-    const c = await mount()
+    const c = await mount(c => statusSettled(c) && settingsLoaded(c))
     const cpus = c.find('[data-testid="factory-setting-FACTORY_CPUS"]')
     await cpus.setValue('6')
     expect(c.find('[data-testid="factory-setting-error-FACTORY_CPUS"]').exists()).toBe(false)
     await cpus.setValue('8')
     await c.find('[data-testid="factory-settings"]').trigger('submit')
     await vi.waitFor(() => expect(puts).toEqual([{ FACTORY_CPUS: '8' }]))
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-settings"]').includes('FACTORY_CPUS is more than the 4 CPUs Docker has.'))
     expect(c.find('[data-testid="factory-settings"]').text()).toContain('FACTORY_CPUS is more than the 4 CPUs Docker has.')
   })
 
@@ -710,14 +740,14 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 1')
     peek('factory-log-tab-JCLAW-2-review.log')!.click()
-    await settle()
+    await until(() => viewText().includes('JCLAW-2-review.log is not on the board.'))
     expect(peek('factory-story-view')!.textContent).toContain('JCLAW-2-review.log is not on the board.')
     expect(peek('factory-log-text')).toBeNull()
     const after = logGets
     await vi.advanceTimersByTimeAsync(3_000)
-    await settle()
+    await until(() => logGets >= after + 1)
     expect(logGets).toBe(after + 1)
   })
 
@@ -725,13 +755,13 @@ describe('Settings — Software Factory panel', () => {
     truncated = true
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => viewText().includes('Showing the end of the log only.'))
     expect(peek('factory-story-view')!.textContent).toContain('Showing the end of the log only.')
     closePeek()
-    await settle()
+    await until(() => sheet() === null)
     truncated = false
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 2')
     expect(peek('factory-log-text')).not.toBeNull()
     expect(peek('factory-story-view')!.textContent).not.toContain('Showing the end of the log only.')
   })
@@ -740,7 +770,7 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-4"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'blocked tail')
     expect(logGets).toBe(1)
     await vi.advanceTimersByTimeAsync(3_000)
     await settle()
@@ -748,9 +778,9 @@ describe('Settings — Software Factory panel', () => {
 
     status = installed({ board: { ...installed().board!, stories: stories().map(s => s.key === 'JCLAW-4' ? { ...s, state: 'running' as const, phase: 'implement' } : s) } })
     await vi.advanceTimersByTimeAsync(2_000)
-    await settle()
+    await until(() => textOf(c, '[data-testid="factory-group-running"]').includes('JCLAW-4'))
     await vi.advanceTimersByTimeAsync(3_000)
-    await settle()
+    await until(() => logGets >= 2)
     expect(logGets).toBe(2)
   })
 
@@ -759,9 +789,9 @@ describe('Settings — Software Factory panel', () => {
     logGate = new Promise(r => (release = r))
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logGets >= 1)
     await c.find('[data-testid="factory-story-JCLAW-4"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'blocked tail')
     expect(peek('factory-log-text')!.textContent).toBe('blocked tail')
     release()
     await settle()
@@ -773,14 +803,16 @@ describe('Settings — Software Factory panel', () => {
     postGate = new Promise(r => (release = r))
     status = installed({ harness: { state: 'stopped', pid: null }, gateway: { state: 'exited' } })
     const c = await mount()
+    const controls = ['factory-harness-start', 'factory-gateway-resume', 'factory-sandbox-stop-sandcastle-0f8c2a8e-5b1d-4c3a-9e7f-2a6b8c4d1e90']
+    const disabled = (id: string) => c.find(`[data-testid="${id}"]`).attributes('disabled') !== undefined
     await c.find('[data-testid="factory-harness-start"]').trigger('click')
-    await settle()
-    for (const id of ['factory-harness-start', 'factory-gateway-resume', 'factory-sandbox-stop-sandcastle-0f8c2a8e-5b1d-4c3a-9e7f-2a6b8c4d1e90']) {
+    await until(() => posts.length > 0 && controls.every(disabled))
+    for (const id of controls) {
       expect(c.find(`[data-testid="${id}"]`).attributes('disabled'), id).toBeDefined()
     }
     await c.find('[data-testid="factory-gateway-resume"]').trigger('click')
     release()
-    await settle()
+    await until(() => !disabled('factory-gateway-resume'))
     expect(posts).toEqual(['harness/start'])
     expect(c.find('[data-testid="factory-gateway-resume"]').attributes('disabled')).toBeUndefined()
   })
@@ -789,23 +821,23 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-3"]').trigger('click')
-    await settle()
+    await until(() => sheet() !== null)
     closePeek()
-    await settle()
+    await until(() => sheet() === null)
     expect(sheet()).toBeNull()
     expect(c.find('[data-testid="factory-story-JCLAW-3"]').attributes('aria-pressed')).toBe('false')
 
     await c.find('[data-testid="factory-story-JCLAW-3"]').trigger('click')
-    await settle()
+    await until(() => sheet() !== null)
     expect(sheet()).not.toBeNull()
     status = installed({ board: { ...installed().board!, stories: stories().filter(s => s.key !== 'JCLAW-3') } })
     await vi.advanceTimersByTimeAsync(5_000)
-    await settle()
+    await until(() => sheet() === null)
     expect(sheet()).toBeNull()
 
     status = installed()
     await vi.advanceTimersByTimeAsync(5_000)
-    await settle()
+    await until(() => c.find('[data-testid="factory-story-JCLAW-3"]').exists())
     expect(c.find('[data-testid="factory-story-JCLAW-3"]').exists()).toBe(true)
     expect(c.find('[data-testid="factory-story-JCLAW-3"]').attributes('aria-pressed')).toBe('false')
     expect(sheet()).toBeNull()
@@ -815,17 +847,17 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 1')
     expect(logGets).toBe(1)
     setVisibility('hidden')
     await vi.advanceTimersByTimeAsync(10_000)
     await settle()
     expect(logGets).toBe(1)
     setVisibility('visible')
-    await settle()
+    await until(() => logGets >= 2)
     expect(logGets).toBe(2)
     await vi.advanceTimersByTimeAsync(3_000)
-    await settle()
+    await until(() => logGets >= 3)
     expect(logGets).toBe(3)
   })
 
@@ -840,7 +872,7 @@ describe('Settings — Software Factory panel', () => {
   })
 
   it('clears the saved note once a field is edited again', async () => {
-    const c = await mount()
+    const c = await mount(c => statusSettled(c) && settingsLoaded(c))
     await c.find('[data-testid="factory-setting-FACTORY_CPUS"]').setValue('4')
     await c.find('[data-testid="factory-settings"]').trigger('submit')
     await vi.waitFor(() => expect(c.text()).toContain('Saved; applies once the factory is idle.'))
@@ -852,12 +884,12 @@ describe('Settings — Software Factory panel', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const c = await mount()
     await c.find('[data-testid="factory-story-JCLAW-2"]').trigger('click')
-    await settle()
+    await until(() => logText() === 'tail 1')
     expect(peek('factory-log-text')!.textContent).toBe('tail 1')
     statusFails = false
     logFails = true
     await vi.advanceTimersByTimeAsync(3_000)
-    await settle()
+    await until(() => viewText().includes('log read failed'))
     expect(peek('factory-log-text')!.textContent).toBe('tail 1')
     expect(peek('factory-story-view')!.textContent).toContain('log read failed')
   })

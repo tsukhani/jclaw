@@ -3,6 +3,8 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import Skills from '~/pages/skills/[[name]].vue'
 import type { SkillFilesResponse } from '~/types/api'
+import { isDeepStrictEqual } from 'node:util'
+import { until } from './until'
 
 /**
  * The skill viewer paints its body in one go, once the skill's file listing has arrived. The Required Tools,
@@ -44,11 +46,6 @@ function setupApi(files: Record<string, () => unknown>) {
 
 enableAutoUnmount(afterEach)
 
-// A released response needs macrotask turns of its own beyond the one that dispatched it.
-async function settle() {
-  for (let i = 0; i < 4; i++) await flushPromises()
-}
-
 beforeEach(async () => {
   clearNuxtData()
   await useRouter().replace('/skills')
@@ -75,7 +72,7 @@ describe('Skills page — the viewer paints once its listing has arrived', () =>
     expect(component.text()).not.toContain('0 files')
 
     listing.release(LISTING)
-    await settle()
+    await until(() => isDeepStrictEqual(sections(component), ALL_SECTIONS))
 
     expect(sections(component)).toEqual(ALL_SECTIONS)
     expect(component.text()).toContain('1 file')
@@ -109,7 +106,7 @@ describe('Skills page — the viewer paints once its listing has arrived', () =>
     expect(sections(component)).toEqual([])
 
     next.release({ files: [{ path: 'SKILL.md', isText: true, size: 10 }], tools: [], commands: [], author: '' })
-    await settle()
+    await until(() => isDeepStrictEqual(sections(component), ['Files']))
 
     expect(sections(component)).toEqual(['Files'])
   })

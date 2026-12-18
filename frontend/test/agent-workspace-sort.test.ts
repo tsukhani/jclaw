@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { getQuery } from 'h3'
+import { isDeepStrictEqual } from 'node:util'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 import { formatDateTime } from '~/utils/schedule'
+import { until } from './until'
 
 /**
  * The Name, Modified and Size headers sort the entries inside each folder, folders above files,
@@ -51,23 +53,24 @@ const TXT_MATCHES: WorkspaceMatches = {
   ],
 }
 
-async function settle() {
-  for (let i = 0; i < 3; i++) await flushPromises()
-}
+const SERVER_ORDER = ['alpha', 'beta', 'a.txt', 'b.txt', 'c.txt']
 
 async function mount(): Promise<VueWrapper> {
   const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 61 } })
-  await settle()
+  await until(() => shows(component, SERVER_ORDER))
   return component
 }
 
 async function sortBy(component: VueWrapper, key: 'name' | 'modified' | 'size') {
   await component.find(`[data-testid="workspace-sort-${key}"]`).trigger('click')
-  await settle()
 }
 
 function rowPaths(component: VueWrapper) {
   return component.findAll('[data-testid^="ws-row-"]').map(r => r.attributes('data-testid')!.replace('ws-row-', ''))
+}
+
+function shows(component: VueWrapper, paths: string[]) {
+  return isDeepStrictEqual(rowPaths(component), paths)
 }
 
 function ariaSorts(component: VueWrapper) {
@@ -87,7 +90,7 @@ describe('AgentWorkspaceManager columns and sorting', () => {
   it('lists the server order as Name A to Z until a header is clicked', async () => {
     const component = await mount()
 
-    expect(rowPaths(component)).toEqual(['alpha', 'beta', 'a.txt', 'b.txt', 'c.txt'])
+    expect(rowPaths(component)).toEqual(SERVER_ORDER)
     expect(ariaSorts(component)).toEqual(['Name ↑:ascending', 'Modified:none', 'Size:none'])
   })
 
@@ -113,11 +116,15 @@ describe('AgentWorkspaceManager columns and sorting', () => {
     const component = await mount()
 
     await sortBy(component, 'size')
-    expect(rowPaths(component)).toEqual(['beta', 'alpha', 'b.txt', 'a.txt', 'c.txt'])
+    const largestFirst = ['beta', 'alpha', 'b.txt', 'a.txt', 'c.txt']
+    await until(() => shows(component, largestFirst))
+    expect(rowPaths(component)).toEqual(largestFirst)
     expect(ariaSorts(component)).toEqual(['Name:none', 'Modified:none', 'Size ↓:descending'])
 
     await sortBy(component, 'size')
-    expect(rowPaths(component)).toEqual(['alpha', 'beta', 'a.txt', 'c.txt', 'b.txt'])
+    const smallestFirst = ['alpha', 'beta', 'a.txt', 'c.txt', 'b.txt']
+    await until(() => shows(component, smallestFirst))
+    expect(rowPaths(component)).toEqual(smallestFirst)
     expect(ariaSorts(component)).toEqual(['Name:none', 'Modified:none', 'Size ↑:ascending'])
   })
 
@@ -125,8 +132,10 @@ describe('AgentWorkspaceManager columns and sorting', () => {
     const component = await mount()
 
     await sortBy(component, 'modified')
+    const newestFirst = ['beta', 'alpha', 'c.txt', 'a.txt', 'b.txt']
+    await until(() => shows(component, newestFirst))
 
-    expect(rowPaths(component)).toEqual(['beta', 'alpha', 'c.txt', 'a.txt', 'b.txt'])
+    expect(rowPaths(component)).toEqual(newestFirst)
     expect(ariaSorts(component)).toEqual(['Name:none', 'Modified ↓:descending', 'Size:none'])
   })
 
@@ -134,21 +143,27 @@ describe('AgentWorkspaceManager columns and sorting', () => {
     const component = await mount()
 
     await sortBy(component, 'name')
+    const zToA = ['beta', 'alpha', 'c.txt', 'b.txt', 'a.txt']
+    await until(() => shows(component, zToA))
 
-    expect(rowPaths(component)).toEqual(['beta', 'alpha', 'c.txt', 'b.txt', 'a.txt'])
+    expect(rowPaths(component)).toEqual(zToA)
     expect(ariaSorts(component)).toEqual(['Name ↓:descending', 'Modified:none', 'Size:none'])
   })
 
   it('sorts the entries inside an open folder by the same column', async () => {
     const component = await mount()
     await component.find('[data-testid="ws-row-alpha"] button').trigger('click')
-    await settle()
+    await until(() => rowPaths(component).includes('alpha/big.bin'))
 
     await sortBy(component, 'size')
-    expect(rowPaths(component)).toEqual(['beta', 'alpha', 'alpha/big.bin', 'alpha/small.txt', 'b.txt', 'a.txt', 'c.txt'])
+    const bySize = ['beta', 'alpha', 'alpha/big.bin', 'alpha/small.txt', 'b.txt', 'a.txt', 'c.txt']
+    await until(() => shows(component, bySize))
+    expect(rowPaths(component)).toEqual(bySize)
 
     await sortBy(component, 'modified')
-    expect(rowPaths(component)).toEqual(['beta', 'alpha', 'alpha/small.txt', 'alpha/big.bin', 'c.txt', 'a.txt', 'b.txt'])
+    const byModified = ['beta', 'alpha', 'alpha/small.txt', 'alpha/big.bin', 'c.txt', 'a.txt', 'b.txt']
+    await until(() => shows(component, byModified))
+    expect(rowPaths(component)).toEqual(byModified)
   })
 
   it('keeps the chosen sort while a filter is typed', async () => {
@@ -156,11 +171,13 @@ describe('AgentWorkspaceManager columns and sorting', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const component = await mount()
     await sortBy(component, 'size')
+    await until(() => shows(component, ['beta', 'alpha', 'b.txt', 'a.txt', 'c.txt']))
 
     await component.find('[data-testid="workspace-filter"]').setValue('.txt')
     vi.advanceTimersByTime(400)
-    await settle()
+    const matchesBySize = ['alpha', 'alpha/small.txt', 'b.txt', 'a.txt', 'c.txt']
+    await until(() => shows(component, matchesBySize))
 
-    expect(rowPaths(component)).toEqual(['alpha', 'alpha/small.txt', 'b.txt', 'a.txt', 'c.txt'])
+    expect(rowPaths(component)).toEqual(matchesBySize)
   })
 })

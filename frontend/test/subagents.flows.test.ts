@@ -7,6 +7,7 @@ import type { H3Event } from 'h3'
 import Subagents from '~/pages/subagents.vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import PeekPanel from '~/components/PeekPanel.vue'
+import { until } from './until'
 
 /**
  * pages/subagents.vue flow coverage for the JCLAW-690-adjacent layout parity
@@ -304,10 +305,10 @@ describe('Subagents — quick preview peek panel', () => {
     await component.findAll('button[title="Quick preview"]')[0]!.trigger('click')
     // The outcome arrives on the run's own read, beside the transcript's.
     await vi.waitFor(() => expect(document.body.querySelector('[data-testid="subagent-run-outcome"]')).not.toBeNull())
-    await flushPromises()
-    await nextTick()
+    const sheetText = () => document.body.querySelector('[data-slot="sheet-content"]')?.textContent ?? ''
+    await until(() => sheetText().includes('Task done.') && sheetText().includes('(tool call)'))
 
-    const panelText = document.body.querySelector('[data-slot="sheet-content"]')?.textContent ?? ''
+    const panelText = sheetText()
     // Run meta strip.
     expect(panelText).toContain('main-sub-abc')
     expect(panelText).toContain('session')
@@ -396,8 +397,7 @@ describe('Subagents — quick preview wrapping', () => {
     const component = await mountSuspended(Subagents)
     await flushPromises()
     await component.findAll('button[title="Quick preview"]')[0]!.trigger('click')
-    await flushPromises()
-    await nextTick()
+    await until(() => document.body.querySelectorAll('[data-slot="sheet-content"] .whitespace-pre-wrap').length > 1)
 
     const bubbles = [...document.body.querySelectorAll('[data-slot="sheet-content"] .whitespace-pre-wrap')]
     // The outcome block plus at least one transcript message.

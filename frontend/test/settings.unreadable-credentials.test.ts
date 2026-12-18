@@ -3,6 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import SettingsUnreadableCredentialsBanner from '~/components/settings/SettingsUnreadableCredentialsBanner.vue'
+import { until } from './until'
 
 /**
  * Settings asks for re-entry of each stored credential that does not decrypt under this installation's secret
@@ -12,9 +13,11 @@ let unreadable: Array<Record<string, string>> = []
 registerEndpoint('/api/credentials/unreadable', { method: 'GET', handler: () => ({ unreadable }) })
 
 async function mount() {
-  const c = await mountSuspended(SettingsUnreadableCredentialsBanner)
+  return mountSuspended(SettingsUnreadableCredentialsBanner)
+}
+
+async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
-  return c
 }
 
 beforeEach(() => {
@@ -25,6 +28,7 @@ beforeEach(() => {
 describe('Settings — credentials that do not decrypt', () => {
   it('shows nothing while every stored credential decrypts', async () => {
     const c = await mount()
+    await settle()
     expect(c.find('[data-testid="unreadable-credentials"]').exists()).toBe(false)
   })
 
@@ -36,6 +40,7 @@ describe('Settings — credentials that do not decrypt', () => {
       { store: 'mcp', owner: 'github', field: 'headers.Authorization', page: '/mcp-servers' },
     ]
     const c = await mount()
+    await until(() => c.find('[data-testid="unreadable-credentials"]').exists())
     const banner = c.find('[data-testid="unreadable-credentials"]')
     expect(banner.text()).toContain('4 stored credentials do not decrypt')
     expect(banner.text()).toContain('certs/.env')

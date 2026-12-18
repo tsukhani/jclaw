@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
 import { setResponseStatus } from 'h3'
 import { clearNuxtData } from '#app'
 import SettingsDatabaseGrowth from '~/components/settings/SettingsDatabaseGrowth.vue'
 import { DB_FREE_FILL, DB_INDEXES_COLOR, DB_OTHER_TABLES_COLOR, DB_TABLE_COLORS } from '~/utils/database-growth'
+import { until } from './until'
 
 /**
  * Settings → Database → Where the space goes (JF-496, JF-525): the three figures, the file's daily chart and its
@@ -49,7 +49,7 @@ function sampled(over: Record<string, unknown> = {}) {
 
 async function mount() {
   const c = await mountSuspended(SettingsDatabaseGrowth, { props: { timezone: 'Asia/Singapore' } })
-  for (let i = 0; i < 4; i++) await flushPromises()
+  await until(() => c.find('[data-testid="db-growth-state"]').text() !== 'Loading…')
   return c
 }
 

@@ -4,6 +4,7 @@ import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { defineComponent, h } from 'vue'
 import Index from '~/pages/index.vue'
+import { until } from './until'
 
 /**
  * JCLAW-236 — Dashboard Recent Activity segmented All/Video toggle (Option B). The default view is the
@@ -266,12 +267,12 @@ describe('Dashboard — workspace disk footprint line', () => {
       expect(value()).toBe('2.0')
 
       vi.advanceTimersByTime(5000)
-      await settle()
+      await until(() => calls >= 2)
       expect(calls).toBe(2)
       expect(value()).toBe('2.0')
 
       vi.advanceTimersByTime(5000)
-      await settle()
+      await until(() => value() === '4.0')
       expect(calls).toBe(3)
       expect(value()).toBe('4.0')
 
@@ -315,8 +316,9 @@ describe('Dashboard — Chat Cost refresh cadence', () => {
       // One tick at a time, so each log read lands before the next tick's refresh could cancel it.
       const ticks = async (n: number) => {
         for (let i = 0; i < n; i++) {
+          const read = logReads + 1
           vi.advanceTimersByTime(5000)
-          await settle()
+          await until(() => logReads >= read)
         }
       }
 

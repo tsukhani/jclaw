@@ -2,9 +2,11 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { getQuery, setResponseStatus, type H3Event } from 'h3'
+import { isDeepStrictEqual } from 'node:util'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 import { formatSize } from '~/utils/format'
+import { until } from './until'
 
 /**
  * JF-658 — the tree loads one folder at a time: the root first, then each folder as it is opened,
@@ -56,14 +58,22 @@ async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
 }
 
+const CLOSED = ['docs', 'notes.md']
+const DOCS_OPEN = ['docs', 'docs/deep', 'docs/guide.md', 'notes.md']
+const DEEP_OPEN = ['docs', 'docs/deep', 'docs/deep/plan.md', 'docs/guide.md', 'notes.md']
+
 async function mount(agentId: number) {
   const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId } })
-  await settle()
+  await until(() => shows(component, CLOSED))
   return component
 }
 
 function rowPaths(component: VueWrapper) {
   return component.findAll('[data-testid^="ws-row-"]').map(r => r.attributes('data-testid')!.replace('ws-row-', ''))
+}
+
+function shows(component: VueWrapper, paths: string[]) {
+  return isDeepStrictEqual(rowPaths(component), paths)
 }
 
 function folderButton(component: VueWrapper, path: string) {
@@ -72,7 +82,6 @@ function folderButton(component: VueWrapper, path: string) {
 
 async function toggle(component: VueWrapper, path: string) {
   await folderButton(component, path).trigger('click')
-  await settle()
 }
 
 afterEach(() => {
@@ -87,17 +96,18 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const requests = serve(70, asked => asked.path === 'docs' ? docs.promise : BY_PATH[asked.path])
     const component = await mount(70)
     expect(requests).toEqual([{ path: '', open: [] }])
-    expect(rowPaths(component)).toEqual(['docs', 'notes.md'])
+    expect(rowPaths(component)).toEqual(CLOSED)
 
     await toggle(component, 'docs')
+    await until(() => isDeepStrictEqual(requests.at(-1), { path: 'docs', open: [] }))
     expect(requests.at(-1)).toEqual({ path: 'docs', open: [] })
     expect(folderButton(component, 'docs').attributes('aria-busy')).toBe('true')
     expect(component.find('[data-testid="ws-pending-docs"]').exists()).toBe(true)
-    expect(rowPaths(component)).toEqual(['docs', 'notes.md'])
+    expect(rowPaths(component)).toEqual(CLOSED)
 
     docs.resolve(DOCS)
-    await settle()
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/guide.md', 'notes.md'])
+    await until(() => shows(component, DOCS_OPEN))
+    expect(rowPaths(component)).toEqual(DOCS_OPEN)
     expect(folderButton(component, 'docs').attributes('aria-busy')).toBeUndefined()
     expect(component.find('[data-testid="ws-pending-docs"]').exists()).toBe(false)
   })
@@ -106,12 +116,15 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const requests = serve(71)
     const component = await mount(71)
     await toggle(component, 'docs')
+    await until(() => shows(component, DOCS_OPEN))
     await toggle(component, 'docs')
-    expect(rowPaths(component)).toEqual(['docs', 'notes.md'])
+    await until(() => shows(component, CLOSED))
+    expect(rowPaths(component)).toEqual(CLOSED)
 
     await toggle(component, 'docs')
+    await settle()
 
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/guide.md', 'notes.md'])
+    expect(rowPaths(component)).toEqual(DOCS_OPEN)
     expect(requests.map(asked => asked.path)).toEqual(['', 'docs'])
   })
 
@@ -124,14 +137,16 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const component = await mount(72)
 
     await toggle(component, 'docs')
+    await until(() => component.find('[data-testid="api-error"]').exists())
 
     expect(folderButton(component, 'docs').attributes('aria-expanded')).toBe('false')
     expect(component.find('[data-testid="api-error"]').text()).toContain('Could not read the workspace: denied')
-    expect(rowPaths(component)).toEqual(['docs', 'notes.md'])
+    expect(rowPaths(component)).toEqual(CLOSED)
 
     // ofetch retries a GET that got a 500 once, so the count of reads per open is its, not ours.
     const readsSoFar = requests.length
     await toggle(component, 'docs')
+    await until(() => requests.length > readsSoFar)
     expect(requests.length).toBeGreaterThan(readsSoFar)
     expect(requests.at(-1)).toEqual({ path: 'docs', open: [] })
   })
@@ -151,32 +166,45 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const requests = serve(73, asked => asked.path === '' && asked.open.length ? refreshed : BY_PATH[asked.path])
     const component = await mount(73)
     await toggle(component, 'docs')
+    await until(() => shows(component, DOCS_OPEN))
     await toggle(component, 'docs/deep')
+    await until(() => shows(component, DEEP_OPEN))
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    const polled = ['docs', 'docs/deep', 'docs/deep/new.md', 'docs/deep/plan.md', 'docs/guide.md', 'notes.md']
+    await until(() => shows(component, polled))
 
     expect(requests.at(-1)).toEqual({ path: '', open: ['docs', 'docs/deep'] })
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/new.md', 'docs/deep/plan.md', 'docs/guide.md', 'notes.md'])
+    expect(rowPaths(component)).toEqual(polled)
     expect(component.find('[data-testid="workspace-total"]').text()).toBe(`Total ${formatSize(5120)}`)
   })
 
   it('asks for no folder inside a closed one, and brings it back open when its folder reopens', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const docsWithDeep: WorkspaceListing = { total: 3072, entries: [folder('docs/deep', 1024, DEEP.entries), file('docs/guide.md', 2048)] }
-    const requests = serve(74, asked => asked.path === 'docs' && asked.open.includes('docs/deep') ? docsWithDeep : BY_PATH[asked.path])
+    // Only its total differs from the first read, so a wait can see the poll's answer land.
+    const polled: WorkspaceListing = { ...ROOT, total: 5120 }
+    let rootReads = 0
+    const requests = serve(74, (asked) => {
+      if (asked.path === '') return ++rootReads === 1 ? ROOT : polled
+      return asked.path === 'docs' && asked.open.includes('docs/deep') ? docsWithDeep : BY_PATH[asked.path]
+    })
     const component = await mount(74)
     await toggle(component, 'docs')
+    await until(() => shows(component, DOCS_OPEN))
     await toggle(component, 'docs/deep')
+    await until(() => shows(component, DEEP_OPEN))
     await toggle(component, 'docs')
+    await until(() => shows(component, CLOSED))
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => component.find('[data-testid="workspace-total"]').text() === `Total ${formatSize(5120)}`)
     expect(requests.at(-1)).toEqual({ path: '', open: [] })
 
     await toggle(component, 'docs')
+    await until(() => shows(component, DEEP_OPEN))
     expect(requests.at(-1)).toEqual({ path: 'docs', open: ['docs/deep'] })
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/plan.md', 'docs/guide.md', 'notes.md'])
+    expect(rowPaths(component)).toEqual(DEEP_OPEN)
   })
 
   it('keeps an open folder\'s rows when a poll sent before it opened comes back without them', async () => {
@@ -191,15 +219,16 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const component = await mount(75)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => requests.length >= 2)
     expect(requests.at(-1)).toEqual({ path: '', open: [] })
     await toggle(component, 'docs')
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/guide.md', 'notes.md'])
+    await until(() => shows(component, DOCS_OPEN))
+    expect(rowPaths(component)).toEqual(DOCS_OPEN)
 
     poll.resolve(ROOT)
     await settle()
 
-    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/guide.md', 'notes.md'])
+    expect(rowPaths(component)).toEqual(DOCS_OPEN)
     expect(requests.map(asked => asked.path)).toEqual(['', '', 'docs'])
   })
 
@@ -212,7 +241,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     await vi.waitFor(() => expect(rowPaths(component)).toEqual(['notes.md']))
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await settle()
+    await until(() => requests.length >= 3)
 
     expect(requests).toEqual([{ path: '', open: [] }, { path: '', open: [], q: 'notes' }, { path: '', open: [], q: 'notes' }])
   })
@@ -234,8 +263,8 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     await vi.waitFor(() => expect(rowPaths(component)).toEqual(['docs', 'docs/guide.md']))
     await component.find<HTMLInputElement>('[data-testid="ws-select-docs/guide.md"]').setValue(true)
     await component.find('[data-testid="workspace-filter-clear"]').trigger('click')
-    await settle()
     const summary = () => component.find('[data-testid="workspace-selection-summary"]').text()
+    await until(() => shows(component, CLOSED) && summary() === '1 selected, 1 hidden from the list below')
     expect(summary()).toBe('1 selected, 1 hidden from the list below')
 
     await (component.vm as unknown as { reload: () => Promise<void> }).reload()
@@ -245,7 +274,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     await component.find('[data-testid="workspace-delete-selected"]').trigger('click')
     await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
     useConfirm()._resolve(true)
-    await settle()
+    await until(() => deleted.mock.calls.length > 0 && component.find('[data-testid="ws-size-docs"]').text() === formatSize(1024))
 
     expect(deleted).toHaveBeenCalledOnce()
     expect(component.find('[data-testid="ws-size-docs"]').text()).toBe(formatSize(1024))
