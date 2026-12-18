@@ -301,14 +301,28 @@ describe('ChatQueueChannelSection: who sent each group, and the bot they wait on
     expect(labels(w)).toEqual(['Next reply: 2 messages'])
   })
 
-  it.each([
-    ['none of them', [null, null]],
-    ['one of them', ['Mei Lin Tan', null]],
-  ])('names no one over a group when the channel sent a name for %s', async (_, names) => {
-    line = names.map((senderName, i) => message(91 + i, `Message ${i + 1}`, 1, { senderName }))
+  it('names no one over a group when the channel sent a name for none of them', async () => {
+    line = [null, null].map((senderName, i) => message(91 + i, `Message ${i + 1}`, 1, { senderName }))
     const w = await mountQueue()
 
     expect(groupHeads(w)).toEqual(['Next reply · 2 messages'])
+  })
+
+  it.each([
+    ['the first', ['Mei Lin Tan', null], 'Next reply · 2 messages from Mei Lin Tan'],
+    ['all but the first', [null, 'Mei Lin Tan', 'Mei Lin Tan'], 'Next reply · 3 messages from Mei Lin Tan'],
+  ])('names the sender over a group when only %s of its messages carry the name', async (_, names, head) => {
+    line = names.map((senderName, i) => message(91 + i, `Message ${i + 1}`, 1, { senderName }))
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual([head])
+  })
+
+  it('names no one over a group whose named messages carry two names, beside an unnamed one', async () => {
+    line = ['Mei Lin Tan', null, 'Arjun Nair'].map((senderName, i) => message(91 + i, `Message ${i + 1}`, 1, { senderName }))
+    const w = await mountQueue()
+
+    expect(groupHeads(w)).toEqual(['Next reply · 3 messages'])
   })
 
   it('shows a name as the text its sender chose, never as markup', async () => {

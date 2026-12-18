@@ -20,12 +20,13 @@ export type ChannelQueueGroup<T extends QueuedMessageView>
     | { kind: 'chat', items: T[] }
 
 /**
- * Who sent a senders' group (JF-889): the name every message in it carries, null when one carries none or another. A
- * batch is one sender's run, but a heading naming one sender over another's words would mislead.
+ * Who sent a senders' group (JF-889): the one name its named messages share, null when none is named or two names
+ * differ. A batch is one sender id's run, so an unnamed message in it is that sender's before their name was looked up
+ * (JF-1246); two names still mean a heading could name one sender over another's words.
  */
 export function groupSender(items: readonly QueuedMessageView[]): string | null {
-  const name = items[0]?.senderName ?? null
-  return name != null && items.every(item => item.senderName === name) ? name : null
+  const names = new Set(items.map(item => item.senderName).filter((name): name is string => name != null))
+  return names.size === 1 ? [...names][0]! : null
 }
 
 function groupKey(item: QueuedMessageView): string {
