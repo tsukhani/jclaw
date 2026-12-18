@@ -1348,12 +1348,12 @@ class DangerousActionGateTest extends UnitTest {
         var held = ids.stream().map(DangerousActionGateTest::chat).toList();
 
         var holding = OwnerTagFixture.inChat(true, own, () -> EntityFetches.of(Conversation.class,
-                () -> held.stream().map(chat -> DangerousActionGate.ownerInitiatedIn(chat)).toList()));
+                () -> held.stream().map(DangerousActionGate::ownerInitiatedIn).toList()));
         record ById(List<Boolean> first, EntityFetches<List<Boolean>> again) {}
         var byId = OwnerTagFixture.inChat(true, own, () -> new ById(
-                ids.stream().map(id -> DangerousActionGate.ownerInitiatedIn(id)).toList(),
+                ids.stream().map(DangerousActionGate::ownerInitiatedIn).toList(),
                 EntityFetches.of(Conversation.class,
-                        () -> ids.stream().map(id -> DangerousActionGate.ownerInitiatedIn(id)).toList())));
+                        () -> ids.stream().map(DangerousActionGate::ownerInitiatedIn).toList())));
         var oneFind = EntityFetches.of(Conversation.class, () -> chat(grandchild) != null);
         var oneCheck = OwnerTagFixture.inChat(true, own,
                 () -> EntityFetches.of(Conversation.class, () -> DangerousActionGate.ownerInitiatedIn(grandchild)));

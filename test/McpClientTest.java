@@ -2029,7 +2029,7 @@ class McpClientTest extends UnitTest {
     }
 
     @Test
-    void aPagedListTakesTheMinimumTtlOverItsPagesWithAbsentAsZero() throws Exception {
+    void aPagedListTakesTheMinimumTtlOverItsPagesWithAbsentAsZero() {
         record PageTtls(@Nullable Long first, @Nullable Long second, boolean staleAt61s) {}
         // The shorter ttl on either page, so keeping one page's ttl alone fails a case.
         var cases = List.of(new PageTtls(300_000L, null, true), new PageTtls(300_000L, 300_000L, false),

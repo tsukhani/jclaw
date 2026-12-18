@@ -318,8 +318,10 @@ export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: b
   if (aggregate) lines.push(formatBilledSplit(split) ?? '')
   const by = `Billed by ${listNames(split.billedBy)}`
   if (diff.kind === 'unlisted') {
-    lines.push(aggregate ? `${by} for ${turnsLabel(split.billedTurns)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`)
-    lines.push(aggregate ? 'Their models have no list price to compare against.' : 'This model has no list price to compare against.')
+    lines.push(
+      aggregate ? `${by} for ${turnsLabel(split.billedTurns)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`,
+      aggregate ? 'Their models have no list price to compare against.' : 'This model has no list price to compare against.',
+    )
     return lines
   }
   const n = split.comparedTurns

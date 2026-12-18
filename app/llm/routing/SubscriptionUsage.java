@@ -268,7 +268,7 @@ public final class SubscriptionUsage {
         var week = history(config, Range.WEEK);
         var usageWindows = week != null ? week.windows() : Map.<String, Double>of();
         if (balance == null && usageWindows.isEmpty()) return null;
-        var windows = !usageWindows.isEmpty() ? usageWindows : balance != null ? balance.windows() : Map.<String, Double>of();
+        var windows = shownWindows(usageWindows, balance);
         var resetsAt = new LinkedHashMap<String, Instant>();
         if (balance != null) {
             balance.resetsAt().forEach((window, at) -> {
@@ -280,6 +280,12 @@ public final class SubscriptionUsage {
         SNAPSHOTS.put(key, snapshot);
         noteGuard(config.name(), !windows.isEmpty());
         return snapshot;
+    }
+
+    /** The 7d read's windows when it carries any, else the balance's. */
+    private static Map<String, Double> shownWindows(Map<String, Double> usageWindows, @Nullable Balance balance) {
+        if (!usageWindows.isEmpty() || balance == null) return usageWindows;
+        return balance.windows();
     }
 
     private static @Nullable Snapshot refreshHistory(ProviderConfig config, Key key, Range range, String origin) {

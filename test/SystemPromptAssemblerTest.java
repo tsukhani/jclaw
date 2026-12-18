@@ -273,6 +273,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
     }
 
     // The lines that name the build and the host, which no test can write as a constant.
+    @SuppressWarnings("java:S3457") // the prompt ends these lines in \n on every platform, where %n would write CRLF on Windows
     private static String hostEnvironmentLines() {
         return "- JClaw version: %s\n- Platform: %s (%s)\n- Runtime: Java %d\n".formatted(
                 Play.configuration.getProperty("application.version", "unknown"),

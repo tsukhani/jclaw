@@ -70,10 +70,10 @@ class WhatsAppAcceptedMessageTest extends UnitTest {
 
     /** An id one character longer than the wamid column holds, read from the schema, starting with {@code prefix}. */
     static String overlongId(String prefix) {
-        int length = Tx.run(() -> ((Number) JPA.em().createNativeQuery("SELECT CHARACTER_MAXIMUM_LENGTH"
+        int length = Tx.run(() -> (Number) JPA.em().createNativeQuery("SELECT CHARACTER_MAXIMUM_LENGTH"
                         + " FROM INFORMATION_SCHEMA.COLUMNS"
                         + " WHERE UPPER(TABLE_NAME) = 'WHATSAPP_ACCEPTED_MESSAGE' AND UPPER(COLUMN_NAME) = 'WAMID'")
-                .getSingleResult()).intValue());
+                .getSingleResult()).intValue();
         return prefix + "x".repeat(length + 1 - prefix.length());
     }
 

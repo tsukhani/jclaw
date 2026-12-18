@@ -617,21 +617,7 @@ public class ConversationQueue {
                 var storeFailure = addWaiting(state, conversationId, message);
                 return new Acquisition(NOT_ACQUIRED, storeFailure, new Handed(generation, handOver(state)), null);
             }
-            if (!state.processing) {
-                noteBusy(state);
-                state.processing = true;
-                state.ownerCancel = ownerCancel != null ? ownerCancel : new AtomicBoolean(false);
-                state.ownerTurn = TURNS.incrementAndGet();
-                state.ownerNotice = ownerNotice;
-                state.ownerSender = message.senderId();
-                state.ownerRequestPending = !message.skipUserAppend();
-                state.ownerRequestWriting = false;
-                state.ownerReplySaved = false;
-                state.ownerMessage = message;
-                state.ownerStartedAt = AppClock.now();
-                state.generation = GENERATIONS.incrementAndGet();
-                return new Acquisition(state.generation, null, Handed.NONE, null);
-            }
+            if (!state.processing) return takeIdle(state, message, ownerCancel, ownerNotice);
             if (interrupts) {
                 markQueued(message);
                 var storeFailure = addWaiting(state, conversationId, message);
@@ -692,6 +678,24 @@ public class ConversationQueue {
                         .formatted(conversationId, getQueueSize(conversationId)));
 
         return interrupts ? INTERRUPTING : NOT_ACQUIRED;
+    }
+
+    /** {@link #tryAcquireOwnership}'s send takes the idle conversation; called under the state's lock. */
+    private static Acquisition takeIdle(QueueState state, QueuedMessage message, @Nullable AtomicBoolean ownerCancel,
+                                        @Nullable Consumer<String> ownerNotice) {
+        noteBusy(state);
+        state.processing = true;
+        state.ownerCancel = ownerCancel != null ? ownerCancel : new AtomicBoolean(false);
+        state.ownerTurn = TURNS.incrementAndGet();
+        state.ownerNotice = ownerNotice;
+        state.ownerSender = message.senderId();
+        state.ownerRequestPending = !message.skipUserAppend();
+        state.ownerRequestWriting = false;
+        state.ownerReplySaved = false;
+        state.ownerMessage = message;
+        state.ownerStartedAt = AppClock.now();
+        state.generation = GENERATIONS.incrementAndGet();
+        return new Acquisition(state.generation, null, Handed.NONE, null);
     }
 
     /**

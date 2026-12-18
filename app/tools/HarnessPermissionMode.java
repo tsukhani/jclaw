@@ -89,16 +89,10 @@ public final class HarnessPermissionMode {
      */
     public static String switchFor(AcpSchema.NewSessionResponse session, String mode) {
         var offered = new ArrayList<String>();
-        var options = session.configOptions();
-        if (options != null) {
-            for (var option : options) {
-                if (option instanceof SessionConfigSelect select
-                        && SessionConfigOptionCategory.MODE.equals(select.category())) {
-                    for (var o : select.options().allOptions()) {
-                        if (mode.equals(o.value())) return select.id();
-                        offered.add(o.value());
-                    }
-                }
+        for (var select : modeOptions(session.configOptions())) {
+            for (var o : select.options().allOptions()) {
+                if (mode.equals(o.value())) return select.id();
+                offered.add(o.value());
             }
         }
         var modes = session.modes();
@@ -111,5 +105,18 @@ public final class HarnessPermissionMode {
         throw new IllegalStateException(("the coding harness does not offer the %s permission mode JClaw runs it in"
                 + " (it offers %s); a setting such as permissions.disableBypassPermissionsMode may disable it")
                 .formatted(mode, offered.isEmpty() ? "none" : String.join(", ", offered)));
+    }
+
+    /** The session's select options in the {@code mode} category. */
+    private static List<SessionConfigSelect> modeOptions(@Nullable List<AcpSchema.SessionConfigOption> options) {
+        if (options == null) return List.of();
+        var selects = new ArrayList<SessionConfigSelect>();
+        for (var option : options) {
+            if (option instanceof SessionConfigSelect select
+                    && SessionConfigOptionCategory.MODE.equals(select.category())) {
+                selects.add(select);
+            }
+        }
+        return selects;
     }
 }

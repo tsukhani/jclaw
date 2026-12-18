@@ -531,11 +531,15 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     }
 
     /** Called inside the step's transaction, so the failure dooms it as a real one would. */
+    private static @Nullable StepFailures afterOneFailure(@Nullable StepFailures asked, ChildSetupStep step) {
+        if (asked == null || asked.step() != step) return asked;
+        return asked.children() > 1 ? new StepFailures(step, asked.children() - 1) : null;
+    }
+
     static void failChildSetupStepIfAskedForTest(ChildSetupStep step) {
         var asked = stepFailuresForTest.get();
         if (asked == null || asked.step() != step) return;
-        var before = stepFailuresForTest.getAndUpdate(f -> f == null || f.step() != step ? f
-                : f.children() > 1 ? new StepFailures(step, f.children() - 1) : null);
+        var before = stepFailuresForTest.getAndUpdate(f -> afterOneFailure(f, step));
         if (before != null && before.step() == step) failInDatabaseForTest();
     }
 
@@ -727,14 +731,9 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             // Step 3: insert the SubagentRun audit row (RUNNING + startedAt). It commits at once, and is
             // visible to the thread we hand the run to, only because insideTransaction refused a caller
             // holding a transaction: its Tx.run would join that one.
-            try {
-                runId = SubagentRunStore.insertSubagentRun(parentAgent.id, bootstrap.childAgentId(), parentConvId,
-                        parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
-            } catch (SubagentRunStore.RunNotRecorded e) {
-                discardChild(parentAgent.name, bootstrap, parsed.requestedAgentId() == null, parentConvId);
-                if (approval != null) approval.failed("JClaw could not set the run up");
-                return new ChildSetup.NotStarted(setupRefusal(ChildSetupStep.RUN.action, e.failure));
-            }
+            var recorded = recordRun(args, parentAgent, parentConvId, parentTaskRunId, parsed, bootstrap, approval);
+            if (!(recorded instanceof ChildSetup.Ready ready)) return recorded;
+            runId = ready.runId();
             if (approval != null) {
                 approval.started(runId);
                 // The harness's reply is outside content, which readsOutsideContent left unmarked for this call. Marked
@@ -1016,6 +1015,22 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
      * it created ({@code agentIsNew}), whose cascade takes the child's conversation, or for an {@code agent_spawn}
      * hand-off only the hand-off conversation, never the operator's agent. A failed delete is logged and leaves them.
      */
+    /** The child's run row, or, when its transaction fails, the refusal once the child's other rows are discarded. */
+    private static ChildSetup recordRun(JsonObject args, Agent parentAgent, @Nullable Long parentConvId,
+                                        @Nullable Long parentTaskRunId, SubagentSpawnArgs parsed,
+                                        SubagentChildBootstrap.Bootstrap bootstrap,
+                                        JclawEditApprovals.@Nullable Approval approval) {
+        try {
+            return new ChildSetup.Ready(bootstrap, SubagentRunStore.insertSubagentRun(parentAgent.id,
+                    bootstrap.childAgentId(), parentConvId, parentTaskRunId, bootstrap.childConvId(), parsed.label(),
+                    SubagentAcpRunner.isAcpRuntime(args)));
+        } catch (SubagentRunStore.RunNotRecorded e) {
+            discardChild(parentAgent.name, bootstrap, parsed.requestedAgentId() == null, parentConvId);
+            if (approval != null) approval.failed("JClaw could not set the run up");
+            return new ChildSetup.NotStarted(setupRefusal(ChildSetupStep.RUN.action, e.failure));
+        }
+    }
+
     private static void discardChild(String parentAgentName, SubagentChildBootstrap.Bootstrap child, boolean agentIsNew,
                                      @Nullable Long parentConvId) {
         var agentId = child.childAgentId();

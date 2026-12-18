@@ -205,13 +205,7 @@ function putOptional(body: Record<string, unknown>, key: 'templateName' | 'templ
   if (!(key in body) && editing.value?.[key]) body[key] = ''
 }
 
-async function save() {
-  if (!canSave.value) return
-  formError.value = null
-  const url = editing.value
-    ? `/api/channels/whatsapp/bindings/${editing.value.id}`
-    : '/api/channels/whatsapp/bindings'
-  const method = editing.value ? 'PUT' : 'POST'
+function bindingBody(): Record<string, unknown> {
   const body: Record<string, unknown> = {
     agentId: form.value.agentId,
     transport: form.value.transport,
@@ -230,6 +224,17 @@ async function save() {
     putOptional(body, 'templateLanguage', form.value.templateLanguage)
     putOptional(body, 'defaultTarget', form.value.defaultTarget)
   }
+  return body
+}
+
+async function save() {
+  if (!canSave.value) return
+  formError.value = null
+  const url = editing.value
+    ? `/api/channels/whatsapp/bindings/${editing.value.id}`
+    : '/api/channels/whatsapp/bindings'
+  const method = editing.value ? 'PUT' : 'POST'
+  const body = bindingBody()
   // As its card names it; a new binding has no card yet, so the agent picked in its form.
   const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
   const sentFrom = formStates.begin()

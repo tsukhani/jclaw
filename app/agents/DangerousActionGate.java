@@ -245,13 +245,13 @@ public final class DangerousActionGate {
             tree.add(chat.id);
             return true;
         }
-    }
 
-    /** The root of {@code chat}'s parent chain, which a loaded conversation holds: the mapping fetches it eagerly. */
-    private static Long rootOf(Conversation chat) {
-        var root = chat;
-        while (root.parentConversation != null) root = root.parentConversation;
-        return root.id;
+        /** The root of {@code chat}'s parent chain, which a loaded conversation holds: the mapping fetches it eagerly. */
+        private static Long rootOf(Conversation chat) {
+            var root = chat;
+            while (root.parentConversation != null) root = root.parentConversation;
+            return root.id;
+        }
     }
 
     /**

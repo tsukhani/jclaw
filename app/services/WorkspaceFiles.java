@@ -653,7 +653,7 @@ public final class WorkspaceFiles {
         var made = new ArrayList<Path>();
         // Registered before the write, so a write that fails partway still takes back what it made.
         Tx.afterCompletion(committed -> {
-            if (!committed) removeWhatTheCreateMade(agentName, made);
+            if (!Boolean.TRUE.equals(committed)) removeWhatTheCreateMade(agentName, made);
         });
         try {
             writeWorkspaceFilesOrThrow(agentName, dir, false, made);

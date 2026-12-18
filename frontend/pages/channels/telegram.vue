@@ -200,13 +200,7 @@ function onAgentQueryInput() {
   form.value.agentId = null
 }
 
-async function save() {
-  if (!canSave.value) return
-  formError.value = null
-  const url = editing.value
-    ? `/api/channels/telegram/bindings/${editing.value.id}`
-    : '/api/channels/telegram/bindings'
-  const method = editing.value ? 'PUT' : 'POST'
+function bindingBody(): Record<string, unknown> {
   const body: Record<string, unknown> = {
     agentId: form.value.agentId,
     telegramUserId: form.value.telegramUserId.trim(),
@@ -242,6 +236,17 @@ async function save() {
     body.webhookBaseUrl = null
     body.webhookSecret = null
   }
+  return body
+}
+
+async function save() {
+  if (!canSave.value) return
+  formError.value = null
+  const url = editing.value
+    ? `/api/channels/telegram/bindings/${editing.value.id}`
+    : '/api/channels/telegram/bindings'
+  const method = editing.value ? 'PUT' : 'POST'
+  const body = bindingBody()
   // As its card names it; a new binding has no card yet, so the agent picked in its form.
   const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
   const sentFrom = formStates.begin()

@@ -200,13 +200,7 @@ function onAgentQueryInput() {
   form.value.agentId = null
 }
 
-async function save() {
-  if (!canSave.value) return
-  formError.value = null
-  const url = editing.value
-    ? `/api/channels/slack/bindings/${editing.value.id}`
-    : '/api/channels/slack/bindings'
-  const method = editing.value ? 'PUT' : 'POST'
+function bindingBody(): Record<string, unknown> {
   const body: Record<string, unknown> = {
     agentId: form.value.agentId,
     transport: form.value.transport,
@@ -223,6 +217,17 @@ async function save() {
   if (form.value.botToken.trim()) body.botToken = form.value.botToken.trim()
   if (form.value.signingSecret.trim()) body.signingSecret = form.value.signingSecret.trim()
   if (form.value.appToken.trim()) body.appToken = form.value.appToken.trim()
+  return body
+}
+
+async function save() {
+  if (!canSave.value) return
+  formError.value = null
+  const url = editing.value
+    ? `/api/channels/slack/bindings/${editing.value.id}`
+    : '/api/channels/slack/bindings'
+  const method = editing.value ? 'PUT' : 'POST'
+  const body = bindingBody()
   // As its card names it; a new binding has no card yet, so the agent picked in its form.
   const name = editing.value ? (editing.value.agentName ?? '(no agent)') : form.value.agentQuery
   const sentFrom = formStates.begin()

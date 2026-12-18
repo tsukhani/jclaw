@@ -20,7 +20,8 @@ import type { ApiErrorBody, ApiErrorDetails } from '~/types/api'
 export function apiErrorDetails(e: unknown): ApiErrorDetails {
   const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown, paths?: unknown }, status?: number, statusCode?: number } | undefined
   const data = err?.data
-  const message = typeof data?.message === 'string' ? data.message : (e instanceof Error ? e.message : 'Request failed')
+  const thrown = e instanceof Error ? e.message : 'Request failed'
+  const message = typeof data?.message === 'string' ? data.message : thrown
   const details: ApiErrorDetails = {
     code: data?.code ?? null,
     message: message.trim(),

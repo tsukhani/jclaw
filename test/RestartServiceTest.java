@@ -578,7 +578,7 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aStopDuringTheWaitDropsTheRestartWhenTheAskingTurnEnds() throws Exception {
+    void aStopDuringTheWaitDropsTheRestartWhenTheAskingTurnEnds() {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         long conversation = ASKING + 8;
@@ -606,7 +606,7 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aStopDuringTheWaitDropsTheRestartWhoseTurnNeverEnds() throws Exception {
+    void aStopDuringTheWaitDropsTheRestartWhoseTurnNeverEnds() {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         long conversation = ASKING + 9;
@@ -630,7 +630,7 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aStopSeenOnceTheWaitHasRunOutStillDropsTheRestart() throws Exception {
+    void aStopSeenOnceTheWaitHasRunOutStillDropsTheRestart() {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         long conversation = ASKING + 10;
@@ -652,7 +652,7 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aStopThatBeginsAfterTheWaitHasLookedAtTheTurnStillDropsTheRestart() throws Exception {
+    void aStopThatBeginsAfterTheWaitHasLookedAtTheTurnStillDropsTheRestart() {
         var spawned = new CopyOnWriteArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = spawned::add;
         long conversation = ASKING + 11;

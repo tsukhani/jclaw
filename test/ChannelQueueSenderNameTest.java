@@ -129,7 +129,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     @Test
-    void aSlackLookupThatFailsOrLacksTheScopeLeavesTheMessagesUnnamedAndWarnsOnceForTheBinding() throws Exception {
+    void aSlackLookupThatFailsOrLacksTheScopeLeavesTheMessagesUnnamedAndWarnsOnceForTheBinding() {
         var agent = agent("jf1246-failed-");
         var channelId = "C1246" + System.nanoTime();
         var binding = slackBinding(agent, botToken());
