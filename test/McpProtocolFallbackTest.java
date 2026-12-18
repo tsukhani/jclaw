@@ -546,7 +546,8 @@ class McpProtocolFallbackTest extends UnitTest {
         });
 
         var lines = serverLines(name, () -> {
-            McpConnectionManager.connect(server);
+            // The status reads CONNECTED a few statements before the connected line is logged; the future completes after.
+            McpConnectionManager.connectAndAwait(server).get(20, TimeUnit.SECONDS);
             awaitState(name, McpServer.Status.CONNECTED);
         });
 
