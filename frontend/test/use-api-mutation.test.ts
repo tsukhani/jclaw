@@ -28,6 +28,16 @@ describe('apiErrorDetails', () => {
     expect(details.template).toBeNull()
     expect(details.message).toBe('[GET] "/api/x": 502 Bad Gateway')
   })
+
+  it('drops the space ofetch leaves after an empty status text', () => {
+    expect(apiErrorDetails(new Error('[POST] "/api/x": 502 ')).message).toBe('[POST] "/api/x": 502')
+  })
+
+  it('reads the transport text when the envelope\'s message is not a string', () => {
+    const details = apiErrorDetails(Object.assign(new Error('[POST] "/api/x": 500 '), { data: { code: 'internal_error', message: { text: 'nested' } } }))
+
+    expect(details.message).toBe('[POST] "/api/x": 500')
+  })
 })
 
 describe('useApiMutation', () => {

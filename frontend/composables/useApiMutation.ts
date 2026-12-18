@@ -14,13 +14,16 @@ import type { ApiErrorBody, ApiErrorDetails } from '~/types/api'
  * surfaces the parsed body as `error.data`; a failure that never reached the server has none,
  * which is what leaves `code` and `template` null. `message` then is the transport's own text
  * (method, URL, and the status or `<no response>`), which is all such a failure has to say.
+ * ofetch writes the status as `<status> <statusText>`, and the status text can be empty, so the
+ * message is trimmed.
  */
 export function apiErrorDetails(e: unknown): ApiErrorDetails {
   const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown, paths?: unknown }, status?: number, statusCode?: number } | undefined
   const data = err?.data
+  const message = typeof data?.message === 'string' ? data.message : (e instanceof Error ? e.message : 'Request failed')
   const details: ApiErrorDetails = {
     code: data?.code ?? null,
-    message: data?.message ?? (e instanceof Error ? e.message : 'Request failed'),
+    message: message.trim(),
     template: data?.template ?? null,
     status: err?.status ?? err?.statusCode ?? null,
     field: typeof data?.field === 'string' ? data.field : null,

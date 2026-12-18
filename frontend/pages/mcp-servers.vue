@@ -65,45 +65,54 @@ async function toggleToolsExpand(id: number) {
     if (toolLoads.isCurrent(token)) expandedToolsError.value = apiErrorDetails(e)
   }
 }
-const testResult = ref<McpTestResult | null>(null)
-const testResultForId = ref<number | null>(null)
-const testing = ref(false)
+// Keyed by server id: two rows can test at once, and each shows only its own answer.
+type ShownTestResult = Pick<McpTestResult, 'success' | 'message'>
+const testResults = ref(new Map<number, ShownTestResult>())
+const testingIds = ref(new Set<number>())
 const saveError = ref<string | null>(null)
 
 /**
  * Banner auto-dismiss for the inline test-result row. After this many ms
  * the banner clears itself and the row collapses back to its normal
  * shape — operators don't have to manually dismiss long stack-trace
- * failure messages. Tracked as a ref-held timer ID so overlapping test
- * invocations cancel the prior auto-clear (otherwise a second test
- * scheduled at T+0 would be wiped by the first test's T+0+5s timer).
+ * failure messages. Each server has its own timer, so a second row's
+ * answer neither cancels the first row's clear nor lets it wipe the second.
  */
 const TEST_RESULT_DISMISS_MS = 6000
-let testResultDismissTimer: ReturnType<typeof setTimeout> | null = null
+const testResultDismissTimers = new Map<number, ReturnType<typeof setTimeout>>()
+let unmounted = false
 
-function clearTestResultDismissTimer() {
-  if (testResultDismissTimer !== null) {
-    clearTimeout(testResultDismissTimer)
-    testResultDismissTimer = null
-  }
+function clearTestResultDismissTimer(id: number) {
+  clearTimeout(testResultDismissTimers.get(id))
+  testResultDismissTimers.delete(id)
 }
 
-function clearTestResult() {
-  clearTestResultDismissTimer()
-  testResult.value = null
-  testResultForId.value = null
+function clearTestResultDismissTimers() {
+  testResultDismissTimers.forEach(timer => clearTimeout(timer))
+  testResultDismissTimers.clear()
 }
 
-function scheduleTestResultDismiss() {
-  clearTestResultDismissTimer()
-  testResultDismissTimer = setTimeout(() => {
-    testResult.value = null
-    testResultForId.value = null
-    testResultDismissTimer = null
-  }, TEST_RESULT_DISMISS_MS)
+function dropTestResult(id: number) {
+  clearTestResultDismissTimer(id)
+  testResults.value.delete(id)
 }
 
-onBeforeUnmount(clearTestResultDismissTimer)
+function clearTestResults() {
+  clearTestResultDismissTimers()
+  testResults.value.clear()
+}
+
+function showTestResult(id: number, result: ShownTestResult) {
+  if (unmounted) return
+  clearTestResultDismissTimer(id)
+  testResults.value.set(id, result)
+  testResultDismissTimers.set(id, setTimeout(() => dropTestResult(id), TEST_RESULT_DISMISS_MS))
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  clearTestResultDismissTimers()
+})
 
 // Stable ID prefix used to scope every form input — both add and edit
 // flows share one editing form so reusing one prefix across both is
@@ -170,21 +179,21 @@ function formFromServer(s: McpServerSummary): FormState {
 function openAddForm() {
   editing.value = blankForm()
   expandedRowId.value = null
-  clearTestResult()
+  clearTestResults()
   saveError.value = null
 }
 
 function openEditForm(s: McpServerSummary) {
   editing.value = formFromServer(s)
   expandedRowId.value = s.id
-  clearTestResult()
+  clearTestResults()
   saveError.value = null
 }
 
 function cancelEdit() {
   editing.value = null
   expandedRowId.value = null
-  clearTestResult()
+  clearTestResults()
   saveError.value = null
 }
 
@@ -320,20 +329,23 @@ async function deleteServer(s: McpServerSummary) {
 }
 
 async function testServer(s: McpServerSummary) {
-  clearTestResultDismissTimer()
-  testResult.value = null
-  testResultForId.value = s.id
-  testing.value = true
+  const id = s.id
+  dropTestResult(id)
+  testingIds.value.add(id)
+  // One mutation per call: the form's error is the save's refusal, and two rows can test at once.
+  const probe = useApiMutation()
   try {
-    const result = await mutate<McpTestResult>(`/api/mcp-servers/${s.id}/test`, {
+    const result = await probe.mutate<McpTestResult>(`/api/mcp-servers/${id}/test`, {
       method: 'POST',
       body: {},
     })
-    testResult.value = result
-    scheduleTestResultDismiss()
+    // A 2xx body that is no test result, such as an HTML page, counts as a failure.
+    showTestResult(id, typeof result?.message === 'string'
+      ? result
+      : { success: false, message: probe.errorDetails.value?.message || 'Test failed.' })
   }
   finally {
-    testing.value = false
+    testingIds.value.delete(id)
   }
 }
 
@@ -863,13 +875,13 @@ function removeHeaderRow(i: number) {
                   <button
                     type="button"
                     class="text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-50 disabled:cursor-wait"
-                    :title="testing && testResultForId === server.id ? 'Testing…' : 'Test connection'"
+                    :title="testingIds.has(server.id) ? 'Testing…' : 'Test connection'"
                     :aria-label="`Test connection to ${server.name}`"
-                    :disabled="testing && testResultForId === server.id"
+                    :disabled="testingIds.has(server.id)"
                     @click="testServer(server)"
                   >
                     <ArrowPathIcon
-                      v-if="testing && testResultForId === server.id"
+                      v-if="testingIds.has(server.id)"
                       class="w-4 h-4 animate-spin"
                     />
                     <BeakerIcon
@@ -1287,18 +1299,18 @@ function removeHeaderRow(i: number) {
                   </div>
 
                   <div
-                    v-if="testResult && testResultForId === server.id"
+                    v-if="testResults.has(server.id)"
                     class="text-xs p-2 border"
-                    :class="testResult.success ? 'text-green-700 dark:text-green-400 border-current bg-green-400/5' : 'text-red-700 dark:text-red-400 border-current bg-red-400/5'"
+                    :class="testResults.get(server.id)?.success ? 'text-green-700 dark:text-green-400 border-current bg-green-400/5' : 'text-red-700 dark:text-red-400 border-current bg-red-400/5'"
                   >
                     <div class="font-medium">
-                      {{ testResult.success ? '✓ Connection successful' : '✗ Connection failed' }}
+                      {{ testResults.get(server.id)?.success ? '✓ Connection successful' : '✗ Connection failed' }}
                     </div>
                     <div
                       class="font-mono mt-1 whitespace-pre-line"
                       data-testid="mcp-test-message"
                     >
-                      {{ testResult.message }}
+                      {{ testResults.get(server.id)?.message }}
                     </div>
                   </div>
 
@@ -1319,10 +1331,10 @@ function removeHeaderRow(i: number) {
                     <button
                       type="button"
                       class="text-xs px-3 py-1.5 border border-input text-fg-muted hover:text-fg-strong"
-                      :disabled="testing"
+                      :disabled="testingIds.has(server.id)"
                       @click="testFromForm"
                     >
-                      {{ testing ? 'Testing…' : 'Test connection' }}
+                      {{ testingIds.has(server.id) ? 'Testing…' : 'Test connection' }}
                     </button>
                     <button
                       type="button"
@@ -1337,14 +1349,14 @@ function removeHeaderRow(i: number) {
             </tr>
 
             <!-- Test result banner for collapsed rows -->
-            <tr v-else-if="testResult && testResultForId === server.id">
+            <tr v-else-if="testResults.has(server.id)">
               <td
                 colspan="7"
                 class="bg-muted/30 px-4 py-2 text-xs whitespace-pre-line"
-                :class="testResult.success ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'"
+                :class="testResults.get(server.id)?.success ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'"
                 data-testid="mcp-test-banner"
               >
-                {{ testResult.success ? '✓ ' : '✗ ' }}{{ testResult.message }}
+                {{ testResults.get(server.id)?.success ? '✓ ' : '✗ ' }}{{ testResults.get(server.id)?.message }}
               </td>
             </tr>
           </template>

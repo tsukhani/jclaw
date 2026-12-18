@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
+import { createFetchError } from 'ofetch'
 import { defineComponent, h } from 'vue'
+import type { H3Event } from 'h3'
 import { clearNuxtData } from '#app'
 import McpServers from '~/pages/mcp-servers.vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
@@ -16,6 +18,26 @@ import ConfirmDialog from '~/components/ConfirmDialog.vue'
  * command/args/env versus url/headers — and the form carries fields for both at once, so
  * "which half was sent" is a real branch rather than a rendering detail.
  */
+
+// A $fetch call whose `<method> <url>` is in `fail` gets no response (null) or the given status and body once `gate`
+// resolves, so two such calls reject in the same tick; `sent` keeps each one's key, in order.
+const network = vi.hoisted(() => ({
+  gate: Promise.resolve(),
+  fail: new Map<string, { status: number, data: unknown } | null>(),
+  sent: [] as string[],
+}))
+mockNuxtImport('$fetch', () => (url: string, opts?: { method?: string }) => {
+  const key = `${opts?.method ?? 'GET'} ${url}`
+  if (network.fail.has(key)) {
+    network.sent.push(key)
+    const reply = network.fail.get(key)
+    const ctx = reply
+      ? { request: url, options: opts, response: { status: reply.status, statusText: '', _data: reply.data } }
+      : { request: url, options: opts, error: new TypeError('fetch failed') }
+    return network.gate.then(() => Promise.reject(createFetchError(ctx as never)))
+  }
+  return (globalThis.$fetch as unknown as (u: string, o?: { method?: string }) => Promise<unknown>)(url, opts)
+})
 
 function server(over: Partial<Record<string, unknown>> = {}) {
   return {
@@ -838,6 +860,523 @@ describe('MCP servers page — a failed row action (JCLAW-1221)', () => {
     }
     finally {
       off()
+    }
+  })
+})
+
+describe('MCP servers page — a failed Test says why on the server\'s row (JF-1232)', () => {
+  // Shaped as candidate()'s validate refusal writes it.
+  const REFUSAL = {
+    type: 'error',
+    code: 'invalid_request',
+    message: 'STDIO transport requires command',
+    template: {
+      whatBroke: 'The request was not in a form the server could accept.',
+      whatToCheck: 'The message above names the field or value that was refused.',
+      howToRetry: 'Correct that value and submit again.',
+    },
+  }
+  const GITHUB_OK = { success: true, toolCount: 2, message: 'Connected over MCP v1. 2 tool(s) advertised. The server offers MCP v2.', toolNames: ['create_issue', 'list_repos'], protocolVersion: '2025-06-18', offersModern: true }
+  const FILES_OK = { success: true, toolCount: 1, message: 'Connected over MCP v2. 1 tool(s) advertised.', toolNames: ['read_file'], protocolVersion: '2026-07-28', offersModern: true }
+  const github = server()
+  const files = server({ id: 2, name: 'files', toolCount: 0 })
+  let posts: string[] = []
+
+  beforeEach(() => {
+    clearNuxtData()
+    posts = []
+    network.sent = []
+  })
+
+  /** Answers server `id`'s Test with `reply`, once `gate` resolves when one is given; each POST lands in `posts`. */
+  function answer(id: number, reply: (event: H3Event) => unknown, gate?: Promise<void>) {
+    return registerEndpoint(`/api/mcp-servers/${id}/test`, {
+      method: 'POST',
+      handler: async (event) => {
+        posts.push(`/api/mcp-servers/${id}/test`)
+        await gate
+        return reply(event)
+      },
+    })
+  }
+
+  function refusing(status: number, body: unknown) {
+    return async (event: H3Event) => {
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, status)
+      return body
+    }
+  }
+
+  function held() {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { gate, release }
+  }
+
+  function restore(offs: (() => void)[]) {
+    offs.forEach(off => off())
+    network.fail.clear()
+    network.gate = Promise.resolve()
+    vi.useRealTimers()
+  }
+
+  const testButtonOf = (c: VueWrapper, name: string) => c.get(`button[aria-label="Test connection to ${name}"]`)
+
+  /** The banner under `name`'s row, or null when it shows none. */
+  function bannerOf(c: VueWrapper, name: string): HTMLElement | null {
+    let tr = testButtonOf(c, name).element.closest('tr')!.nextElementSibling
+    while (tr && !tr.querySelector('button[aria-label^="Test connection to "]')) {
+      const banner = tr.querySelector<HTMLElement>('[data-testid="mcp-test-banner"]')
+      if (banner) return banner
+      tr = tr.nextElementSibling
+    }
+    return null
+  }
+
+  const bannerText = (c: VueWrapper, name: string) => bannerOf(c, name)?.textContent ?? null
+
+  // vi.waitFor moves a fake clock by its interval on every check, which would eat into the 6 s a result stays.
+  const untilShown = (name: string, c: VueWrapper) => vi.waitFor(() => expect(bannerOf(c, name)).not.toBeNull(), { interval: 0 })
+
+  /** The red boxes inside the open edit form: the save's error and a failed test's result. */
+  const redBoxesInForm = (c: VueWrapper) => c.get('form').findAll('div').filter(d => d.classes().includes('bg-red-400/5'))
+
+  async function mount() {
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+    return c
+  }
+
+  it('shows JClaw\'s message in red when the test is refused', async () => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command')
+      expect(bannerOf(c, 'github')!.classList.contains('text-red-700')).toBe(true)
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it.each([
+    [502, '<html><body>Bad Gateway</body></html>'],
+    [404, '<html><body>Not found</body></html>'],
+  ])('shows the request and its %i status when the answer carries no envelope', async (status, page) => {
+    setupApi([github])
+    const offs = [answer(1, refusing(status, page))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe(`✗ [POST] "/api/mcp-servers/1/test": ${status}`)
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('shows the request and that nothing answered when the test gets no response', async () => {
+    setupApi([github])
+    network.fail.set('POST /api/mcp-servers/1/test', null)
+    const offs = [answer(1, () => GITHUB_OK)]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ [POST] "/api/mcp-servers/1/test": <no response> fetch failed')
+      expect(network.sent).toEqual(['POST /api/mcp-servers/1/test'])
+      expect(posts).toEqual([])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('says the test failed when its refusal carries an empty message', async () => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, { ...REFUSAL, message: '' }))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ Test failed.')
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('replaces a refused test\'s reason with the next test\'s result', async () => {
+    setupApi([github])
+    const replies = [refusing(400, REFUSAL), () => GITHUB_OK]
+    const offs = [answer(1, event => replies[posts.length - 1]!(event))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command'))
+      await vi.waitFor(() => expect(testButtonOf(c, 'github').attributes('title')).toBe('Test connection'))
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`))
+      expect(c.text()).not.toContain('STDIO transport requires command')
+      expect(posts).toEqual(['/api/mcp-servers/1/test', '/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('shows each row its own reason when two tests fail at once, and keeps the slower one testing until it answers', async () => {
+    setupApi([github, files])
+    const slow = held()
+    const offs = [answer(1, refusing(400, REFUSAL), slow.gate), answer(2, refusing(502, '<html><body>Bad Gateway</body></html>'))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await clickLabel(c, 'Test connection to files')
+      await vi.waitFor(() => expect(bannerOf(c, 'files')).not.toBeNull())
+      expect(bannerText(c, 'files')).toBe('✗ [POST] "/api/mcp-servers/2/test": 502')
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(testButtonOf(c, 'github').attributes('title')).toBe('Testing…')
+
+      slow.release()
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command')
+      expect(bannerText(c, 'files')).toBe('✗ [POST] "/api/mcp-servers/2/test": 502')
+      expect(testButtonOf(c, 'github').attributes('title')).toBe('Test connection')
+      expect([...posts].sort()).toEqual(['/api/mcp-servers/1/test', '/api/mcp-servers/2/test'])
+    }
+    finally {
+      slow.release()
+      restore(offs)
+    }
+  })
+
+  it('shows each row its own result when two tests succeed at once, never the first answer on the second row', async () => {
+    setupApi([github, files])
+    const slow = held()
+    const offs = [answer(1, () => GITHUB_OK), answer(2, () => FILES_OK, slow.gate)]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await clickLabel(c, 'Test connection to files')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`)
+      expect(bannerOf(c, 'files')).toBeNull()
+      expect(testButtonOf(c, 'files').attributes('title')).toBe('Testing…')
+
+      slow.release()
+      await vi.waitFor(() => expect(bannerOf(c, 'files')).not.toBeNull())
+      expect(bannerText(c, 'files')).toBe(`✓ ${FILES_OK.message}`)
+      expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`)
+      expect([...posts].sort()).toEqual(['/api/mcp-servers/1/test', '/api/mcp-servers/2/test'])
+    }
+    finally {
+      slow.release()
+      restore(offs)
+    }
+  })
+
+  it('clears a refused test\'s reason after 6 s, as every other result on the page', async () => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      // Only setTimeout is faked: flushPromises waits on setImmediate, and the status watcher's sleep began on the real clock.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await clickLabel(c, 'Test connection to github')
+      await untilShown('github', c)
+      vi.advanceTimersByTime(5999)
+      await flushPromises()
+      expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('clears each row\'s result 6 s after that row\'s own answer', async () => {
+    setupApi([github, files])
+    const offs = [answer(1, () => GITHUB_OK), answer(2, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await clickLabel(c, 'Test connection to github')
+      await untilShown('github', c)
+      vi.advanceTimersByTime(3000)
+      await clickLabel(c, 'Test connection to files')
+      await untilShown('files', c)
+      expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`)
+      expect(bannerText(c, 'files')).toBe('✗ STDIO transport requires command')
+
+      vi.advanceTimersByTime(2999)
+      await flushPromises()
+      expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`)
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(bannerText(c, 'files')).toBe('✗ STDIO transport requires command')
+
+      vi.advanceTimersByTime(2999)
+      await flushPromises()
+      expect(bannerText(c, 'files')).toBe('✗ STDIO transport requires command')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(bannerOf(c, 'files')).toBeNull()
+      expect(posts).toEqual(['/api/mcp-servers/1/test', '/api/mcp-servers/2/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('keeps a refused save\'s message in the form and a failed test\'s reason on its row when both fail in the same tick', async () => {
+    setupApi([github, files])
+    const SAVE_REFUSED = 'An MCP server named \'files\' already exists'
+    const together = held()
+    network.gate = together.gate
+    network.fail.set('PUT /api/mcp-servers/1', { status: 409, data: { type: 'error', code: 'conflict', message: SAVE_REFUSED } })
+    network.fail.set('POST /api/mcp-servers/2/test', null)
+    try {
+      const c = await mount()
+      await clickText(c, 'Edit')
+      await c.get('form').trigger('submit')
+      await clickLabel(c, 'Test connection to files')
+      expect(network.sent).toEqual(['PUT /api/mcp-servers/1', 'POST /api/mcp-servers/2/test'])
+
+      together.release()
+      await vi.waitFor(() => expect(redBoxesInForm(c)).toHaveLength(1))
+      await vi.waitFor(() => expect(bannerOf(c, 'files')).not.toBeNull())
+      expect(redBoxesInForm(c).map(d => d.text())).toEqual([SAVE_REFUSED])
+      expect(bannerText(c, 'files')).toBe('✗ [POST] "/api/mcp-servers/2/test": <no response> fetch failed')
+      expect(network.sent).toEqual(['PUT /api/mcp-servers/1', 'POST /api/mcp-servers/2/test'])
+    }
+    finally {
+      together.release()
+      restore([])
+    }
+  })
+
+  it('shows a refused test from the edit form under its Connection failed header, and no save error', async () => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      await clickText(c, 'Edit')
+      await clickText(c, 'Test connection')
+      await vi.waitFor(() => expect(c.find('[data-testid="mcp-test-message"]').exists()).toBe(true))
+      const message = c.get('[data-testid="mcp-test-message"]')
+      expect(message.text()).toBe('STDIO transport requires command')
+      expect(message.element.previousElementSibling!.textContent!.trim()).toBe('✗ Connection failed')
+      expect(redBoxesInForm(c)).toHaveLength(1)
+      expect(redBoxesInForm(c)[0]!.find('[data-testid="mcp-test-message"]').exists()).toBe(true)
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('leaves the edit form\'s Test button free while another server\'s test runs', async () => {
+    setupApi([github, files])
+    const slow = held()
+    const offs = [answer(2, () => FILES_OK, slow.gate)]
+    try {
+      const c = await mount()
+      await clickText(c, 'Edit')
+      await clickLabel(c, 'Test connection to files')
+      expect(testButtonOf(c, 'files').attributes('title')).toBe('Testing…')
+      const formTest = c.get('form').findAll('button').find(b => b.text() === 'Test connection' || b.text() === 'Testing…')!
+      expect(formTest.text()).toBe('Test connection')
+      expect(formTest.attributes('disabled')).toBeUndefined()
+
+      slow.release()
+      await vi.waitFor(() => expect(bannerText(c, 'files')).toBe(`✓ ${FILES_OK.message}`))
+      expect(posts).toEqual(['/api/mcp-servers/2/test'])
+    }
+    finally {
+      slow.release()
+      restore(offs)
+    }
+  })
+
+  it('shows each row its own reason when two tests fail in the same tick', async () => {
+    setupApi([github, files])
+    const together = held()
+    network.gate = together.gate
+    network.fail.set('POST /api/mcp-servers/1/test', { status: 400, data: REFUSAL })
+    network.fail.set('POST /api/mcp-servers/2/test', null)
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await clickLabel(c, 'Test connection to files')
+      expect(network.sent).toEqual(['POST /api/mcp-servers/1/test', 'POST /api/mcp-servers/2/test'])
+
+      together.release()
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      await vi.waitFor(() => expect(bannerOf(c, 'files')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command')
+      expect(bannerText(c, 'files')).toBe('✗ [POST] "/api/mcp-servers/2/test": <no response> fetch failed')
+      expect(network.sent).toEqual(['POST /api/mcp-servers/1/test', 'POST /api/mcp-servers/2/test'])
+    }
+    finally {
+      together.release()
+      restore([])
+    }
+  })
+
+  it('disables the form\'s Test button and its row\'s, both reading Testing…, while that server\'s own test runs', async () => {
+    setupApi([github])
+    const slow = held()
+    const offs = [answer(1, () => GITHUB_OK, slow.gate)]
+    try {
+      const c = await mount()
+      await clickText(c, 'Edit')
+      await clickText(c, 'Test connection')
+      const formTest = () => c.get('form').findAll('button').find(b => b.text() === 'Test connection' || b.text() === 'Testing…')!
+      expect(formTest().text()).toBe('Testing…')
+      expect(formTest().attributes('disabled')).toBeDefined()
+      expect(testButtonOf(c, 'github').attributes('title')).toBe('Testing…')
+      expect(testButtonOf(c, 'github').attributes('disabled')).toBeDefined()
+
+      slow.release()
+      await vi.waitFor(() => expect(c.find('[data-testid="mcp-test-message"]').exists()).toBe(true))
+      expect(c.get('[data-testid="mcp-test-message"]').text()).toBe(GITHUB_OK.message)
+      expect(formTest().text()).toBe('Test connection')
+      expect(formTest().attributes('disabled')).toBeUndefined()
+      expect(testButtonOf(c, 'github').attributes('title')).toBe('Test connection')
+      expect(testButtonOf(c, 'github').attributes('disabled')).toBeUndefined()
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      slow.release()
+      restore(offs)
+    }
+  })
+
+  it.each([
+    ['Edit', (c: VueWrapper) => clickText(c, 'Edit')],
+    ['Add server', (c: VueWrapper) => clickText(c, 'Add server')],
+  ])('drops a row\'s shown result when %s opens a form', async (_label, open) => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command'))
+      await open(c)
+      expect(c.find('form').exists()).toBe(true)
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(c.find('[data-testid="mcp-test-message"]').exists()).toBe(false)
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('drops the form\'s shown result when the form is cancelled', async () => {
+    setupApi([github])
+    const offs = [answer(1, refusing(400, REFUSAL))]
+    try {
+      const c = await mount()
+      await clickText(c, 'Edit')
+      await clickText(c, 'Test connection')
+      await vi.waitFor(() => expect(c.find('[data-testid="mcp-test-message"]').exists()).toBe(true))
+      await clickText(c, 'Cancel')
+      expect(c.find('form').exists()).toBe(false)
+      expect(c.find('[data-testid="mcp-test-message"]').exists()).toBe(false)
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('keeps a row\'s second result a full 6 s after its own answer when the row is tested again', async () => {
+    setupApi([github])
+    const replies = [() => GITHUB_OK, refusing(400, REFUSAL)]
+    const offs = [answer(1, event => replies[posts.length - 1]!(event))]
+    try {
+      const c = await mount()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await clickLabel(c, 'Test connection to github')
+      await untilShown('github', c)
+      expect(bannerText(c, 'github')).toBe(`✓ ${GITHUB_OK.message}`)
+      vi.advanceTimersByTime(3000)
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command'), { interval: 0 })
+
+      vi.advanceTimersByTime(5999)
+      await flushPromises()
+      expect(bannerText(c, 'github')).toBe('✗ STDIO transport requires command')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(bannerOf(c, 'github')).toBeNull()
+      expect(posts).toEqual(['/api/mcp-servers/1/test', '/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it.each([
+    ['an HTML page', () => '<html><body>Sign in</body></html>'],
+    ['an empty string', async (event: H3Event) => {
+      const { setResponseHeader } = await import('h3')
+      setResponseHeader(event, 'content-type', 'application/json')
+      return '""'
+    }],
+  ])('says the test failed when a 2xx answer is %s, not a test result', async (_label, reply) => {
+    setupApi([github])
+    const offs = [answer(1, reply)]
+    try {
+      const c = await mount()
+      await clickLabel(c, 'Test connection to github')
+      await vi.waitFor(() => expect(bannerOf(c, 'github')).not.toBeNull())
+      expect(bannerText(c, 'github')).toBe('✗ Test failed.')
+      expect(posts).toEqual(['/api/mcp-servers/1/test'])
+    }
+    finally {
+      restore(offs)
+    }
+  })
+
+  it('starts no clear timer for an answer that lands after the page is gone', async () => {
+    setupApi([github])
+    const slow = held()
+    const offs = [answer(1, () => GITHUB_OK, slow.gate)]
+    const realSetTimeout = globalThis.setTimeout
+    try {
+      const c = await mount()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await clickLabel(c, 'Test connection to github')
+      c.unmount()
+      const before = vi.getTimerCount()
+      slow.release()
+      await vi.waitFor(() => expect(posts).toEqual(['/api/mcp-servers/1/test']), { interval: 0 })
+      // Let the answer reach the unmounted page's handler before counting.
+      await new Promise(resolve => realSetTimeout(resolve, 50))
+      await flushPromises()
+      expect(vi.getTimerCount()).toBe(before)
+    }
+    finally {
+      slow.release()
+      restore(offs)
     }
   })
 })
