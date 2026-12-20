@@ -822,6 +822,63 @@ describe('useSubagentTranscript lookback reads', () => {
     wrapper.unmount()
   })
 
+  it('starts a lookback a minute behind the newest row, not at the first, after failed reads put off loading the transcript', async () => {
+    fakeClock()
+    const server = serve(155, [row(1, { createdAt: at(-120) }), row(2, { createdAt: at(-60) }), row(3, { createdAt: at(0) })])
+    server.failing = true
+    const { api, wrapper } = await mountTranscript(155, 'RUNNING')
+    await settle()
+    for (const reopen of bus.opens) reopen()
+    await settle()
+    expect(api.loaded.value).toBe(false)
+
+    server.failing = false
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    expect(ids(api)).toEqual([1, 2, 3])
+
+    await wait(300_000)
+    server.rows.push(row(4, { createdAt: now() }))
+    rowsSaved(155)
+    await settle()
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    expect(timeline(server)).toEqual([...Array<string>(4).fill('0s failed 0'), '30s offset 0', '330s after 3', '360s after 2'])
+    expect(ids(api)).toEqual([1, 2, 3, 4])
+    wrapper.unmount()
+  })
+
+  it('sends no owed lookback read once a retry has read the whole transcript', async () => {
+    fakeClock()
+    const server = serve(156, [row(1), row(2)])
+    const { api, wrapper } = await mountTranscript(156, 'RUNNING')
+    await settle()
+    server.rows.push(row(3, { createdAt: now() }))
+    rowsSaved(156)
+    await settle()
+
+    await wait(10_000)
+    await api.retry()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(timeline(server)).toEqual(['0s offset 0', '0s after 2', '10s offset 0'])
+    wrapper.unmount()
+  })
+
+  it('reads an owed lookback at once when the bus connects again, and not again when it was due', async () => {
+    fakeClock()
+    const server = serve(157, [row(1)])
+    const { wrapper } = await mountTranscript(157, 'RUNNING')
+    await settle()
+    server.rows.push(row(2, { createdAt: now() }))
+    rowsSaved(157)
+    await settle()
+
+    await wait(10_000)
+    for (const reopen of bus.opens) reopen()
+    await settle()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(timeline(server)).toEqual(['0s offset 0', '0s after 1', '10s after 0'])
+    wrapper.unmount()
+  })
+
   it('sends no lookback read once the run ends, its last read being the whole transcript', async () => {
     fakeClock()
     const server = serve(145, [row(1)])
@@ -835,6 +892,29 @@ describe('useSubagentTranscript lookback reads', () => {
     await settle()
     await wait(3 * LOOKBACK_READ_PERIOD_MS)
     expect(server.asked).toEqual(['offset 0', 'after 1', 'offset 0'])
+    wrapper.unmount()
+  })
+
+  it('tries no lookback read again that failed once the run had ended, though its last read of the whole transcript fails too', async () => {
+    fakeClock()
+    const server = serve(158, [row(1, { createdAt: at(-120) }), row(2, { createdAt: at(-60) }), row(3, { createdAt: at(0) })])
+    const { api, status, wrapper } = await mountTranscript(158, 'RUNNING')
+    await settle()
+    server.rows.push(row(4, { createdAt: now() }))
+    rowsSaved(158)
+    await settle()
+
+    const release = hold(server)
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    status.value = 'COMPLETED'
+    await nextTick()
+    server.failing = true
+    release()
+    await settle()
+    await wait(3 * LOOKBACK_READ_PERIOD_MS)
+    expect(timeline(server)).toEqual(['0s offset 0', '0s after 3', '30s failed 2', '30s failed 2', '30s failed 0', '30s failed 0'])
+    expect(api.failed.value).toBe(true)
+    expect(ids(api)).toEqual([1, 2, 3, 4])
     wrapper.unmount()
   })
 

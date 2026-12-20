@@ -18,12 +18,11 @@ import type { SubagentRunStatus } from '~/utils/subagent-status'
 
 /**
  * A subagent run's child transcript for the Background row that shows its latest lines (JCLAW-1205, JF-207): loaded in
- * full on every mount and, on each `subagentrun.rows` bus event naming its child conversation (JF-208), read after its
- * newest row. While the run is RUNNING, the first such read since the last lookback owes a lookback read, which runs
- * {@link LOOKBACK_READ_PERIOD_MS} later from {@link NEW_ROWS_LOOKBACK_MS} behind the newest row shown at that first read:
- * a row that commits below one already read, up to that long after it was saved, shows within that period, and a change
- * the server made to a row that recent shows with it. Each read that brings rows hydrates the whole transcript again, so
- * every call and attachment shows on the row a reload shows it on. Fetched in full once more when the run ends.
+ * full on every mount and once more when the run ends, and read after its newest row on each `subagentrun.rows` bus
+ * event naming its child conversation (JF-208). While the run is RUNNING, a lookback read follows such a read by at
+ * most {@link LOOKBACK_READ_PERIOD_MS}: it shows a row that committed below one already shown, no more than {@link
+ * NEW_ROWS_LOOKBACK_MS} after its save, and any change the server made to a row that recent. Each read that brings rows
+ * hydrates the whole transcript again, so every call and attachment shows on the row a reload shows it on.
  */
 export interface UseSubagentTranscript {
   messages: ShallowRef<Message[]>
@@ -44,8 +43,8 @@ interface CachedTranscript {
 
 /**
  * How long after the first read that owes it a lookback read runs, and so the longest a row that commits below one the
- * panel shows waits to show. Replaying two tool-only child runs, of 19 and 108 rows a minute, a panel's reads fell from
- * 466 and 4,778 KB a minute, when each event read the last minute's rows again, to 260 and 622 KB (JF-938).
+ * panel shows waits to show. A shorter period reads more and a longer one keeps that row waiting longer: on a tool-only
+ * child run of 19 rows a minute, an open panel reads 384 KB a minute at 10 s, 260 at 30 s and 207 at 60 s (JF-938).
  */
 export const LOOKBACK_READ_PERIOD_MS = 30_000
 
@@ -135,6 +134,8 @@ export function useSubagentTranscript(
         if (!rows || !active) return
         show(entry, rows)
         entry.loaded.value = true
+        // An owed lookback has nothing left to find: a row that commits too late for this read sends its own event.
+        clearLookback()
       }
       else {
         if (kind === 'lookback') clearLookback()
