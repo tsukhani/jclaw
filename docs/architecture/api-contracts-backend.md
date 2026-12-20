@@ -1,6 +1,6 @@
 # API Contracts — Backend
 
-Every HTTP surface the Play backend exposes, from `conf/routes` (the single source of truth) and the controllers in `app/controllers/`. **375 method-specific routes across 75 controllers** (172 GET, 125 POST, 50 DELETE, 25 PUT, 1 PATCH, 2 WS), plus two `*` wildcard fallbacks.
+Every HTTP surface the Play backend exposes, from `conf/routes` (the single source of truth) and the controllers in `app/controllers/`. **387 method-specific routes across 75 controllers** (174 GET, 130 POST, 53 DELETE, 27 PUT, 1 PATCH, 2 WS), plus two `*` wildcard fallbacks.
 
 Play 1.x maps each route to a `public static void` method on a controller; the method signature *is* the request contract. Path params in `{braces}` bind by name; everything else arrives as query or form params. Responses are JSON via `renderJSON` unless noted. The backend serves `:9000` (and `:9443` when HTTPS is enabled); the frontend reaches it same-origin at `/api/*` in production and through the Nitro dev-proxy in development.
 

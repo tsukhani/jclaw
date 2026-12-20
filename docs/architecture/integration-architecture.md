@@ -21,9 +21,9 @@ Two transports, one origin.
 - Uses: broadcast events like `skill.promoted` and streaming notifications.
 - Reconnect: exponential backoff; survives navigation.
 
-### 3. Chat streaming SSE (`/api/chat/stream`)
+### 3. Chat streaming SSE (`/api/conversations/{id}/stream`)
 
-A dedicated SSE channel per chat request (not multiplexed through the event bus). Event types: `init`, `token`, `reasoning`, `status`, `complete`, `error`. Client disconnect is detected by `CancellationManager` (polled between tool rounds and inside `LlmProvider` streaming handlers).
+A dedicated SSE channel per open conversation (not multiplexed through the event bus). Event types: `init`, `token`, `reasoning`, `status`, `complete`, `error`. A Stop is detected by `CancellationManager` (polled between tool rounds and inside `LlmProvider` streaming handlers).
 
 ## Integration points (diagram)
 
@@ -31,7 +31,7 @@ A dedicated SSE channel per chat request (not multiplexed through the event bus)
 Browser (Nuxt 4 SPA)
   ├─ $fetch ──────────────►  :9000/api/*               (REST, cookie session)
   ├─ EventSource ─────────►  :9000/api/events          (event-bus SSE)
-  └─ EventSource ─────────►  :9000/api/chat/stream     (per-request chat SSE)
+  └─ EventSource ─────────►  :9000/api/conversations/{id}/stream  (chat SSE)
 
 Slack / Telegram / WhatsApp
   ├─ HTTPS POST ─────────►  :9000/api/webhooks/{chan}  (signature-verified)
@@ -46,7 +46,7 @@ Play backend
 
 ### LLM providers (`app/llm/`)
 
-- OpenAI-compatible HTTP/SSE calls (via **OkHttp 5** + `okhttp-sse`, provisioned by `utils.HttpFactories`) to OpenAI, Ollama, OpenRouter, and TogetherAI, plus local probes (Ollama, LM Studio, vLLM).
+- OpenAI-compatible HTTP/SSE calls (via **OkHttp 5** + `okhttp-sse`, provisioned by `utils.HttpFactories`) to Ollama, OpenRouter, and TogetherAI, plus local probes (Ollama, LM Studio, vLLM).
 - Retries: max 3, backoff `[1s, 2s, 4s]`.
 - Streaming: SSE parse inline; tool-call JSON accumulated across tokens.
 - Per-provider differences handled via template methods in the sealed `LlmProvider` hierarchy.
@@ -98,5 +98,5 @@ The 1.13.x `playBundle` task writes a self-contained `dist/jclaw-bundle.zip` con
 ## Failure modes to know about
 
 - **Frontend alone works in dev-mode against a running backend**, but a pure `pnpm build`-only deploy will 4xx every `/api/*` call — the backend must be present to serve the origin.
-- **SSE through reverse proxies** requires `proxy_buffering off` for `/api/events` and `/api/chat/stream`.
+- **SSE through reverse proxies** requires `proxy_buffering off` for `/api/events` and `/api/conversations/{id}/stream`.
 - **Cookie session bound to backend origin** — if fronting with a proxy that rewrites the path prefix, `application.session.path` may need adjusting.

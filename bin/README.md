@@ -258,8 +258,8 @@ vouches, the hook runs only what Jenkins never runs, `./jclaw.sh check` (with th
 input changed) and the `bin/` tests (when a `bin/` file changed), and skips the backend classes and the frontend
 tests the candidate ran.
 
-It asks Jenkins with the `--header` and URL of the `jenkins` MCP server in `~/.claude.json` (`JCLAW_CLAUDE_JSON`
-names another file), so it needs no secret of its own, and gives up after 10 seconds. Exit 0 printed the build; exit
+It asks Jenkins with the Authorization header and URL of the `jenkins` MCP server in `~/.claude.json`
+(`JCLAW_CLAUDE_JSON` names another file), so it needs no secret of its own, and gives up after 10 seconds. Exit 0 printed the build; exit
 1 means no green candidate build tested the commit; exit 2 means it could not ask, for a sha that is not a full one,
 a config without the server, a refusal or a Jenkins that is down. Anything but 0 runs every test as before.
 

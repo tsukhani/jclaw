@@ -10,7 +10,7 @@ jclaw/
 │   │   ├── Webhook*Controller.java  # Inbound webhooks — exempted from auth, verified per-channel.
 │   │   ├── AuthCheck.java        # Play @Before interceptor — session cookie + Bearer ApiToken.
 │   │   └── Application.java      # SPA fallback (serves public/spa/index.html for unknown routes).
-│   ├── models/                   # JPA entities extending play.db.jpa.Model (~48 entities).
+│   ├── models/                   # JPA entities extending play.db.jpa.Model (~50 entities).
 │   │   ├── Agent, AgentBinding   # Agent config + channel→agent routing bindings.
 │   │   ├── Conversation, Message, MessageAttachment, SessionCompaction  # Chat history + media + summaries.
 │   │   ├── Task, TaskRun, TaskRunMessage  # Scheduling + run history + transcripts.
@@ -21,7 +21,7 @@ jclaw/
 │   │   ├── Notification, SubagentRun, VideoGenerationJob, ToolApprovalGrant  # Reminders, subagents, async jobs, grants.
 │   │   ├── EventLog, LatencyMetric, CompressionMetric  # Audit log + metrics.
 │   │   └── MessageRole, ChannelType, …  # String-backed enums.
-│   ├── agents/                   # Agent orchestration layer (~62 classes).
+│   ├── agents/                   # Agent orchestration layer (~64 classes).
 │   │   ├── AgentRouter.java      # 3-tier routing: peer → channel → main.
 │   │   ├── AgentRunner.java      # Prompt assembly + LLM call + tool loop (cap via chat.maxToolRounds).
 │   │   ├── SystemPromptAssembler.java  # Builds the final system prompt.
@@ -43,7 +43,7 @@ jclaw/
 │   │   ├── MemoryStore.java (iface), JpaMemoryStore.java, MemoryStoreFactory.java
 │   │   ├── PgVectorProvisioner.java, ReciprocalRankFusion.java   # hybrid vector recall (pgvector / Lucene-HNSW)
 │   │   └── MemoryAutoCapture.java, MemoryReranker.java, MemoryDecay.java, MemoryAttentionGate.java, MemoryCategory.java, MemorySafety.java
-│   ├── tools/                    # Tool implementations exposed to agents (~33).
+│   ├── tools/                    # Tool implementations exposed to agents (~35).
 │   │   ├── ShellExecTool.java    # Shell exec (consults AgentSkillAllowedTool at call time).
 │   │   ├── FileSystemTools, WebFetchTool (SSRF-guarded), WebSearchTool
 │   │   ├── PlaywrightBrowserTool, DocumentsTool (Tika), GenerateImageTool, GenerateVideoTool
@@ -56,7 +56,7 @@ jclaw/
 │   │   ├── *CleanupJob, *FlushJob # event-log / latency / browser / queue cleanup.
 │   │   ├── OllamaLocalProbeJob, LmStudioProbeJob, TesseractProbeJob  # Reachability probes.
 │   │   └── ShutdownJob           # Commits + closes Lucene, drains executors on stop.
-│   ├── channels/                 # Messaging adapters (~83 classes).
+│   ├── channels/                 # Messaging adapters (~88 classes).
 │   │   ├── Channel.java (iface), ChannelRegistry
 │   │   ├── Slack* (HTTP webhook + Socket Mode), Telegram* (polling + webhook)
 │   │   ├── WhatsApp* (Cloud API) + WhatsAppCobalt* (WhatsApp-Web via it.auties.whatsapp)
@@ -70,7 +70,7 @@ jclaw/
 │   │   ├── TaskSchedulingService, TaskExecutionHandler, ReminderDispatcher  # db-scheduler integration.
 │   │   ├── NotificationBus (SSE fan-out), EventLogger, LatencyMetricRecorder
 │   │   └── LoadTestRunner, LoadTestHarness
-│   ├── utils/                    # Cross-cutting utilities (~62).
+│   ├── utils/                    # Cross-cutting utilities (~66).
 │   │   ├── HttpFactories         # Single OkHttp 5 provisioning (llmStreamingGuarded/llmSingleShot/general).
 │   │   ├── SsrfGuard, GsonHolder, JpqlFilter, LatencyStats, LatencyTrace
 │   │   └── VirtualThreads, WebhookUtil
@@ -80,7 +80,7 @@ jclaw/
 │
 ├── conf/                         # Play configuration.
 │   ├── application.conf          # The only config file. %prod. / %test. prefixes; secrets via ${VARNAME}.
-│   ├── routes                    # URL table — ~370 /api/* endpoints + SPA catch-all.
+│   ├── routes                    # URL table — ~380 /api/* endpoints + SPA catch-all.
 │   ├── log4j2.xml / log4j2-prod.xml / log4j2-test.xml  # Logging per mode.
 │   └── messages                  # i18n (default locale).
 │
@@ -90,13 +90,13 @@ jclaw/
 │   ├── pages/                    # File-routed pages (26, incl. conversations/ + channels/).
 │   ├── components/
 │   │   ├── ui/                   # 74 shadcn-nuxt / Reka UI primitives.
-│   │   └── *.vue, guide/         # 44 feature components (DataTable, ChatContextMeter, GuideRenderer, …).
+│   │   └── *.vue, guide/         # 51 feature components (DataTable, ChatContextMeter, GuideRenderer, …).
 │   ├── composables/              # ~71 (useAuth, useEventBus, useApiParsed, useApiMutation, useTheme, …).
 │   ├── plugins/                  # theme.client.ts (pre-paint theme), axe.client.ts (dev a11y).
 │   ├── middleware/auth.global.ts # Routes to /login or /setup-password based on auth state.
 │   ├── types/                    # api.ts (wire types) + schemas.ts (Zod) + ambient .d.ts.
 │   ├── utils/                    # Pure helpers (format, usage-cost, tool-calls, schedule, …).
-│   ├── test/                     # Vitest unit tests (~292 files).
+│   ├── test/                     # Vitest unit tests (~300 files).
 │   ├── tests/e2e/, playwright.config.ts  # Playwright E2E harness.
 │   ├── vitest.config.ts          # jsdom env.
 │   ├── nuxt.config.ts, components.json, eslint.config.mjs, stylelint.config.mjs

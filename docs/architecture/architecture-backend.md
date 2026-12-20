@@ -23,7 +23,7 @@ The architectural style is **service-oriented with a static-method convention** 
 | DB (prod) | PostgreSQL (template) | — | Production migration path. Template commented in `application.conf`. |
 | Pool | HikariCP (Play-bundled) | dev 5–20, prod 5–64 | Prod pool raised to 64 (chat streams hold a JPA connection for the SSE wait). |
 | Outbound HTTP | **OkHttp 5** | `okhttp-jvm` 5 + `okhttp-sse` | Single outbound stack via `utils.HttpFactories`; virtual-thread dispatcher; pluggable DNS for SSRF. No `java.net.http.HttpClient` in `app/`. |
-| LLM | OpenAI/Ollama/OpenRouter/TogetherAI | — | Sealed `LlmProvider` hierarchy; OpenAI-compatible wire format. |
+| LLM | Ollama/OpenRouter/TogetherAI | — | Sealed `LlmProvider` hierarchy; OpenAI-compatible wire format. |
 | Full-text search | Apache Lucene | 10 | `services.search.LuceneIndexer` owns per-scope `FSDirectory` under `data/jclaw-lucene/`. |
 | Scheduling | db-scheduler | 17.x | Persistent task scheduling (`scheduled_tasks` table) with atomic row-claim, retries, heartbeat recovery. |
 | Browser automation | Playwright for Java | pinned in `build.gradle.kts` | Chromium downloaded on first browser use into `PLAYWRIGHT_BROWSERS_PATH=/app/data/pw-browsers` in Docker. |
@@ -85,7 +85,7 @@ For channel webhooks, the prelude changes: `WebhookXController.webhook` → veri
 
 ### Tool system (`app/tools/`)
 
-33 built-in tool classes: shell exec, filesystem (Read/Write/List/Delete), web fetch (SSRF-guarded) + web search, Playwright browser, documents (Tika), image/video generation, conversation history/list/send, tasks, subagent spawn/yield, message/reminder dispatch, checklist, datetime, the internal `jclaw_api` tool, plus a load-test sleep tool. Per-agent enablement is controlled by `AgentToolConfig`. `ShellExecTool` consults `AgentSkillAllowedTool` at call time — not the skill's `SKILL.md` file — to prevent allowlist expansion via filesystem-write.
+35 built-in tool classes: shell exec, filesystem (Read/Write/List/Delete), web fetch (SSRF-guarded) + web search, Playwright browser, documents (Tika), image/video generation, conversation history/list/send, tasks, subagent spawn/yield, message/reminder dispatch, checklist, datetime, the internal `jclaw_api` tool, plus a load-test sleep tool. Per-agent enablement is controlled by `AgentToolConfig`. `ShellExecTool` consults `AgentSkillAllowedTool` at call time — not the skill's `SKILL.md` file — to prevent allowlist expansion via filesystem-write.
 
 **`ShellExecTool` security posture (JCLAW-146):** the allowlist validates only the first token of the command string; the rest is handed to `/bin/sh -c`, which means shell composition (`;`, `&&`, `||`, `|`, `$(...)`, redirects) is fully available. This is intentional — the agent runs with the same OS privileges as the Play process, so per-token metacharacter-level gating would only move the goalposts while breaking legitimate composition (`cd build && make`, `git log | head`). Sandboxing lives at the `resolveWorkdir` containment check, the env-variable filter and the opt-in `shell.sandbox` OS sandbox (`HarnessSandbox`), not at the shell-syntax layer. Operators who need hard isolation wrap the Play process itself (firejail, Docker).
 

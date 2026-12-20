@@ -63,7 +63,7 @@ Browser (Nuxt 4 SPA) ── $fetch + EventSource ──► Play :9000/:9443 ─�
 - **Outbound HTTP:** single **OkHttp 5** stack via `utils.HttpFactories` (`llmStreamingGuarded` / `llmSingleShot` / `general`). No `java.net.http.HttpClient` in `app/`.
 - **JSON:** single `utils.GsonHolder.GSON`.
 - **Enums in DB:** string-backed (`@Enumerated(STRING)` or manual conversion) for hot-reload safety.
-- **Full-text search:** **Lucene 10** (`LuceneIndexer` + `DirectLuceneMessageSearchRepository`), synced via JPA `@Post*` hooks. Status/type filters still use LIKE.
+- **Full-text search:** **Lucene 10** (`LuceneIndexer` + `DirectLuceneMessageSearchRepository`), synced via JPA `@Post*` hooks. Status/type filters use `=`.
 - **Test commands:** `./gradlew test` (NOT `play test`, which is interactive) + `cd frontend && pnpm test` after every frontend edit.
 - **Commit flow:** stop at the local commit; `/release-check` bumps `application.version` → `/deploy` pushes to **both** remotes (`origin` Bitbucket + `github`).
 

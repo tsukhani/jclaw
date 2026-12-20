@@ -108,7 +108,7 @@ lets such a component in. The build also fails on a component usable only under 
 noncommercial or source-available. A commercial or proprietary component, paid or free, is fine when its license is
 permissive: record the evidence under `permissiveLicenses` in that file, since a commercial, proprietary or
 `LicenseRef-` license name cannot say so. What an install adds outside the bundle (a sidecar's Python packages, the
-Docker image's Ubuntu packages, the ffmpeg build Playwright downloads on first use) is listed apart from
+Docker image's Ubuntu packages, what Playwright and sherpa-onnx download on first use) is listed apart from
 `gradle/third-party-outside-bundle.json`: after changing a sidecar's dependencies or its `[tool.uv]` settings, run `node
 bin/third-party-outside-bundle.mjs --only sidecars`, which the release build otherwise fails on, record in that tool the
 license of a component that states none, and record why JClaw needs each copyleft-only component it lists under

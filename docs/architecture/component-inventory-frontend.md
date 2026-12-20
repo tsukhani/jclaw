@@ -1,6 +1,6 @@
 # Frontend Component Inventory
 
-The frontend uses a **shadcn-nuxt component library on Reka UI primitives** for its base UI (auto-imported from `frontend/components/ui/`), with a layer of feature components on top. Pages compose these rather than inlining everything. **237 components total: 74 UI primitives + 163 feature components**, across 26 pages, 71 composables and 71 utility modules.
+The frontend uses a **shadcn-nuxt component library on Reka UI primitives** for its base UI (auto-imported from `frontend/components/ui/`), with a layer of feature components on top. Pages compose these rather than inlining everything. **249 components total: 74 UI primitives + 175 feature components**, across 26 pages, 71 composables and 77 utility modules.
 
 ## UI primitives (`frontend/components/ui/`)
 
@@ -18,13 +18,13 @@ Variants are composed with `class-variance-authority` + `tailwind-merge` (`compo
 
 ## Feature components
 
-163 in seven families:
+175 in seven families:
 
 | Family | Count | Scope |
 |---|---|---|
-| `components/` (root) | 43 | Cross-page components — the table below |
-| `components/settings/` | 56 | One panel per Settings section, registered in `sections.ts` |
-| `components/chat/` | 55 | Chat-surface pieces split out of `chat.vue` (JCLAW-690) |
+| `components/` (root) | 50 | Cross-page components — the table below |
+| `components/settings/` | 57 | One panel per Settings section, registered in `sections.ts` |
+| `components/chat/` | 59 | Chat-surface pieces split out of `chat.vue` (JCLAW-690) |
 | `components/prompts/`, `components/guide/` | 3 | Prompt dialog + the user-guide renderer |
 
 ### Settings panels (`components/settings/`)
@@ -100,7 +100,7 @@ Section **ids are stable across renames** — `memory` still addresses the panel
 
 ## Utilities (`frontend/utils/`)
 
-~71 pure helpers: `format.ts` (date/number/byte), `usage-cost.ts` (token→cost), `tool-calls.ts` + `display-message-filter.ts` (message rendering), `thinking.ts` + `thinking-lock.ts` (reasoning UI), `schedule.ts` + `calendar.ts` + `task-steps.ts` (scheduling), `linkify.ts` + `markdown-links.ts` (link handling), `video-job.ts` and `latency-rows.ts`.
+~77 pure helpers: `format.ts` (date/number/byte), `usage-cost.ts` (token→cost), `tool-calls.ts` + `display-message-filter.ts` (message rendering), `thinking.ts` + `thinking-lock.ts` (reasoning UI), `schedule.ts` + `calendar.ts` + `task-steps.ts` (scheduling), `linkify.ts` + `markdown-links.ts` (link handling), `video-job.ts` and `latency-rows.ts`.
 
 ## Types (`frontend/types/`)
 
@@ -110,7 +110,7 @@ Section **ids are stable across renames** — `memory` still addresses the panel
 
 ## Test coverage
 
-~292 Vitest specs under `frontend/test/` exercise composables and page-level logic under the **`jsdom`** environment (`test/setup.ts` polyfills `matchMedia`, `scrollIntoView`, `DataTransfer`). Playwright E2E under `frontend/tests/e2e/` drives the booted stack through the browser.
+~300 Vitest specs under `frontend/test/` exercise composables and page-level logic under the **`jsdom`** environment (`test/setup.ts` polyfills `matchMedia`, `scrollIntoView`, `DataTransfer`). Playwright E2E under `frontend/tests/e2e/` drives the booted stack through the browser.
 
 ## Intentional choices
 

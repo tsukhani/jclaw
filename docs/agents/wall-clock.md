@@ -22,8 +22,8 @@ behaviour so the boundary is a tested fact rather than a comment. The same bound
 `HttpFactories.runWith` ([outbound-http.md](outbound-http.md)) and any future `ScopedValue` seam.
 
 `InheritableThreadLocal` has the *opposite* boundary, and that asymmetry has bitten once.
-`DangerousActionGate`'s `OWNER_INITIATED`, `SENDER_ID` and the task-fire origin are the only three
-in `app/`, and all are deliberately inheritable so a subagent fork inherits the turn's trust as a
+`DangerousActionGate`'s `OWNER_INITIATED`, `SENDER_ID`, `SENDER_NAME` and the task-fire origin are
+the only four in `app/`, and all are deliberately inheritable so a subagent fork inherits the turn's trust as a
 floor. But `Thread.ofVirtual()` inherits them by default, so a fork that starts work for a
 *different* sender must opt out: `QueueDrainOrchestrator.startDrainThread` builds the `agent-drain`
 thread with `inheritInheritableThreadLocals(false)`, because a guest message queued behind an

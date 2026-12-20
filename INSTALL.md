@@ -46,10 +46,12 @@ You need nothing else. The JClaw bundle holds the
 [Abundent Play 1.x fork](https://github.com/tsukhani/play1) and the app's dependencies.
 It also holds the precompiled classes and the prebuilt web interface (the SPA).
 
-**The browser tool is the one exception.** It needs Chromium and the Node.js that runs its
+**The browser tool is one exception.** It needs Chromium and the Node.js that runs its
 Playwright driver. The bundle and the Docker image do not include them. Together they take
 roughly 300 MB. JClaw downloads both the first time an agent uses the browser. To download them
-earlier, go to **Settings → Agents & Automation → Browser** and click **Download now**.
+earlier, go to **Settings → Agents & Automation → Browser** and click **Download now**. The speech
+engine and the voice detector also download sherpa-onnx's native library from GitHub the first time
+they run.
 
 The download needs access to nodejs.org and to Playwright's download servers. If your machine
 cannot reach them, do these steps:
@@ -596,8 +598,8 @@ replies (TTS), image generation and video generation. The fetch and stealth side
 read websites. JClaw starts each sidecar with `uv run serve.py`. uv sets up the Python and the
 packages that each sidecar needs. So you do not need Python on your system.
 
-The image and video generation checks look for `uv` once and remember the answer. So after you
-install uv, restart JClaw.
+JClaw checks for `uv` again 10 seconds after a failed check. So after you install uv, you do not
+need to restart JClaw.
 
 ### ffmpeg (audio and video)
 

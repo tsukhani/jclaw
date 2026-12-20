@@ -61,7 +61,7 @@ Current version: see `application.version` in `conf/application.conf` (the sourc
 
 ### Core backend flows
 
-- **Chat (web)** — `ApiChatController` → `agents.AgentRunner` → `LlmProvider` (OkHttp 5 single-shot/SSE) + tool-call loop (`ToolCallLoopRunner`, bounded rounds) → persists `Message` rows → SSE to browser on the `/api/chat/stream` response.
+- **Chat (web)** — `ApiChatController` → `agents.AgentRunner` → `LlmProvider` (OkHttp 5 single-shot/SSE) + tool-call loop (`ToolCallLoopRunner`, bounded rounds) → persists `Message` rows → SSE to browser on `/api/conversations/{id}/stream`.
 - **Channel inbound** — `WebhookSlackController` / `WebhookTelegramController` / `WebhookWhatsAppController` (and the Telegram/Slack polling/socket runners) → `agents.AgentRouter.resolve` (3-tier: peer binding → channel binding → main agent) → `AgentRunner` → outbound via the matching `channels.Channel` adapter.
 - **Tasks** — `ApiTasksController` writes `task` rows; **db-scheduler** claims due tasks atomically (row-version), runs each via `TaskExecutionHandler` on virtual threads, and handles CRON re-scheduling + backoff retries. Reminders are tasks with `auto_delete_on_complete`.
 - **Skills** — files-on-disk skill definitions; `SkillLoader` + `SkillPromotionService` promote authored skills into the registry. Promoted skills' blessed shell commands persist into `agent_skill_allowed_tool` (the DB — not the workspace file — is authoritative for shell-exec allowlisting).

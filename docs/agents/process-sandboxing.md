@@ -12,7 +12,8 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   reads and writes of JClaw's `data/`, `certs/`, `conf/`, `logs/`, backup and kept-skill-files
   directories and of the workspace root's `.skill-staging/`, where JClaw builds an agent's copy of a
   skill before renaming it into place (JF-406), and `.mcp-runner-files/`, a loosened MCP server's own
-  runner files (JF-731) (`utils.SandboxHiddenRoots`), reopening a write root or allowance beneath one.
+  runner files (JF-731), and of JClaw's own `.git` and `.claude` (`utils.SandboxHiddenRoots`),
+  reopening a write root or allowance beneath one.
 - **Linux** — `bwrap --ro-bind / / --tmpfs $HOME --bind <writeRoot> <writeRoot>`, then a tmpfs
   over each of those JClaw directories: the visible
   filesystem is built from nothing, so secrets are *absent* rather than merely denied. Mount
@@ -105,8 +106,8 @@ container of the published image under `seccomp-bwrap.json`, with the argv the c
 before the fix the run read another agent's workspace and `skills/`; after it both are refused for reading
 and writing, while its own workspace is read, written and resolved by `pwd -P`. On macOS,
 `HarnessSandboxTest.macACustomAgentOutsideTheHomeFolderReachesOnlyItsOwnWorkspace` measures the same
-with the install in the temp folder, `realpath` in its own workspace included. `main`'s fence and a run
-`shell.sandbox` confines keep `SandboxHiddenRoots.current()` alone.
+with the install in the temp folder, `realpath` in its own workspace included. `main`'s fence keeps
+`SandboxHiddenRoots.current()` alone, a run `shell.sandbox` confines `confined()`.
 
 A custom agent's copies of the built-in skills (`utils.BuiltInSkills`: `skill-creator`, `jclaw-api` and
 `task-creator`) are read-only to its shell, as the file tool keeps them (JF-392). On macOS
@@ -560,10 +561,10 @@ be renamed nor its folder moved; one standing in for GNU screen's in `/private/t
 path, a case variant, through `/tmp` or through `/System/Volumes/Data` (measured on 27.2.1; only Apple's screen is
 installed here, and which folder Homebrew's screen uses was not checked). The command's own tmux gets `TMUX_TMPDIR`, set
 through `/usr/bin/env` after `sandbox-exec`, naming a folder in JClaw's temp folder with its links resolved, as Seatbelt
-matches it (`fenceTmuxFolder`): `jclaw-fence-<JClaw's pid>`, and for a fence that may do more, a STDIO server's with
-listed files or `mayOpenApps`, that name with the first 8 hex digits of the SHA-256 of those files' paths and `lsopen`
-after a dash (`fenceTmuxName`), no longer since a socket path holds at most 103 bytes and tmux's `tmux-<uid>/default`
-under such a folder in the user's temp folder takes 100. `env -u TMUX` goes with it: in a JClaw started in a tmux
+matches it (`fenceTmuxFolder`): `jclaw-fence-<JClaw's pid>`, and for any other fence, a STDIO server's or a coding
+run's, that name with the first 8 hex digits of the SHA-256 of its listed files' paths, `lsopen` and its `FenceShape`
+grant after a dash (`fenceTmuxName`), no longer since a socket path holds at most 103 bytes and tmux's
+`tmux-<uid>/default` under such a folder in the user's temp folder takes 100. `env -u TMUX` goes with it: in a JClaw started in a tmux
 pane, `TMUX` names the pane's server, and a fenced `tmux new-session` given neither `-L` nor `-S` then failed with
 `error creating /private/tmp/tmux-<uid>/default (Operation not permitted)` (measured with tmux 3.8). The folder is
 private, and made at a wrap that finds no folder there, after removing whatever else stands at its name so that the
@@ -762,7 +763,7 @@ fence is worked out again at launch and keeps what the approved one kept read-on
 and an ignored path made meanwhile is kept too.
 `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the same script, and pins the profile
 text and the bwrap argv on every host; `JclawEditSpawnTest` probes it through the spawn on macOS, in batch and json
-mode, with `subagent.acp.sandbox` off.
+mode, with `subagent.acp.sandbox` on, and a developer's fence with it off.
 Two refusals come before the operator is asked, each with a `not_asked` record whose reason the chat page words
 (`JclawEditApprovals.refusalHere`, the operator's rulings of 2026-12-08, JF-832). On Linux (`HarnessSandbox.jclawEditOnLinux`,
 reason `linux`) the run is refused whatever `subagent.acp.sandbox` says, since the fence there has the two gaps above,
@@ -1114,7 +1115,7 @@ and in both container images), and JClaw runs as that same user. Now a signal re
 processes of the run that sends it. Each run
 is a sandbox of its own, so it does not reach what an earlier run of the same agent left in the
 background either: `exec` stops that for the agent, from the JVM. Since JF-682 a run under either key
-takes the same rules, and only `main`'s fenced `exec` signals as before
+takes the same rules, and only `main`'s fence and those built on it signal as before
 (`SandboxSignalTest.mainsFencedExecStillSignalsAProcessOutsideItButNotUnderTheKey`,
 `SandboxSignalTest.aCodingRunCannotSignalAProcessOutsideItButStillSignalsItsOwn`,
 `HarnessSandboxTest.linuxAConfinedRunsArgvIsInItsOwnPidNamespaceAndSession`).
@@ -1450,8 +1451,8 @@ argv overload; `--unshare-user --cap-drop ALL` goes after `bwrap` when the proce
 runs — a root bwrap makes no user namespace of its own and needs CAP_SYS_ADMIN, which Docker drops; `linuxArgv` adds it too)
 and reports bwrap's first output line, trimmed to 200 characters, plus a pointer to
 the compose seccomp and AppArmor settings under `JCLAW_CONTAINER=1`, or to INSTALL.md's Ubuntu
-profile when bwrap stops at `setting up uid map` (JF-413); a success is cached for the JVM's life, a
-failure is probed again on the next call. On macOS it is still the `sandbox-exec` lookup. Where it
+profile when bwrap stops at `setting up uid map` (JF-413); a success is cached until
+`DependencyHealth` launches it again, a failure is probed again on the next call. On macOS it is still the `sandbox-exec` lookup. Where it
 fails, a custom agent's `exec` returns `ToolErrorTemplates.shellSandboxUnavailable` (`shell_sandbox_unavailable`)
 and starts nothing; `main`'s under `shell.sandbox` keeps the `SandboxUnavailableException` abort.
 On Linux a custom agent's run, and since JF-682 any run under either key, needs one launch more,
@@ -1511,8 +1512,8 @@ behaves rather than confinement calls `resetUnconfined()` instead before each te
 so a custom agent's run is not refused on a host without a working sandbox;
 `CustomAgentOverride.unavailable(reason)` stands in for a failed readiness probe, and `reset()`
 puts it back to `CustomAgentOverride.NONE`. The override is read only by
-`wrapCustomAgentShell`, `wrapMainFence`, `wrapMcpServer`, `wrapJclawEdit` and `wrapScript` (after its folder check),
-never by a run either key confines. A test that starts a script resets them the same way. A real confined run needs
+`wrapCustomAgentShell`, `wrapMainFence`, `wrapCodingRunFence`, `wrapMcpServer`, `wrapJclawEdit` and `wrapScript`
+(after its folder check), never by a run either key confines. A test that starts a script resets them the same way. A real confined run needs
 `@EnabledOnOs(OS.MAC)`, or Linux with `assumeTrue(HarnessSandbox.availability().available())`, and
 must target a genuinely-denied path under `$HOME` — **not** the temp tree, which the profile grants
 for `TMPDIR`. Tests that need `main` use an unsaved `Agent` named `main`, never a seeded row.

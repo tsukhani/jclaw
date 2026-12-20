@@ -203,7 +203,7 @@ The header shows `Coding run #ID` and the status: **Running**, **Completed**, **
 
 | Label        | What it is                                                                                                   |
 |--------------|--------------------------------------------------------------------------------------------------------------|
-| **Step**     | Something JClaw did to set the run up: the folder it opened when you named one, a model override, or an approval. |
+| **Step**     | Something JClaw did to set the run up: the folder it opened when you named one, a model override, Claude Code's permission mode, or an approval. |
 | **Tool**     | A tool the harness used, with the file it touched and how the call ended. For example: `Write notes.txt: /Users/you/coding/demo/notes.txt (completed)`. |
 | **Message**  | Text the harness wrote back.                                                                                 |
 | **Thinking** | The harness's reasoning, when it reports any.                                                                |
@@ -238,10 +238,10 @@ JClaw also never asks in two more cases. On Linux, the run's sandbox cannot stop
 
 What the run can reach depends on how JClaw is installed and on **acp.sandbox** in Settings › Coding when you approve it and when it starts:
 
-- When JClaw runs from a source checkout (a Git clone) and **acp.sandbox** is *Off*, the default, the run works on JClaw as a developer does. It can read and change everything in JClaw's folder, `.git/`, `.claude/`, the agents' workspaces, `tmp/` and the build folders included, and everything outside it that your account can write. Only JClaw's `data/`, `certs/` and `logs/` folders, its backups and the folders where it keeps skill and MCP server credentials stay hidden. So in a source checkout the run can make a worktree, build JClaw, run its tests and commit, as a developer's session does.
-- With **acp.sandbox** on, or when JClaw is an installed bundle, a stricter fence keeps the run's changes uncommitted for you to review, as described below. A bundle holds no source code or Git repository to work in, only the compiled code JClaw loads when it starts, so the stricter fence applies there whatever **acp.sandbox** says.
+- When JClaw runs from a source checkout (a Git clone) and **acp.sandbox** is *Off*, the default, or *Untrusted channels only*, the run works on JClaw as a developer does. It can read and change everything in JClaw's folder, `.git/`, `.claude/`, the agents' workspaces, `tmp/` and the build folders included, and everything outside it that your account can write. Only JClaw's `data/`, `certs/` and `logs/` folders, its backups and the folders where it keeps skill and MCP server credentials stay hidden. So in a source checkout the run can make a worktree, build JClaw, run its tests and commit, as a developer's session does.
+- With **acp.sandbox** set to *Every run*, or when JClaw is an installed bundle, a stricter fence keeps the run's changes uncommitted for you to review, as described below. A bundle holds no source code or Git repository to work in, only the compiled code JClaw loads when it starts, so the stricter fence applies there whatever **acp.sandbox** says.
 
-In a source checkout, the run gets the developer's reach only when **acp.sandbox** was *Off* both when you approved it and when it starts. If you turn it on while a request waits, or turn it off after you approved one asked under the stricter fence, the run starts behind the stricter fence.
+In a source checkout, the run gets the developer's reach only when **acp.sandbox** was not *Every run* both when you approved it and when it starts. If you set it to *Every run* while a request waits, or change it from *Every run* after you approved one asked under the stricter fence, the run starts behind the stricter fence.
 
 When JClaw asks, a prompt docks above the message box, headed **Approve a coding run that edits JClaw**. It states the fence the run would get. With the developer's reach, **Can write** names everything in JClaw's folder except the hidden folders, flags those whose changes reach past the run (`.git/`, `.githooks/` and `.claude/`, which your own Git commands and Claude Code sessions run hooks from, `conf/`, `lib/` and `precompiled/`, which JClaw loads when it next starts, and the agents' workspaces), and says it can write outside JClaw's folder too. With the stricter fence, the prompt shows:
 
@@ -265,7 +265,7 @@ Each request leaves a record in the conversation, which says what came of it:
 - **Lapsed**: nothing started, because you did not answer in time, the turn stopped, or JClaw restarted before you answered.
 - **Not asked**: JClaw did not ask you, for one of the reasons above. The record says which.
 
-With **acp.sandbox** on, a run you approve here leaves its changes uncommitted for you to review. To have it work on JClaw as a developer does, in a worktree with its build, tests and commits, run JClaw from a source checkout, set **acp.sandbox** in Settings › Coding to *Off* and ask again: see [Sandboxing coding runs](/guide#subagents-sandboxing-coding-runs-opt-in). The prompt and the agent both tell you so.
+With **acp.sandbox** set to *Every run*, a run you approve here leaves its changes uncommitted for you to review. To have it work on JClaw as a developer does, in a worktree with its build, tests and commits, run JClaw from a source checkout, set **acp.sandbox** in Settings › Coding to *Off* and ask again: see [Sandboxing coding runs](/guide#subagents-sandboxing-coding-runs-opt-in). The prompt and the agent both tell you so.
 
 ## Handing work to another agent: agent_spawn {#agent-spawn}
 
@@ -415,7 +415,7 @@ Every subagent run belongs to you. JClaw has a single **admin** operator, so the
 
 ## Where coding output lands
 
-Every `runtime=acp` coding run works inside its own folder. JClaw picks the folder in this order:
+Every `runtime=acp` coding run but one that [edits JClaw](/guide#subagents-edit-jclaw) works inside its own folder. JClaw picks the folder in this order:
 
 1. **The folder you name.** Name it in chat. For example, say "continue in create-fibonacci-program". The agent passes the name as the `folder` argument of `subagent_spawn`. An existing folder is reused, so a run can continue an earlier one. A new name creates that folder. `folder` is one folder name of at most 100 characters, never a path.
 2. **A new folder named from the task.** The task "create fibonacci program" runs in `create-fibonacci-program/`. A repeated task never reuses an earlier run's folder. Collisions get `-2`, `-3`, and so on as suffixes.
@@ -435,7 +435,7 @@ The default parent, `workspace/<agent>/coding/`, is inside the folder JClaw runs
 
 ## Sandboxing coding runs (opt-in)
 
-By default, a coding harness runs behind a fence. It can read and write everything your account can, except JClaw's own `data`, `certs` and `logs` folders, its backup folder, the folder where skill updates keep your files, and the workspace's `.skill-staging` and `.mcp-runner-files` folders: it can neither read nor write those. So a run you ask to work on JClaw itself can do it the way a developer does: make a worktree under `.claude/worktrees/`, build, test and commit. As with the Main Agent's commands, it cannot attach to JClaw's own Java process, and on macOS it cannot have the system open an app. Its `coding/<slug>/` working directory organizes its output but confines nothing. Where the fence cannot start, such as on native Windows, every coding run is refused.
+By default, a coding harness runs behind a fence. It can read and write everything your account can, except JClaw's own `data`, `certs` and `logs` folders, its backup folder, the folder where skill updates keep your files, and the workspace's `.skill-staging` and `.mcp-runner-files` folders: it can neither read nor write those. So a run you ask to work on JClaw itself can do it the way a developer does: make a worktree under `.claude/worktrees/`, build, test and commit. As with the Main Agent's commands, it cannot attach to JClaw's own Java process, and on macOS it cannot have the system open an app. Nor can it change the program files of an MCP server you set to run without the fence, read JClaw's own folders or open apps. Its `coding/<slug>/` working directory organizes its output but confines nothing. Where the fence cannot start, such as on native Windows, every coding run is refused.
 
 For a stricter boundary, set `subagent.acp.sandbox` with the **acp.sandbox** control in [Settings → Coding](/guide#settings-coding). It takes three values: `false` (the default; the fence above), `true` (confine every run), or `untrusted` (confine only runs whose origin channel is not your own web chat or voice mode, which means an inbound channel, the prompt-injection surface; your own runs from web chat and voice mode stay behind the fence). A confined run cannot work on JClaw's own code, since it reaches neither JClaw's `.git` nor its `.claude` folder:
 

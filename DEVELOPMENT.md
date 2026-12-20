@@ -216,7 +216,7 @@ git config core.hooksPath .githooks
 Evals measure how well JClaw's agents behave. Tests check that the code works; evals check that an
 agent, on a real model, does the right thing. The datasets live in [`evals/`](https://github.com/tsukhani/jclaw/blob/main/evals/README.md).
 
-Agent behaviour is measured against datasets in `evals/suites/` — tool selection, structured output, grounding and parallel calls, each a set of cases with deterministic pass criteria:
+Agent behaviour is measured against datasets in `evals/suites/` — tool selection, structured output, grounding, parallel calls and steering, each a set of cases with deterministic pass criteria:
 
 | Suite | What it checks |
 | --- | --- |
@@ -224,6 +224,7 @@ Agent behaviour is measured against datasets in `evals/suites/` — tool selecti
 | `structured-output` | Asked for JSON, the agent returns JSON that validates: no prose around it, no invented fields, no numbers as strings. |
 | `grounding` | The agent answers from the supplied source only, cites the right part of it, and says so when the source does not hold the answer. |
 | `parallel-calls` | The agent sends tool calls that do not depend on each other in one response, and waits when one needs another's result. |
+| `steer` | A request steered into a running reply is handled without the agent dropping, restarting or changing its task. |
 
 ```bash
 ./jclaw.sh evals                                              # validate the dataset
@@ -354,7 +355,7 @@ The implementation is entirely original — no code is shared with any of them. 
 - 🎙️ **Voice, Image & Video** — Real-time voice mode, local ASR/TTS and image/video generation through the optional Python sidecars
 - 🗂️ **Apps** — Static mini-apps under `public/apps`, managed from the Apps page and installable as desktop PWAs
 - 📁 **Workspace Manager** — Browse each agent's workspace with sizes from the Agents page, download a file or a folder as a zip, back up the whole workspace, and delete entries, with Standing Orders files protected
-- 🔔 **Operator Alerts** — Name one channel under **Settings → System → Alerts** and JClaw messages you there when an LLM provider or MCP server circuit breaker opens or recovers, an MCP server is moved to the Handshake protocol, stored credentials do not decrypt at boot, a restart cuts off a task's run, a recurring task's occurrence fails for good or pauses the task, or a persona file's change waits for your approval
+- 🔔 **Operator Alerts** — Name one channel under **Settings → System → Alerts** and JClaw messages you there when an LLM provider or MCP server circuit breaker opens or recovers, an MCP server is moved to the Handshake protocol, stored credentials do not decrypt at boot, a restart cuts off a task's run, a recurring task's occurrence fails for good or pauses the task, a persona file's change waits for your approval, a sidecar, Chromium or a feature's host dependency stops working, an MCP server is turned off after too many failed connects, or a model its provider stopped listing is still in use
 - 🛡️ **Tool Approvals & Sandboxing** — Dangerous actions (shell commands, coding-harness launches) ask you for approval; custom agents' shell commands always run in the OS sandbox, the main agent's commands and its coding runs always start behind a fence that hides JClaw's secret folders, and opt-in OS sandboxing (`shell.sandbox` for the main agent, `subagent.acp.sandbox`) confines what the other processes can write and read
 - 🚀 **Lightweight** — Minimal resource footprint, fast startup
 

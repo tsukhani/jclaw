@@ -117,7 +117,7 @@ All environment-specific config lives in the single `conf/application.conf` via 
 ## Reverse proxy
 
 If fronting with nginx:
-- `proxy_buffering off` for SSE endpoints (`/api/events`, `/api/chat/stream`).
+- `proxy_buffering off` for SSE endpoints (`/api/events`, `/api/conversations/{id}/stream`).
 - `proxy_set_header Host $host` so Play computes self-URLs correctly.
 - Pass cookies through (don't strip the `PLAY_SESSION` cookie).
 

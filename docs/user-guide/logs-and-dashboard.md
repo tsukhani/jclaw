@@ -184,7 +184,7 @@ When something is broken, set the level filter to `ERROR` first. Most issues sur
 :::
 
 :::note Privacy
-Logs include the metadata of what happened, not the full conversation content. Message bodies are not logged. Tool arguments and responses are summarized rather than echoed.
+Logs include the metadata of what happened, not the full conversation content. A Telegram message's first 50 characters are logged, and the first 200 of a tool's arguments and response.
 :::
 
 :::note Retention

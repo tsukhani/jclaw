@@ -20,7 +20,7 @@ The filter bar at the top of the page accepts free-text keywords and typed keys:
 | Key          | Example                | Matches                                                            |
 |--------------|------------------------|--------------------------------------------------------------------|
 | `q:`         | `q:morning`            | Lucene full-text on the conversation's messages.                    |
-| `name:`      | `name:planning`        | Substring match on the conversation preview (the first user message). |
+| `name:`      | `name:planning`        | Substring match on the conversation's name. |
 | `channel:`   | `channel:slack`        | Restrict to one of `web`, `slack`, `telegram`, `whatsapp`, `voice` (voice-mode sessions), or `app` (app invocations). |
 | `agent:`     | `agent:main-bot`       | Conversations served by a specific agent.                           |
 | `peer:`      | `peer:123456789`       | The chat the thread belongs to: a Telegram user or group chat id, a Slack DM or channel id, a WhatsApp number or group id, an app's slug, or your username for web chat. |
