@@ -808,9 +808,10 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 // The release sends it on a thread of its own.
                 var deadline = System.nanoTime() + 10_000_000_000L;
                 while (mock.countRequests("sendMessage") == 0 && System.nanoTime() < deadline) Thread.sleep(20);
-                assertEquals(1, mock.countRequests("sendMessage"), "the announce goes out once, as text");
-                assertEquals("Subagent completed (" + HELPER_LABEL + "): The logs show two failed deploys.",
-                        JsonParser.parseString(mock.requests().getLast().body()).getAsJsonObject().get("text").getAsString());
+                var texts = mock.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                        .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString()).toList();
+                assertEquals(List.of("Subagent completed (" + HELPER_LABEL + "): The logs show two failed deploys."),
+                        texts, "the chat gets the announce as text");
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -1136,7 +1137,8 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         var result = new AtomicReference<SubagentRegistry.KillResult>();
         var written = new CountDownLatch(1);
         var commit = new CountDownLatch(1);
-        var thread = Thread.ofVirtual().start(() -> Tx.run(() -> {
+        // A platform thread: it must commit within H2's 2 s lock timeout, and a virtual one can wait for a carrier (JDK-8373224).
+        var thread = Thread.ofPlatform().start(() -> Tx.run(() -> {
             result.set(SubagentRegistry.kill(runId, KILL_REASON));
             written.countDown();
             try {
@@ -1149,22 +1151,25 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         return new HeldKill(thread, result, commit);
     }
 
-    /** Waits until H2 reports a session whose update of a {@code subagent_run} row waits on another's lock. */
-    private static void awaitAWriteBlockedOnTheRunRow() throws Exception {
+    /**
+     * Waits until H2 reports a session whose update of a {@code subagent_run} row waits on another's lock. The lock's
+     * holder must commit at once: the update fails when it has waited H2's default lock timeout, 2 s.
+     */
+    private static void awaitAWriteBlockedOnTheRunRow() throws InterruptedException {
         var deadline = System.nanoTime() + 15_000_000_000L;
         while (System.nanoTime() < deadline) {
-            long blocked = onVt(() -> Tx.run(() -> ((Number) JPA.em().createNativeQuery(
+            long blocked = SeparateTx.run(() -> ((Number) JPA.em().createNativeQuery(
                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
                             + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
-                    .getSingleResult()).longValue()));
+                    .getSingleResult()).longValue());
             if (blocked > 0) return;
             Thread.sleep(20);
         }
         fail("no update of the run's row waited on the kill's open transaction");
     }
 
-    private static SubagentRun.Status statusOf(Long runId) throws Exception {
-        return onVt(() -> Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status));
+    private static SubagentRun.Status statusOf(Long runId) {
+        return SeparateTx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status);
     }
 
     private static List<String> transcript(Long conversationId) {
