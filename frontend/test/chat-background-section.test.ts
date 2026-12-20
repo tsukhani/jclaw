@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
@@ -11,6 +11,7 @@ import { resetBackgroundWorkMemory, useChatBackgroundWork, type BackgroundItem }
 import { bgEnded, bgItem, crawl, digest, hook, research } from './background-work-fixtures'
 import { serveConversation } from './conversation-endpoint'
 import { FakeEventSource, fakeConversationStreams } from './conversation-stream'
+import { stubScrollBoxes } from './scroll-box'
 
 /**
  * The Activity rail's Background section (JF-207, M1-53..M1-58, M1-73), mounted on the real composable with GET
@@ -604,8 +605,7 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
     for (let i = 0; i < 20; i++) await flushPromises()
   }
 
-  // jsdom lays nothing out, so this pins the parts and the classes that cut them; the review's browser run measures
-  // what shows in the 288 px and 320 px rails and the 390 px drawer.
+  // jsdom lays nothing out, so this pins the parts and the classes that cut them, not what shows at each rail width.
   it('cuts a scrape\'s name in the middle: its site whole, the rest\'s first half giving way at its end and its second half at its start', async () => {
     serve([penang])
     const w = await mountSection()
@@ -664,6 +664,58 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
     await settleTip()
 
     expect(tips()).toEqual([PENANG])
+  })
+
+  describe('an address taller than the room beside its row', () => {
+    // ScrapeJob.url holds 2,048 characters.
+    const LONG = `${PENANG}&tracking=`.padEnd(2048, 'x')
+    const tipText = () => document.querySelector<HTMLElement>('[data-testid="chat-background-address"]')!
+
+    async function focusedTip(scrollHeight: number, clientHeight: number) {
+      const boxes = stubScrollBoxes(el => el.dataset.testid === 'chat-background-address' ? { scrollHeight, clientHeight } : undefined)
+      onTestFinished(() => boxes.restore())
+      serve([{ ...penang, name: LONG }])
+      const name = nameOf(await mountSection(), 'SCRAPE#7')
+      ;(name.element as HTMLElement).focus()
+      await name.trigger('focus')
+      await vi.waitFor(() => expect(tips()).toEqual([LONG]))
+      const press = (key: string) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        name.element.dispatchEvent(event)
+        return [event.defaultPrevented, tipText().scrollTop]
+      }
+      return { press }
+    }
+
+    it('scrolls inside its tip with the arrow keys, since a keyboard reader has no wheel', async () => {
+      const { press } = await focusedTip(1140, 300)
+
+      expect([tipText().textContent?.trim(), tipText().className.split(' ')])
+        .toEqual([LONG, ['max-h-[calc(var(--reka-tooltip-content-available-height)-1.25rem)]', 'overflow-y-auto']])
+      expect([press('ArrowDown'), press('ArrowDown'), press('ArrowUp')]).toEqual([[true, 40], [true, 80], [true, 40]])
+    })
+
+    it('takes the arrow keys once one pixel of the address is out of sight, and no other key', async () => {
+      const { press } = await focusedTip(301, 300)
+
+      expect([press('PageDown'), press('ArrowDown')]).toEqual([[false, 0], [true, 40]])
+    })
+
+    it('leaves the arrow keys to the rail while the whole address shows', async () => {
+      const { press } = await focusedTip(300, 300)
+
+      expect([press('ArrowDown'), press('ArrowUp')]).toEqual([[false, 0], [false, 0]])
+    })
+  })
+
+  it('leaves the arrow keys to the rail while the tip is closed', async () => {
+    serve([penang])
+    const w = await mountSection()
+    const event = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+
+    nameOf(w, 'SCRAPE#7').element.dispatchEvent(event)
+
+    expect([tips(), event.defaultPrevented]).toEqual([[], false])
   })
 
   it('does the same for a scrape that just ended, its kind still read first', async () => {
