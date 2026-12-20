@@ -59,7 +59,8 @@ run's announce throws before it reads the parent's conversation, so a test sees 
 reaches a service through, so a stub with its own certificate stands in (JF-324), and `SecretGrants.callWithChosenHookForTest`
 a hook each grant runs once its command's secrets are read and before it is live, so a test can commit a capture in
 between, and `SecretGrants.callWithCaptureFaultsForTest` what each grant runs where the proxy reads its capture rules and
-stores a captured value, so a test can fail either (JF-374); `SecretGrants.openForTest`,
+stores a captured value, so a test can fail either (JF-374), and `SecretGrants.callWithJarFaultsForTest` the same where
+the proxy reads the owner's cookie jars and stores a jar's cookies (JF-376); `SecretGrants.openForTest`,
 `SecretProxy.portForTest` and `caForTest` open a grant with no agent and read the proxy's port and CA, and
 `SkillLoader.callWithScanHookForTest` runs a hook in each skill scan once it has read the config, so a test can change
 what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
@@ -100,6 +101,9 @@ reads a query and reports each query's row count, so a test sees a rebuild page 
 `CompressionMetrics.callWithRebuildProbeForTest` reports each read of the compression rollup's reconcile, once its query
 has run and again once its groups are set right, so a test sees which kind and hours each read covered and can write
 beside it (JF-907).
+`GraphLifecycle.callWithRetirementReadHookForTest` runs a hook in each read of a superseded memory's committed
+retirement, in the read's own transaction before its query, so a test fails that read or interrupts the thread waiting
+for it (JF-1201).
 `BackgroundCompletion.callWithTakeHookForTest` runs a hook in each take of a background notice, once the notice is taken
 and before its move to the end commits, and `SessionCompactor.callWithPlanHookForTest` one in each compaction plan, once
 it has read the newest rows and before it reads which notices are held, so a test lands a compaction or a take in
