@@ -113,7 +113,7 @@ public final class QueueDrainOrchestrator {
      * {@link ConversationQueue#stopListedRequest}'s answer for it.
      */
     static void processQueueDrain(Long conversationId, long generation) {
-        // JCLAW-117: drain() now keeps processing=true when it returns a
+        // JCLAW-117: drainTurn() keeps processing=true when it hands on a
         // non-empty list — ownership transfers to this call. The drain
         // thread runOwned starts must either re-drain on success (the turn's
         // end will re-invoke processQueueDrain, and a later empty drain
@@ -242,8 +242,9 @@ public final class QueueDrainOrchestrator {
      *
      * <p>JCLAW-1226: it is forked from the turn that just finished, but the message it runs
      * may be a different sender's — so it must <em>not</em> inherit that turn's
-     * {@link DangerousActionGate} trust flags ({@code OWNER_INITIATED}, {@code SENDER_ID}, the fire origin),
-     * which are the only {@code InheritableThreadLocal}s in {@code app/}. Inheriting them let
+     * {@link DangerousActionGate} trust flags ({@code OWNER_INITIATED}, {@code SENDER_ID},
+     * {@code SENDER_NAME}, the fire origin), which are the only {@code InheritableThreadLocal}s in
+     * {@code app/}. Inheriting them let
      * a guest message queued behind an owner's turn spend the owner's identity at the gate.
      *
      * <p>Public as a test seam: this is the fork whose inheritance the regression pins.

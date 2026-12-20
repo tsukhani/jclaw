@@ -1415,7 +1415,7 @@ public class AgentRunner {
      * LLM tokens into a {@link ChannelStreamingSink} so the user
      * sees progressive edits rather than waiting for the full response
      * (JCLAW-94). {@link #runStreaming} starts its own virtual thread, so
-     * this call returns immediately after queue acquisition; the sink is
+     * this call returns before queue acquisition; the sink is
      * sealed asynchronously when the LLM call completes.
      *
      * <p>The sink receives text-only tokens (reasoning and status callbacks
