@@ -21,10 +21,6 @@ public final class TurnCancellation {
 
     private static final ConcurrentHashMap<AtomicBoolean, Set<Registration>> ACTIONS = new ConcurrentHashMap<>();
 
-    // The JDK's own message when the OS refuses a platform thread.
-    private static final String THREAD_REFUSED =
-            "unable to create native thread: possibly out of memory or process/resource limits reached";
-
     private static final ScopedValue<Boolean> THREADS_REFUSED_FOR_TEST = ScopedValue.newInstance();
 
     private TurnCancellation() {}
@@ -109,7 +105,7 @@ public final class TurnCancellation {
     // so a slow kill (an ACP harness's graceful close) cannot hold back exec's half-second one.
     private static void runOffThread(List<Registration> regs) {
         for (var reg : regs) {
-            if (THREADS_REFUSED_FOR_TEST.isBound()) throw new OutOfMemoryError(THREAD_REFUSED);
+            if (THREADS_REFUSED_FOR_TEST.isBound()) throw new OutOfMemoryError("thread refused for a test");
             Thread.ofPlatform().daemon().name("turn-cancel").start(() -> {
                 try {
                     reg.action.run();

@@ -1405,7 +1405,8 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var future = new CompletableFuture<AgentRunner.RunResult>();
         SubagentRegistry.register(runId, future);
         // Worker: touch every 250ms for ~2.5s (>> the 2s idle budget), then finish. On a platform thread, as
-        // awaitNestedRun's helpers are: a 2.6 s carrier stall cut this wait in 2 of 50 trials with a virtual one.
+        // awaitNestedRun's helpers are: a 2.6 s carrier stall cut a copy of this wait in 2 of 50 trials with a
+        // virtual one.
         Thread.ofPlatform().daemon().start(() -> {
             try {
                 for (int i = 0; i < 10; i++) {
