@@ -21,6 +21,7 @@ import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,7 +77,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
         assertFalse(stream.interruptedOnReturn.get(),
                 "no interrupt anywhere: this thread's retry path writes to H2");
         assertFalse(stream.completed.get(), "an aborted stream did not complete");
-        assertInstanceOf(IOException.class, stream.error.get(),
+        assertInstanceOf(IOException.class, stream.error.get(30, TimeUnit.SECONDS),
                 "cancel surfaces as onFailure, which is what counts the latch down");
     }
 
@@ -97,8 +98,9 @@ class LlmStreamTransportReleaseTest extends UnitTest {
                 "the flag is restored for whoever called in, which only this path does");
         // Which of the two reports lands is a race the interrupt path has always had: the cancel
         // raises its own onFailure on the reader thread. dispatchStream's settled latch is what
-        // keeps the loser off the turn, so the transport only has to deliver one of them.
-        assertNotNull(stream.error.get());
+        // keeps the loser off the turn, so the transport only has to deliver one of them. When the reader's
+        // wins, the caller returns without waiting for it, so the report can still be on its way here.
+        assertNotNull(stream.error.get(30, TimeUnit.SECONDS));
     }
 
     // ─── The whole chain: sweep → guard → turn → transport ───────────────
@@ -168,7 +170,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
     /** One {@code streamSse} call on its own thread, with everything it reported back. */
     private static final class StreamRun {
         final AtomicReference<Runnable> cancel = new AtomicReference<>();
-        final AtomicReference<Throwable> error = new AtomicReference<>();
+        final CompletableFuture<Throwable> error = new CompletableFuture<>();
         final AtomicBoolean completed = new AtomicBoolean();
         final AtomicBoolean interruptedOnReturn = new AtomicBoolean();
         final CountDownLatch returned = new CountDownLatch(1);
@@ -198,7 +200,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
      * default one, so the driver is reached the way {@link OkHttpLlmHttpDriverTest} reaches it.
      */
     private static void streamSse(String url, AtomicBoolean completed,
-                                  AtomicReference<Throwable> error,
+                                  CompletableFuture<Throwable> error,
                                   AtomicReference<Runnable> publishCancel) {
         try {
             var cls = Class.forName("llm.OkHttpLlmHttpDriver");
@@ -208,7 +210,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             m.setAccessible(true);
             Consumer<String> onEvent = _ -> { };
             Runnable onComplete = () -> completed.set(true);
-            Consumer<Throwable> onError = error::set;
+            Consumer<Throwable> onError = error::complete;
             Consumer<Runnable> onCancel = publishCancel::set;
             m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), "Bearer sk-test", "{}",
                     new LlmFailureClassifier.CallSite("stream-release", "m", null),

@@ -339,6 +339,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
                 var conversationId = conversation("telegram", PEER);
 
                 stopAQueuedTurnWhileTheModelIsCalled(conversationId, id -> stopFromChat(id, "telegram"));
+                awaitRequest(telegram, "sendMessage");
 
                 assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
             } finally {
