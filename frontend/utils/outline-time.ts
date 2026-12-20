@@ -62,7 +62,7 @@ export function dayClock(iso: string, zone: string, now: Date): string {
  * Nuxt auto-imports from compact-time.ts: that one drops a zero minute ("3 pm"), and the outline's lines show "3:00 pm".
  */
 export function outlineCompactTime(iso: string, zone: string, now: Date): string {
-  return sameDay(iso, now.toISOString(), zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)
+  return promptTime(iso, now.toISOString(), zone, now)
 }
 
 /** A prompt line's time: the clock alone on the day its group's meta line states, its own day on any other (F13). */
