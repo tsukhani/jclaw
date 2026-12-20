@@ -1,3 +1,4 @@
+import { markAttachmentsDeleted } from '~/utils/attachment-deletions'
 import { splitQuotedReply } from '~/utils/quoted-reply'
 import { INCLUDED_KIND } from '~/utils/included-answer'
 import { hydrateToolCalls } from '~/utils/tool-calls'
@@ -314,10 +315,6 @@ function syncHydratedFields(shown: Message, fresh: Message, prior: Map<string, P
   }
   const prevAttachments = shown.attachments ?? []
   const nextAttachments = fresh.attachments ?? []
-  // Nothing takes `deleted` back, so a read begun before a delete it lands after must not show the attachment again.
-  for (const att of nextAttachments) {
-    if (prevAttachments.some(p => p.deleted && p.uuid === att.uuid)) att.deleted = true
-  }
   if (!sameAttachments(prevAttachments, nextAttachments)) {
     shown.attachments = nextAttachments
     changed = true
@@ -335,6 +332,9 @@ function syncHydratedFields(shown: Message, fresh: Message, prior: Map<string, P
  */
 export function reconcileWindow(shown: readonly Message[], fresh: Message[]): ReconciledWindow {
   hydrateToolCalls(fresh as unknown as Array<Record<string, unknown>>)
+  // Nothing takes `deleted` back, so a read begun before a delete it lands after must not show the attachment again, on
+  // whichever row hydration now hangs it.
+  markAttachmentsDeleted(fresh, new Set(shown.flatMap(m => m.attachments ?? []).filter(a => a.deleted).map(a => a.uuid)))
   const shownById = indexFreshById(shown)
   const window: Array<{ fresh: Message, shown: Message | undefined }> = []
   const seen = new Set<number>()

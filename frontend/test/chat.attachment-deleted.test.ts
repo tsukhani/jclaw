@@ -107,10 +107,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+interface ChatVm {
+  loadConversation: (id: number) => Promise<void>
+  loadOlderMessages: () => Promise<void>
+}
+
 async function openConversation(convoId: number) {
   const component = await mountSuspended(Chat)
   await flushPromises()
-  await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(convoId)
+  await (component.vm as unknown as ChatVm).loadConversation(convoId)
   await flushPromises()
   return component
 }
@@ -222,5 +227,53 @@ describe('Chat page — an attachment deleted in another view (JF-934)', () => {
     await settle()
     expect(previews(component)).toEqual([])
     expect(deletedMarks(component)).toBe(1)
+  })
+
+  it('shows the picture deleted when it is deleted while the conversation\'s first read is in flight', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const asked = serveConversation(5, oldPictures(), () => gate)
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const load = (component.vm as unknown as ChatVm).loadConversation(5)
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+
+    emit('attachment.deleted', { conversationId: 5, uuid: 'pic-1' })
+    release()
+    await load
+
+    await vi.waitFor(() => expect(previews(component)).toEqual(['/api/attachments/pic-2']))
+    expect(deletedMarks(component)).toBe(1)
+  })
+
+  it.each([
+    { heard: 'the event names it', hear: () => emit('attachment.deleted', { conversationId: 5, uuid: 'pic-1' }) },
+    { heard: 'the read on reconnect lists it', hear: async () => {
+      deletedAnswer = () => ['pic-1']
+      const before = deletedReads
+      reconnectBus()
+      await vi.waitFor(() => expect(deletedReads).toBe(before + 1))
+      await settle()
+    } },
+  ])('shows a picture deleted on a row fetched but not yet shown, once that row shows, when $heard', async ({ hear }) => {
+    // The newest page, rows 2 to 101, opens at row 3, the first turn it holds whole, so row 2 waits for the next step back.
+    const rows = oldPictures().slice(0, 2)
+    for (let id = 3; id <= 101; id++) {
+      rows.push(row(id, id % 2 ? 'user' : 'assistant', `turn ${id}.`, new Date(Date.UTC(2026, 10, 6, 11, 0, id)).toISOString()))
+    }
+    const asked = serveConversation(5, rows)
+    const component = await openConversation(5)
+    await vi.waitFor(() => expect(component.text()).toContain('turn 101.'))
+    expect(component.text()).not.toContain('Here are the charts.')
+
+    await hear()
+    await (component.vm as unknown as ChatVm).loadOlderMessages()
+
+    await vi.waitFor(() => expect(component.text()).toContain('Here are the charts.'))
+    expect(previews(component)).toEqual(['/api/attachments/pic-2'])
+    expect(deletedMarks(component)).toBe(1)
+    expect(asked).toEqual([{ latest: 'true', limit: '100' }, { before: '2', limit: '100' }])
   })
 })

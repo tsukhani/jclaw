@@ -1,4 +1,6 @@
-import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, ref, shallowRef, triggerRef, watch, type ComputedRef, type Ref } from 'vue'
+import { useAttachmentDeletions } from '~/composables/useAttachmentDeletions'
+import { markAttachmentsDeleted } from '~/utils/attachment-deletions'
 import {
   fetchHistoryPage,
   fetchUsageBefore,
@@ -163,12 +165,21 @@ export function useChatConversation(deps: UseChatConversationDeps): UseChatConve
     return true
   }
 
+  // What any view deleted since the open conversation's load began (JF-934), kept for the rows read before the delete and
+  // shown after it: those of a load still in flight, and those heldBack holds, which are not read again.
+  const deletedUuids = new Set<string>()
+  useAttachmentDeletions(() => selectedConvoId.value, (uuids) => {
+    uuids.forEach(uuid => deletedUuids.add(uuid))
+    if (markAttachmentsDeleted(messages.value, uuids)) triggerRef(messages)
+  })
+
   // JCLAW-170: fold persisted tool-role rows into the following assistant
   // message's toolCalls array so the tool-calls block re-renders on reload.
   // Mutates in place, then we also collapse the block by default for
   // historical turns — same UX as the thinking card.
   function prepareHistorical(rows: Message[]) {
     hydrateToolCalls(rows as unknown as Array<Record<string, unknown>>)
+    markAttachmentsDeleted(rows, deletedUuids)
     rows.forEach(row => applyToolCallDefaults(row))
     initCollapsedState(rows)
   }
@@ -185,6 +196,7 @@ export function useChatConversation(deps: UseChatConversationDeps): UseChatConve
   function resetWindow() {
     windowGen++
     heldBack = []
+    deletedUuids.clear()
     historyExhausted = true
     hasOlderMessages.value = false
     loadingOlder.value = false

@@ -5,6 +5,7 @@ import models.MessageAttachment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AtomicDirSwap;
@@ -86,7 +87,7 @@ class GeneratedImageStorageTest extends TransactionalUnitTest {
     }
 
     @Test
-    void deleteImageFileRemovesBytesButLeavesTheRow() {
+    void markDeletedRemovesTheBytesOnceItCommitsAndKeepsTheRow() {
         var agent = new Agent();
         agent.name = DELETE_AGENT;
         agent.modelProvider = "openrouter";
@@ -111,16 +112,18 @@ class GeneratedImageStorageTest extends TransactionalUnitTest {
         // Bytes are on disk to begin with.
         assertArrayEquals(bytes, AttachmentService.readBytes(att));
 
-        AttachmentService.deleteImageFile(att);
+        assertTrue(AttachmentService.markDeleted(att));
+        assertArrayEquals(bytes, AttachmentService.readBytes(att), "the delete has not committed yet");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         // The bytes are gone — the reader the download/vision paths use now fails.
         assertThrows(java.io.UncheckedIOException.class, () -> AttachmentService.readBytes(att),
-                "bytes must be gone from disk after deleteImageFile");
-        // Idempotent: a second call on the already-missing file is a quiet no-op.
-        AttachmentService.deleteImageFile(att);
-        // The row itself is untouched by the file delete (the caller flips deleted + saves).
+                "bytes must be gone from disk once the delete commits");
+        assertFalse(AttachmentService.markDeleted(att), "a second delete does nothing");
         var reloaded = MessageAttachment.findByUuid(att.uuid);
         assertNotNull(reloaded, "deleting the file must not remove the attachment row");
+        assertTrue(reloaded.deleted);
     }
 
     @Test

@@ -514,9 +514,10 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aDeleteThatRollsBackTellsNoViewAndKeepsTheAttachment() throws Exception {
+    void aDeleteThatRollsBackTellsNoViewAndKeepsTheAttachmentAndItsFile() throws Exception {
+        var bytes = new byte[]{1, 2, 3};
         var uuid = seedAttachment("att-agent-del-rollback", java.util.UUID.randomUUID().toString(),
-                "gen.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3}, false);
+                "gen.png", "image/png", MessageAttachment.KIND_IMAGE, bytes, true);
 
         var heard = deletedEventsDuring(() -> assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
             assertTrue(AttachmentService.markDeleted(MessageAttachment.findByUuid(uuid)));
@@ -525,6 +526,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
         assertEquals(List.of(), heard);
         assertFalse(Tx.run(() -> MessageAttachment.findByUuid(uuid).deleted));
+        assertArrayEquals(bytes, Tx.run(() -> AttachmentService.readBytes(MessageAttachment.findByUuid(uuid))));
     }
 
     @Test

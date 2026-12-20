@@ -451,6 +451,20 @@ describe('reconcileWindow', () => {
     })
   })
 
+  // Until the turn's reply is saved its picture hangs on the last assistant row, then moves to the reply's (JF-934).
+  it('keeps an attachment deleted when a read made before its delete moves it to the reply saved since', () => {
+    const image = { uuid: 'img-1', originalFilename: 'cat.png', mimeType: 'image/png', sizeBytes: 10, kind: 'IMAGE' as const, generated: true }
+    const turn = () => [m({ id: 1, role: 'user', content: 'draw a cat' }), { ...callRow(2, 'a'), attachments: [{ ...image }] }, resultRow(3, 'a')]
+    const shown = reconcileWindow([], turn()).rows
+    shown[1]!.attachments![0]!.deleted = true
+
+    const merged = reconcileWindow(shown, [...turn(), m({ id: 4, role: 'assistant', content: 'Here it is.' })])
+
+    expect(merged.rows.map(r => [r.id, r.attachments ?? []])).toEqual([[1, []], [2, []], [3, []], [4, [{ ...image, deleted: true }]]])
+    expect(merged.rows[1]).toBe(shown[1])
+    expect(merged.changed).toBe(true)
+  })
+
   it('gives a shown call the round text its saved row brings, as the merge at a turn\'s end does (JF-568)', () => {
     const reply = m({ id: 4, role: 'assistant', content: 'Both drafts are up.', toolCalls: [shownCall('a', true)], toolCallsCollapsed: false })
     const shown = [m({ id: 1, role: 'user', content: 'publish' }), reply]

@@ -305,28 +305,15 @@ public final class AttachmentService {
     }
 
     /**
-     * JCLAW-209: remove an attachment's bytes from the workspace. Best-effort —
-     * an already-missing file is treated as success so the caller's {@code deleted}
-     * flag still flips. The DB row is intentionally retained by the caller; only the
-     * on-disk bytes are freed (the chip keeps the prompt/provenance as a record).
-     */
-    public static void deleteImageFile(MessageAttachment att) {
-        try {
-            deleteFiles(ownName(att));
-        } catch (IOException | UncheckedIOException | SecurityException e) {
-            Logger.warn("Failed to delete attachment file %s: %s", att.uuid, e.getMessage());
-        }
-    }
-
-    /**
-     * Frees {@code att}'s bytes and flags its row deleted, and once that commits tells every view of its conversation
+     * Flags {@code att}'s row deleted, which keeps its prompt and provenance (JCLAW-209), and once that commits frees
+     * its bytes ({@link #deleteFilesAfterCommit}) and tells every view of its conversation
      * ({@link NotificationBus#BUS_ATTACHMENT_DELETED}); false, with nothing done or told, when it already was.
      */
     public static boolean markDeleted(MessageAttachment att) {
         if (att.deleted) return false;
-        deleteImageFile(att);
         att.deleted = true;
         att.save();
+        deleteFilesAfterCommit(List.of(att));
         NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_ATTACHMENT_DELETED,
                 Map.of("conversationId", att.message.conversation.id, "uuid", att.uuid));
         return true;
@@ -341,10 +328,11 @@ public final class AttachmentService {
     }
 
     /**
-     * Deletes the files of {@code attachments}, rows the caller's transaction deletes, once it commits, so a delete that
-     * rolls back keeps them. Call it while the rows still resolve: each path is found now. Best-effort, as
-     * {@link #deleteImageFile} is. A row whose path lies outside its agent's prefix is skipped: its agent was renamed
-     * since (JCLAW-1476), its folder moved with the workspace, and resolving the old path would name another file.
+     * Deletes the files of {@code attachments}, rows the caller's transaction deletes or flags deleted, once it commits,
+     * so a delete that rolls back keeps them. Call it while the rows still resolve: each path is found now. Best-effort:
+     * a file already gone is no failure, and one that cannot be deleted is logged. A row whose path lies outside its
+     * agent's prefix is skipped: its agent was renamed since (JCLAW-1476), its folder moved with the workspace, and
+     * resolving the old path would name another file.
      */
     public static void deleteFilesAfterCommit(Collection<MessageAttachment> attachments) {
         var files = new ArrayList<Path>();

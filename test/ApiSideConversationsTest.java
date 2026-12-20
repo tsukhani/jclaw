@@ -810,8 +810,7 @@ class ApiSideConversationsTest extends FunctionalTest {
                 List<MessageAttachment> uploads = MessageAttachment.find("message = ?1", row).fetch();
                 for (var attachment : uploads) {
                     if (attachment.uuid.equals(deleted)) {
-                        AttachmentService.deleteImageFile(attachment);
-                        attachment.deleted = true;
+                        AttachmentService.markDeleted(attachment);
                     } else if (attachment.uuid.equals(renamed)) {
                         // As an agent rename leaves it: the workspace moved, the path kept the old name.
                         attachment.storagePath = "old-" + attachment.storagePath;
