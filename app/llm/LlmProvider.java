@@ -1217,8 +1217,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             accumulator.error = e;
             accumulator.markComplete();
         };
-        // The failover runs on the primary's stream thread or a thread of its own, neither carrying the turn's trace nor
-        // its span.
+        // The failover can run on the primary's stream thread, the stall sweeper or a thread of its own, none carrying
+        // the turn's trace or span; asked inline behind an open breaker, it binds the ones its thread already has.
         var trace = LatencyTrace.current();
         var callerContext = Context.current();
         Consumer<Exception> failOver = failure -> {
@@ -1239,9 +1239,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
                             request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
                             fallbackFailure -> settle.accept(carryingPrimary(fallbackFailure, failure)));
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | Error e) {
                     EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
                     if (!accumulator.complete) settle.accept(failure);
+                    if (e instanceof Error error) throw error;
                 }
             };
             // A reshape can wait on a model, such as a caption's, which would hold the turn's thread past its stop, and

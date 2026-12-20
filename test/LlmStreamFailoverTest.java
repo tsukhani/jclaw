@@ -332,6 +332,55 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     @Test
+    void anOpenPrimarysFailoverWhoseReshapeThrowsAnErrorEndsInTheRefusalRatherThanHoldingTheCall() throws Exception {
+        var primary = streamingProvider("jf1022-error-primary", "from-primary");
+        var secondary = streamingProvider("jf1022-error-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf1022-error-primary").trip();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(_ -> {
+            throw new LinkageError("no image codec");
+        });
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("Failing over to jf1022-error-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ManuallyIsolated.class, accumulator.get().error());
+        assertEquals("Circuit breaker for jf1022-error-primary was opened by the operator: not calling it until it is "
+                + "restored", error.getMessage());
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
+                "Failing over to jf1022-error-secondary / x-fallback broke off: java.lang.LinkageError: no image codec",
+                null)), events);
+    }
+
+    @Test
+    void anErrorThrownWhileAnOpenPrimarysFallbackIsAskedInlineStillReachesTheCaller() throws Exception {
+        var primary = streamingProvider("jf1022-inline-primary", "from-primary");
+        var secondary = streamingProvider("jf1022-inline-secondary", "from-secondary");
+        LlmResilience.breakerFor("jf1022-inline-primary").trip();
+        var thrown = new LinkageError("no image codec");
+        var unreadable = new AbstractList<ChatMessage>() {
+            @Override
+            public ChatMessage get(int index) {
+                throw thrown;
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+
+        assertSame(thrown, assertThrows(LinkageError.class, () -> LlmProvider.chatStreamAccumulateWithFailover(primary,
+                new LlmProvider.Fallback(secondary, "x-fallback"), "x", unreadable, null, _ -> { }, _ -> { }, null, null,
+                null)));
+        assertEquals(0, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount());
+    }
+
+    @Test
     void aReshapeThatFailsEndsTheCallInThePrimarysErrorAndAsksNoSecondary() throws Exception {
         var primary = provider("jf838-unbuilt-primary",
                 new MockResponse.Builder().code(500).body("upstream is unwell").build());
