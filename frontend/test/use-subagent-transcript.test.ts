@@ -112,6 +112,18 @@ function serve(convoId: number, initial: Row[]) {
   return server
 }
 
+/** Holds every read `server` answers from here on until the returned function is called. */
+function hold(server: ReturnType<typeof serve>): () => void {
+  let release!: () => void
+  server.gate = new Promise((resolve) => {
+    release = resolve
+  })
+  return () => {
+    server.gate = null
+    release()
+  }
+}
+
 async function mountTranscript(convoId: number, initial: SubagentRunStatus) {
   const status = ref<SubagentRunStatus>(initial)
   let api!: UseSubagentTranscript
@@ -449,6 +461,30 @@ describe('useSubagentTranscript', () => {
     wrapper.unmount()
   })
 
+  it('reads the whole transcript when the run ends during a read, though rows its last round saved are announced after it', async () => {
+    const server = serve(122, [row(1), callRow(2, 'c1')])
+    const { api, status, wrapper } = await mountTranscript(122, 'RUNNING')
+    await vi.waitFor(() => expect(api.loaded.value).toBe(true))
+
+    const release = hold(server)
+    server.rows.push(row(4))
+    rowsSaved(122)
+    await flushPromises()
+    // Row 3 commits below row 4: only the whole transcript brings it.
+    server.rows.splice(2, 0, resultRow(3, 'c1'))
+    status.value = 'COMPLETED'
+    await nextTick()
+    rowsSaved(122)
+    release()
+
+    await vi.waitFor(() => expect(server.asked).toHaveLength(3))
+    await settle()
+    expect(server.asked).toEqual(['offset 0', 'after 2', 'offset 0'])
+    expect(ids(api)).toEqual([1, 2, 3, 4])
+    expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
+    wrapper.unmount()
+  })
+
   it('reads nothing once unmounted, whatever the bus says', async () => {
     const server = serve(112, [row(1)])
     const { api, wrapper } = await mountTranscript(112, 'RUNNING')
@@ -547,9 +583,15 @@ describe('useSubagentTranscript', () => {
 
 // A round's rows commit as one tool round does, a call row then its result; the server sends one event for each commit.
 describe('useSubagentTranscript lookback reads', () => {
-  /** Round `k` of a tool-only child run, saved now: a call row and its result row. */
-  function round(k: number): Row[] {
-    return [callRow(2 * k, `c${k}`, { createdAt: now() }), resultRow(2 * k + 1, `c${k}`, { createdAt: now() })]
+  /** Round `k` of a tool-only child run, saved now: a call row and its result row, after `others` rows no round saved. */
+  function round(k: number, others = 0): Row[] {
+    const id = 2 * k + others
+    return [callRow(id, `c${k}`, { createdAt: now() }), resultRow(id + 1, `c${k}`, { createdAt: now() })]
+  }
+
+  function commitLate(server: ReturnType<typeof serve>, late: Row) {
+    server.rows.push(late)
+    server.rows.sort((a, b) => a.id - b.id)
   }
 
   /** Each request with the second of the run it arrived at. */
@@ -591,8 +633,9 @@ describe('useSubagentTranscript lookback reads', () => {
     }
     await wait(5 * LOOKBACK_READ_PERIOD_MS)
 
-    // Each lookback starts at the newest row a minute older than the newest it shows: round 8 is at 32 s, round 15 at 60 s.
-    const lookbacks = [[34, 'after 0'], [64, 'after 1'], [94, 'after 17'], [124, 'after 31']] as const
+    // Each lookback runs a period after the first round since the one before, and starts a minute behind the newest row
+    // shown at that round: round 1 is a minute behind the one at 64 s, round 9 behind the one at 96 s.
+    const lookbacks = [[34, 'after 0'], [66, 'after 0'], [98, 'after 3'], [130, 'after 19']] as const
     const rounds = Array.from({ length: 30 }, (_, i) => [4 * (i + 1), `after ${2 * i + 1}`] as const)
     expect(timeline(server)).toEqual(['0s offset 0', ...[...lookbacks, ...rounds].sort((a, b) => a[0] - b[0]).map(([t, q]) => `${t}s ${q}`)])
     wrapper.unmount()
@@ -644,6 +687,86 @@ describe('useSubagentTranscript lookback reads', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['44 s', 88, 150],
+    ['a whole minute', 72, 151],
+  ])('shows a row that commits %s after it was saved, just after a lookback, at the next lookback while rounds go on', async (_, savedAt, convo) => {
+    fakeClock()
+    const server = serve(convo, [row(1, { role: 'user', content: 'search forty things' })])
+    const { api, status, wrapper } = await mountTranscript(convo, 'RUNNING')
+    await settle()
+
+    let late: Row | undefined
+    for (let k = 1; k <= 40; k++) {
+      await wait(4000)
+      if (4 * k === savedAt) late = row(2 * k, { role: 'user', content: 'and this', createdAt: now() })
+      server.rows.push(...round(k, late ? 1 : 0))
+      if (4 * k === 132) commitLate(server, late!)
+      rowsSaved(convo)
+      await settle()
+    }
+    const all = server.rows.map(r => r.id)
+    expect(ids(api)).toEqual(all.filter(id => id !== late!.id))
+
+    await wait(2000)
+    expect(timeline(server).filter(t => /^(130|162)s/.test(t))).toEqual(['130s after 19', '162s after 35'])
+    expect(ids(api)).toEqual(all)
+    expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
+    expect(status.value).toBe('RUNNING')
+    wrapper.unmount()
+  })
+
+  it('runs a lookback that comes due during a read as soon as that read ends, though another round commits meanwhile', async () => {
+    fakeClock()
+    const server = serve(152, [
+      row(1, { role: 'user', content: 'go', createdAt: at(-120) }),
+      callRow(2, 'c1', { createdAt: at(-70) }),
+      resultRow(3, 'c1', { createdAt: at(-1) }),
+      callRow(5, 'c2', { createdAt: at(0) }),
+    ])
+    const { api, wrapper } = await mountTranscript(152, 'RUNNING')
+    await settle()
+    await wait(1000)
+    commitLate(server, row(4, { role: 'user', content: 'and this', createdAt: at(0) }))
+    rowsSaved(152)
+    await wait(29_000)
+    expect(ids(api)).toEqual([1, 2, 3, 5])
+
+    const release = hold(server)
+    server.rows.push(resultRow(6, 'c2', { createdAt: now() }))
+    rowsSaved(152)
+    await wait(1000)
+    server.rows.push(callRow(7, 'c3', { createdAt: now() }))
+    rowsSaved(152)
+    release()
+    await settle()
+
+    expect(timeline(server)).toEqual(['0s offset 0', '1s after 5', '31s after 5', '31s after 2'])
+    expect(ids(api)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(placed(api.messages.value)).toEqual(placed(reload(server.rows)))
+    wrapper.unmount()
+  })
+
+  it('starts the lookback for a round that commits during the first read a minute behind the rows that read brought', async () => {
+    fakeClock()
+    const server = serve(153, [
+      row(1, { role: 'user', content: 'go', createdAt: at(-120) }),
+      callRow(2, 'c1', { createdAt: at(-70) }),
+      resultRow(3, 'c1', { createdAt: at(0) }),
+    ])
+    const release = hold(server)
+    const { api, wrapper } = await mountTranscript(153, 'RUNNING')
+    await flushPromises()
+    rowsSaved(153)
+    release()
+    await settle()
+    expect(ids(api)).toEqual([1, 2, 3])
+
+    await wait(LOOKBACK_READ_PERIOD_MS)
+    expect(timeline(server)).toEqual(['0s offset 0', '0s after 3', '30s after 2'])
+    wrapper.unmount()
+  })
+
   it('tries a lookback read that failed again a period later, keeping the rows it shows meanwhile', async () => {
     fakeClock()
     const server = serve(144, [row(1)])
@@ -668,6 +791,34 @@ describe('useSubagentTranscript lookback reads', () => {
 
     await wait(3 * LOOKBACK_READ_PERIOD_MS)
     expect(server.asked).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('tries a failed lookback read again from where it began, though rounds went on since', async () => {
+    fakeClock()
+    const server = serve(154, [row(1, { role: 'user', content: 'search forty things' })])
+    const { api, wrapper } = await mountTranscript(154, 'RUNNING')
+    await settle()
+
+    let late: Row | undefined
+    for (let k = 1; k <= 39; k++) {
+      await wait(2000)
+      server.failing = false
+      await wait(2000)
+      if (k === 11) late = row(22, { role: 'user', content: 'and this', createdAt: now() })
+      server.rows.push(...round(k, late ? 1 : 0))
+      // The lookback at 98 s is past, so the one at 130 s, which fails, is the first to look for it.
+      if (k === 25) commitLate(server, late!)
+      rowsSaved(154)
+      await settle()
+      server.failing = k === 32
+    }
+    expect(ids(api)).not.toContain(22)
+
+    await wait(4000)
+    expect(timeline(server).filter(t => /^(130|160)s/.test(t))).toEqual(['130s failed 19', '130s failed 19', '160s after 19'])
+    expect(ids(api)).toEqual(server.rows.map(r => r.id))
+    expect(api.failed.value).toBe(false)
     wrapper.unmount()
   })
 

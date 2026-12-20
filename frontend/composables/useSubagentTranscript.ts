@@ -19,11 +19,11 @@ import type { SubagentRunStatus } from '~/utils/subagent-status'
 /**
  * A subagent run's child transcript for the Background row that shows its latest lines (JCLAW-1205, JF-207): loaded in
  * full on every mount and, on each `subagentrun.rows` bus event naming its child conversation (JF-208), read after its
- * newest row. While the run is RUNNING, a lookback read from {@link NEW_ROWS_LOOKBACK_MS} behind its newest row follows
- * the events at most once every {@link LOOKBACK_READ_PERIOD_MS} and once more after the last, so a row that commits below
- * one already read, or a shown row the server changed, shows within that period. Each read that brings rows hydrates the
- * whole transcript again, so every call and attachment shows on the row a reload shows it on. Fetched in full once more
- * when the run ends.
+ * newest row. While the run is RUNNING, the first such read since the last lookback owes a lookback read, which runs
+ * {@link LOOKBACK_READ_PERIOD_MS} later from {@link NEW_ROWS_LOOKBACK_MS} behind the newest row shown at that first read:
+ * a row that commits below one already read, up to that long after it was saved, shows within that period, and a change
+ * the server made to a row that recent shows with it. Each read that brings rows hydrates the whole transcript again, so
+ * every call and attachment shows on the row a reload shows it on. Fetched in full once more when the run ends.
  */
 export interface UseSubagentTranscript {
   messages: ShallowRef<Message[]>
@@ -43,9 +43,9 @@ interface CachedTranscript {
 }
 
 /**
- * The least time between two lookback reads of one open panel, and so the longest a row that commits below one it shows
- * waits to show. Replaying two tool-only child runs, of 19 and 108 rows a minute, a panel's reads fell from 466 and
- * 4,786 KB a minute, when each event read the last minute's rows again, to 216 and 490 KB (JF-938).
+ * How long after the first read that owes it a lookback read runs, and so the longest a row that commits below one the
+ * panel shows waits to show. Replaying two tool-only child runs, of 19 and 108 rows a minute, a panel's reads fell from
+ * 466 and 4,778 KB a minute, when each event read the last minute's rows again, to 260 and 622 KB (JF-938).
  */
 export const LOOKBACK_READ_PERIOD_MS = 30_000
 
@@ -92,6 +92,7 @@ function mergeRead(raw: Message[], read: Message[]): Message[] {
 
 type Read = 'none' | 'new' | 'lookback' | 'full'
 
+// A wider read brings every row a narrower one would, so of the reads asked during one in flight only the widest runs.
 const READ_WIDTH: Record<Read, number> = { none: 0, new: 1, lookback: 2, full: 3 }
 
 export function useSubagentTranscript(
@@ -103,12 +104,31 @@ export function useSubagentTranscript(
   let active = true
   const isActive = () => active
   // One read at a time: whatever is asked meanwhile runs once after it, so it starts after every save it was asked for.
-  // The widest read asked wins.
   let wanted: Read = 'none'
   let reading: Promise<void> | null = null
   const running = () => toValue(status) === 'RUNNING'
+  // Where the owed lookback read starts, or null when none is owed.
+  let lookbackFrom: number | null = null
+  let lookbackTimer: ReturnType<typeof setTimeout> | undefined
+
+  function oweLookback(from: number): void {
+    lookbackFrom = from
+    lookbackTimer ??= setTimeout(() => {
+      lookbackTimer = undefined
+      void read('lookback')
+    }, LOOKBACK_READ_PERIOD_MS)
+  }
+
+  function clearLookback(): void {
+    clearTimeout(lookbackTimer)
+    lookbackTimer = undefined
+    lookbackFrom = null
+  }
 
   async function readOnce(kind: Exclude<Read, 'none'>): Promise<void> {
+    // The first read to owe the lookback sets where it starts: a minute behind the newest row shown when the lookback
+    // runs can be past a late row that committed just after that read.
+    const from = lookbackFrom ?? lookbackCursor(entry.raw)
     try {
       if (kind === 'full' || !entry.loaded.value) {
         const rows = await fetchConversationMessages(childConversationId, 0, isActive)
@@ -117,8 +137,9 @@ export function useSubagentTranscript(
         entry.loaded.value = true
       }
       else {
-        const after = kind === 'lookback' ? lookbackCursor(entry.raw) : newestId(entry.raw)
-        const rows = await fetchMessagesAfter(childConversationId, after)
+        if (kind === 'lookback') clearLookback()
+        else if (running()) oweLookback(from)
+        const rows = await fetchMessagesAfter(childConversationId, kind === 'lookback' ? from : newestId(entry.raw))
         if (!active) return
         if (rows.length) show(entry, mergeRead(entry.raw, rows))
       }
@@ -127,7 +148,7 @@ export function useSubagentTranscript(
     catch (e) {
       console.error('Failed to load subagent transcript:', e)
       failed.value = true
-      if (kind === 'lookback' && active && running()) oweLookback()
+      if (kind === 'lookback' && active && running()) oweLookback(from)
     }
   }
 
@@ -153,29 +174,6 @@ export function useSubagentTranscript(
     return reading
   }
 
-  // Set while a lookback read waits for its time or one ran less than a period ago; `lookbackOwed` marks an event since.
-  let lookbackTimer: ReturnType<typeof setTimeout> | undefined
-  let lookbackOwed = false
-
-  function oweLookback(): void {
-    lookbackOwed = true
-    lookbackTimer ??= setTimeout(lookbackDue, LOOKBACK_READ_PERIOD_MS)
-  }
-
-  function lookbackDue(): void {
-    lookbackTimer = undefined
-    if (!lookbackOwed || !active || !running()) return
-    lookbackOwed = false
-    void read('lookback')
-    lookbackTimer = setTimeout(lookbackDue, LOOKBACK_READ_PERIOD_MS)
-  }
-
-  function stopLookbacks(): void {
-    clearTimeout(lookbackTimer)
-    lookbackTimer = undefined
-    lookbackOwed = false
-  }
-
   // The tab's bus, not a stream of the child conversation: a Background row holding a stream for as long as its run
   // lasts takes one of the six connections a browser opens to a host over HTTP/1.1, which a few rows and a chat tab
   // use up.
@@ -183,7 +181,6 @@ export function useSubagentTranscript(
   bus.onEvent('subagentrun.rows', (data) => {
     if ((data as { childConversationId?: unknown } | null)?.childConversationId !== childConversationId) return
     void read('new')
-    if (running()) oweLookback()
   })
   // Rows saved while the bus was away, a late commit among them.
   bus.onOpen(() => {
@@ -192,7 +189,7 @@ export function useSubagentTranscript(
 
   watch(() => toValue(status), (now, was) => {
     if (was === 'RUNNING' && now !== 'RUNNING') {
-      stopLookbacks()
+      clearLookback()
       void read('full')
     }
   })
@@ -202,7 +199,7 @@ export function useSubagentTranscript(
 
   onUnmounted(() => {
     active = false
-    stopLookbacks()
+    clearLookback()
   })
 
   // `failed` stays set until a fetch succeeds, so a Retry control stays mounted while it runs.
