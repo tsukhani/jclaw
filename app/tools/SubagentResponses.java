@@ -219,6 +219,7 @@ final class SubagentResponses {
             BackgroundCompletion.release(parentConvId, notice);
             return;
         }
+        SubagentSpawnTool.runParentWakeHookIfBoundForTest();
         BackgroundCompletion.wake(parentAgent, conv, notice, DangerousActionGate.ownerInitiatedIn(conv));
     }
 

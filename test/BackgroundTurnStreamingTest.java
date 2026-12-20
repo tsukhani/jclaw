@@ -770,6 +770,27 @@ class BackgroundTurnStreamingTest extends UnitTest {
         }
     }
 
+    @Test
+    void aSubagentAnnounceWhoseChatIsDeletedBeforeItsTurnStartsEndsWithoutAnUncaughtErrorAndFreesItsNotice() {
+        var convo = seedConversation("web");
+        var run = seedYieldedRun(convo);
+        var held = new AtomicReference<Set<Long>>();
+
+        var events = EventLogger.captureForTest(() -> SubagentSpawnTool.runWithParentWakeHookForTest(() -> {
+            held.set(BackgroundCompletion.untaken(convo.id));
+            deleteConversation(convo);
+        }, () -> SubagentSpawnTool.runAsyncAndAnnounce(run.id(), MISSING_CHILD, run.childConversationId(), convo.id,
+                convo.agent.name, "session", "fresh", "probe", 30, "read the logs")));
+
+        assertEquals(1, held.get().size(), "test precondition: the announce was held for the turn about to be woken");
+        assertEquals(List.of("Failed to wake the parent of run %d: Conversation not found".formatted(run.id())),
+                events.stream().filter(e -> SubagentSpawnTool.SUBAGENT_CHANNEL.equals(e.category()))
+                        .map(EventLogger.Captured::message).toList());
+        assertEquals(0, bodies.size(), "no model was asked");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(convo.id), "the wake released the notice it never took");
+        assertFalse(ConversationQueue.isBusy(convo.id));
+    }
+
     // --- helpers ---
 
     /**

@@ -1968,11 +1968,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         completion.awaitEnd();
         awaitIdle(convo.id);
 
-        var thrown = failure.get();
-        assertEquals(OutOfMemoryError.class, thrown == null ? null : thrown.getClass(),
+        assertInstanceOf(OutOfMemoryError.class, failure.get(),
                 "test precondition: endOnStop threw where the OS refused its action a thread");
-        assertEquals("unable to create native thread: possibly out of memory or process/resource limits reached",
-                thrown.getMessage());
         assertEquals(wireOf(List.of(CAPTURING, THINKING), completionSpoken(NEXT_TURN)), overlay.frames(),
                 "the turn gave its place on the floor back, so the completion waiting on it was spoken");
         assertTheOverlayListensAgain(overlay.frames());

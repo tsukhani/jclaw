@@ -107,6 +107,8 @@ either gap (JF-821). `ConversationSink.callWithReplyCommitHookForTest` runs a ho
 thread begins, so a test holds the write a turn's trace times as `persist`, and
 `TurnCancellation.callWithThreadsRefusedForTest` refuses each thread a cancel action would start on the binding thread,
 as the OS refuses one when the process is out of threads, so `register` throws on a flag already set (JF-805).
+`SubagentSpawnTool.runWithParentWakeHookForTest` runs a hook each time a run that ends on the binding thread is about to
+wake its parent, once the parent's conversation was found, so a test deletes that conversation in between (JF-805).
 `AgentRunner.observeRequestSavesForTest` runs a hook on a streamed turn's thread each time the turn is about to save
 its request, once it has found its conversation and holds its queue, so a test deletes the
 conversation in between (JF-952; listener-based, since the turn runs on a thread of its own),

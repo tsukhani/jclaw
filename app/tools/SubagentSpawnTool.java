@@ -503,6 +503,21 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         return ScopedValue.where(SubagentResponses.WAKE_FAILURE_FOR_TEST, failure).call(body::get);
     }
 
+    private static final ScopedValue<Runnable> BEFORE_PARENT_WAKE_FOR_TEST = ScopedValue.newInstance();
+
+    /**
+     * Test seam (JF-805): run {@code body} with {@code beforeWake} run each time a run that ends on this thread is about
+     * to wake its parent, once the parent's conversation was found, so a test can delete that conversation in between.
+     * {@code CapabilityRulesTest} fails the build if {@code app/} calls it.
+     */
+    public static void runWithParentWakeHookForTest(Runnable beforeWake, Runnable body) {
+        ScopedValue.where(BEFORE_PARENT_WAKE_FOR_TEST, beforeWake).run(body);
+    }
+
+    static void runParentWakeHookIfBoundForTest() {
+        if (BEFORE_PARENT_WAKE_FOR_TEST.isBound()) BEFORE_PARENT_WAKE_FOR_TEST.get().run();
+    }
+
     /** A write that sets a child up once its agent exists; {@code action} is how the child's refusal names it. */
     public enum ChildSetupStep {
         TOOL_RESTRICTIONS("copy the parent's tool restrictions to the child agent"),
