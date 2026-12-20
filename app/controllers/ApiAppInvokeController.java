@@ -242,8 +242,8 @@ public class ApiAppInvokeController extends Controller {
     /**
      * AD-5 / JCLAW-766: the optional per-app invoke-limit override from
      * {@code app.json.limit}, or {@code null} when absent, unreadable, or non-numeric —
-     * {@link AppInvokeLimits} then applies the global default. The value only ever
-     * tightens the effective limit; it can never raise it above the ceiling.
+     * {@link AppInvokeLimits} then applies the global default. The value can never raise the
+     * effective limit above the ceiling.
      */
     private static @Nullable Integer readLimitOverride(String slug) {
         var manifest = manifestPath(slug);

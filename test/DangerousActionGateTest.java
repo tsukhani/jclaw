@@ -913,7 +913,7 @@ class DangerousActionGateTest extends UnitTest {
     @Test
     void unboundMeansNotTheOwner() throws Exception {
         // Fail-closed polarity: a channel that cannot identify its sender binds nothing, so it
-        // keeps prompting. This is why WhatsApp needs no owner check for this to be safe.
+        // keeps prompting.
         var agent = boundAgent("gate-owner-unbound");
         var convId = telegramConvId(agent);
 
@@ -1248,7 +1248,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(0, server.countRequests("sendMessage"), "the guest's fire's child asks the owner nothing");
     }
 
-    // ── JF-1166: the owner's tag counts only for the chat it was bound for, so one leaked onto another raises nothing ──
+    // ── JF-1166: the owner's tag counts only in its chat's tree, so one leaked onto another raises nothing ──
 
     @Test
     void anOwnersTagLeakedOntoAnAppChatOfMainLeavesItAGuestsTurn() throws Exception {

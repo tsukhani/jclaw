@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * compaction case threw {@code IndexOutOfBoundsException} out of the turn and the trim case wrote
  * the rewritten user turn over an assistant row.
  *
- * <p>Both tests drive a real {@code AgentRunner.run} against a canned HTTP LLM and assert on the
+ * <p>Each test drives a real {@code AgentRunner.run} against a canned HTTP LLM and asserts on the
  * chat call's request body, because the ordering bug is invisible at any smaller seam: the rewrite
  * is correct in isolation and only wrong relative to a list rebuilt under it.
  *

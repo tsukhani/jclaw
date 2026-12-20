@@ -13,7 +13,7 @@ import java.util.List;
  * JCLAW-1228: the sender-trust decision on the inbound Telegram reaction path, and the label
  * the reactor-derived event text carries. Reaction parsing, the notify policy and the
  * polling/webhook wiring stay in {@code TelegramPollingRunnerTest} and
- * {@code TelegramPollingRunnerDispatchTest}; this class owns only the owner gate.
+ * {@code TelegramPollingRunnerDispatchTest}; this class owns the owner and main gates.
  */
 class TelegramReactionNotifierTest extends UnitTest {
 

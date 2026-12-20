@@ -677,7 +677,7 @@ class TxTest extends UnitTest {
 
     @Test
     void runWrapsCheckedExceptionInRuntimeException() {
-        // Checked Throwable path at Tx.java:22-23 / 29-30 — anything that's
+        // Checked Throwable path in Tx.run — anything that's
         // not a RuntimeException gets wrapped so callers only need one catch.
         // Explicit F.Function0 typing disambiguates from the Runnable overload
         // (Runnable.run cannot throw checked exceptions).

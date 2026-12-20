@@ -295,7 +295,7 @@ class McpServerToolTest extends UnitTest {
     @Test
     void populatedToolFieldWithNonObjectArgsAlsoPassesEmptyObject() {
         // Defensive: args field present but not an object (string, array, null)
-        // is silently coerced to {} per production code at lines 150–152.
+        // is silently coerced to {}.
         var serverName = "github";
         var adapterName = "mcp_" + serverName + "_ping";
         var adapter = recordingAdapter(adapterName);

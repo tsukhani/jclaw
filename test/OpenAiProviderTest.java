@@ -15,8 +15,8 @@ import java.util.List;
 
 /**
  * Direct tests for {@link OpenAiProvider}: the standard OpenAI-compatible
- * implementation. The class is intentionally tiny — two template-method
- * overrides — so the test surface is correspondingly small.
+ * implementation. The class is intentionally tiny — four template-method overrides — so the test
+ * surface is correspondingly small.
  *
  * <p>The base-class {@code serializeRequest} machinery and prompt-cache
  * handling for OpenRouter are already exercised in {@code LlmClientTest};
@@ -219,7 +219,7 @@ class OpenAiProviderTest extends UnitTest {
     //
     // serializeRequest calls disableReasoning on EVERY request with no thinking
     // mode set, which is most traffic. A naive emit would attach reasoning_effort
-    // to ordinary non-reasoning calls, so both guards below are load-bearing.
+    // to ordinary non-reasoning calls, so the guard below is load-bearing.
     // =====================
 
     private static OpenAiProvider providerNamed(String name, ModelInfo... models) {

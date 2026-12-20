@@ -215,8 +215,8 @@ public final class VideoUnderstandingDispatcher {
      * The strategy the agent's chat model would use — {@code supportsVideo} ⇒ NATIVE_VIDEO (the whole
      * clip as a {@code video_url}), else {@code supportsVision} ⇒ MULTI_IMAGE, else TEXT_SUMMARY.
      * Exposed for the Settings read-only "which strategy would my model use" display (JCLAW-223) and
-     * the routing functional tests. Does not model the inline size cap (an over-cap clip on a
-     * video-capable model degrades to MULTI_IMAGE at dispatch time).
+     * the routing functional tests. Does not model the inline size cap (an over-cap clip degrades
+     * to MULTI_IMAGE, or TEXT_SUMMARY without vision).
      */
     public static Strategy strategyFor(Agent agent) {
         if (AgentService.supportsVideo(agent)) return Strategy.NATIVE_VIDEO;

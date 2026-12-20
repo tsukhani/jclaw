@@ -26,9 +26,9 @@ public final class TelegramInboundTurn {
     private TelegramInboundTurn() {}
 
     /**
-     * Run one inbound message as an agent turn. Both transports call this on an
-     * off-request virtual thread, after their own access gate has accepted the
-     * message and any coalescing lane has merged it.
+     * Run one inbound message as an agent turn. {@link #receive} runs this on an off-request
+     * virtual thread, after the transport's access gate has accepted the message and any
+     * coalescing lane has merged it.
      *
      * @param ownerTelegramUserId the binding owner — the DM conversation key, and the
      *                            id {@code message.fromId()} is compared against for

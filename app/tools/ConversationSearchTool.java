@@ -26,7 +26,7 @@ import java.util.Objects;
 /**
  * JCLAW-1065: keyword search over conversation history, on the BM25 index the
  * write path already maintains. Companion to {@link ConversationHistoryTool},
- * which reads one known transcript start-to-finish; this finds the transcript
+ * which reads a subagent run's transcript by runId; this finds a conversation
  * when the caller does not know which one it is.
  *
  * <p><b>Permission model.</b> A caller reaches its own conversations and those of

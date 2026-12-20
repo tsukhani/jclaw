@@ -64,8 +64,8 @@ public final class AppInvokeLimits {
      * The effective per-window invoke cap for an app: the {@code app.json} override
      * tightened into {@code [0, ceiling]}, or the global default when there is no
      * override. A null or negative override means "no override" (use the default); an
-     * override above the ceiling is clamped to the ceiling — the app can only tighten,
-     * never raise (AD-5). Pure — pass live config via {@link #defaultLimit()} /
+     * override above the ceiling is clamped to the ceiling — the app can never raise the ceiling
+     * (AD-5). Pure — pass live config via {@link #defaultLimit()} /
      * {@link #ceiling()}.
      */
     public static int effectiveLimit(@Nullable Integer override, int defaultLimit, int ceiling) {

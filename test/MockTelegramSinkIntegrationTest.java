@@ -361,7 +361,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     void sealHappyPathEditsPlaceholderToFinalHtml() {
         // Drives the EDIT_IN_PLACE happy path in seal(): a flush set
         // messageId, the final response fits the cap, no media refs, so
-        // seal calls editMessage with html=true (line 441). One placeholder
+        // seal calls editMessage with html=true. One placeholder
         // sendMessage + one final editMessageText must land on the wire.
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 7L, "private");
 
@@ -384,7 +384,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void sealWithMediaReferencesDeletesPlaceholderAndRoutesThroughPlanner() {
-        // Drives lines 411-422: messageId != null + containsMediaOrFileRefs
+        // Drives messageId != null + containsMediaOrFileRefs
         // → delete placeholder then route via planner. Seed a workspace file
         // so the planner has something concrete to dispatch as a photo.
         services.AgentService.writeWorkspaceFile(agent.name, "scrn-325.png", "png-bytes");
@@ -407,7 +407,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
     @Test
     void errorFallbackDeletesPlaceholderAndSendsErrorMessage() {
-        // Drives lines 517-523: errorFallback with a placeholder already
+        // Drives errorFallback with a placeholder already
         // sent. Must delete and emit the fixed error string. Distinct from
         // seal's notifier path — error text differs.
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 9L, "private");

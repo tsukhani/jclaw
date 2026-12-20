@@ -3543,7 +3543,7 @@ public final class HarnessSandbox {
     }
 
     /**
-     * What a custom agent's run hides beyond {@link SandboxHiddenRoots#current}: every agent's workspace and the
+     * What a custom agent's run hides beyond {@link SandboxHiddenRoots#confined}: every agent's workspace and the
      * shared skills folder, with its own workspace reopened beneath. The hidden home folder covers both only while
      * JClaw lives inside it, and the container image installs it at {@code /app} with the home folder at
      * {@code /root} (JF-391).

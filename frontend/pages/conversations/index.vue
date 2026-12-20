@@ -514,7 +514,7 @@ async function deleteAll() {
 
 /**
  * Star, pin and rename all move a row between the pinned section, the current
- * page and the filtered-out set, so each one refetches both halves rather than
+ * page and the filtered-out set, so each one refetches every section rather than
  * patching the row in place.
  */
 async function toggleStar(convo: Conversation) {
@@ -574,7 +574,7 @@ function toggleTagging(convo: Conversation) {
 
 /**
  * Patched in place so the open editor keeps its focus. A row that no longer carries every tag the list is filtered by
- * has left the set the count describes, so then both halves refetch.
+ * has left the set the count describes, so then every section refetches.
  */
 function onTagsSaved(id: number, tags: string[]) {
   const patch = (rows: Conversation[]) => rows.map(c => (c.id === id ? { ...c, tags } : c))

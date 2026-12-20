@@ -790,7 +790,7 @@ class TelegramStreamingSinkTest extends UnitTest {
     @Test
     void postSealUpdatesAreDroppedSilently() {
         // AC: post-seal updates dropped silently. After seal flips the flag,
-        // update() returns at the sealed-check (line 349) without touching
+        // update() returns at the sealed-check without touching
         // pending, scheduling, or messageId. No exception, no state change.
         var sink = new TelegramStreamingSink("tok", "chat", null);
         sink.seal("");

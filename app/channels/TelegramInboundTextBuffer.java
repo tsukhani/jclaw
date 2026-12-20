@@ -92,7 +92,7 @@ public final class TelegramInboundTextBuffer {
      * that arrives while a bucket is already open is the split TAIL and is
      * appended too. When the window elapses the buffered pieces concatenate into
      * one merged inbound (first piece's metadata + joined text) and
-     * {@code dispatcher} is invoked ONCE.
+     * the first piece's {@code dispatcher} runs once.
      *
      * <p>Callers must already have confirmed {@link #isEligible(InboundMessage)};
      * non-eligible messages belong on the {@link TelegramMediaGroupBuffer} path.

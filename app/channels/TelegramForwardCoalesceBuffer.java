@@ -80,7 +80,7 @@ public final class TelegramForwardCoalesceBuffer {
      * forwards for the same key append and reset the timer. When the window
      * elapses the buffered pieces concatenate into one merged inbound (first
      * piece's metadata + joined text + accumulated attachments) and
-     * {@code dispatcher} is invoked ONCE.
+     * the first piece's {@code dispatcher} runs once.
      *
      * <p>Callers MUST only route forwarded messages here (see the dispatch-site
      * {@code isForward} gate); non-forwarded messages belong on the text /

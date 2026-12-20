@@ -218,7 +218,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void trySend_returnsRateLimitedOn429WithRetryAfter() {
-        // Verifies line 784-788: a 429 with retry_after in the parameters
+        // Verifies that a 429 with retry_after in the parameters
         // surfaces as SendResult.rateLimited carrying the ms-converted delay.
         String token = "trysend-429-" + System.nanoTime();
         try {
@@ -424,7 +424,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void trySendDocument_failurePathReturnsFalse() throws Exception {
-        // Mock returns 400 — drives the catch branch (lines 762-766).
+        // Mock returns 400 — drives the catch branch.
         String token = "doc-fail-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -496,7 +496,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void trySendPhoto_failurePathReturnsFalse() throws Exception {
-        // Drives lines 731-736: photo upload error catch.
+        // Drives the photo upload error catch.
         String token = "photo-fail-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -539,7 +539,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void sendMessageWithKeyboard_failureReturnsNull() {
-        // Drives lines 821-825: keyboard send catch.
+        // Drives the keyboard send catch.
         String token = "kbd-fail-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -558,8 +558,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void editMessageText_keyboardOverload_successAndFailurePaths() {
         // Covers both the 5-arg static editMessageText: success and the
-        // exception catch (lines 846-849). Includes a null-keyboard branch
-        // to exercise line 842.
+        // exception catch. Includes a null keyboard.
         String token = "edit-kbd-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
@@ -569,7 +568,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
                             .text("ack").callbackData("ack").build()))
                     .build();
             assertTrue(TelegramChannel.editMessageText(token, "12345", 7, "x", kbd));
-            // Null keyboard branch (line 842 false-side).
+            // Null keyboard branch.
             assertTrue(TelegramChannel.editMessageText(token, "12345", 7, "x", null));
 
             // Now force failure.
@@ -737,7 +736,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
 
     @Test
     void answerCallbackQuery_failureReturnsFalse() {
-        // Drives lines 870-873: exception catch.
+        // Drives the exception catch.
         String token = "ans-fail-" + System.nanoTime();
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());

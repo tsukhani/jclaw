@@ -17,7 +17,7 @@ class SlackAccessPolicyTest extends UnitTest {
     private static final String OWNER = "U_OWNER";
     private static final String GUEST = "U_GUEST";
 
-    // ── Owner SET → private (regardless of ownerRequired) ───────────────
+    // ── Owner SET → private ───────────────
 
     @Test
     void privateDmServesOnlyTheOwner() {
@@ -72,8 +72,7 @@ class SlackAccessPolicyTest extends UnitTest {
 
     @Test
     void ownerSetIsPrivateEvenForTheMainAgent() {
-        // ownerRequired doesn't change the owner-set behavior — main is private the
-        // same way a custom agent with an owner is.
+        // With an owner set, main is as private as a custom agent: only the owner reaches it.
         assertTrue(SlackAccessPolicy.isAllowed(OWNER, OWNER, "im", false, true),
                 "the owner reaches their main-agent DM");
         assertFalse(SlackAccessPolicy.isAllowed(OWNER, GUEST, "channel", true, true),

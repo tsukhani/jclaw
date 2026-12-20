@@ -50,7 +50,7 @@ import java.util.List;
 
 /**
  * Seeds default runtime configuration and default agent on first startup.
- * Writes only absent values, except renameMovedKeys' one-shot migrations.
+ * Writes only absent values, except its one-shot migrations.
  *
  * <p>Runs near-FIRST among {@code @OnApplicationStart} jobs ({@code priority =
  * -100}; play1 1.13.27+ runs startup jobs in ascending priority order). Config

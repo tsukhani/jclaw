@@ -35,7 +35,7 @@ public final class UvProbe {
         return CACHE.set(run());
     }
 
-    /** Most recent probe result; returns the unrun sentinel until {@link #probe} has been called. */
+    /** Most recent probe result; returns the unrun sentinel until a probe has run. */
     public static ProbeResult lastResult() {
         return CACHE.get();
     }

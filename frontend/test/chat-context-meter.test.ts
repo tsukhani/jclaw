@@ -312,7 +312,6 @@ describe('ChatContextMeter — trigger button interactions', () => {
     const { component, trigger } = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000 })
     expect(component.html() + document.body.innerHTML).toContain('Conversation memory')
     await closeCard(trigger)
-    // We don't assert focus because Popover's Teleport + jsdom focus handling is unreliable.
     await trigger.trigger('focus')
     await trigger.trigger('blur')
   })

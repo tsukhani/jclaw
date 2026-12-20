@@ -81,8 +81,8 @@ class OpenRouterProviderTest extends UnitTest {
     @Test
     void disableReasoningStaysProviderSpecificRatherThanSharedWithOllama() throws Exception {
         // Guards the reason this is an override rather than a base-class change: Ollama
-        // rejects "minimal" outright and accepts "none", so unifying the two would trade
-        // this bug for its mirror image on the provider the default agent runs on.
+        // rejects "minimal" outright and accepts "none", so a shared off-signal would break the
+        // provider the default agent runs on.
         var ollama = new llm.OllamaProvider(new ProviderConfig(
                 "ollama-cloud", "https://ollama.com/v1", "k", List.of()));
         var m = llm.OllamaProvider.class.getDeclaredMethod("disableReasoning", JsonObject.class, String.class);

@@ -12,9 +12,8 @@ import java.util.Set;
  * <ul>
  *   <li><b>Direct (1:1)</b> — with an owner number configured (WhatsApp-Web only),
  *       only that number is served; with none, any sender is served, unless
- *       {@code ownerRequired} (a Main Agent WhatsApp-Web binding), which serves no
- *       one until an owner is set. A Cloud-API binding passes no owner and
- *       {@code ownerRequired=false}, so its DMs stay open.</li>
+ *       {@code mainAgent}, which serves no one until an owner is set. A Cloud-API
+ *       binding passes no owner, so a custom agent's DMs stay open.</li>
  *   <li><b>Group</b> — served for any member, but only when the bot was directly
  *       addressed ({@code botMentioned}). Groups are intentionally NOT
  *       owner-restricted. (The Cloud API has no groups.)</li>

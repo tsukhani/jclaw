@@ -71,12 +71,6 @@ public final class PricingRefreshService {
     private static final String KEY_SUPPORTS_THINKING = "supportsThinking";
     private static final String KEY_SUPPORTS_TOOLS = "supportsTools";
 
-    /**
-     * Provider names this service does NOT consult LiteLLM for. Free-tier
-     * and local providers don't have pricing the operator could refresh.
-     * Enumerated rather than pattern-matched so adding a new provider is
-     * an explicit decision.
-     */
     private static final List<String> PRICE_FIELDS =
             List.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice");
 
@@ -87,6 +81,12 @@ public final class PricingRefreshService {
             "cachedReadPrice", "cache_read_input_token_cost",
             "cacheWritePrice", "cache_creation_input_token_cost");
 
+    /**
+     * Provider names this service does NOT consult LiteLLM for. Free-tier
+     * and local providers don't have pricing the operator could refresh.
+     * Enumerated rather than pattern-matched so adding a new provider is
+     * an explicit decision.
+     */
     private static final Set<String> SKIPPED_PROVIDERS = Set.of(
             "ollama-cloud", "ollama-local", "lm-studio", "vllm", "llama-cpp", "loadtest-mock"
     );

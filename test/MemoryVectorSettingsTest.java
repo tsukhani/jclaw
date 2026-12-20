@@ -102,7 +102,7 @@ class MemoryVectorSettingsTest extends UnitTest {
         assertTrue(MemoryVectorSettings.dimensionsSupported(max, false),
                 "a model exactly at the limit must remain usable");
         assertFalse(MemoryVectorSettings.dimensionsSupported(max + 1, false));
-        // Common embedding models exceed lucene-core 10.6.0's 1024, so an ordinary pick is
+        // Common embedding models exceed lucene-core 10.6.1's 1024, so an ordinary pick is
         // unusable on the default backend — the case that makes this guard worth having.
         assertFalse(MemoryVectorSettings.dimensionsSupported(1536, false),
                 "1536 exceeds the Lucene limit; accepting it would silently drop documents");

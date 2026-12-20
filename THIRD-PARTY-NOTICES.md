@@ -3,8 +3,8 @@
 This product's own code is under the license in [LICENSE](LICENSE). Its release bundles also include the
 third-party components the sections up to "Other third-party files" list, each under its own license. The sections
 marked "not in the release bundle" list what an install puts in place outside it, each under its own license: the
-sidecars' Python packages and what those carry, the Docker image's Ubuntu packages, and the ffmpeg build Playwright
-downloads on first use. Each such section says what puts its components there.
+sidecars' Python packages and what those carry, the Docker image's Ubuntu packages, and what Playwright
+and sherpa-onnx download on first use. Each such section says what puts its components there.
 
 - Each Java library ships as its unmodified jar, which carries its own license file and NOTICE file under
   `META-INF/`. Their NOTICE files are repeated below, and a license text appears below only for a jar that carries none.

@@ -803,7 +803,8 @@ const groupedProviders = computed(() => {
           <span class="font-mono max-sm:[overflow-wrap:anywhere]">model_prices_and_context_window.json</span>
           at
           <span class="font-mono">github.com/BerriAI/litellm</span>.
-          A price you enter in a model's form is kept as you entered it.
+          A price you enter in a model's form is kept as you entered it. The refresh also removes a
+          model its provider has not listed for three nights, unless something still uses it.
         </p>
         <div class="flex items-center gap-3">
           <button

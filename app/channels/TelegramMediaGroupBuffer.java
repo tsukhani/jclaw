@@ -52,7 +52,7 @@ public final class TelegramMediaGroupBuffer {
      * Buffer {@code incoming} against its {@code media_group_id}. The first
      * arrival for a given group creates the bucket and schedules a flush;
      * later arrivals append attachments and reset the idle timer. When the
-     * window elapses, {@code dispatcher} is invoked once with the merged
+     * window elapses, the first piece's {@code dispatcher} runs once with the merged
      * message.
      *
      * <p>If {@code incoming.mediaGroupId()} is {@code null}, there's nothing

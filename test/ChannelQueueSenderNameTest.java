@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
- * JF-889: a Slack or WhatsApp message that waits behind a busy turn keeps its sender's name as the channel's inbound
- * payload carried it, which the Queue panel heads its group with, and a drained batch's run passes its one sender's
+ * JF-889: a Slack or WhatsApp message that waits behind a busy turn keeps its sender's name, which the Queue panel
+ * heads its group with, and a drained batch's run passes its one sender's
  * name on to what it queues. Telegram's inbound twin is in {@code TelegramInboundTurnTest}.
  */
 class ChannelQueueSenderNameTest extends UnitTest {

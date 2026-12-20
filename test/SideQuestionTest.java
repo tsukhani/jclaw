@@ -229,7 +229,7 @@ class SideQuestionTest extends UnitTest {
         var upload = seedPictureAndDocument(convo);
         onlyExecOpensFiles(convo);
 
-        // Only the operator asks one, from web chat; the next turn is a WhatsApp sender's, which is never offered exec.
+        // Only the operator asks one, from web chat; the next turn is a WhatsApp guest's, which is never offered exec.
         var outcome = SideQuestion.ask(convo.agent, convo.id, ASK, "web");
 
         assertEquals(SIDE, ((SideQuestion.Answered) outcome).exchange().answer());
@@ -1683,7 +1683,7 @@ class SideQuestionTest extends UnitTest {
         });
     }
 
-    /** {@code convo}'s agent with {@code exec} its one tool that opens files, which a WhatsApp sender's turn never has. */
+    /** {@code convo}'s agent with {@code exec} its one tool that opens files, which a WhatsApp guest's turn never has. */
     private static void onlyExecOpensFiles(Conversation convo) {
         Tx.run(() -> {
             Agent agent = Agent.findById(convo.agent.id);

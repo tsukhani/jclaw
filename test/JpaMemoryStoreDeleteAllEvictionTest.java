@@ -125,8 +125,8 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
     @Test
     void aRolledBackDeleteLeavesTheDocumentsIntact() {
         // JCLAW-1014: removeByAgent used to delete AND fsync inline, so an agent-delete that
-        // threw after this point left the rows alive in the DB with their documents gone for
-        // good — unreachable, because init() only backfills a scope whose docCount() is 0.
+        // threw after this point left the rows alive in the DB with their documents gone —
+        // unsearchable until the next boot's backfill.
         var suffix = String.valueOf(System.nanoTime());
         var mine = Tx.run(() -> {
             var m = agentId("evict-rollback-" + suffix);

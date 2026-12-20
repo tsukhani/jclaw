@@ -11,9 +11,9 @@ import java.util.Map;
 
 /**
  * Functional HTTP tests for {@code ApiBindingsController} — the generic
- * agent ↔ channel/peer binding CRUD that backs Settings → Agent Bindings.
+ * agent ↔ channel/peer binding CRUD.
  * Covers auth gates, list, create, update, and delete on the four endpoints
- * declared at {@code conf/routes:42-45}.
+ * declared in {@code conf/routes}.
  *
  * <p>Channel-specific bindings (Telegram, Slack, etc.) live in their own
  * controllers and tests; this file exclusively covers the generic surface.

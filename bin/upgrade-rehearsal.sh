@@ -290,7 +290,7 @@ if $large; then
     step="finding the oldest release"
     prev=${JCLAW_REHEARSAL_LARGE_BASE:-}
     if [[ -z "$prev" ]]; then
-        # Ordered as the RELEASE build's cleanup prunes, so this is the release it would delete last: a pinned one was
+        # Ordered as the RELEASE build's cleanup prunes, so this is the oldest release it keeps: a pinned one was
         # deleted under the leg (JF-1039).
         prev=$(gh release list --repo "$repo" --limit 100 --json tagName,createdAt,isDraft,isPrerelease \
             --jq '[.[] | select((.isDraft or .isPrerelease) | not)] | sort_by(.createdAt) | .[0].tagName // empty') \

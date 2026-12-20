@@ -70,7 +70,8 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
       const c = await mountPrompt(editRequest())
       expect(text(c, 'developer-path')).toBe(
         'This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does, '
-        + 'in a worktree with its tests and commits, set acp.sandbox in Settings › Coding to Off and ask again.')
+        + 'in a worktree with its tests and commits, set acp.sandbox in Settings › Coding to anything but Every '
+        + 'run and ask again.')
     })
 
   it('states a developer\'s run as its fence is: all but the hidden folders, outside the checkout too, and flags what '
@@ -103,8 +104,9 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.find('[data-testid="self-edit-approval-ignored"]').exists()).toBe(false)
     expect(text(c, 'hidden')).toBe('data/, certs/, logs/ and JClaw\'s backups. The run can neither read nor change them.')
     expect(text(c, 'developer-path')).toBe(
-      'With acp.sandbox in Settings › Coding Off, this run works on JClaw as a developer does: it can make a worktree, '
-      + 'run the tests and commit. Turn it on for a run that leaves its changes uncommitted for you to review.')
+      'Unless acp.sandbox in Settings › Coding is Every run, this run works on JClaw as a developer does: it can make '
+      + 'a worktree, run the tests and commit. Set it to Every run for a run that leaves its changes uncommitted for '
+      + 'you to review.')
   })
 
   it('on an installed bundle, says no setting gives the run a developer\'s reach and asks for a review before a restart',

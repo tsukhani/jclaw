@@ -21,7 +21,7 @@ describe('ModelCapabilityPills', () => {
 
   it('renders only supported capabilities', async () => {
     // JCLAW-165: audio pill stays visible as a capability indicator (model
-    // accepts native audio passthrough); thinking/vision stay interactive.
+    // accepts native audio passthrough); only thinking is interactive.
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: { model: { id: 'm', supportsThinking: true, supportsAudio: true } },
     })
@@ -34,8 +34,7 @@ describe('ModelCapabilityPills', () => {
 
   it('audio pill renders as non-interactive (no toggle event)', async () => {
     // Capability indicator only — clicking should NOT emit a toggle.
-    // Vision/thinking still emit; only audio short-circuits the click handler
-    // because there's no per-agent audio override to drive.
+    // Without an agent's switches only thinking emits.
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: { model: { id: 'm', supportsAudio: true } },
     })
@@ -78,7 +77,7 @@ describe('ModelCapabilityPills', () => {
   })
 
   it('video pill renders as non-interactive (no toggle event)', async () => {
-    // Capability indicator only — same treatment as vision/audio. A supportsVideo
+    // Indicator only without an agent's switches, as vision/audio. A supportsVideo
     // model watches videos natively; others route to the dedicated video model.
     const wrapper = await mountSuspended(ModelCapabilityPills, {
       props: { model: { id: 'm', supportsVideo: true } },

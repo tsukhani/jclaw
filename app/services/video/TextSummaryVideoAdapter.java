@@ -55,7 +55,7 @@ public final class TextSummaryVideoAdapter {
         return List.of(Map.of("type", "text", "text", ensureSummary(video, agent)));
     }
 
-    /** Reuse the persisted summary if present (cache hit), else build it and persist for next time. */
+    /** Reuse the persisted summary if present (cache hit), else build it, persisting a captioned one. */
     static String ensureSummary(MessageAttachment video, @Nullable Agent agent) {
         final Long attId = video.id;
         String cached = Tx.run(() -> {

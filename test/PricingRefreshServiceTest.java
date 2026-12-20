@@ -30,9 +30,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Unit tests for {@link services.PricingRefreshService}. The service does
- * three things in different code paths: catalog ID matching, missing-price
- * filling, and operator-override preservation. Each is exercised here without
+ * Unit tests for {@link services.PricingRefreshService}. The service's paths: catalog ID matching,
+ * filling and refreshing prices, retiring unlisted models, and keeping operator overrides. Each is
+ * exercised here without
  * touching the network — tests pass a hand-built JsonObject mimicking
  * LiteLLM's shape to {@link PricingRefreshService#applyCatalog(JsonObject)}.
  */

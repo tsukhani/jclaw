@@ -50,8 +50,7 @@ public abstract class ApiBindingController extends Controller {
      *
      * @param findByAgent  the channel's own {@code findByAgent} finder
      * @param channelLabel display name in the message, e.g. {@code "Telegram"}
-     * @param conflictCode {@link ApiResponses#AGENT_ALREADY_BOUND} from every channel; it stays a
-     *                     parameter until JF-889's edits to the callers land
+     * @param conflictCode {@link ApiResponses#AGENT_ALREADY_BOUND} from every channel
      */
     protected static void rejectAgentAlreadyBound(Agent agent,
             Function<Agent, ? extends AgentBoundBinding> findByAgent,

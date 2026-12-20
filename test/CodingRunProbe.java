@@ -32,7 +32,7 @@ public final class CodingRunProbe {
                 HarnessSandbox.ACP_SANDBOX_KEY, false), folder);
     }
 
-    /** {@code script} as an unconfined coding run starts it: the control. */
+    /** {@code script} started with no sandbox at all: the control. */
     public static Outcome unconfined(Path folder, String script) throws Exception {
         return start(List.of("/bin/sh", "-c", script), folder);
     }

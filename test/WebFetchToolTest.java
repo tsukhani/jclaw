@@ -233,7 +233,7 @@ class WebFetchToolTest extends UnitTest {
     }
 
     // =====================
-    // 4. SSLException branches (lines 104–111)
+    // 4. SSLException branches
     // =====================
 
     @Test
@@ -250,7 +250,7 @@ class WebFetchToolTest extends UnitTest {
 
     @Test
     void sslExceptionWrappedAsCauseReturnsCertificateError() {
-        // The second branch (lines 108–110) handles SSLException wrapped
+        // The second branch handles SSLException wrapped
         // inside a generic Exception — OkHttp sometimes surfaces it that way.
         queue.enqueueThrow(new IOException("wrapper",
                 new javax.net.ssl.SSLException("wrapped ssl error")));

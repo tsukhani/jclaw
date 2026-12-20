@@ -251,11 +251,9 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
     // ── downloadAll dispatch (JCLAW-446/450) ──
     //
-    // The Cloud-API branch of downloadAll calls downloadOne with the REAL Graph
-    // API_BASE (no apiBase seam at the dispatch level), so only the paths that
-    // return before the metadata HTTP call — no token, blank media ids — are
-    // driven through it here. The two-step network logic itself is exercised
-    // above through the public downloadOne(apiBase) seam.
+    // The Cloud-API branch of downloadAll is driven against the mock Graph through its apiBase
+    // overload; the paths that return before the metadata HTTP call (no token, blank media ids) use
+    // the plain one.
 
     @Test
     void downloadAllYieldsEmptyWhenMessageHasNoMedia() {

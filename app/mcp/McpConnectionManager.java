@@ -975,7 +975,7 @@ public final class McpConnectionManager {
     }
 
     /**
-     * A dropped stream is reopened on the connect backoff. Only a stream that stayed up for the backoff
+     * A dropped stream is reopened on the fast backoff. Only a stream that stayed up for the backoff
      * ceiling resets the attempt count, so a server that acknowledges and hangs up is not asked every second.
      */
     private static void onListenEvent(Entry entry, McpServer server, McpClient client,

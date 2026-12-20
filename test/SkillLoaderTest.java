@@ -20,7 +20,7 @@ import java.util.Set;
  * default arm), the text-vs-binary classifier, the XML formatter's empty and
  * over-budget-compaction paths, and {@code parseSkillFile}'s directory-name
  * fallback + IOException arm. All the exercised methods are public and
- * filesystem/DB-free except the two disk cases, which use a temp dir.
+ * filesystem/DB-free except the disk cases, which use a temp dir.
  */
 class SkillLoaderTest extends UnitTest {
 

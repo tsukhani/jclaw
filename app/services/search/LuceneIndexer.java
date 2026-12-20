@@ -585,7 +585,7 @@ public final class LuceneIndexer {
      *
      * <p>Read from Lucene rather than hardcoded, so a
      * Lucene upgrade that raises the cap is picked up without editing a constant.
-     * lucene-core 10.6.0 defaults to 1024, which is below several common embedding
+     * lucene-core 10.6.1 defaults to 1024, which is below several common embedding
      * models, so this is a limit operators hit with an ordinary choice, not an exotic one.
      *
      * <p>Callers must check before storing a model selection. {@link #upsert} cannot:

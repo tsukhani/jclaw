@@ -188,7 +188,7 @@ class JclawRepositorySandboxTest extends UnitTest {
         }
     }
 
-    /** What a developer's session does first, which an approved edit run's fence refuses on macOS (JF-339). */
+    /** What a developer's session does first, which the strict fence refuses on macOS (JF-339). */
     @Test
     void onThisHostACodingRunBehindTheFenceMakesAGitWorktree() throws Exception {
         var ready = HarnessSandbox.availability();

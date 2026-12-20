@@ -37,9 +37,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JCLAW-224: strategy routing + the end-to-end splice into the assembled request. The
  * {@code strategyFor} branches are deterministic (capability flags only); the dispatch +
- * pipeline-splice tests sample a real generated clip (guarded on ffmpeg). The text-summary
- * strategy's caption/summarize HTTP is covered by {@code TextSummaryVideoAdapterTest}, so the
- * dispatch tests here exercise native-video / multi-image (no network).
+ * pipeline-splice tests sample a real generated clip (guarded on ffmpeg). The text-summary adapter
+ * itself is covered by {@code TextSummaryVideoAdapterTest}; where a model is called here, a
+ * loopback server answers.
  */
 class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 

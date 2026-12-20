@@ -37,7 +37,7 @@ import java.util.Map;
  * {@link LuceneIndexer.Scope#CONVERSATION_MESSAGE} index that JCLAW-304
  * wired through {@link Message}'s {@code @PostPersist} hook.
  *
- * <p>Two cases pinned, mirroring the ticket's AC:
+ * <p>The ticket's two AC cases:
  * <ul>
  *   <li>{@link #searchByQueryFindsContentAcrossMessages} — a keyword in
  *       any message position (not just the preview) surfaces the

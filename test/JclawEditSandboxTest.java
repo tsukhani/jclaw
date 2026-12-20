@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * JF-339: a coding run the operator approved to edit JClaw's own files is still confined: it writes the checkout but
+ * JF-339: the strict fence confines a coding run approved to edit JClaw's own files: it writes the checkout but
  * not JClaw's secret folders, which it cannot read either, the entries it keeps read-only, or anything outside.
  */
 class JclawEditSandboxTest extends UnitTest {

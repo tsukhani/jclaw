@@ -125,8 +125,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     @Test
     void runStreamingEmitsQueuedCannedResponseWhenQueueIsBusy() throws Exception {
-        // The streaming entry's tryAcquire short-circuit (line 664 of
-        // AgentRunner) fires when another turn already owns the
+        // The streaming entry's tryAcquire short-circuit (StreamingAgentRunner) fires when another
+        // turn already owns the
         // conversation queue. Contract: onInit fires with the resolved
         // conversation (so the SPA can render the assistant placeholder
         // for the queued message), then onComplete fires with the canned
@@ -1291,7 +1291,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     @Test
     void runStreamingCreatesNewWebConversationWhenConversationIdIsNull() throws Exception {
-        // The web channel branch at line 650-651 of AgentRunner forks
+        // The web channel branch in StreamingAgentRunner forks
         // ConversationService.create vs findOrCreate based on the
         // channelType. A null conversationId on a "web" channel triggers
         // the create path — pin that branch via runStreaming directly.

@@ -15,8 +15,7 @@ import static utils.GsonHolder.GSON;
 /**
  * Read-only QR-pairing status endpoint for WhatsApp-Web (Cobalt) bindings
  * (JCLAW-448). Its own controller, separate from
- * {@link ApiWhatsAppBindingsController} (which the Cloud-API track owns), so the
- * two tracks never touch the same file.
+ * {@link ApiWhatsAppBindingsController}.
  *
  * <p>The {@link channels.WhatsAppCobaltRunner} populates a process-global map of
  * pending QR strings as Cobalt emits them during pairing; this endpoint surfaces

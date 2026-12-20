@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  * migration exists to prevent, with the fix present but too late.
  *
  * <p>Ordering between {@code @OnApplicationStart} jobs is otherwise unconstrained here — most of
- * them carry no priority at all — so this pins the single pair that matters rather than imposing
+ * them carry no priority at all — so this pins only the orders that matter rather than imposing
  * an order nobody needs. Lower runs earlier.
  *
  * <p>Read from source rather than by reflection so the check works without booting the jobs, with
@@ -106,7 +106,7 @@ class BootJobOrderConformanceTest extends UnitTest {
                 + channels + ") starts taking messages: give it a priority below " + channels);
     }
 
-    /** A regex that stopped matching would make both checks above pass on an empty reading. */
+    /** A regex that stopped matching would make every check above pass on an empty reading. */
     @Test
     void theScanActuallyReadsTheAnnotations() throws IOException {
         var priorities = declaredPriorities();

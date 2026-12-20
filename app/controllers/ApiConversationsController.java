@@ -599,7 +599,7 @@ public class ApiConversationsController extends Controller {
      */
     @SuppressWarnings("java:S2259")
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConversationView.class)))
-    @Operation(summary = "Get a single conversation by id, in the same shape as one list row")
+    @Operation(summary = "Get a single conversation by id: one list row plus its links")
     @AgentAccess(value = OWN_ONLY,
             reason = "one conversation the calling agent owns; main reaches every agent's (JCLAW-1270)")
     public static void getConversation(Long id) {
@@ -664,8 +664,7 @@ public class ApiConversationsController extends Controller {
         // (a PersistentBag init per message = N+1, up to 500/page). A LEFT JOIN
         // FETCH on the to-many collection can't be combined with from()/fetch()
         // pagination (Hibernate HHH000104 in-memory pagination), so the separate
-        // bulk-fetch-then-group is the safe shape. Mirrors the compactionCounts
-        // bulk-group in listConversations.
+        // bulk-fetch-then-group is the safe shape. Mirrors the compactionCounts bulk-group in rowsOfChunk.
         var attachmentsByMessage = attachmentsForMessages(messages);
         var rows = messages.stream()
                 .map(m -> messageToMap(m, attachmentsByMessage.getOrDefault(m.id, List.of())))

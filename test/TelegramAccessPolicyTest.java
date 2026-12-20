@@ -11,7 +11,7 @@ import play.test.UnitTest;
  * <ul>
  *   <li>DM from owner → allowed</li>
  *   <li>DM from non-owner → rejected</li>
- *   <li>group message WITH mention → allowed (any member)</li>
+ *   <li>group message WITH mention → allowed (not main)</li>
  *   <li>group message WITHOUT mention → ignored</li>
  * </ul>
  *

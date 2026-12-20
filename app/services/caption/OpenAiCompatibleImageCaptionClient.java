@@ -22,8 +22,8 @@ import java.io.IOException;
 /**
  * Cloud image-captioning backend (JCLAW-212) that speaks OpenAI's {@code POST /chat/completions}
  * multimodal shape with an {@code image_url} content part. Both OpenAI and OpenRouter proxy the
- * identical wire format — only the base URL + API key differ — so subclasses bind name + default
- * model only, mirroring {@code OpenAiCompatibleTranscriptionClient}.
+ * identical wire format, so subclasses bind name, default model and reasoning hooks, mirroring
+ * {@code OpenAiCompatibleTranscriptionClient}.
  *
  * <p>Credential resolution and HTTP-error → typed-exception mapping live in
  * {@link OpenAiCompatibleClientBase} (JCLAW-721); this class owns only the {@code /chat/completions}

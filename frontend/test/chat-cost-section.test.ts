@@ -408,7 +408,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
   it('keeps the turns and tokens of unpriced turns in the summary row', async () => {
     // Filter is display-layer only — the summary row above the breakdown
     // must answer "what happened in this window" comprehensively, including
-    // free-tier activity. Operator looking at "Turns: 6" with only 1
+    // unpriced activity. Operator looking at "Turns: 6" with only 1
     // billed model should see 6, not 1.
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',
@@ -416,7 +416,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
         { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
           usageJson: makeUsage({ prompt: 100, completion: 50,
             promptPrice: 3, completionPrice: 15 }) },
-        // Five free-tier turns
+        // Five unpriced turns
         ...Array.from({ length: 5 }, (_, i) => ({
           timestamp: `2026-05-09T1${i}:00:00Z`,
           agentId: 2,
@@ -434,10 +434,10 @@ describe('ChatCostSection (JCLAW-28)', () => {
     })
     await flushPromises()
     const text = wrapper.text()
-    // 6 total turns (1 paid + 5 free-tier) — summary row honors all.
+    // 6 total turns (1 paid + 5 unpriced) — summary row honors all.
     expect(text).toContain('Turns')
     expect(text).toMatch(/Turns[\s\S]*?6/)
-    // 100 + 5×200 = 1100 prompt tokens — token totals span free-tier too.
+    // 100 + 5×200 = 1100 prompt tokens — token totals span unpriced too.
     expect(text).toContain('1,100')
   })
 

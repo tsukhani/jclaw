@@ -293,9 +293,9 @@ async function saveSelection() {
             class="mt-1 text-xs text-fg-muted"
             data-testid="memory-embedding-no-local-provider"
           >
-            No local provider is configured. Memory embeddings must run on this machine so
-            memory text never leaves it — add a provider with a local base URL (for example
-            Ollama or LM Studio) to enable vector memory.
+            No local provider is configured. Memory embeddings need a provider you mark as local,
+            because they send it your memory text — mark a self-hosted provider as local (for
+            example Ollama or LM Studio) to enable vector memory.
           </p>
         </div>
 

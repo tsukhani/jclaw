@@ -581,7 +581,7 @@ onUnmounted(() => stopImagegenLocalPolling())
               class="px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/15 border-b border-amber-200 dark:border-amber-800/50"
             >
               {{ imagegenLocalState?.uvReason || 'uv is required to run the local Flux sidecar.' }}
-              Install uv from astral.sh/uv and restart jclaw.
+              Install uv from astral.sh/uv and open this panel again.
             </div>
             <div class="px-4 py-2.5 flex items-center gap-3">
               <div class="flex-1 min-w-0">

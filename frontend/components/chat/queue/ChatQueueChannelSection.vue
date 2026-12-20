@@ -30,7 +30,7 @@ const { items, notes, bulkNote } = props.actions
 const groups = computed(() => channelQueueGroups(items.value))
 const lastSendersGroup = computed(() => groups.value.findLastIndex(g => g.kind === 'senders'))
 const plural = (n: number) => `${n} ${n === 1 ? 'message' : 'messages'}`
-/** M1-32's count, and who sent the group where every message names the same sender. */
+/** M1-32's count, and who sent the group where its named messages share one sender. */
 const countFrom = (items: readonly QueueLineItem[]) => {
   const sender = groupSender(items)
   return sender ? `${plural(items.length)} from ${sender}` : plural(items.length)

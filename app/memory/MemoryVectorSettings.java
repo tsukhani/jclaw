@@ -93,7 +93,7 @@ public final class MemoryVectorSettings {
      *
      * <p>Only the Lucene backend has a cap low enough to hit by accident: it rejects
      * anything above {@link LuceneIndexer#maxVectorDimensions()} (1024 on
-     * lucene-core 10.6.0). pgvector's ceiling is far higher and is not asserted here,
+     * lucene-core 10.6.1). pgvector's ceiling is far higher and is not asserted here,
      * since it has not been verified against a live Postgres.
      */
     public static int maxDimensions(boolean isPostgres) {

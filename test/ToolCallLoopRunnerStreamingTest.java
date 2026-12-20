@@ -91,7 +91,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Sync loop: audio-format rejection retry then success.
-    // Covers callWithToolLoop lines 121-141, 154-156.
     @Test
     void audioFormatRejectionRetriesAndSucceeds() throws Exception {
         var callCount = new AtomicInteger(0);
@@ -169,7 +168,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Sync loop: audio-format rejection but no transcript available.
-    // Covers lines 124, 129-133.
     @Test
     void audioFormatRejectionWithoutTranscriptReturnsErrorEnvelope() throws Exception {
         var callCount = new AtomicInteger(0);
@@ -207,7 +205,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Sync loop: non-audio-format LLM exception with audio bearers present.
-    // Covers lines 143-148.
     @Test
     void nonAudioFormatLlmExceptionWithAudioBearersLogsErrorAndReturnsEnvelope() throws Exception {
         startSyncLlmServer(exchange -> {
@@ -240,7 +237,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Streaming: isCancelled.get() at entry preserves priorContent.
-    // Covers handleToolCallsStreaming lines 265-266.
     @Test
     void streamingShortCircuitsOnEntryWhenAlreadyCancelled() throws Exception {
         startStreamingServer();
@@ -270,7 +266,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Streaming: tool round + continuation streams a final answer.
-    // Covers lines 268-313, 328, 351 false branch, 407-409.
     @Test
     void streamingHappyPathReturnsSynthesisContent() throws Exception {
         streamingServer = new MockWebServer();
@@ -434,7 +429,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Streaming: empty continuation + retry with nudge returns content.
-    // Covers lines 361-388/390.
     @Test
     void streamingEmptyContinuationRetriesWithNudgeAndReturnsContent() throws Exception {
         streamingServer = new MockWebServer();
@@ -481,7 +475,6 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     // Streaming: empty continuation + empty retry emits diagnostic fallback.
-    // Covers lines 394-404.
     // JCLAW-1199: an empty continuation whose reasoning was cut mid-thought. Retry one
     // repeats the nudge with reasoning off; the model then answers as content.
     @Test

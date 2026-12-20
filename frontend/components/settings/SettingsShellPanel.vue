@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Shell Execution settings panel (JCLAW-680). Allowlist and timeout for the
-// shell tool; per-agent enable/disable lives on the Tools page. Moved verbatim
+// shell tool; per-agent enable/disable lives on each agent's page. Moved verbatim
 // from pages/settings.vue. Self-contained on the shared config store.
 import {
   ArrowPathIcon,
@@ -14,7 +14,7 @@ const { configData, saving, refresh } = useSettingsConfig()
 
 // JCLAW-172: Browser (Playwright) and global Shell-Enabled toggles were
 // removed. The browser tool is always headless; both tools register
-// unconditionally and per-agent enable/disable lives on the Tools page.
+// unconditionally and per-agent enable/disable lives on each agent's page.
 // Shell allowlist + timeouts remain operator-tunable below.
 
 // Shell execution config
@@ -108,9 +108,8 @@ async function stopProcess(pid: number) {
       Shell Execution
     </h2>
     <p class="text-xs text-fg-muted">
-      Allowlist and timeout for the shell tool. Per-agent enable/disable
-      lives on the Tools page; this section configures the shared
-      execution policy. Custom agents' commands always run in the OS sandbox
+      Allowlist and timeout for the shell tool. Per-agent enable/disable lives on each agent's page;
+      this section configures the shared execution policy. Custom agents' commands always run in the OS sandbox
       and cannot read the home folder outside their workspace.
       <span class="font-mono">sandbox</span> sets the same confinement for the
       main agent's commands, and

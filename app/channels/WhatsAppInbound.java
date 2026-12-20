@@ -206,7 +206,7 @@ public final class WhatsAppInbound {
 
     /**
      * Downloads {@code msg}'s media and builds its turn; a part that could not be downloaded is named in the turn, so
-     * the agent can ask the sender for it again rather than answer as if nothing had been sent (JF-1156).
+     * the agent does not answer as if nothing had been sent (JF-1156).
      */
     public static InboundTurn inboundTurn(WhatsAppBinding binding, WhatsAppInboundMessage msg, Agent agent) {
         var downloads = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);

@@ -254,8 +254,7 @@ final class SubagentAcpRunner {
             // JCLAW-657 (finding A): scope the harness's cwd to a configured
             // workdir or the child agent's workspace instead of the backend's
             // CWD. This ORGANIZES output; it does not confine the process —
-            // containment is JCLAW-669/670/671 (channel gating, permission
-            // flags, sandboxing). acpAllowed is the security boundary today.
+            // containment is JCLAW-669/671 and JF-1241 (channel gating, sandboxing, the coding-run fence).
             // The one run that works in the checkout is one the operator approved
             // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
             var approved = launch.approvedFence();

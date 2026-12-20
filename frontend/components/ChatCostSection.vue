@@ -432,7 +432,7 @@ const freeChartMaxTokens = computed(() =>
 // the same cached-excluded token key the rate math uses elsewhere (cached
 // ⊂ prompt). Built off the unfiltered breakdown so every provider shows
 // regardless of the active chip; only providers with paid activity get a
-// card, matching the per-model table's free-tier exclusion. Sorted by
+// card. Sorted by
 // spend descending so the priciest provider leads.
 const perTokenProviderBreakdown = computed(() => {
   const byProvider = new Map<string, { cost: number, tokens: number }>()
@@ -586,9 +586,8 @@ const hasSubscriptionSection = computed(() => configuredSubscriptionProviders.va
 // Combined total = per-token actuals + pro-rated subscription accrual.
 const combinedTotal = computed(() => perTokenBreakdown.value.total + subscriptionFee.value)
 
-// JCLAW-280: combined activity stats — sum the per-token and subscription
-// breakdowns so the footer can mirror the per-subsection strip layout
-// with grand totals across both modalities.
+// JCLAW-280: combined activity stats — sum the per-token, subscription and free breakdowns so the
+// footer can mirror the per-subsection strip layout with grand totals across all three.
 const combinedTurns = computed(() => perTokenBreakdown.value.turnCount + subscriptionBreakdown.value.turnCount + freeBreakdown.value.turnCount)
 const combinedPrompt = computed(() => perTokenBreakdown.value.prompt + subscriptionBreakdown.value.prompt + freeBreakdown.value.prompt)
 const combinedCompletion = computed(() => perTokenBreakdown.value.completion + subscriptionBreakdown.value.completion + freeBreakdown.value.completion)
@@ -693,7 +692,7 @@ const sortedPerModel = computed<FleetCostPerModel[]>(() => {
     }
     if (cmp !== 0) return cmp * dir
     // Tie-breaker: alphabetical by model so the order is deterministic
-    // when (e.g.) two free-tier models both report $0.00 cost.
+    // when (e.g.) two unpriced models both show —.
     return modelLabel(a).localeCompare(modelLabel(b))
   })
   return rows
@@ -947,7 +946,7 @@ const PROVIDER_PALETTE = [
 
 /**
  * Map a subscription provider name to a stable palette slot.
- * Indexed by alphabetical position within configuredSubscriptionProviders
+ * Indexed by alphabetical position among the providers below
  * rather than by name-hash — the user-facing guarantee is that any two
  * distinct providers in *the operator's actual setup* get different
  * colors (which a hash can't guarantee: real-world strings like
@@ -2021,7 +2020,7 @@ defineExpose({ refresh })
              operator reads "everything below the per-token table is the
              combined-total summary" without a hard line stitched between
              the gap and the row.
-             Shown whenever there is per-token spend or a subscription bill,
+             Shown whenever a section has a row to total,
              so a window with no usage still totals what is paid. -->
         <div
           v-if="hasPerTokenRows || hasSubscriptionRows || hasFreeData"

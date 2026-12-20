@@ -91,7 +91,7 @@ public class OcrHealthProbe {
      * stale answer. {@code /api/ocr/status} uses this: it backs the Settings
      * panel and is reachable by agents through {@code jclaw_api}, so an operator
      * who installs tesseract and asks "is OCR available yet?" would otherwise be
-     * told no until the next restart. Costs one bounded {@code tesseract
+     * told no for up to 10 s. Costs one bounded {@code tesseract
      * --version} fork (5s ceiling, ~30ms typical) per call, which a page load
      * and a tool call can both afford -- unlike {@link tools.DocumentsTool}, which
      * stays on {@link #current()} because it would fork on every empty parse.

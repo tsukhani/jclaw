@@ -546,7 +546,6 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
 
     // ── helpers ───────────────────────────────────────────────────────
 
-    /** Count conversation rows by the once-per-row {@code compactionCount} field. */
     private static List<Long> listedIds(String body) {
         var ids = new ArrayList<Long>();
         for (var row : JsonParser.parseString(body).getAsJsonArray()) {
@@ -555,6 +554,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         return ids;
     }
 
+    /** Count conversation rows by the once-per-row {@code compactionCount} field. */
     private static int countRows(String body) {
         return count(body, "\"compactionCount\":");
     }

@@ -36,8 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1231: the webhook controller and the polling runner each carried a copy of the
  * inbound turn, and the copies had drifted — a failed turn replied to the sender on the
  * webhook transport and only wrote a log line on the polling one. Both now run
- * {@code channels.TelegramInboundTurn}; this drives it through the polling wrapper,
- * which is the side that used to stay silent.
+ * {@code channels.TelegramInboundTurn}; this drives {@code receive}, the entry both call.
  */
 class TelegramInboundTurnTest extends UnitTest {
 

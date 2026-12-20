@@ -57,8 +57,8 @@ public final class WhatsAppMediaDownloader {
     private static final String LOG_CATEGORY = "channel";
     private static final String CHANNEL_WHATSAPP = "whatsapp";
 
-    /** WhatsApp media CDN hosts — the {@code /{mediaId}} lookup returns a URL that
-     *  must resolve under one of these before we attach the token or stream bytes. */
+    /** WhatsApp media CDN hosts — the {@code /{mediaId}} lookup returns a URL that must match these
+     *  or {@link #CDN_HOSTS} before we attach the token or stream bytes. */
     private static final List<String> CDN_HOST_SUFFIXES =
             List.of(".fbcdn.net", ".whatsapp.net", ".cdn.whatsapp.net");
 
@@ -145,8 +145,8 @@ public final class WhatsAppMediaDownloader {
      * {@code GET /v21.0/{mediaId}} (Bearer) → {@code {"url": <cdn>}} →
      * {@code GET <cdn>} (Bearer) → bytes, staging into the agent's
      * {@code attachments/staging} dir so {@link AttachmentService#finalizeAttachment}
-     * can finalize + re-sniff. The CDN host is SSRF-gated and allowlisted to
-     * WhatsApp's media CDNs, with a {@link #MAX_FILE_BYTES} cap. A failed part is
+     * can finalize + re-sniff. The CDN host is SSRF-gated and allowlisted to Meta's media hosts,
+     * with a {@link #MAX_FILE_BYTES} cap. A failed part is
      * logged and skipped (the message still delivers with whatever parts succeeded).
      */
     private static void downloadCloudApi(

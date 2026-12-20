@@ -295,7 +295,7 @@ public class WebhookTelegramController extends Controller {
     private static void handleInboundMessage(BindingCtx ctx, InboundMessage message,
                                              Long bindingId, boolean isForward) {
         // JCLAW-371 access policy: a DM is served only for the binding owner; a
-        // group/supergroup is served for any member but only when the bot was
+        // group/supergroup is served, except on main, only when the bot was
         // directly addressed (@mention / reply-to-bot etc.). See TelegramAccessPolicy.
         boolean ownerMatches = ctx.telegramUserId().equals(message.fromId());
         if (!TelegramAccessPolicy.isAllowed(ownerMatches, message.chatType(), message.botMentioned(),

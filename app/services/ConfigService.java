@@ -499,7 +499,7 @@ public class ConfigService {
             under(JevSettings.KEY_PREFIX, JevSettings::rejectionFor),
             // JCLAW-1302, JCLAW-1336: the TypeSafe key rides an Authorization header, and the Ollama address is dialed.
             under(DecisionSettings.KEY_PREFIX, DecisionSettings::rejectionFor),
-            // A typo in either sandbox key reads as off and leaves processes unconfined.
+            // A typo in either sandbox key reads as off and confines less than intended.
             HarnessSandbox::rejectionFor,
             // An unknown mode silently falls back to batch.
             (key, value) -> key.equals(SubagentSpawnTool.ACP_MODE_KEY) ? SubagentSpawnTool.modeRejectionFor(value) : null,

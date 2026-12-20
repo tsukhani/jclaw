@@ -36,10 +36,9 @@ import java.util.function.Function;
 import java.util.function.LongFunction;
 
 /**
- * Unit coverage for {@link WhatsAppInbound}'s pure routing helpers (JCLAW-446):
+ * Unit coverage for {@link WhatsAppInbound}'s routing helpers and dispatch (JCLAW-446):
  * the conversation peerId (DM keys off the sender, group off the chat) and group
- * sender attribution. The full dispatch pipeline (dedup → gate → media → agent) is
- * exercised by the per-transport inbound tests (JCLAW-446/450).
+ * sender attribution.
  */
 class WhatsAppInboundTest extends UnitTest {
 

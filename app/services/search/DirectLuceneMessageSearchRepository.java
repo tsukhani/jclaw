@@ -423,11 +423,11 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     }
 
     /**
-     * As the 3-arg overload, but when {@code agentKey} is non-null the parsed
+     * As collectMatchingIds, but when {@code agentKey} is non-null the parsed
      * content query is AND-ed with an exact-match term on
      * {@link LuceneIndexer#AGENT_FIELD}, so only that owner's docs match (the
      * per-agent {@link LuceneIndexer.Scope#MEMORY} scope). A null
-     * {@code agentKey} searches unfiltered. No id in {@code excludeIds} matches.
+     * {@code agentKey} searches unfiltered. Only ids {@code filter} passes match.
      */
     private static List<ScoredId> collectScored(SearcherManager sm, String query, @Nullable String agentKey,
                                                 IdFilter filter, int limit, boolean requireAll)

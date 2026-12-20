@@ -439,9 +439,9 @@ defineExpose({
           data-testid="self-edit-approval-developer-path"
           class="pt-1 text-xs text-fg-muted"
         >
-          With <strong class="font-medium">acp.sandbox</strong> in Settings › Coding Off, this run works on JClaw as a
-          developer does: it can make a worktree, run the tests and commit. Turn it on for a run that leaves its changes
-          uncommitted for you to review.
+          Unless <strong class="font-medium">acp.sandbox</strong> in Settings › Coding is Every run, this run works on
+          JClaw as a developer does: it can make a worktree, run the tests and commit. Set it to Every run for a run that
+          leaves its changes uncommitted for you to review.
         </p>
         <p
           v-else-if="!request.sourceCheckout"
@@ -458,7 +458,7 @@ defineExpose({
         >
           This run leaves its changes uncommitted for you to review. For a run that works on JClaw as a developer does,
           in a worktree with its tests and commits, set <strong class="font-medium">acp.sandbox</strong> in
-          Settings › Coding to Off and ask again.
+          Settings › Coding to anything but Every run and ask again.
         </p>
 
         <!--

@@ -27,8 +27,8 @@ import java.util.stream.Collectors;
  * turn the restart cut off gets {@link #INTERRUPT_NOTE} on its channel, not a re-run that could
  * repeat what it already did, and each stored message that never started is queued again. The
  * conversation that asked for the restart gets a notice beginning {@link #RESTART_BACK_NOTE} in its
- * place, on any channel (JF-354): its turn was cut off by the restart it asked for, and resending would
- * restart JClaw again. The boot holds that conversation ({@link #holdAsker}) until
+ * place, on any channel (JF-354): resending would restart JClaw again. The boot holds that conversation
+ * ({@link #holdAsker}) until
  * {@link SystemEventDelivery} sends the notice, so what waited in its queue runs after it (JF-351).
  */
 public final class InboundRecoverySweep {

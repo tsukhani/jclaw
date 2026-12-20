@@ -715,7 +715,7 @@ public class ConversationService {
     }
 
     /**
-     * The words the operator wrote in {@code m}: for a row they steered into a turn, the text its metadata keeps, since an
+     * The words the operator wrote in {@code m}: for their own steered words, the text its metadata keeps, since an
      * Ask's content is the framing the model was sent around them; else the row's content.
      */
     public static @Nullable String operatorWords(Message m) {

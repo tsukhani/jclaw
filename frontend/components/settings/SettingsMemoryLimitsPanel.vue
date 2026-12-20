@@ -154,7 +154,7 @@ async function saveLimits() {
           </label>
           <p class="mt-1 text-xs text-fg-muted">
             When a new memory is saved, an existing one holding at least this share of its words is checked
-            to see whether the new one replaces or extends it. Words found in most of an agent's memories,
+            to see whether the new one replaces or extends it. Words found in over a tenth of an agent's memories,
             such as your name, are not counted.
           </p>
         </div>

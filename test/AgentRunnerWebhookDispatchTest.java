@@ -198,7 +198,7 @@ class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        // Must not throw — the catch at AgentRunner.java:1132 swallows.
+        // Must not throw — dispatchToChannel's catch swallows.
         assertDoesNotThrow(() ->
                 dispatchToChannelMethod().invoke(null, null, "telegram", "tg-user-2", "hello"));
     }

@@ -9,7 +9,7 @@ import java.util.Map;
 
 /**
  * What a {@code runtime="acp"} spawn launches under the current Settings: the configured
- * {@code subagent.acp.command} plus whatever the {@code subagent.acp.model*} override adds.
+ * {@code subagent.acp.command} plus the permission mode and the {@code subagent.acp.model*} override.
  * Read-only — the Coding panel renders it beside the editable command.
  *
  * <p>The override is deliberately not written back into {@code subagent.acp.command}:
@@ -20,7 +20,7 @@ import java.util.Map;
  * @param command    the configured base command, blank when ACP is disabled
  * @param harness    the resolved {@code subagent.acp.harness} adapter id
  * @param effective  the argv a spawn actually launches, or blank when ACP is disabled
- * @param env        names of the environment variables the override travels in, never values
+ * @param env        names of the environment variables the override and a root launch add, never values
  * @param rejection  why this harness cannot take the override, or {@code null} when it can
  * @param acpAdapter whether real ACP over stdio replaces {@code command} at launch
  * @param permissionMode the permission mode JClaw starts the harness in ({@link HarnessPermissionMode}), whatever the

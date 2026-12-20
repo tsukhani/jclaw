@@ -193,7 +193,6 @@ export interface SideParent {
   deleted: boolean
 }
 
-/** A conversation between a user and an agent. */
 /** A tag on the caller's conversations and how many carry it (`GET /api/conversations/tags`, most used first). */
 export interface ConversationTagCount {
   tag: string
@@ -219,6 +218,7 @@ export interface ConversationGroup {
   conversations: Conversation[]
 }
 
+/** A conversation between a user and an agent. */
 export interface Conversation {
   id: number
   agentId: number
@@ -423,8 +423,8 @@ export interface JclawEditRequest {
   /** The secrets in the home folder the run may neither read nor write, relative to that folder. */
   hiddenHome: string[]
   /**
-   * Whether the run works on JClaw as a developer does, while acp.sandbox is Off (JF-1248): it writes all but the
-   * hidden folders, outside the checkout too, so writableOutside and hiddenHome are empty.
+   * Whether the run works on JClaw as a developer does, unless acp.sandbox is Every run (JF-1248): it writes
+   * all but the hidden folders, outside the checkout too, so writableOutside and hiddenHome are empty.
    */
   developer: boolean
   /** Whether JClaw runs from a source checkout; an installed bundle always gets the stricter fence (JF-1248). */

@@ -247,8 +247,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
     @Test
     void runRaisesRunCancelledExceptionWhenSubagentCancelFlagIsSetBeforeStart() throws Exception {
         // AgentRunner.run on a subagent conversation whose cancel flag is
-        // set MUST throw at the first checkpoint (line 369 of AgentRunner)
-        // BEFORE any LLM call is made. This is the end-to-end form of the
+        // set MUST throw at the first checkpoint BEFORE any LLM call is made. This is the end-to-end form of the
         // checkpoint-level test above: the AC's "next safe checkpoint"
         // requirement is that no provider budget is burned past the
         // cancellation. The flag is flipped directly (without going
