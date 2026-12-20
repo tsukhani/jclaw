@@ -1250,6 +1250,169 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   })
 })
 
+describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)', () => {
+  const HANDLE = '[data-testid="queue-item-handle"]'
+  /** Requests 42, 43 and 44 laid out 70 px apart, their middles at 134, 204 and 274. */
+  async function mountRows() {
+    const w = await mountQueue({ attach: true })
+    w.findAll('[data-item-id]').forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100 + i * 70, 280, 68))
+    })
+    return w
+  }
+  const pointer = (type: string, clientY = 0) => window.dispatchEvent(new PointerEvent(type, { clientY }))
+  /** Presses a request's handle, which focuses it as a browser's mousedown does, and drags it to `to`. */
+  async function drag(w: Wrapper, id: number, to: number) {
+    const handle = w.find(`[data-item-id="${id}"] ${HANDLE}`)
+    ;(handle.element as HTMLElement).focus()
+    await handle.trigger('pointerdown', { button: 0, clientY: 134 + (id - 42) * 70 })
+    pointer('pointermove', to)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+  }
+  async function reread() {
+    await rereadNow()
+    await settle()
+  }
+  /** The request whose control has focus and that control, or the element focus is on outside the line. */
+  const focusAt = () => {
+    const el = document.activeElement as HTMLElement
+    const row = el.closest<HTMLElement>('[data-item-id]')
+    return row ? `${row.dataset.itemId} ${el.dataset.action}` : el.dataset.testid ?? el.tagName
+  }
+
+  it('a reread mid-drag leaves focus off every other request, and Escape puts it back on the dragged one\'s handle', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 200)
+
+    await reread()
+    await reread()
+    expect(focusAt()).toBe('BODY')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await settle()
+    expect(focusAt()).toBe('44 handle')
+    pointer('pointerup', 200)
+    await settle()
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44'], []])
+  })
+
+  it.each([
+    ['a drop where it was', () => pointer('pointerup', 290)],
+    ['a drag the system canceled', () => pointer('pointercancel')],
+  ])('%s puts focus back on its handle after a reread, and moves nothing', async (_, end) => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    await reread()
+    expect(focusAt()).toBe('BODY')
+
+    end()
+    await settle()
+
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44'], []])
+  })
+
+  it('a drop in place puts focus back on the handle with no reread at all', async () => {
+    const w = await mountRows()
+    await drag(w, 43, 210)
+
+    pointer('pointerup', 210)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['43 handle', []])
+  })
+
+  it('a drop that moves the request after a reread leaves focus on its handle in its new place', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 120)
+    await reread()
+
+    pointer('pointerup', 120)
+    await until(() => live() === 'Moved to position 1 of 3.')
+    await settle()
+
+    expect([focusAt(), ids(w)]).toEqual(['44 handle', ['44', '42', '43']])
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
+  })
+
+  it.each([
+    ['the release', () => pointer('pointerup', 120)],
+    ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))],
+  ])('a dragged request that left the line meanwhile hands focus to the next one\'s handle on %s, not before', async (_, end) => {
+    const w = await mountRows()
+    await drag(w, 43, 120)
+    line = line.filter(q => q.id !== 43)
+    renumber()
+
+    await reread()
+    await reread()
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['42', '44']])
+
+    end()
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it('a drop ahead of a request that left the line meanwhile moves nothing and puts focus back on the handle', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 200)
+    line = line.filter(q => q.id !== 43)
+    renumber()
+    await reread()
+
+    pointer('pointerup', 200)
+    await settle()
+
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '44'], []])
+  })
+
+  it('focus the operator takes elsewhere mid-drag stays there through the reread and the release', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    const elsewhere = document.createElement('button')
+    elsewhere.dataset.testid = 'elsewhere'
+    document.body.appendChild(elsewhere)
+    onTestFinished(() => elsewhere.remove())
+    elsewhere.focus()
+
+    await reread()
+    expect(focusAt()).toBe('elsewhere')
+    pointer('pointerup', 290)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['elsewhere', []])
+  })
+
+  it('a drag begun with focus on no control leaves focus where it was', async () => {
+    const w = await mountRows()
+    const handle = w.find(`[data-item-id="44"] ${HANDLE}`)
+    await handle.trigger('pointerdown', { button: 0, clientY: 274 })
+    pointer('pointermove', 290)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+    await reread()
+
+    pointer('pointerup', 290)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['BODY', []])
+  })
+
+  it('once the drag is over, a reread that takes a focused request away hands focus to its neighbor again', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    await reread()
+    pointer('pointerup', 290)
+    await settle()
+    expect(focusAt()).toBe('44 handle')
+    line = line.filter(q => q.id !== 44)
+    renumber()
+
+    await reread()
+
+    expect([focusAt(), ids(w)]).toEqual(['43 handle', ['42', '43']])
+  })
+})
+
 describe('ChatQueueSection: a header action that fails', () => {
   it('a Pause all the server failed to save says so under the header, with a Retry that sends it again', async () => {
     let failures = 1

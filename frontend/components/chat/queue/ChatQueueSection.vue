@@ -335,9 +335,10 @@ function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
   }
   ;(target ?? control(sectionEl, 'queued'))?.focus()
 }
-// The running reply is a source of its own: when it ends, Steer goes from every item though the line is unchanged.
-watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote,
-  () => props.running], () => {
+function keepFocus() {
+  // A drag takes its row's controls away until it ends, so a reread meanwhile would focus another request's handle and
+  // scroll the rail to it under the pointer. shownIds waits too: a request that left mid-drag still has its neighbors.
+  if (drag.value?.active) return
   const was = focused
   const before = shownIds
   const entriesBefore = shownEntries
@@ -346,7 +347,10 @@ watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, in
   if (!was || was.el.isConnected) return
   if (document.activeElement && document.activeElement !== document.body) return
   refocusNear(was, before, entriesBefore)
-}, { flush: 'post' })
+}
+// The running reply is a source of its own: when it ends, Steer goes from every item though the line is unchanged.
+watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote,
+  () => props.running], keepFocus, { flush: 'post' })
 
 // ── Dragging (M1-26) ──
 /** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
@@ -398,15 +402,15 @@ function onDragEnd() {
   setTimeout(() => list?.removeEventListener('click', swallowClick, true), 0)
   if (!d.active) return
   const item = items.value.find(i => i.id === d.id)
-  if (!item) return
   const rest = items.value.filter(i => i.id !== d.id)
   const at = d.before == null ? rest.length : rest.findIndex(i => i.id === d.before)
-  const handle = listEl.value?.querySelector<HTMLElement>(`[data-item-id="${d.id}"] [data-testid="queue-item-handle"]`) ?? null
-  if (at >= 0 && at !== items.value.indexOf(item)) moveItem(item, at, handle)
+  if (item && at >= 0 && at !== items.value.indexOf(item)) moveItem(item, at)
+  else void nextTick(keepFocus)
 }
 function onDragCancel() {
   stopListening()
   drag.value = null
+  void nextTick(keepFocus)
 }
 // Escape puts the item back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
 function onDragKey(e: KeyboardEvent) {
@@ -415,6 +419,7 @@ function onDragKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   drag.value = { ...d, active: false, before: null, escaped: true }
+  void nextTick(keepFocus)
 }
 onBeforeUnmount(() => {
   stopListening()
