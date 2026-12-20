@@ -2,6 +2,9 @@ import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.artifacts.dsl.LockMode
 import org.gradle.process.CommandLineArgumentProvider
+import java.lang.management.ManagementFactory
+import java.time.Instant
+import java.util.Locale
 
 plugins {
     id("org.playframework.play1")
@@ -139,10 +142,34 @@ play1 {
     testJvms = 6
 }
 
+/**
+ * JF-767: lists the test JVM each class ran in and the host's 1-minute load as it ended, in the order the classes ended.
+ * A test that fails only on a loaded host needs both to be explained, and Jenkins wipes the workspace at the end of the
+ * build that failed, so the Jenkinsfile archives this file when the suite is red.
+ */
+class ClassPlacement(private val file: File) : TestListener {
+    override fun beforeSuite(suite: TestDescriptor) {
+        if (suite.parent != null) return
+        file.parentFile.mkdirs()
+        file.writeText("ended\ttest JVM\tclass\tms\ttests\tfailed\thost load\n")
+    }
+
+    override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+        val jvm = suite.parent ?: return
+        // A class's own suite is the one its JVM's suite holds: a parameterized test's and a nested class's sit deeper.
+        if (suite.className == null || jvm.parent?.parent != null) return
+        val load = ManagementFactory.getOperatingSystemMXBean().systemLoadAverage
+        file.appendText(listOf(Instant.ofEpochMilli(result.endTime), jvm.name, suite.className,
+            result.endTime - result.startTime, result.testCount, result.failedTestCount, "%.2f".format(Locale.ROOT, load))
+            .joinToString("\t", postfix = "\n"))
+    }
+}
+
 tasks.named<Test>("test") {
     // An environment variable is no input of the task, so a run that only turned the
     // live-browser classes on or off would be skipped as up to date.
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
+    addTestListener(ClassPlacement(layout.projectDirectory.file("logs/test-class-placement.tsv").asFile))
 }
 
 // JF-556: playAutotest, which `play autotest` runs, runs up to 16 test classes at once in one JVM, and the tests

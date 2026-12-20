@@ -408,6 +408,11 @@ pipeline {
                             // run that wrote none must not read as green.
                             junit testResults: 'build/test-results/test/*.xml'
                         }
+                        failure {
+                            // Which test JVM ran each class, and the host's load as it ended (JF-767): what a test
+                            // that fails only here depends on, kept before this build's cleanup wipes the workspace.
+                            archiveArtifacts artifacts: 'logs/test-class-placement.tsv', allowEmptyArchive: true
+                        }
                     }
                 }
                 stage('Frontend') {
