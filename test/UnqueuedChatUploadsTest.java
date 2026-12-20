@@ -741,7 +741,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         var b = upload(convo, "b.txt");
         var ended = new CountDownLatch(1);
         var handed = handB(convo, running, b, ended);
-        var read = heldAtItsConversationRead(convo, false);
+        var read = heldAtItsConversationRead(convo, () -> { });
 
         QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
         read.awaitReached();
@@ -775,6 +775,31 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         awaitIdle(convo);
         assertEquals(List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)));
         assertEquals(leaves(running), staged(convo));
+    }
+
+    @ParameterizedTest(name = "a stop listed it: {0}")
+    @ValueSource(booleans = {false, true})
+    void aDrainedRequestWhoseConversationReadThrowsAnErrorKeepsItsUploadsOnlyWhenAStopListedIt(boolean listed)
+            throws InterruptedException {
+        var agent = agent();
+        var convo = conversation(agent);
+        var running = upload(convo, "running.txt");
+        var b = upload(convo, "b.txt");
+        var ended = new CountDownLatch(1);
+        var handed = handB(convo, running, b, ended);
+        var read = heldAtItsConversationRead(convo, () -> {
+            throw new AssertionError(READ_FAILURE);
+        });
+
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        read.awaitReached();
+        if (listed) assertBody(stopped(), POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
+        read.release();
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "B's sender learns its turn ended");
+        assertEquals(listed ? leaves(running, b) : leaves(running), staged(convo));
+        assertEquals(listed ? List.of("B") : List.of(), Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
+                .map(InterruptedRequests.View::text).toList());
     }
 
     // ── A message that runs ──
@@ -841,17 +866,19 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
      * go, then fails that read, as a database that cannot be read does.
      */
     private Hold heldThenFailingItsConversationRead(Conversation convo) {
-        return heldAtItsConversationRead(convo, true);
+        return heldAtItsConversationRead(convo, () -> {
+            throw new IllegalStateException(READ_FAILURE);
+        });
     }
 
-    /** {@link #heldThenFailingItsConversationRead}, whose read, when not {@code failing}, goes ahead once let go. */
-    private Hold heldAtItsConversationRead(Conversation convo, boolean failing) {
+    /** {@link #heldThenFailingItsConversationRead}, whose read, once let go, goes ahead unless {@code letGo} throws. */
+    private Hold heldAtItsConversationRead(Conversation convo, Runnable letGo) {
         var hold = new Hold();
         var reached = new AtomicBoolean();
         observers.add(QueueDrainOrchestrator.observeConversationReadsForTest(id -> {
             if (!id.equals(convo.id) || !reached.compareAndSet(false, true)) return;
             hold.hold();
-            if (failing) throw new IllegalStateException(READ_FAILURE);
+            letGo.run();
         }));
         return hold;
     }

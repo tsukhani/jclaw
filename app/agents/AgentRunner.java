@@ -1355,7 +1355,10 @@ public class AgentRunner {
         return () -> UNSAVED_REQUEST_OBSERVERS.remove(observer);
     }
 
-    /** Tells what {@link #observeUnsavedRequestsForTest} registered that a turn has settled its unsaved request's files. */
+    /**
+     * Tells what {@link #observeUnsavedRequestsForTest} registered that a turn, or a drain whose read of its conversation
+     * failed, has settled its unsaved request's files.
+     */
     static void requestLeftUnsaved(Long conversationId) {
         UNSAVED_REQUEST_OBSERVERS.forEach(observer -> observer.accept(conversationId));
     }

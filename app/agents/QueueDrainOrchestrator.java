@@ -177,6 +177,7 @@ public final class QueueDrainOrchestrator {
                 .findFirst().orElse(null);
         var msg = drained.getFirst(); // channel info is the same for all queued messages
         boolean runStarted = false;
+        boolean filesSettled = false;
         var waiter = msg.waiter();
         try {
             CONVERSATION_READ_OBSERVERS.forEach(observer -> observer.accept(conversationId));
@@ -185,6 +186,7 @@ public final class QueueDrainOrchestrator {
                 ConversationQueue.releaseOwnership(conversationId, generation);
                 // Gone, it takes its requests' files whatever a stop listed: nothing can send them there again.
                 drained.forEach(ConversationQueue::discardStaged);
+                filesSettled = true;
                 return;
             }
             runStarted = true;
@@ -203,12 +205,9 @@ public final class QueueDrainOrchestrator {
             // Dropped rather than retried at every boot; a row the USER append consumed is already gone.
             ConversationQueue.discardPending(pendingIds);
             if (!runStarted) {
-                // A turn that never started moved none of its messages' staged files, and nothing else will, so they
-                // go unless a stop listed the request for Queue again (JF-950). Settled under the stop's lock before
-                // the release, so a stop after it lists nothing (JF-951).
-                if (ConversationQueue.dropUnsavedRequest(conversationId, generation)) {
-                    drained.forEach(ConversationQueue::discardStaged);
-                }
+                // Before the release, so a stop after it lists nothing (JF-951).
+                settleUnstarted(conversationId, generation, drained);
+                filesSettled = true;
                 AgentRunner.requestLeftUnsaved(conversationId);
                 // Exception before run() — release so we don't wedge the queue.
                 // If runWithOwnedQueue started and threw, its own finally ran
@@ -217,11 +216,24 @@ public final class QueueDrainOrchestrator {
                 ConversationQueue.releaseOwnership(conversationId, generation);
             }
         } finally {
+            // An Error skips the catch.
+            if (!runStarted && !filesSettled) settleUnstarted(conversationId, generation, drained);
             // A turn that yielded, failed or found its conversation gone sends no reply, and the waiter still waits.
             if (waiter != null) waiter.ended();
             // A no-op once the turn took it; a wake whose turn never started would otherwise leave it hidden until a
             // restart, and its result unsent.
             if (notice != null) BackgroundCompletion.release(conversationId, notice);
+        }
+    }
+
+    /**
+     * A turn that never started moved none of its messages' staged files, and nothing else will, so they go unless a
+     * stop listed the request for Queue again (JF-950).
+     */
+    private static void settleUnstarted(Long conversationId, long generation,
+                                        List<ConversationQueue.QueuedMessage> drained) {
+        if (ConversationQueue.dropUnsavedRequest(conversationId, generation)) {
+            drained.forEach(ConversationQueue::discardStaged);
         }
     }
 
