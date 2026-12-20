@@ -21,6 +21,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
@@ -750,14 +751,28 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         var childConvId = run.childConversation.id;
         var parentId = parent.id;
         var parentConvId = parentConv.id;
+        var later = "The next deploy starts at noon.";
         commitAndReopen();
 
-        var logged = onVt(() -> EventLogger.captureForTest(() -> SubagentSpawnTool.callWithFailingWakeForTest(
-                new IllegalStateException(WAKE_FAILURE), () -> {
-                    SubagentSpawnTool.runAsyncAndAnnounce(runId, childAgentId, childConvId, parentConvId,
-                            "p-jf762-wake", "session", "fresh", HELPER_LABEL, 30, "Summarize the deploy logs");
-                    return null;
-                })));
+        // The announce's commit sends the cue, before the wake: only a row saved between the announce and its release
+        // tells an announce left where it was saved from one the release moves to the end.
+        var stopCues = ConversationTurnStream.observeCuesForTest((id, json) -> {
+            if (!parentConvId.equals(id) || !StreamCues.ROWS.equals(StreamCues.type(json))) return;
+            SeparateTx.run(() -> {
+                ConversationService.appendAssistantMessage(Conversation.findById(parentConvId), later, null);
+            });
+        });
+        List<EventLogger.Captured> logged;
+        try {
+            logged = onVt(() -> EventLogger.captureForTest(() -> SubagentSpawnTool.callWithFailingWakeForTest(
+                    new IllegalStateException(WAKE_FAILURE), () -> {
+                        SubagentSpawnTool.runAsyncAndAnnounce(runId, childAgentId, childConvId, parentConvId,
+                                "p-jf762-wake", "session", "fresh", HELPER_LABEL, 30, "Summarize the deploy logs");
+                        return null;
+                    })));
+        } finally {
+            stopCues.run();
+        }
         assertEquals(List.of("WARN: Failed to wake the parent of run " + runId + ": " + WAKE_FAILURE),
                 logged.stream().filter(e -> e.message().startsWith("Failed to wake"))
                         .map(e -> e.level() + ": " + e.message()).toList());
@@ -769,12 +784,12 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
         var announce = "Subagent completed (" + HELPER_LABEL + "): The logs show two failed deploys.";
         assertEquals(List.of("user: Check the deploy logs.", "assistant: I started a helper on it.", "user: " + announce,
-                        "user: What did the helper find?"),
+                        "assistant: " + later, "user: What did the helper find?"),
                 conversationSent(requests.getLast()), "the next turn reads the announce where it was saved");
         JPA.em().clear();
         List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", parentConvId).fetch();
         assertEquals(List.of("user: Check the deploy logs.", "assistant: I started a helper on it.", "user: " + announce,
-                        "user: What did the helper find?", "assistant: Two deploys failed."),
+                        "assistant: " + later, "user: What did the helper find?", "assistant: Two deploys failed."),
                 rows.stream().map(m -> m.role + ": " + m.content).toList());
     }
 
