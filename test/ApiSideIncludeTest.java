@@ -1418,10 +1418,10 @@ class ApiSideIncludeTest extends FunctionalTest {
         try (var model = HeldModel.answering()) {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
-            var stopped = new AtomicReference<ConversationQueue.OperatorStop>();
+            var stopped = new CompletableFuture<ConversationQueue.OperatorStop>();
             // Between the turn giving its request up and its release, as a stop can land (JF-951).
             var unobserve = AgentRunner.observeUnsavedRequestsForTest(id -> {
-                if (parent.id.equals(id)) stopped.set(ConversationQueue.stopOperatorTurn(parent.id, "web", true));
+                if (parent.id.equals(id)) stopped.complete(ConversationQueue.stopOperatorTurn(parent.id, "web", true));
             });
             try {
                 refusingAnswerRows(() -> {
@@ -1433,7 +1433,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 unobserve.run();
             }
 
-            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopped.get());
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopped.get(30, TimeUnit.SECONDS));
             assertEquals(List.of(), interruptedIds(parent));
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
             assertEquals(answered(side), sides(parent));
