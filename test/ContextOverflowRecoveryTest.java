@@ -459,6 +459,43 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedContinuationWhoseFallbackRequestFailsToBuildOnceStillAsksTheFallbackOnceUntrimmed() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, text("The fallback's larger window took it."));
+        var builds = new AtomicInteger();
+        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
+            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
+            return messages;
+        });
+
+        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+
+        assertEquals("The fallback's larger window took it.", result);
+        assertEquals(List.of("primary", "fallback"), calls);
+        assertEquals(2, builds.get(), "the failover's build, then the recovery's");
+        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+                "the fallback is sent the list the primary refused, untrimmed");
+    }
+
+    @Test
+    void aStreamedContinuationWhoseFallbackRequestNeverBuildsIsResentTrimmedToThePrimary() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after trimming."));
+        var secondary = serve("fallback", calls, text("never sent"));
+        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(_ -> {
+            throw new IllegalStateException("no captions");
+        });
+
+        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+
+        assertEquals("Answer after trimming.", result);
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
+                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(1)));
+    }
+
+    @Test
     void aStreamedEmptyContinuationAfterARecoveryIsRetriedWithinTheBudget() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text(""), text("Answer within the budget."));
@@ -1019,14 +1056,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider secondary) throws Exception {
-        return runContinuation(primary, secondary, _ -> {});
+        return runContinuation(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, MODEL), _ -> {});
     }
 
-    private String runContinuation(LlmProvider primary, LlmProvider secondary,
+    private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,
                                    java.util.function.Consumer<String> statuses) throws Exception {
         var agent = persistAgent(primary.config().name(), null);
         var convo = conversation(agent, "web");
-        var fallback = secondary == null ? null : new LlmProvider.Fallback(secondary, MODEL);
         AgentRunner.StreamingCallbacks cb = new AgentRunner.StreamingCallbacks(
                 _ -> {}, _ -> {}, _ -> {}, statuses, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, convo, convo.id, List.of(), primary, fallback,

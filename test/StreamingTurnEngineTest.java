@@ -1177,6 +1177,39 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aReadContinuationRefusedForLengthReachesTheFallbackOncePerAttempt() {
+        assertRefusalForLengthReachesTheFallbackOncePerAttempt(true);
+    }
+
+    @Test
+    void anUnreadContinuationRefusedForLengthReachesTheFallbackOncePerAttempt() {
+        assertRefusalForLengthReachesTheFallbackOncePerAttempt(false);
+    }
+
+    /** Both models refuse a continuation as sent, and the primary refuses it trimmed; the fallback answers that. */
+    private void assertRefusalForLengthReachesTheFallbackOncePerAttempt(boolean reader) {
+        ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "0");
+        try {
+            script.addAll(List.of(json(toolCall()), contextLengthRefusal(), contextLengthRefusal(),
+                    contextLengthRefusal(), json(reply("The fallback took the trimmed request."))));
+            var convo = seedConversation("web");
+            withFallback(convo.agent);
+            seedExchange(convo, OLDEST, "Short answer.");
+
+            var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), reader);
+
+            assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "The fallback took the trimmed request.",
+                    false, List.of(), null, false), outcome);
+            assertEquals(List.of(MODEL, MODEL, FALLBACK_MODEL, MODEL, FALLBACK_MODEL), models());
+            assertEquals(List.of(true, true, true, false, false),
+                    bodies.stream().map(body -> body.contains(OLDEST)).toList(),
+                    "each attempt's request went to both models: the one as sent, then the trimmed one");
+        } finally {
+            ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
+        }
+    }
+
+    @Test
     void anUnreadResendTrimmedAfterARefusalForLengthRetriesAServerError() {
         ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "0");
         try {

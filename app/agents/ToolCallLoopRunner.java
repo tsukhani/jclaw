@@ -1100,10 +1100,9 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * Recovery for a stream {@link #refusedForLength}: the same list on the fallback when the
-     * primary refused it, since the fallback's window may be larger, then the list trimmed to the
-     * turn's overflow budget, once per turn, through the normal path and again on the fallback when
-     * the primary refuses that too, as the sync path's failover does. Returns the last attempt, which
+     * Recovery for a stream {@link #refusedForLength}, whose call has already taken the primary's refusal to the
+     * fallback, when there is one: the list trimmed to the turn's overflow budget, once per turn, sent to the
+     * primary and, when it refuses that too, to the fallback, as the sync path does. Returns the last attempt, which
      * may be refused still, or null when the turn was canceled while waiting.
      */
     static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
@@ -1152,10 +1151,11 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * {@code acc}, unless the primary refused it for length and the agent's fallback is another model: then
-     * {@code messages} on the fallback, or null when the turn was canceled while waiting. A call that failed over
-     * itself already carries the fallback's refusal, whose provider is not the primary's, and is returned as it is;
-     * the fallback is asked here only for a call that refused on the primary alone.
+     * {@code acc}, unless it ended in the primary's refusal for length while the agent's fallback is another model:
+     * then {@code messages} on the fallback, or null when the turn was canceled while waiting. The call takes that
+     * refusal to the fallback itself and ends in the fallback's failure, so it ends in the primary's only when that
+     * failover sent nothing, as when the fallback's request could not be built ({@link LlmProvider.Fallback#request}).
+     * The request is built once more here.
      */
     private static LlmProvider.@Nullable StreamAccumulator onFallbackIfPrimaryRefused(StreamingTurnContext ctx,
                                                                                      List<ChatMessage> messages,

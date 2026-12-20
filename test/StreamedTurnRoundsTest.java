@@ -717,6 +717,38 @@ class StreamedTurnRoundsTest extends UnitTest {
     }
 
     @Test
+    void aPictureTheAgentsFallbackRefusesTooIsThenResentToTheModelWithItsCaption() {
+        script.addAll(List.of(status(400, IMAGE_REFUSAL), status(400, IMAGE_REFUSAL), json(reply("A red bicycle."))));
+        var convo = withMediaFallback(seedConversation(provider));
+        var picture = seedPicture(convo);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "A red bicycle.", false, List.of(), null,
+                false), outcome);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL, MODEL), models());
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the fallback gets the picture itself");
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
+    }
+
+    @Test
+    void aVoiceNoteTheAgentsFallbackRefusesTooIsThenResentToTheModelAsItsTranscript() {
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), status(400, AUDIO_REFUSAL), json(reply("At noon."))));
+        var convo = withMediaFallback(seedConversation(provider));
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null, false),
+                outcome);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL, MODEL), models());
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(1)), "the fallback gets the voice note itself");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(2)));
+    }
+
+    @Test
     void theAgentsFallbackWithNeitherAudioNorVisionGetsWhatTheRoutersNextModelWithVisionGotAsText() {
         routeEveryTaskClassToTheModelThenTheFallback();
         register(fallbackProvider, FALLBACK_MODEL, ",\"supportsVision\":true");
@@ -725,14 +757,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         ProviderRegistry.refresh();
         script.addAll(List.of(status(400, "refused"), status(400, "refused"), json(reply("Both understood."))));
         var convo = seedConversation(ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
-        convo.agent.fallbackProvider = textOnly;
-        convo.agent.fallbackModelId = MODEL;
-        Tx.run(() -> {
-            Agent agent = Agent.findById(convo.agent.id);
-            agent.fallbackProvider = textOnly;
-            agent.fallbackModelId = MODEL;
-            agent.save();
-        });
+        setFallback(convo, textOnly, MODEL);
         var both = seedPictureAndVoiceNote(convo);
 
         var outcome = runOnCallerThread(convo, false);
@@ -841,6 +866,30 @@ class StreamedTurnRoundsTest extends UnitTest {
                 + "\",\"name\":\"Rounds\",\"contextWindow\":100000,\"maxTokens\":4096" + capabilities + "}]");
         for (var i = 0; i < 50 && ProviderRegistry.get(name) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
+    }
+
+    /** {@code convo}, its agent given a fallback whose model takes pictures and audio. */
+    private Conversation withMediaFallback(Conversation convo) {
+        register(fallbackProvider, FALLBACK_MODEL, MEDIA_MODEL_CAPS);
+        ProviderRegistry.refresh();
+        setFallback(convo, fallbackProvider, FALLBACK_MODEL);
+        return convo;
+    }
+
+    private static void setFallback(Conversation convo, String fallback, String model) {
+        convo.agent.fallbackProvider = fallback;
+        convo.agent.fallbackModelId = model;
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.fallbackProvider = fallback;
+            agent.fallbackModelId = model;
+            agent.save();
+        });
+    }
+
+    private List<String> models() {
+        return bodies.stream().map(body -> JsonParser.parseString(body).getAsJsonObject().get("model").getAsString())
+                .toList();
     }
 
     private Conversation seedConversation(String agentProvider) {
