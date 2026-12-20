@@ -6,7 +6,7 @@ import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ConversationOutline, Message, OutlinePrompt } from '~/types/api'
 import { groupOf, outlineGroups } from '~/utils/outline-groups'
 import { firstWords, LATEST_LABEL, sentAt } from '~/utils/outline-prompt'
-import { compactTime } from '~/utils/compact-time'
+import { outlineCompactTime } from '~/utils/outline-time'
 import { isSteered } from '~/utils/steered-message'
 import { holdsSideAnswer } from '~/utils/included-answer'
 
@@ -474,7 +474,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     }
     if (!await revealRow(prompt.id, current)) return
     currentId.value = prompt.id
-    say(`Showing: ${firstWords(prompt)}, ${compactTime(sentAt(prompt), Date.now(), outline.value?.timezone ?? 'UTC')}`)
+    say(`Showing: ${firstWords(prompt)}, ${outlineCompactTime(sentAt(prompt), outline.value?.timezone ?? 'UTC', new Date())}`)
   }
 
   /**

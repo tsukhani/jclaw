@@ -57,6 +57,14 @@ export function dayClock(iso: string, zone: string, now: Date): string {
   return `${p.day} ${p.month}, ${zonedClock(iso, zone)}`
 }
 
+/**
+ * D39's compact form as the outline writes it: the clock alone today, else {@link dayClock}. Not compactTime, whose name
+ * Nuxt auto-imports from compact-time.ts: that one drops a zero minute ("3 pm"), and the outline's lines show "3:00 pm".
+ */
+export function outlineCompactTime(iso: string, zone: string, now: Date): string {
+  return sameDay(iso, now.toISOString(), zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)
+}
+
 /** A prompt line's time: the clock alone on the day its group's meta line states, its own day on any other (F13). */
 export function promptTime(iso: string, groupStart: string, zone: string, now: Date): string {
   return sameDay(iso, groupStart, zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)

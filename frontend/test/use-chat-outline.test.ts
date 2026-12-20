@@ -755,6 +755,22 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(server.outlineCalls).toBe(OPENED)
   })
 
+  it('announces a prompt sent on the hour with its minutes, and its day when that is not today', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2024-12-05T06:00:00Z'))
+    const onTheHour: Record<number, string> = { 149: '2024-12-04T15:00:00Z', 151: '2024-12-05T03:00:00Z' }
+    server.rows = exchanges(172).map(m => ({ ...m, createdAt: onTheHour[m.id!] ?? m.createdAt }))
+    const { outline, announced } = await mountChat()
+
+    await outline.jump(outline.prompts.value.find(p => p.id === 151)!)
+    await settle()
+    expect(announced).toEqual(['', 'Showing: Prompt 151 about the webhook, 3:00 am'])
+
+    await outline.jump(outline.prompts.value.find(p => p.id === 149)!)
+    await settle()
+    expect(announced.slice(2)).toEqual(['', 'Showing: Prompt 149 about the webhook, 4 Dec, 3:00 pm'])
+  })
+
   it('stops loading at a prompt deleted since the outline loaded, says it is gone and fetches the outline again', async () => {
     server.rows = exchanges(172)
     const { conv, scroll, outline, announced } = await mountChat()
