@@ -3238,7 +3238,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
 
         /**
-         * A stop's flush and turn_complete come from TurnCancellation's own thread, which a turn's end never waits for.
+         * Waits up to 30 s for at least {@code count} frames, then fails with those received. A stop's flush and
+         * turn_complete come from TurnCancellation's turn-cancel thread, which a turn's end never waits for.
          */
         synchronized void awaitFrames(int count) throws InterruptedException {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
