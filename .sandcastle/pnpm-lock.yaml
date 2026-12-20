@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@ai-hero/sandcastle':
-        specifier: 0.19.0
-        version: 0.19.0
+        specifier: 0.20.0
+        version: 0.20.0
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -185,8 +185,8 @@ importers:
 
 packages:
 
-  '@ai-hero/sandcastle@0.19.0':
-    resolution: {integrity: sha512-mzRWULz1uOjJcVvVGxh2pBGEWOm+b4UKRBgI9g02mpSEHYRsuHQiZhRC3cYFD419BqsyGUUn9aH5tauf4zZW5w==}
+  '@ai-hero/sandcastle@0.20.0':
+    resolution: {integrity: sha512-/psl70UeYzQTD6qYWFOwnLop/2DeDNNKHLkmuJDk1sKyrWjM7+RYu+YcrEyRJcF8qfntK8DVJZubBZ8O+k4bNA==}
     hasBin: true
     peerDependencies:
       '@daytona/sdk': '>=0.164.0 <1.0.0'
@@ -537,7 +537,7 @@ packages:
 
 snapshots:
 
-  '@ai-hero/sandcastle@0.19.0':
+  '@ai-hero/sandcastle@0.20.0':
     dependencies:
       '@clack/prompts': 1.9.0
       '@standard-schema/spec': 1.1.0
