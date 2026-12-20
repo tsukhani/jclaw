@@ -148,20 +148,32 @@ play1 {
  * build that failed, so the Jenkinsfile archives this file when the suite is red.
  */
 class ClassPlacement(private val file: File) : TestListener {
+    private var listed = 0
+
     override fun beforeSuite(suite: TestDescriptor) {
         if (suite.parent != null) return
+        listed = 0
         file.parentFile.mkdirs()
         file.writeText("ended\ttest JVM\tclass\tms\ttests\tfailed\thost load\n")
     }
 
     override fun afterSuite(suite: TestDescriptor, result: TestResult) {
-        val jvm = suite.parent ?: return
+        val jvm = suite.parent
+        if (jvm == null) {
+            // A Gradle that nests its suites otherwise would list none, unnoticed until a red build needed the file.
+            if (listed == 0 && result.testCount > 0) {
+                throw GradleException("${result.testCount} tests ran and $file lists no class: Gradle no longer nests a " +
+                    "class's suite in its JVM's, so correct ClassPlacement.afterSuite in build.gradle.kts (JF-767)")
+            }
+            return
+        }
         // A class's own suite is the one its JVM's suite holds: a parameterized test's and a nested class's sit deeper.
         if (suite.className == null || jvm.parent?.parent != null) return
         val load = ManagementFactory.getOperatingSystemMXBean().systemLoadAverage
         file.appendText(listOf(Instant.ofEpochMilli(result.endTime), jvm.name, suite.className,
             result.endTime - result.startTime, result.testCount, result.failedTestCount, "%.2f".format(Locale.ROOT, load))
             .joinToString("\t", postfix = "\n"))
+        listed++
     }
 }
 
