@@ -859,7 +859,45 @@ class WireGuardReconnectTest extends UnitTest {
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
     }
 
+    @Test
+    void anOwedStartWhoseStatusFailsIsLoggedOnceAndStaysOwed() throws IOException {
+        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        afterCheck(failed());
+        afterCheck(failed());
+        answers.put("status abundent", new Result(1, "", "No service\n", false));
+        ran.clear();
+
+        // The reconnect already logged its failed start in this outage, so the warning needs a new one.
+        var first = afterCheck(failedAt("https://other.example.com"));
+        var second = afterCheck(failedAt("https://other.example.com"));
+
+        assertEquals(List.of("status abundent", "status abundent"), ran);
+        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"abundent\", which JClaw stopped: "
+                + "scutil --nc status \"abundent\" exited 1: No service"), first);
+        assertEquals(List.of(), second);
+        assertEquals("abundent", owedMarker());
+    }
+
+    // ----- the real runner, which no test JVM hands scutil to -----
+
+    @Test
+    void theRealRunnerReportsATimeoutAnExitCodeWithItsOutputAndAProgramThatCannotStart() throws Exception {
+        assertEquals(new Result(Result.NOT_STARTED, "", "", true),
+                execProcess(List.of("/bin/sleep", "5"), Duration.ofMillis(200)),
+                "a stop that hung may have reached the tunnel, so it must read as timed out");
+        assertEquals(new Result(3, "out", "err", false),
+                execProcess(List.of("/bin/sh", "-c", "printf out; printf err >&2; exit 3"), Duration.ofSeconds(5)));
+        assertEquals(new Result(Result.NOT_STARTED, "", "", false),
+                execProcess(List.of("/no/such/scutil", "--nc", "list"), Duration.ofSeconds(1)));
+    }
+
     // ----- helpers -----
+
+    private static Result execProcess(List<String> command, Duration timeout) throws ReflectiveOperationException {
+        var method = WireGuardReconnect.class.getDeclaredMethod("execProcess", List.class, Duration.class);
+        method.setAccessible(true);
+        return (Result) method.invoke(null, command, timeout);
+    }
 
     private static WireGuardAccess.Check failed() {
         return failedAt(URL);

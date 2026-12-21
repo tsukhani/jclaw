@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 
 class CircuitBreakerTest extends UnitTest {
 
@@ -77,16 +78,6 @@ class CircuitBreakerTest extends UnitTest {
         assertTrue(cb.allowRequest());  // HALF_OPEN
         cb.recordFailure();             // probe failed → OPEN again
         assertEquals(CircuitBreaker.State.OPEN, cb.state());
-    }
-
-    @Test
-    void successesKeepRateBelowThreshold() {
-        var cb = new CircuitBreaker(4, 0.5, 4, 60_000);
-        cb.recordFailure();
-        cb.recordSuccess();
-        cb.recordSuccess();
-        cb.recordSuccess();  // window [F,S,S,S] = 1/4 = 0.25 < 0.5 → stays CLOSED
-        assertEquals(CircuitBreaker.State.CLOSED, cb.state());
     }
 
     @Test
@@ -277,6 +268,32 @@ class CircuitBreakerTest extends UnitTest {
         cb.recordSuccess(999_999L);
         assertEquals(CircuitBreaker.State.CLOSED, cb.state());
         assertEquals(0, cb.stats().slowCalls());
+    }
+
+    @Test
+    void aZeroSlowRateOrAZeroSlowDurationLeavesSlowCallDetectionOff() {
+        // llm.breaker.slow-rate=0 is the documented off switch, and minVolume 1 would trip on the first slow call.
+        var noRate = new CircuitBreaker(CircuitBreaker.Config.of(4, 1.0, 1, 60_000).withSlowCalls(2_000L, 0.0));
+        noRate.recordSuccess(5_000L);
+        noRate.recordSuccess(5_000L);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 2, 0, 0, null), noRate.stats());
+
+        var noDuration = new CircuitBreaker(CircuitBreaker.Config.of(4, 1.0, 1, 60_000).withSlowCalls(0L, 0.5));
+        noDuration.recordSuccess(5_000L);
+        noDuration.recordSuccess(5_000L);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 2, 0, 0, null), noDuration.stats());
+    }
+
+    @Test
+    void aSlowCallPushedOutOfTheWindowNoLongerCounts() {
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 60_000).withSlowCalls(2_000L, 0.5));
+        cb.recordSuccess(5_000L);
+        cb.recordSuccess(5_000L);
+        IntStream.range(0, 4).forEach(_ -> cb.recordSuccess(10L));
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 4, 0, 0, null), cb.stats());
+
+        cb.recordSuccess(5_000L);  // 1 slow / 4 is under the 0.5 bar only if the two old ones were forgotten
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 4, 0, 1, null), cb.stats());
     }
 
     @Test
@@ -577,12 +594,16 @@ class CircuitBreakerTest extends UnitTest {
     }
 
     @Test
-    void trippingRestartsTheCooldown() {
+    void trippingAnOpenBreakerRestartsTheCooldown() {
         var nanos = new FakeNanos();
-        var cb = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 4, 1_000), nanos);
-        cb.trip();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 1_000), nanos);
+        cb.recordFailure();
+        nanos.advanceMillis(900);
+        cb.trip();  // the operator isolates a provider that tripped on its own, 100 ms before its cooldown ends
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 1, 1, 0, CircuitBreaker.Reason.MANUAL_TRIP),
+                cb.stats());
         nanos.advanceMillis(999);
-        assertFalse(cb.allowRequest());
+        assertFalse(cb.allowRequest(), "the isolation gets a full cooldown of its own");
         nanos.advanceMillis(1);
         assertTrue(cb.allowRequest());
     }

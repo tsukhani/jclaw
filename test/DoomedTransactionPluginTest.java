@@ -142,6 +142,8 @@ class DoomedTransactionPluginTest extends FunctionalTest {
                 r -> r.cacheFor("\"v1\"", "1h", 0L));
 
         assertEquals(500, response.status.intValue());
+        assertEquals("application/json; charset=utf-8", response.contentType,
+                "the JSON error must not go out under the download's text/plain");
         assertEquals(DOOMED_BODY, response.out.toString(StandardCharsets.UTF_8));
         assertNull(response.direct, "the 500 must not send the download's stream");
         assertTrue(closed.get(), "the stream nobody will read again was left open");

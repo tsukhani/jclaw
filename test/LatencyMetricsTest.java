@@ -10,6 +10,7 @@ import play.test.UnitTest;
 import services.ConfigService;
 import services.LatencyMetricRecorder;
 import services.Tx;
+import utils.AppClock;
 import utils.LatencyStats;
 
 import java.time.Instant;
@@ -26,6 +27,8 @@ import java.util.Map;
  * they're robust against the process-global recorder queue every other test in the JVM fills.
  */
 class LatencyMetricsTest extends UnitTest {
+
+    private static final String RETENTION_KEY = "latency.metrics.retentionDays";
 
     @BeforeEach
     void setUp() {
@@ -115,8 +118,8 @@ class LatencyMetricsTest extends UnitTest {
     }
 
     @Test
-    void recordFunnelsToBothHistogramAndPersistence() {
-        // The 4-arg LatencyStats.record is the single funnel: live histogram + persisted enqueue.
+    void recordPersistsTheSampleUnderItsAgentId() {
+        // The histogram leg of LatencyStats.record is LatencyStatsTest's.
         var ch = "lm-test-funnel";
         LatencyStats.record(ch, "total", 200, "42");
         LatencyMetricRecorder.flush();
@@ -149,15 +152,30 @@ class LatencyMetricsTest extends UnitTest {
 
     @Test
     void cleanupDeletesRowsOlderThanRetention() {
-        var ch = "lm-test-cleanup";
-        persist(ch, Instant.now().minus(40, ChronoUnit.DAYS)); // expired
-        persist(ch, Instant.now().minus(1, ChronoUnit.DAYS));  // recent
-        var cutoff = Instant.now().minus(14, ChronoUnit.DAYS);
+        var ch = "lm-cleanup-" + System.nanoTime();
+        ConfigService.delete(RETENTION_KEY);
+        persist(ch, AppClock.now().minus(40, ChronoUnit.DAYS), 40);
+        persist(ch, AppClock.now().minus(1, ChronoUnit.DAYS), 1);
 
-        int deleted = Tx.run(() -> LatencyMetric.delete("channel = ?1 and createdAt < ?2", ch, cutoff));
-        assertEquals(1, deleted);
-        long remaining = Tx.run(() -> LatencyMetric.count("channel = ?1", ch));
-        assertEquals(1L, remaining);
+        new LatencyMetricCleanupJob().doJob();
+
+        assertEquals(List.of(1L), latenciesLeft(ch), "the default 14-day window keeps only the 1-day-old row");
+    }
+
+    @Test
+    void aDisabledRetentionDeletesNothing() {
+        var ch = "lm-disabled-" + System.nanoTime();
+        ConfigService.set(RETENTION_KEY, "0");
+        try {
+            persist(ch, AppClock.now().minus(40, ChronoUnit.DAYS), 40);
+            persist(ch, AppClock.now().minus(1, ChronoUnit.DAYS), 1);
+
+            new LatencyMetricCleanupJob().doJob();
+
+            assertEquals(List.of(1L, 40L), latenciesLeft(ch));
+        } finally {
+            ConfigService.delete(RETENTION_KEY);
+        }
     }
 
     @Test
@@ -172,14 +190,19 @@ class LatencyMetricsTest extends UnitTest {
         assertEquals(LatencyMetricCleanupJob.DEFAULT_RETENTION_DAYS, LatencyMetricCleanupJob.resolveRetentionDays());
     }
 
-    private static void persist(String channel, Instant createdAt) {
+    private static void persist(String channel, Instant createdAt, long latencyMs) {
         Tx.run((Runnable) () -> {
             var m = new LatencyMetric();
             m.channel = channel;
             m.segment = "total";
-            m.latencyMs = 100;
+            m.latencyMs = latencyMs;
             m.createdAt = createdAt;
             m.save();
         });
+    }
+
+    private static List<Long> latenciesLeft(String channel) {
+        return Tx.run(() -> LatencyMetric.<LatencyMetric>find("channel = ?1", channel).fetch().stream()
+                .map(m -> ((LatencyMetric) m).latencyMs).sorted().toList());
     }
 }

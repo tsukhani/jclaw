@@ -21,7 +21,7 @@ import utils.HttpFactories;
 
 import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * JCLAW-1170: a breaker's state change is the thing worth alarming on, and an operator's
@@ -32,18 +32,19 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 class BreakerObservabilityTest extends UnitTest {
 
-    private static final String UNROUTABLE = "http://breaker-observability.invalid/v1";
+    private static final String PRIMARY_URL = "http://primary.invalid/v1";
+    private static final String SECONDARY_URL = "http://secondary.invalid/v1";
 
     private static final String GOOD_BODY = """
             {"id":"r1","model":"m","choices":[{"index":0,\
             "message":{"role":"assistant","content":"secondary answered"},"finish_reason":"stop"}]}""";
 
-    /** Answers every request with one canned 200, counting what actually reached the wire. */
+    /** Answers every request with one canned 200, recording the host of each request that reached the wire. */
     private static final class Canned implements Interceptor {
-        private final AtomicInteger attempts = new AtomicInteger();
+        private final List<String> hosts = new CopyOnWriteArrayList<>();
 
         @Override public Response intercept(Chain chain) {
-            attempts.incrementAndGet();
+            hosts.add(chain.request().url().host());
             return new Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -213,14 +214,16 @@ class BreakerObservabilityTest extends UnitTest {
             var transport = new Canned();
             var client = new OkHttpClient.Builder().addInterceptor(transport).build();
             var response = HttpFactories.callWith(client, () -> LlmProvider.chatWithFailover(
-                    LlmProvider.forConfig(new ProviderConfig(primaryName, UNROUTABLE, "k", List.of())),
+                    LlmProvider.forConfig(new ProviderConfig(primaryName, PRIMARY_URL, "k", List.of())),
                     new LlmProvider.Fallback(
-                            LlmProvider.forConfig(new ProviderConfig(secondaryName, UNROUTABLE, "k", List.of())), "m"),
+                            LlmProvider.forConfig(new ProviderConfig(secondaryName, SECONDARY_URL, "k", List.of())), "m"),
                     "m", List.of(ChatMessage.user("hi")), List.of(), 16, null, "test"));
 
-            assertEquals(1, transport.attempts.get(),
+            assertEquals(List.of("secondary.invalid"), transport.hosts,
                     "exactly one wire call: the isolated primary never reached it, the secondary did");
             assertEquals("secondary answered", response.choices().getFirst().message().content());
+            assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.OPEN, 0, 0, 0, CircuitBreaker.Reason.MANUAL_TRIP),
+                    LlmResilience.breakerFor(primaryName).stats(), "the primary stays isolated");
             assertEquals(CircuitBreaker.State.CLOSED, LlmResilience.breakerFor(secondaryName).state(),
                     "the primary's isolation must not be charged to the provider that covered for it");
         } finally {

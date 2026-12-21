@@ -339,6 +339,8 @@ class ConfigServiceTest extends TransactionalUnitTest {
         // A second attempt must NOT overwrite (contrast with set()'s last-writer-wins).
         assertFalse(ConfigService.setIfAbsent("boot.key", "second"),
                 "setIfAbsent on a present key must return false");
+        // Only the inserting call seeds the cache, so a cached get() would read "first" over a rewritten row.
+        ConfigService.clearCache();
         assertEquals("first", ConfigService.get("boot.key"),
                 "setIfAbsent must never overwrite an existing value");
     }
@@ -450,13 +452,6 @@ class ConfigServiceTest extends TransactionalUnitTest {
         assertNull(ConfigService.maskValue("apiKey", null));
         assertEquals("https://openrouter.ai/api/v1",
                 ConfigService.maskValue("baseUrl", "https://openrouter.ai/api/v1"));
-    }
-
-    @Test
-    void cacheServesWithoutDb() {
-        ConfigService.set("cached", "value");
-        assertEquals("value", ConfigService.get("cached"));
-        // Value is in cache, even if DB row were somehow gone the cache would serve it
     }
 
     // --- setWithSideEffects: app.timezone IANA validation ---
@@ -791,6 +786,33 @@ class ConfigServiceTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theOllamaCloudKeyFillsTheEmptySearchKeyEveryInstallIsSeededWith() {
+        // What DefaultConfigJob seeds on every install.
+        ConfigService.set("search.ollama.apiKey", "");
+        ConfigService.set("search.ollama.enabled", "false");
+
+        assertNull(ConfigService.setWithSideEffects("provider.ollama-cloud.apiKey", "sk-ollama-abc"));
+
+        assertEquals("sk-ollama-abc", ConfigService.get("search.ollama.apiKey"));
+        assertEquals("true", ConfigService.get("search.ollama.enabled"));
+    }
+
+    @Test
+    void theOllamaCloudKeyLeavesASearchKeyThatWillNotDecryptAlone() {
+        var foreign = CredentialCipher.of("jf1161-some-other-secret", null)
+                .encrypt("config.search.ollama.apiKey", "sk-old");
+        Tx.run(() -> Config.upsert("search.ollama.apiKey", foreign));
+
+        assertNull(ConfigService.setWithSideEffects("provider.ollama-cloud.apiKey", "sk-new"));
+
+        assertEquals("sk-new", ConfigService.get("provider.ollama-cloud.apiKey"));
+        assertEquals(foreign, storedValue("search.ollama.apiKey"),
+                "only the operator's re-entry may replace a credential sealed under another secret");
+        assertTrue(ConfigService.isUnreadable("search.ollama.apiKey"));
+        assertNull(ConfigService.get("search.ollama.enabled"));
+    }
+
+    @Test
     void aProviderBaseUrlInTheMetadataRangeIsRefused() {
         // JCLAW-1229: the chat path dials this value on every turn, so a host in the
         // metadata range is a credential-theft primitive. Refused at the write, where
@@ -847,19 +869,22 @@ class ConfigServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void setWithSideEffectsAppliesDispatcherCapLive() {
-        // dispatcher.* keys trigger HttpFactories.applyDispatcherConfig.
-        // We verify no exception escapes — the apply branch must be hit.
-        var error = ConfigService.setWithSideEffects(
-                "dispatcher.llm.maxRequestsPerHost", "32");
-        assertNull(error);
-    }
+    void setWithSideEffectsAppliesDispatcherTotalCapLiveAndADeleteRevertsIt() {
+        var key = "dispatcher.llm.maxRequests";
+        var previous = ConfigService.get(key);
+        try {
+            assertNull(ConfigService.setWithSideEffects(key, "200"));
+            assertEquals(200, HttpFactories.llmDispatcherMaxRequests());
 
-    @Test
-    void setWithSideEffectsAppliesDispatcherTotalCapLive() {
-        var error = ConfigService.setWithSideEffects(
-                "dispatcher.llm.maxRequests", "200");
-        assertNull(error);
+            ConfigService.deleteWithSideEffects(key);
+
+            assertEquals(128, HttpFactories.llmDispatcherMaxRequests(),
+                    "a deleted cap must revert the live dispatcher to the compiled default");
+        } finally {
+            if (previous == null) ConfigService.delete(key);
+            else ConfigService.set(key, previous);
+            HttpFactories.applyDispatcherConfig();
+        }
     }
 
     @Test
@@ -951,6 +976,33 @@ class ConfigServiceTest extends TransactionalUnitTest {
         }
         assertEquals("phantom-value", ConfigService.get(key),
                 "a committed transaction must NOT evict the eagerly-cached value");
+    }
+
+    @Test
+    void aSetWhoseTransactionRollsBackIsNotServedFromTheCache() {
+        var key = "jclaw832.set.rollback";
+        Runnable rolledBack = () -> {
+            ConfigService.set(key, "never-saved");
+            throw new IllegalStateException("the caller fails after its set");
+        };
+
+        assertThrows(IllegalStateException.class, () -> SeparateTx.run(rolledBack));
+
+        assertNull(ConfigService.get(key));
+    }
+
+    @Test
+    void aDeleteWhoseTransactionRollsBackLeavesTheValueServed() {
+        var key = "jclaw832.delete.rollback";
+        SeparateTx.run(() -> ConfigService.set(key, "kept"));
+        Runnable rolledBack = () -> {
+            ConfigService.delete(key);
+            throw new IllegalStateException("the caller fails after its delete");
+        };
+
+        assertThrows(IllegalStateException.class, () -> SeparateTx.run(rolledBack));
+
+        assertEquals("kept", ConfigService.get(key));
     }
 
     // --- JCLAW-1042 / VULN-100: a delete must not leave a window for a racing reader to

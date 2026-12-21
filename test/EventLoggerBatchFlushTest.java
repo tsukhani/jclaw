@@ -8,9 +8,13 @@ import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
 
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
 /**
- * {@link EventLogger}'s batch on a thread holding a transaction: the flush {@link EventLogger#record} trips at its batch
- * size waits for one outside it, and a {@link EventLogger#flush} called inside it commits in a transaction of its own,
+ * {@link EventLogger}'s batch: the flush {@link EventLogger#record} trips at its batch size runs at once on a thread
+ * holding no transaction and, on one holding a transaction, waits for one outside it, and a {@link EventLogger#flush}
+ * called inside a transaction commits in a transaction of its own,
  * which the caller's rollback cannot undo nor a failed save doom. A plain unit test, unlike the transactional
  * {@code EventLoggerTest}, so the caller's transaction is one this test opens and ends.
  */
@@ -48,6 +52,19 @@ class EventLoggerBatchFlushTest extends UnitTest {
     }
 
     @Test
+    void aThreadWithNoTransactionSavesAFullBatchAsItsTwentiethEventIsRecorded() {
+        // The queue is process-global: an event another thread logs inside the window trips the batch one event early,
+        // so a window that saw one is retried rather than judged.
+        var category = Stream.generate(() -> "batch-no-tx-" + System.nanoTime())
+                .limit(5)
+                .filter(EventLoggerBatchFlushTest::recordedTwentyAlone)
+                .findFirst()
+                .orElseGet(() -> fail("another thread logged inside each of five 20-event windows"));
+
+        assertEquals(20L, saved(category));
+    }
+
+    @Test
     void eventsFlushedInsideATransactionSurviveThatTransactionRollingBack() {
         var category = "flush-rollback-" + System.nanoTime();
 
@@ -79,6 +96,14 @@ class EventLoggerBatchFlushTest extends UnitTest {
             return config == null ? null : config.value;
         }));
         assertEquals(0L, saved(batchmate), "the batch rolls back as one");
+    }
+
+    /** Records 20 events under {@code category} from an empty queue; true when no other thread logged meanwhile. */
+    private static boolean recordedTwentyAlone(String category) {
+        return EventLogger.captureMatchingForTest(e -> !category.equals(e.category()), _ -> {
+            EventLogger.clear();
+            IntStream.range(0, 20).forEach(i -> EventLogger.info(category, "event " + i));
+        }).isEmpty();
     }
 
     private static long saved(String category) {
