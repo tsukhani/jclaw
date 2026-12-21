@@ -208,6 +208,9 @@ public final class SideConversations {
     // the copy taken out may have been that Include's own, queued and canceled before it ended. Under MARKING.
     private static final Set<Long> RECHECK_OWED = new HashSet<>();
 
+    private static final String TAKEN_OUT_UNCHECKED =
+            "Side conversation %d stays marked included though its answer left conversation %d: %s";
+
     /**
      * Starts a side of {@code parent} answering {@code prompt}, and returns it once its first turn has started; null
      * when {@code parent} was deleted first. The caller holds no transaction: the turn's thread reads the side.
@@ -372,7 +375,7 @@ public final class SideConversations {
             boolean last = INCLUDING.computeIfPresent(sideId, (_, n) -> n == 1 ? null : n - 1) == null;
             owed = last && RECHECK_OWED.remove(sideId);
         }
-        if (owed) recheck(parentId, List.of(sideId));
+        if (owed) recheck(parentId, List.of(sideId), TAKEN_OUT_UNCHECKED);
     }
 
     /**
@@ -659,20 +662,24 @@ public final class SideConversations {
             var answer = kind == null ? null : ConversationService.includedAnswer(kind.messageKind(), kind.metadata());
             if (answer != null) sideIds.add(answer.sideId());
         }
-        recheck(parentId, sideIds);
+        recheck(parentId, sideIds, TAKEN_OUT_UNCHECKED);
     }
 
     /**
      * At boot, once the requests the previous run stored are back in their lines: takes back the mark of each side whose
      * parent holds no copy of its included answer, as {@link #takenOut} says. A request whose stored row could not be
      * written was a copy only in the line a restart loses (JF-1015). Returns how many marks it took back.
+     *
+     * @param bootCutoff marks from before it belong to a process that no longer runs; a later one's copy may wait in a
+     *                   line a DEV reload's fresh classes do not see
      */
-    public static int releaseUnheldAfterRestart() {
+    public static int releaseUnheldAfterRestart(Instant bootCutoff) {
         var byParent = new LinkedHashMap<Long, List<Long>>();
         try {
             for (var row : Tx.run(() -> JPA.em().createQuery("SELECT c.sideOfId, c.id FROM Conversation c"
-                    + " WHERE c.sideIncludedThrough IS NOT NULL AND c.sideOfId IS NOT NULL ORDER BY c.id",
-                    Object[].class).getResultList())) {
+                    + " WHERE c.sideIncludedThrough IS NOT NULL AND c.sideOfId IS NOT NULL"
+                    + " AND c.sideIncludedAt < :cutoff ORDER BY c.id", Object[].class)
+                    .setParameter("cutoff", bootCutoff).getResultList())) {
                 byParent.computeIfAbsent((Long) row[0], _ -> new ArrayList<>()).add((Long) row[1]);
             }
         } catch (RuntimeException e) {
@@ -681,22 +688,26 @@ public final class SideConversations {
             return 0;
         }
         int released = 0;
-        for (var marked : byParent.entrySet()) released += recheck(marked.getKey(), marked.getValue());
+        for (var marked : byParent.entrySet()) {
+            released += recheck(marked.getKey(), marked.getValue(),
+                    "Boot recovery: the recheck of side conversation %d of conversation %d failed, so it stays included: %s");
+        }
         return released;
     }
 
     /**
      * Takes back the mark of each of {@code sideIds} whose answer {@code parentId} holds no copy of, as
      * {@link #takenOut} says; how many it took back.
+     *
+     * @param unchecked the warning for a side whose recheck failed, formatted with its id, the parent's and the cause
      */
-    private static int recheck(long parentId, Collection<Long> sideIds) {
+    private static int recheck(long parentId, Collection<Long> sideIds, String unchecked) {
         int released = 0;
         for (long sideId : sideIds) {
             try {
                 if (releaseUnheld(parentId, sideId)) released++;
             } catch (RuntimeException e) {
-                EventLogger.warn("queue", "Side conversation %d stays marked included though its answer left conversation %d: %s"
-                        .formatted(sideId, parentId, e.getMessage()));
+                EventLogger.warn("queue", unchecked.formatted(sideId, parentId, e.getMessage()));
             }
         }
         if (released > 0) publish(parentId);

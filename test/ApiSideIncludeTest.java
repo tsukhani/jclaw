@@ -1643,14 +1643,17 @@ class ApiSideIncludeTest extends FunctionalTest {
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             busyWith(parent, 0);
             assertBody("{\"result\":\"queued\"}", include(parent, side));
+            var marked = listedIncluded(side);
             ConversationQueue.forgetForTest(parent.id);
 
             assertEquals(1, TelegramStreamingRecoveryJob.sweep(AppClock.now()).requeued());
+            assertEquals(marked, sides(parent));
             awaitIdle(parent.id);
 
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY),
                     transcript(parent.id).subList(2, 4));
             assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(savedRow(parent.id, FRAMED)));
+            assertEquals(marked, sides(parent));
         }
     }
 
@@ -1704,6 +1707,48 @@ class ApiSideIncludeTest extends FunctionalTest {
                 warned.getFirst());
         assertEquals(marked, sides(parent));
         InboundRecoverySweep.run(AppClock.now(), null, Set.of(), null);
+        assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void aRestartWhoseRecheckOfASideFailsLeavesItIncludedAndTheNextOneOffersIncludeAgain() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        refusingStore(() -> assertBody("{\"result\":\"queued\"}", include(parent, side)));
+        var marked = listedIncluded(side);
+        ConversationQueue.forgetForTest(parent.id);
+        var why = "Boot recovery: the recheck of side conversation %d of conversation %d failed, so it stays included: "
+                .formatted(side.id(), parent.id);
+
+        var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith(why), _ ->
+                refusing("jf1015_side_mark", "id <> " + side.id() + " OR side_included_through IS NOT NULL",
+                        () -> InboundRecoverySweep.run(AppClock.now(), null, Set.of(), null)));
+
+        assertEquals(List.of(List.of("WARN", "queue")), logged.stream().map(e -> List.of(e.level(), e.category()))
+                .toList());
+        assertEquals(marked, sides(parent));
+        InboundRecoverySweep.run(AppClock.now(), null, Set.of(), null);
+        assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void aRestartRechecksOnlyTheSidesMarkedBeforeItsCutoff() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        refusingStore(() -> assertBody("{\"result\":\"queued\"}", include(parent, side)));
+        var marked = listedIncluded(side);
+        var markedAt = Instant.parse(includedAt(side));
+        // As a DEV reload's sweep, whose cutoff is the JVM's start, meets a mark of this process: its line is out of sight.
+        ConversationQueue.forgetForTest(parent.id);
+
+        var heard = sidesHeard(() -> InboundRecoverySweep.run(markedAt, null, Set.of(), null));
+
+        assertEquals(marked, sides(parent));
+        assertEquals(List.of(), heard);
+        // The next instant H2 keeps.
+        InboundRecoverySweep.run(markedAt.plusNanos(1_000), null, Set.of(), null);
         assertEquals(answered(side), sides(parent));
     }
 
@@ -2666,11 +2711,6 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
     }
 
-    /**
-     * Once {@link #arm armed} on a side, notes the update that writes its Include mark, and from then on refuses every
-     * read of the message table, until {@link #disarm}. Its state lives in the system properties for the reason
-     * {@link RowGate} gives.
-     */
     /** Runs {@code body} with every read of the conversation table made on this thread refused. */
     private static void refusingConversationReads(Runnable body) {
         var trigger = "CALL '" + ConversationReadsRefused.class.getName() + "'";
@@ -2707,6 +2747,11 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
     }
 
+    /**
+     * Once {@link #arm armed} on a side, notes the update that writes its Include mark, and from then on refuses every
+     * read of the message table, until {@link #disarm}. Its state lives in the system properties for the reason
+     * {@link RowGate} gives.
+     */
     public static final class ReadsRefusedOnceMarked implements Trigger {
         private static final String STATE = "jf1007.readsRefusedOnceMarked";
         private int idColumn = -1;

@@ -150,7 +150,7 @@ public final class InboundRecoverySweep {
                     .formatted(requeued, notified));
         }
         // After the requeue: an included answer waiting in a restored line is still its side's copy.
-        int released = SideConversations.releaseUnheldAfterRestart();
+        int released = SideConversations.releaseUnheldAfterRestart(bootCutoff);
         if (released > 0) {
             EventLogger.info(CATEGORY, "Boot recovery: %d side conversation(s) whose included answer the restart lost show it answered again"
                     .formatted(released));
