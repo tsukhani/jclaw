@@ -23,11 +23,19 @@ public abstract class ServingStartJob extends Job<Void> {
 
     /** Runs {@link #start()}, unless {@code jvmArgs} are a training run's, where it logs one line instead. */
     public final void startIn(List<String> jvmArgs) throws Exception {
-        if (AotTraining.isTrainingRun(jvmArgs)) {
-            EventLogger.info("system", "AOT training run: %s left to the real start".formatted(getClass().getSimpleName()));
+        if (leftToTheRealStart(getClass(), jvmArgs)) {
             return;
         }
         start();
+    }
+
+    /** Whether {@code jvmArgs} are a training run's, logging that {@code job} is left to the real start if so. */
+    static boolean leftToTheRealStart(Class<?> job, List<String> jvmArgs) {
+        if (!AotTraining.isTrainingRun(jvmArgs)) {
+            return false;
+        }
+        EventLogger.info("system", "AOT training run: %s left to the real start".formatted(job.getSimpleName()));
+        return true;
     }
 
     /** The job's work, which may throw what Play's {@link Job#doJob()} may: a scheduler's start throws checked ones. */

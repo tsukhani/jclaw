@@ -9,6 +9,7 @@ import play.jobs.OnApplicationStart;
 import services.AgentService;
 import services.Tx;
 
+import java.lang.management.ManagementFactory;
 import java.util.List;
 
 /**
@@ -22,8 +23,18 @@ public class OwnerNameMemoryRewriteJob extends PeriodicJob {
 
     @Override
     public void doJob() {
-        // Tests drive MemoryOwnerNameRewrite.run directly; the boot pass would race their fixtures.
+        // Tests drive runIn and MemoryOwnerNameRewrite.run directly; the boot pass would race their fixtures.
         if (Play.runningInTestMode()) return;
+        runIn(ManagementFactory.getRuntimeMXBean().getInputArguments());
+    }
+
+    /**
+     * Rewrites every agent's memories, unless {@code jvmArgs} are the AOT cache's training run's: {@code play aot-gen}
+     * stops that JVM as soon as it has started, and a stop between a rename's commit and its re-embed leaves the
+     * memory with no vector, which nothing restores once its text no longer says "the user" (JF-1329).
+     */
+    public void runIn(List<String> jvmArgs) {
+        if (ServingStartJob.leftToTheRealStart(getClass(), jvmArgs)) return;
         List<Agent> agents = Tx.run(AgentService::listAll);
         for (var agent : agents) MemoryOwnerNameRewrite.run(agent);
     }
