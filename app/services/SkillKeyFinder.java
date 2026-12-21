@@ -393,7 +393,8 @@ final class SkillKeyFinder {
 
     /**
      * A value an XML start tag names, and the name it gives it. {@code attribute}: the value is a {@code value}
-     * attribute's. {@code label}: it is a form control's, a value only when it reads as a key.
+     * attribute's. {@code label}: it is a form control's, or the text of an element other than a {@code <property>}
+     * that a {@code name} attribute names, a value only when it reads as a key.
      */
     private record Named(String name, Span run, boolean attribute, boolean label) {}
 
@@ -404,9 +405,10 @@ final class SkillKeyFinder {
      * {@code name} attribute names the {@code value} attribute's text, as Spring's
      * {@code <property name="password" value="…"/>} and .NET's {@code <add key="ApiKey" value="…"/>} do; with no
      * {@code value} attribute a {@code key} names its element's text, as a Properties file's
-     * {@code <entry key="db.password">} does, and a {@code name} only a {@code <property>}'s, as Hibernate's does,
-     * since elsewhere a name names a resource whose text is a label, as Android's
-     * {@code <string name="prompt_password">Password</string>} is.
+     * {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s, as Hibernate's does. Any
+     * other element's name names a resource whose text is mostly a label, as Android's
+     * {@code <string name="prompt_password">Password</string>} is, though it may hold a key, as
+     * {@code <string name="maps_api_key">} can.
      */
     private static @Nullable Named named(String text, Matcher tag, Ends ends, Map<String, Boolean> credential) {
         var local = tag.group(2);
@@ -425,9 +427,8 @@ final class SkillKeyFinder {
         if (value != null) {
             return attributeValue(text, value, name, FORM_CONTROLS.contains(local.toLowerCase(Locale.ROOT)));
         }
-        if (by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY)) return null;
         var run = elementText(text, tag.end(), tag.group(1), ends);
-        return run == null ? null : new Named(name, run, false, false);
+        return run == null ? null : new Named(name, run, false, by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY));
     }
 
     private static @Nullable Named attributeValue(String text, Span value, String name, boolean label) {
@@ -467,8 +468,8 @@ final class SkillKeyFinder {
     }
 
     /**
-     * Whether a bare {@code <token>}'s text reads as a key: one word holding a digit or a key's shape, since a
-     * corpus's {@code <token>} holds a word of its text, as {@code New York}, {@code don't} or {@code said}.
+     * Whether a bare {@code <token>}'s text, or a label's, reads as a key: one word holding a digit or a key's shape,
+     * since a corpus's {@code <token>} holds a word of its text, as {@code New York}, {@code don't} or {@code said}.
      */
     private static boolean readsAsAKey(String v) {
         return v.chars().noneMatch(Character::isWhitespace)

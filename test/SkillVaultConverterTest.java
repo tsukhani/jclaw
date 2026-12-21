@@ -1739,13 +1739,14 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * With no {@code value} attribute a {@code key} names its element's text, as Spring's {@code <prop>} gives it,
-     * but a {@code name} only a {@code <property>}'s, as Hibernate's and Log4j's configs give a password: any other
-     * element's name names a resource whose text is a label, as an Android string's is, so it stays with no check. A
-     * bare {@code token} key names a key only by its shape, as a {@code <token>} element does, and an empty or a
-     * blank value, or a tag with no value and no text, holds none.
+     * and a {@code name} a {@code <property>}'s, as Hibernate's and Log4j's configs give a password. Any other
+     * element's name names a resource whose text is mostly a label, as an Android string's is, so it is read only when
+     * it reads as a key, as a Maps key in {@code google_maps_api_key} does, and a label stays with no check. A bare
+     * {@code token} key names a key only by its shape, as a {@code <token>} element does, and an empty or a blank
+     * value, or a tag with no value and no text, holds none.
      */
     @Test
-    void aNameAttributeNamesOnlyAPropertysTextSoAnAndroidStringStays() throws Exception {
+    void aNameAttributeNamesAPropertysTextAndAnyOtherElementsOnlyWhenItReadsAsAKey() throws Exception {
         var form = "<form>\n  <field name=\"password\" value=\"\"/>\n  <property name=\"apiKey\"/>\n"
                 + "  <input name=\"secret\" value=\"  \"/>\n</form>\n";
         var hibernate = "<hibernate-configuration>\n  <session-factory>\n"
@@ -1758,14 +1759,16 @@ class SkillVaultConverterTest extends UnitTest {
                 + "        <prop key=\"mail.smtp.password\">%s</prop>\n      </props>\n    </property>\n  </bean>\n"
                 + "</beans>\n";
         var strings = "<resources>\n  <string name=\"prompt_password\">Password</string>\n"
-                + "  <string name=\"invalid_password\">Password must be at least 8 characters</string>\n</resources>\n";
+                + "  <string name=\"invalid_password\">Password must be at least 8 characters</string>\n"
+                + "  <string name=\"google_maps_api_key\" templateMergeStrategy=\"preserve\" translatable=\"false\">%s"
+                + "</string>\n</resources>\n";
         var session = "<entries>\n  <entry key=\"token\">said</entry>\n  <entry key=\"token\">%s</entry>\n</entries>\n";
         var dir = skill("SKILL.md", HEAD,
                 "tools/form.xml", form,
                 "tools/hibernate.cfg.xml", hibernate.formatted("Tr0ub4dor3hib"),
                 "tools/log4j2.xml", log4j.formatted("Tr0ub4dor3log"),
                 "tools/mail.xml", mail.formatted("Tr0ub4dor3prop"),
-                "tools/res/values/strings.xml", strings,
+                "tools/res/values/strings.xml", strings.formatted("AIza" + "SyB7xQ2mN4pL9vR3tK8wZ1cD5fH6jE0gU2y"),
                 "tools/session.xml", session.formatted("Tr0ub4dor3tk"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -1774,23 +1777,26 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(new Declared("HIBERNATE_CONNECTION_PASSWORD", SECRET, "tools/hibernate.cfg.xml (line 4)"),
                 new Declared("SMTP_PASSWORD", SECRET, "tools/log4j2.xml (line 3)"),
                 new Declared("MAIL_SMTP_PASSWORD", SECRET, "tools/mail.xml (line 5)"),
+                new Declared("GOOGLE_MAPS_API_KEY", SECRET, "tools/res/values/strings.xml (line 4)"),
                 new Declared("TOKEN", SECRET, "tools/session.xml (line 3)")), c.declared());
         assertEquals(List.of(
                 new ValueFile("tools/hibernate.cfg.xml", "keys-replaced", List.of("HIBERNATE_CONNECTION_PASSWORD"), null),
                 new ValueFile("tools/log4j2.xml", "keys-replaced", List.of("SMTP_PASSWORD"), null),
                 new ValueFile("tools/mail.xml", "keys-replaced", List.of("MAIL_SMTP_PASSWORD"), null),
+                new ValueFile("tools/res/values/strings.xml", "keys-replaced", List.of("GOOGLE_MAPS_API_KEY"), null),
                 new ValueFile("tools/session.xml", "keys-replaced", List.of("TOKEN"), null)), c.valueFiles());
         assertEquals(List.of(), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
                 + "HIBERNATE_CONNECTION_PASSWORD=   # From tools/hibernate.cfg.xml (line 4)\n"
                 + "SMTP_PASSWORD=   # From tools/log4j2.xml (line 3)\n"
                 + "MAIL_SMTP_PASSWORD=   # From tools/mail.xml (line 5)\n"
+                + "GOOGLE_MAPS_API_KEY=   # From tools/res/values/strings.xml (line 4)\n"
                 + "TOKEN=   # From tools/session.xml (line 3)\n```\n",
                 "tools/form.xml", form,
                 "tools/hibernate.cfg.xml", hibernate.formatted("$HIBERNATE_CONNECTION_PASSWORD"),
                 "tools/log4j2.xml", log4j.formatted("$SMTP_PASSWORD"),
                 "tools/mail.xml", mail.formatted("$MAIL_SMTP_PASSWORD"),
-                "tools/res/values/strings.xml", strings,
+                "tools/res/values/strings.xml", strings.formatted("$GOOGLE_MAPS_API_KEY"),
                 "tools/session.xml", session.formatted("$TOKEN")), written(converted));
     }
 
@@ -2004,7 +2010,8 @@ class SkillVaultConverterTest extends UnitTest {
     /**
      * A web form's button or field names its value as a label does, as {@code <input type="submit"
      * name="reset_password" value="Reset"/>} gives one: it is read only when it reads as a key, as a bare
-     * {@code token}'s is, so a page's buttons get no check while a hidden field's token is replaced.
+     * {@code token}'s is, so a page's buttons get no check while a hidden field's token is replaced. A text area's
+     * text reads the same way: a key in it is replaced, and its placeholder words stay.
      */
     @Test
     void aFormControlsValueIsALabelUnlessItReadsAsAKey() throws Exception {
@@ -2012,16 +2019,20 @@ class SkillVaultConverterTest extends UnitTest {
                 + "  <input type=\"password\" name=\"password\"/>\n"
                 + "  <input type=\"submit\" name=\"reset_password\" value=\"Reset\"/>\n"
                 + "  <button type=\"submit\" name=\"change_password\" value=\"Change\">Change password</button>\n"
-                + "  <input type=\"hidden\" name=\"api_token\" value=\"%s\"/>\n</form>\n</body></html>\n";
-        var dir = skill("SKILL.md", HEAD, "tools/login.html", page.formatted("Tr0ub4dor3html"));
+                + "  <input type=\"hidden\" name=\"api_token\" value=\"%s\"/>\n"
+                + "  <textarea name=\"api_key\">%s</textarea>\n"
+                + "  <textarea name=\"private_key\">Paste your key here</textarea>\n</form>\n</body></html>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/login.html", page.formatted("Tr0ub4dor3html", "Tr0ub4dor3ta"));
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "tools/login.html (line 6)")), c.declared());
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "tools/login.html (line 6)"),
+                new Declared("API_KEY", SECRET, "tools/login.html (line 7)")), c.declared());
         assertEquals(List.of(), c.checks());
-        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "API_TOKEN=   # From tools/login.html (line 6)\n```\n",
-                "tools/login.html", page.formatted("$API_TOKEN")), written(converted));
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "API_TOKEN=   # From tools/login.html (line 6)\n"
+                + "API_KEY=   # From tools/login.html (line 7)\n```\n",
+                "tools/login.html", page.formatted("$API_TOKEN", "$API_KEY")), written(converted));
     }
 
     /**
