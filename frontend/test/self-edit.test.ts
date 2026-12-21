@@ -259,6 +259,34 @@ describe('groupSelfEditRecords — a record sits under the call that raised it',
     expect(ids(groupSelfEditRecords(rows as never[]).rows), 'no turn streaming').toEqual([2, 3, 4, 'live'])
   })
 
+  it('draws a record of the open round after the streaming bubble that lists its call as started, and under the call once the round is saved', () => {
+    const user = { id: 3, role: 'user', content: 'Fix it', messageKind: null, metadata: null }
+    const record = { ...editRecord(4, { toolCallId: 'call-1' }) }
+    const call = { id: 'call-1', name: 'subagent_spawn', icon: 'users', arguments: '{}', resultText: null }
+    const bubble = (toolCalls: unknown[]) =>
+      ({ _key: 'live', role: 'assistant', content: 'Handing it over.', messageKind: null, metadata: null, toolCalls })
+    const ids = (out: unknown[]) => out.map(r => (r as { id?: number, _key?: string }).id ?? (r as { _key: string })._key)
+    const attached = (grouped: { attached: Map<unknown, unknown[]> }) => [...grouped.attached.entries()]
+      .map(([row, records]) => [(row as { _key: string })._key, records.map(r => (r as { id: number }).id)])
+
+    for (const [label, listed] of [
+      ['running', { ...call, _running: true, _unsaved: true }],
+      ['ended, its round not saved', { ...call, resultText: 'started', _unsaved: true }],
+    ] as const) {
+      const live = bubble([listed])
+      for (const rows of [[user, record, live], [user, live, record]]) {
+        const grouped = groupSelfEditRecords(rows as never[], live as never)
+        expect(ids(grouped.rows), label).toEqual([3, 'live', 4])
+        expect(grouped.attached.size, label).toBe(0)
+      }
+    }
+
+    const saved = bubble([{ ...call, resultText: 'started' }])
+    const grouped = groupSelfEditRecords([user, record, saved] as never[], saved as never)
+    expect(ids(grouped.rows)).toEqual([3, 'live'])
+    expect(attached(grouped)).toEqual([['live', [4]]])
+  })
+
   it('returns the rows as they were when none is a record', () => {
     const rows = [{ id: 1, messageKind: null, metadata: null }, { id: 2, messageKind: 'task_run_result', metadata: null }]
     const grouped = groupSelfEditRecords(rows as never[])

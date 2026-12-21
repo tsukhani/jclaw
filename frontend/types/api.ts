@@ -559,6 +559,8 @@ export interface ToolCall {
   _expanded?: boolean
   /** Client-only: the call has started in the open turn and not yet ended. */
   _running?: boolean
+  /** Client-only: listed from its start, its round not yet saved, so no self-edit record hangs under it. */
+  _unsaved?: boolean
 }
 
 /** Persisted attachment metadata surfaced under user messages on conversation

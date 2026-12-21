@@ -258,8 +258,8 @@ export interface GroupedSelfEditRecords<T> {
  * Each record taken into the row holding its tool call, drawn there between the calls and the reply: a record is
  * written when its request is raised, so it sorts ahead of the assistant row that holds the call, and a reload hangs
  * the calls on the turn's reply row. A record whose call no row holds stays a row of its own, after `live`, the turn
- * still streaming, when it came after that turn's message: a call reaches the streaming bubble as it starts only when
- * it has an id.
+ * still streaming, when it came after that turn's message. A call the streaming bubble lists from its start holds no
+ * record until its round is saved, so the open round reads as M2 draws it: its calls, its text, then the record.
  */
 export function groupSelfEditRecords<T extends Pick<Message, 'role' | 'messageKind' | 'metadata' | 'toolCalls'>>(
   rows: readonly T[], live: T | null = null): GroupedSelfEditRecords<T> {
@@ -267,7 +267,7 @@ export function groupSelfEditRecords<T extends Pick<Message, 'role' | 'messageKi
   if (!rows.some(r => r.messageKind === SELF_EDIT_KIND)) return { rows: [...rows], attached }
   // Within the record's own turn: a call's id is the provider's, and nothing keeps it unique across turns.
   const holderOf = (at: number, callId: string): T | undefined => {
-    const holds = (r: T) => (r.toolCalls ?? []).some(call => call.id === callId)
+    const holds = (r: T) => (r.toolCalls ?? []).some(call => call.id === callId && !call._unsaved)
     for (let i = at + 1; i < rows.length && rows[i]!.role !== 'user'; i++) if (holds(rows[i]!)) return rows[i]
     for (let i = at - 1; i >= 0 && rows[i]!.role !== 'user'; i--) if (holds(rows[i]!)) return rows[i]
     return undefined

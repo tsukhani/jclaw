@@ -303,6 +303,30 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     expect(block.element.parentElement!.querySelector('pre')!.textContent).toBe(JSON.stringify(JSON.parse(ACK_418), null, 2))
   })
 
+  it('draws the open round\'s text above its record and the record above the progress line, then the record under its call once the round is saved', async () => {
+    const { c, stream } = await openTurn()
+    callStarts(stream, 'call-1', 'subagent_spawn', '{"label":"telegram-name-wrap"}')
+    stream.send({ type: 'token', content: 'Handing this to Claude Code.' })
+    emitBus('codingrun.jclawedit.record', { ...(editRecord(2).metadata as object), conversationId: 5, recordId: 2 })
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1' }))
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+    const text = () => c.findAll('.prose-chat').find(p => p.text() === 'Handing this to Claude Code.')!.element
+    await vi.waitFor(() => expect(text()).toBeTruthy())
+    const calls = c.findAll('button[title$=" tool calls"]').at(-1)!.element
+    const follows = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const line = c.find('[data-testid="stream-progress"]').element
+    expect(follows(calls, text()), 'the round\'s text under its calls').toBe(true)
+    expect(follows(text(), record(c).element), 'the record under the text that explains it').toBe(true)
+    expect(follows(record(c).element, line), 'the progress line under the record').toBe(true)
+
+    emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'approve' })
+    callEnds(stream, 'call-1', ACK_418)
+    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: ACK_418 })
+    await vi.waitFor(() => expect(follows(record(c).element, text()), 'the saved round holds its record').toBe(true))
+    expect(follows(calls, record(c).element)).toBe(true)
+    expect(c.findAll('[data-testid="chat-self-edit-record"]')).toHaveLength(1)
+  })
+
   it('fetches no rows on a reconnect while no record is drawn pending', async () => {
     const c = await openConversation([USER, editRecord(2, { state: 'declined' }), ASSISTANT])
     await vi.waitFor(() => expect(record(c).attributes('data-state')).toBe('declined'))

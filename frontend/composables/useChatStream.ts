@@ -848,6 +848,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       _expanded: false,
       // Only the missing chevron shows it unfinished, so a screen reader is told.
       _running: true,
+      _unsaved: true,
     }
     m.toolCalls.push(row)
     const rows = turn.unsaved.get(call.id)
@@ -905,8 +906,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (!started || started._running) endCall(event.id)
     if (shownOnSavedRow(event.id)) return
     if (started) {
-      // Listed since it started, and opened as it ended: the saved result takes its place, and its row stays as it is.
+      // Listed since it started: the saved result replaces the one its end brought, and the row stays open or closed as
+      // it is.
       delete started._running
+      delete started._unsaved
       started.resultText = event.resultText ?? null
       started.resultStructured = event.resultStructured ?? null
     }
