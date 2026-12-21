@@ -126,7 +126,7 @@ public final class TelegramBotIdentity {
     }
 
     /** Numeric prefix before the first {@code ':'} in a {@code <bot_id>:<hash>} token, or null. */
-    private static @Nullable Long userIdFromToken(String botToken) {
+    static @Nullable Long userIdFromToken(String botToken) {
         int colon = botToken.indexOf(':');
         if (colon <= 0) return null;
         try {

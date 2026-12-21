@@ -2,7 +2,6 @@ package channels;
 
 import models.Agent;
 import models.Conversation;
-import models.TelegramAnswer;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.methods.ParseMode;
@@ -219,7 +218,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     /**
      * The binding whose bot sends this reply. With {@link #conversationId}, the seal records the messages the reply
-     * went out as ({@link TelegramAnswer}, JF-723); null records nothing, and a reply quoting them then marks the
+     * went out as ({@link TelegramAnswers}, JF-723); null records nothing, and a reply quoting them then marks the
      * conversation.
      */
     private final @Nullable Long bindingId;
@@ -489,20 +488,13 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     /**
      * Record {@code messageIds} as this reply's (JF-723), the text apart from the media that may upload for minutes
-     * after it, so a reply quoting the text meanwhile already finds it. A failure leaves a reply quoting them marking
-     * the conversation, so it is logged and never fails the delivery.
+     * after it, so a reply quoting the text meanwhile already finds it.
      */
     private void recordAnswer(List<Integer> messageIds) {
         var binding = bindingId;
         var conversation = conversationId;
-        if (binding == null || conversation == null || messageIds.isEmpty()) return;
-        try {
-            Tx.run(() -> TelegramAnswer.record(conversation, binding, chatId, messageIds));
-        } catch (RuntimeException e) {
-            EventLogger.warn(LOG_CATEGORY, agentName(), LOG_SOURCE,
-                    "Could not record the reply's message ids; a reply quoting it will mark the conversation: "
-                            + e.getMessage());
-        }
+        if (binding == null || conversation == null) return;
+        TelegramAnswers.record(conversation, binding, botToken, chatId, messageIds, agentName());
     }
 
     /**

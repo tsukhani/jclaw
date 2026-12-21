@@ -3,7 +3,6 @@ package channels;
 import agents.AgentRunner;
 import agents.DangerousActionGate;
 import models.Agent;
-import models.TelegramAnswer;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
@@ -60,7 +59,8 @@ public final class TelegramInboundTurn {
             // is mapped; peerId and sink are unchanged — only which agent runs the turn.
             final Agent runAgent = resolveTopicAgent(
                     botToken, chatId, message.messageThreadId(), bindingAgent);
-            final QuotedReply.Turn turn = turnText(message, repliesToAnswerHere(bindingId, runAgent, peerId, message));
+            final QuotedReply.Turn turn = turnText(message,
+                    repliesToAnswerHere(bindingId, botToken, runAgent, peerId, message));
             // JCLAW-1061: bound HERE, not at the access check — the turn runs on this thread,
             // which the check's thread had already left. Recomputed rather than carried: every
             // coalescing lane keys its bucket per sender, so `message` is one person's and its
@@ -134,18 +134,20 @@ public final class TelegramInboundTurn {
     }
 
     /**
-     * Whether {@code message} replies to a message {@code bindingId}'s bot sent as its reply in the conversation the
-     * turn runs in, by the id JClaw recorded then (JF-723). Whatever that reply carried from outside marked the
-     * conversation already. A delivery, a reminder, an alert, a reply in an earlier conversation of the chat, and one
-     * sent before JClaw recorded them are no such message, and their quote marks the conversation.
+     * Whether {@code message} replies to a message {@code bindingId}'s bot, holding {@code botToken}, sent as its reply
+     * in the conversation the turn runs in, by the id JClaw recorded then (JF-723). Whatever that reply carried from
+     * outside marked the conversation already. A delivery, a reminder, an alert, a reply in an earlier conversation of
+     * the chat, one another bot sent, and one sent before JClaw recorded them are no such message, and their quote
+     * marks the conversation.
      */
-    private static boolean repliesToAnswerHere(Long bindingId, Agent agent, String peerId, InboundMessage message) {
+    private static boolean repliesToAnswerHere(Long bindingId, String botToken, Agent agent, String peerId,
+                                               InboundMessage message) {
         var repliedTo = message.botMessageRepliedTo();
         if (repliedTo == null) return false;
         return Tx.run(() -> {
             var conversation = ConversationService.find(agent, CHANNEL_NAME, peerId);
-            return conversation != null
-                    && TelegramAnswer.isAnswerIn(conversation.id, bindingId, message.chatId(), repliedTo);
+            return conversation != null && TelegramAnswers.isAnswerIn(conversation.id, bindingId, botToken,
+                    message.chatId(), repliedTo);
         });
     }
 

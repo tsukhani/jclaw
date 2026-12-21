@@ -1550,5 +1550,14 @@ public class AgentRunner {
         ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, text);
     }
 
+    /**
+     * {@link #dispatchToChannel}, for the reply of the turn that ran in {@code conversationId}: on Telegram the
+     * messages it went out as are recorded as that conversation's reply (JF-723).
+     */
+    public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId, String text,
+                                              Long conversationId) {
+        ChannelInboundDispatcher.dispatchReplyToChannel(agent, channelType, peerId, text, conversationId);
+    }
+
 
 }

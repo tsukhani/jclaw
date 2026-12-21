@@ -55,9 +55,8 @@ public final class ChannelRegistry {
         if (type == null) return null;
         return switch (type) {
             case TELEGRAM -> {
-                var binding = telegramBindingFor(agent, peerId);
-                // A bot token that did not decrypt reads as null (JCLAW-1455), and forToken refuses one.
-                yield binding == null || binding.botToken == null ? null : TelegramChannel.forToken(binding.botToken);
+                var binding = telegramBinding(agent, peerId);
+                yield binding == null ? null : TelegramChannel.forToken(binding.botToken);
             }
             case SLACK -> {
                 // Slack is per-agent-binding like Telegram (JCLAW-441). A subagent
@@ -83,6 +82,16 @@ public final class ChannelRegistry {
             // yields it for a missing binding), so callers skip rather than throw.
             case VOICE -> null;
         };
+    }
+
+    /**
+     * The binding whose bot sends {@code agent}'s messages to its Telegram conversation with {@code peerId}, or null
+     * when none is enabled or its token is unreadable.
+     */
+    public static @Nullable TelegramBinding telegramBinding(Agent agent, String peerId) {
+        var binding = telegramBindingFor(agent, peerId);
+        // A bot token that did not decrypt reads as null (JCLAW-1455), and forToken refuses one.
+        return binding == null || binding.botToken == null ? null : binding;
     }
 
     /**

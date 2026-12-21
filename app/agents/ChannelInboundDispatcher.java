@@ -3,6 +3,8 @@ package agents;
 import channels.ChannelRegistry;
 import channels.ChannelStreamingSink;
 import channels.InboundOrder;
+import channels.TelegramAnswers;
+import channels.TelegramChannel;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
@@ -353,18 +355,52 @@ final class ChannelInboundDispatcher {
             var channel = Tx.run(() ->
                     ChannelRegistry.forChannel(channelType, agent, peerId));
             if (channel == null) {
-                if (ChannelType.TELEGRAM == ChannelType.fromValue(channelType)) {
-                    EventLogger.warn("channel", Agent.nameOf(agent), "telegram",
-                            "No enabled binding for (agent=%s, userId=%s); dropping queued response"
-                                    .formatted(agent != null ? agent.name : "?", peerId));
-                }
+                if (ChannelType.TELEGRAM == ChannelType.fromValue(channelType)) warnNoTelegramBinding(agent, peerId);
                 return;
             }
             channel.sendText(peerId, text, agent);
         } catch (Exception e) {
-            EventLogger.error("channel", null, channelType,
-                    "Failed to dispatch queued response to %s/%s: %s"
-                            .formatted(channelType, peerId, e.getMessage()));
+            failedToDispatch(channelType, peerId, e);
         }
+    }
+
+    /**
+     * {@link #dispatchToChannel}, for the reply of the turn that ran in {@code conversationId}. On Telegram the
+     * messages it went out as are recorded as that conversation's reply, as the inbound turn's sink records its own,
+     * under the bot the binding named when it sent them (JF-723).
+     */
+    static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId, String text,
+                                       Long conversationId) {
+        if (ChannelType.TELEGRAM != ChannelType.fromValue(channelType) || peerId == null || text == null) {
+            dispatchToChannel(agent, channelType, peerId, text);
+            return;
+        }
+        try {
+            var binding = Tx.run(() -> ChannelRegistry.telegramBinding(agent, peerId));
+            if (binding == null) {
+                warnNoTelegramBinding(agent, peerId);
+                return;
+            }
+            var botToken = binding.botToken;
+            var sent = TelegramChannel.forToken(botToken).sendText(peerId, text, agent);
+            if (!sent.ok()) return;
+            TelegramAnswers.record(conversationId, binding.id, botToken,
+                    TelegramMessageAddressing.chatAddress(peerId).chatId(),
+                    sent.messageIds().stream().map(Integer::valueOf).toList(), Agent.nameOf(agent));
+        } catch (Exception e) {
+            failedToDispatch(channelType, peerId, e);
+        }
+    }
+
+    private static void warnNoTelegramBinding(Agent agent, String peerId) {
+        EventLogger.warn("channel", Agent.nameOf(agent), "telegram",
+                "No enabled binding for (agent=%s, userId=%s); dropping queued response"
+                        .formatted(agent != null ? agent.name : "?", peerId));
+    }
+
+    private static void failedToDispatch(String channelType, String peerId, Exception e) {
+        EventLogger.error("channel", null, channelType,
+                "Failed to dispatch queued response to %s/%s: %s"
+                        .formatted(channelType, peerId, e.getMessage()));
     }
 }

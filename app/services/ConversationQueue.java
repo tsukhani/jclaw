@@ -1388,15 +1388,21 @@ public class ConversationQueue {
      * {@link #replyTarget(QueuedMessage)}, but on a voice conversation a yield-resume's, the agent's once a subagent it
      * yielded on ends, goes to the overlay open there, which speaks it on that flag (JF-704). Any other voice message no
      * utterance waits on, such as one sent through the API with the conversation's id, is answered only to its sender,
-     * whether it ran at once or queued.
+     * whether it ran at once or queued. On Telegram the messages the reply goes out as are recorded as the
+     * conversation's, so a reply quoting one there does not mark it (JF-723).
      */
     public static @Nullable Consumer<String> replyTarget(Long conversationId, QueuedMessage message,
                                                          AtomicBoolean turnCancel) {
-        if (message.waiter() == null && message.skipUserAppend()
-                && ChannelType.VOICE.value.equals(message.channelType())) {
+        var channelType = message.channelType();
+        if (message.waiter() == null && message.skipUserAppend() && ChannelType.VOICE.value.equals(channelType)) {
             return text -> VoiceOverlays.speak(conversationId, text, turnCancel);
         }
-        return replyTarget(message);
+        var peerId = message.peerId();
+        if (message.waiter() != null || channelType == null || peerId == null
+                || !EXTERNAL_CHANNELS.contains(channelType)) {
+            return replyTarget(message);
+        }
+        return text -> AgentRunner.dispatchReplyToChannel(message.agent(), channelType, peerId, text, conversationId);
     }
 
     /**
