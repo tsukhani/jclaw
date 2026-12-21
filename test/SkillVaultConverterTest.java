@@ -1853,6 +1853,178 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * XML allows a raw {@code >} in a quoted attribute, as a generated password often holds one: the start tag runs
+     * past it to its own {@code >}, so the value attribute is read whole and a credential element's text starts after
+     * the tag. A stray quote that opens no attribute's value, as an unquoted {@code realm=Bob's} gives, still ends
+     * at the tag's {@code >}.
+     */
+    @Test
+    void aGreaterThanSignInAQuotedAttributeStaysInsideTheStartTag() throws Exception {
+        var config = "<configuration>\n  <appSettings>\n    <add key=\"ApiKey\" value=\"%s\"/>\n  </appSettings>\n"
+                + "</configuration>\n";
+        var beans = "<beans>\n  <bean id=\"dataSource\">\n    <property name=\"password\" value=\"%s\"/>\n  </bean>\n"
+                + "</beans>\n";
+        var legacy = "<db>\n  <dbPassword realm=Bob's>%s</dbPassword>\n</db>\n";
+        var server = "<server>\n  <smtpPassword hint=\"a>b\">%s</smtpPassword>\n</server>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/app.config", config.formatted("Tr0ub>4dor3net"),
+                "tools/beans.xml", beans.formatted("Tr0ub>4dor3gt"),
+                "tools/legacy.xml", legacy.formatted("Tr0ub4dor3bob"),
+                "tools/server.xml", server.formatted("Tr0ub4dor3hint"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/app.config (line 3)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.xml (line 3)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/legacy.xml (line 2)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/server.xml (line 2)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/app.config (line 3)\n"
+                + "PASSWORD=   # From tools/beans.xml (line 3)\n"
+                + "DB_PASSWORD=   # From tools/legacy.xml (line 2)\n"
+                + "SMTP_PASSWORD=   # From tools/server.xml (line 2)\n```\n",
+                "tools/app.config", config.formatted("$API_KEY"),
+                "tools/beans.xml", beans.formatted("$PASSWORD"),
+                "tools/legacy.xml", legacy.formatted("$DB_PASSWORD"),
+                "tools/server.xml", server.formatted("$SMTP_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A value attribute holding a key's shape, which the redactor masks too, takes the name its attribute gives it,
+     * not the attribute's own word {@code value}, so several keys in one file keep apart which is which: a form's
+     * hidden field too, and a private key of several lines in a template's attribute or a document's, which as an
+     * element's text a check would name or a document would leave as a description. An element's text keeps the name
+     * its shape gives it, as JF-734 named {@code <apiKey>}'s, though an attribute names it.
+     */
+    @Test
+    void aKeyShapedAttributeValueTakesTheNameItsAttributeGivesIt() throws Exception {
+        var anthropic = "sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz0123";
+        var github = "gh" + "p_0123456789abcdefghijABCDEFGHIJ0123";
+        var openai = "sk-" + "proj-abcdefghijklmnopqrstuvwxyz4567";
+        var slack = "xox" + "b-0123456789-abcdefghijKLMNOP";
+        var jwt = "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        var pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
+        var documented = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASD\n-----END PRIVATE KEY-----";
+        var setup = "# Setup\n\n```xml\n<add key=\"ClientPrivateKey\" value=\"%s\"/>\n```\n";
+        var config = "<configuration>\n  <appSettings>\n    <add key=\"AnthropicApiKey\" value=\"%s\"/>\n"
+                + "    <add key=\"GithubToken\" value=\"%s\"/>\n  </appSettings>\n</configuration>\n";
+        var beans = "<beans>\n  <bean id=\"client\">\n    <property name=\"apiKey\" value=\"%s\"/>\n  </bean>\n</beans>\n";
+        var properties = "<properties>\n<entry key=\"deployToken\">%s</entry>\n</properties>\n";
+        var page = "<form method=\"post\">\n  <input type=\"hidden\" name=\"bot_token\" value=\"%s\"/>\n</form>\n";
+        var signer = "<beans>\n  <property name=\"signerPrivateKey\" value=\"%s\"/>\n</beans>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "references/setup.md", setup.formatted(documented),
+                "tools/app.config", config.formatted(anthropic, github),
+                "tools/beans.xml", beans.formatted(openai),
+                "tools/deploy.xml", properties.formatted(jwt),
+                "tools/post.html", page.formatted(slack),
+                "tools/signer.xml.j2", signer.formatted(pem));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("CLIENT_PRIVATE_KEY", SECRET, "references/setup.md (line 4)"),
+                new Declared("ANTHROPIC_API_KEY", SECRET, "tools/app.config (line 3)"),
+                new Declared("GITHUB_TOKEN", SECRET, "tools/app.config (line 4)"),
+                new Declared("API_KEY", SECRET, "tools/beans.xml (line 3)"),
+                new Declared("JWT", SECRET, "tools/deploy.xml (line 2)"),
+                new Declared("BOT_TOKEN", SECRET, "tools/post.html (line 2)"),
+                new Declared("SIGNER_PRIVATE_KEY", SECRET, "tools/signer.xml.j2 (line 2)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "CLIENT_PRIVATE_KEY=   # From references/setup.md (line 4)\n"
+                + "ANTHROPIC_API_KEY=   # From tools/app.config (line 3)\n"
+                + "GITHUB_TOKEN=   # From tools/app.config (line 4)\n"
+                + "API_KEY=   # From tools/beans.xml (line 3)\n"
+                + "JWT=   # From tools/deploy.xml (line 2)\n"
+                + "BOT_TOKEN=   # From tools/post.html (line 2)\n"
+                + "SIGNER_PRIVATE_KEY=   # From tools/signer.xml.j2 (line 2)\n```\n",
+                "references/setup.md", setup.formatted("$CLIENT_PRIVATE_KEY"),
+                "tools/app.config", config.formatted("$ANTHROPIC_API_KEY", "$GITHUB_TOKEN"),
+                "tools/beans.xml", beans.formatted("$API_KEY"),
+                "tools/deploy.xml", properties.formatted("$JWT"),
+                "tools/post.html", page.formatted("$BOT_TOKEN"),
+                "tools/signer.xml.j2", signer.formatted("$SIGNER_PRIVATE_KEY")), written(converted));
+    }
+
+    /**
+     * An element named for a credential that holds no text gives its name to its value attribute, as log4net's
+     * {@code <password value="…"/>} does; the {@code <username>} beside it, named for none, stays.
+     */
+    @Test
+    void aCredentialElementWithNoTextNamesItsValueAttribute() throws Exception {
+        var github = "gh" + "p_0123456789abcdefghijABCDEFGHIJ0123";
+        var log4net = "<log4net>\n  <appender name=\"SmtpAppender\" type=\"log4net.Appender.SmtpAppender\">\n"
+                + "    <username value=\"app\"/>\n    <password value=\"%s\"/>\n    <apiKey value=\"%s\"></apiKey>\n"
+                + "    <smtpPassword value=\"\"/>\n  </appender>\n</log4net>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/log4net.config", log4net.formatted("Tr0ub4dor3l4n", github));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/log4net.config (line 4)"),
+                new Declared("API_KEY", SECRET, "tools/log4net.config (line 5)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/log4net.config (line 4)\n"
+                + "API_KEY=   # From tools/log4net.config (line 5)\n```\n",
+                "tools/log4net.config", log4net.formatted("$PASSWORD", "$API_KEY")), written(converted));
+    }
+
+    /**
+     * An attribute's namespace prefix is not its name, as an element's is not: an Android manifest's
+     * {@code <meta-data android:name="…API_KEY" android:value="…"/>} holds a key. A resource reference such as
+     * {@code @string/google_maps_key} names where the key is, as {@code ${…}} does, so it stays.
+     */
+    @Test
+    void aNamespacedAttributeNamesAValueAsAPlainOneDoes() throws Exception {
+        var manifest = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.example\">\n"
+                + "  <application android:label=\"@string/app_name\">\n"
+                + "    <meta-data android:name=\"com.example.API_KEY\" android:value=\"%s\"/>\n"
+                + "    <meta-data android:name=\"com.google.android.geo.API_KEY\""
+                + " android:value=\"@string/google_maps_key\"/>\n"
+                + "    <meta-data android:name=\"com.example.SECRET\" android:value=\"${EXAMPLE_SECRET}\"/>\n"
+                + "    <meta-data android:name=\"io.sentry.auth-token\" android:value=\"@android:string/untitled\"/>\n"
+                + "  </application>\n</manifest>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/AndroidManifest.xml", manifest.formatted("Tr0ub4dor3and"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("COM_EXAMPLE_API_KEY", SECRET, "tools/AndroidManifest.xml (line 3)")),
+                c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "COM_EXAMPLE_API_KEY=   # From tools/AndroidManifest.xml (line 3)\n```\n",
+                "tools/AndroidManifest.xml", manifest.formatted("$COM_EXAMPLE_API_KEY")), written(converted));
+    }
+
+    /**
+     * A web form's button or field names its value as a label does, as {@code <input type="submit"
+     * name="reset_password" value="Reset"/>} gives one: it is read only when it reads as a key, as a bare
+     * {@code token}'s is, so a page's buttons get no check while a hidden field's token is replaced.
+     */
+    @Test
+    void aFormControlsValueIsALabelUnlessItReadsAsAKey() throws Exception {
+        var page = "<html><body>\n<form action=\"/login\" method=\"post\">\n"
+                + "  <input type=\"password\" name=\"password\"/>\n"
+                + "  <input type=\"submit\" name=\"reset_password\" value=\"Reset\"/>\n"
+                + "  <button type=\"submit\" name=\"change_password\" value=\"Change\">Change password</button>\n"
+                + "  <input type=\"hidden\" name=\"api_token\" value=\"%s\"/>\n</form>\n</body></html>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/login.html", page.formatted("Tr0ub4dor3html"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "tools/login.html (line 6)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "API_TOKEN=   # From tools/login.html (line 6)\n```\n",
+                "tools/login.html", page.formatted("$API_TOKEN")), written(converted));
+    }
+
+    /**
      * Several words are one value only in an XML file, which a .config, a .wsdl or a file opening with an XML
      * declaration is too, whatever its name: the same element in a text file with none is left as it is.
      */

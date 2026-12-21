@@ -92,16 +92,27 @@ final class SkillKeyFinder {
     private static final Pattern LINE_END = Pattern.compile("[\\s\"'`)}\\],;.]*+");
     /**
      * An XML element's start tag, as Maven's {@code <password>} is: the redactor masks a value only after a name and a
-     * colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name.
+     * colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name. XML allows a
+     * {@code >} in a quoted attribute's value, as a generated password may hold one, so the tag runs past it; a quote
+     * no {@code =} opens, as an unquoted {@code realm=Bob's} has, is a character of the tag.
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
-            + "(\\s[^<>]*+)?+>");
+            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+')|[=\"'])*+)?+>");
     private static final Pattern ATTRIBUTE = Pattern.compile(
             "([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+(?:\"([^\"]*+)\"|'([^']*+)')");
     private static final String KEY = "key";
     private static final String NAME = "name";
     private static final String VALUE = "value";
     private static final String PROPERTY = "property";
+    /** A web form's controls, whose value is mostly a button's label, as a reset_password button's Reset is. */
+    private static final Set<String> FORM_CONTROLS = Set.of("input", "button");
+    /**
+     * An Android resource reference, as a manifest's {@code @string/google_maps_key} or
+     * {@code @android:string/untitled} gives one: it names where a value is.
+     */
+    private static final Pattern RESOURCE_REFERENCE = Pattern.compile("@(?:[A-Za-z_][\\w.]*+:)?+"
+            + "(?:anim|animator|array|attr|bool|color|dimen|drawable|font|fraction|id|integer|layout|menu|mipmap"
+            + "|plurals|raw|string|style|xml)/[A-Za-z_][\\w.]*+");
     private static final String QUOTES = "\"'`";
     /** A script's code between the literals holding its tags, as {@code '+token+'} and PHP's {@code ".$pass."} are. */
     private static final Pattern CONCATENATION = Pattern.compile("(?s)[\"'`]\\s*+[+.&].*[+.&]\\s*+[\"'`]");
@@ -355,28 +366,42 @@ final class SkillKeyFinder {
             if (named == null) continue;
             var run = named.run();
             // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
-            // coversAll walk the spans in order, so none may overlap another.
+            // coversAll walk the spans in order, so none may overlap another. An attribute's value the redactor
+            // masks whole, by a key's shape, is the one exception: masked, it would be named by the word before it,
+            // the attribute's own "value". It takes the attribute's name instead, whatever its words, since its shape
+            // already makes it a key.
             var taken = out != null ? out : masked;
-            if (taken.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
+            var overlap = taken.stream().filter(s -> s.start() < run.end() && s.end() > run.start()).toList();
+            var renamed = named.attribute() && overlap.size() == 1 && overlap.getFirst().start() == run.start()
+                    && overlap.getFirst().end() == run.end() ? overlap.getFirst() : null;
+            if (!overlap.isEmpty() && renamed == null) continue;
             var value = valueOf(text, run);
             var reading = reading(value, source);
-            if (reading == Reading.NONE || named.name().equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
+            if (renamed == null && (reading == Reading.NONE
+                    || (named.label() || named.name().equalsIgnoreCase(BARE_TOKEN)) && !readsAsAKey(value))) {
+                continue;
+            }
             if (out == null) out = new ArrayList<>(masked);
-            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, nameOf(named.name()),
-                    run.value()));
+            if (renamed != null) out.remove(renamed);
+            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE && renamed == null,
+                    nameOf(named.name()), run.value()));
         }
         if (out == null) return masked;
         out.sort(Comparator.comparingInt(Span::start));
         return out;
     }
 
-    /** A value an XML start tag names, and the name it gives it. */
-    private record Named(String name, Span run) {}
+    /**
+     * A value an XML start tag names, and the name it gives it. {@code attribute}: the value is a {@code value}
+     * attribute's. {@code label}: it is a form control's, a value only when it reads as a key.
+     */
+    private record Named(String name, Span run, boolean attribute, boolean label) {}
 
     /**
      * The value the start tag {@code tag} names for a credential; null when it names none or the value is empty. An
-     * element named for one, as {@code <password>} and {@code <db.password>} are, holds its text. Otherwise a
-     * {@code key} or {@code name} attribute names the {@code value} attribute's text, as Spring's
+     * element named for one, as {@code <password>} and {@code <db.password>} are, holds its text, or with none its
+     * {@code value} attribute's, as log4net's {@code <password value="…"/>} does. Otherwise a {@code key} or
+     * {@code name} attribute names the {@code value} attribute's text, as Spring's
      * {@code <property name="password" value="…"/>} and .NET's {@code <add key="ApiKey" value="…"/>} do; with no
      * {@code value} attribute a {@code key} names its element's text, as a Properties file's
      * {@code <entry key="db.password">} does, and a {@code name} only a {@code <property>}'s, as Hibernate's does,
@@ -385,52 +410,54 @@ final class SkillKeyFinder {
      */
     private static @Nullable Named named(String text, Matcher tag, Ends ends, Map<String, Boolean> credential) {
         var local = tag.group(2);
+        var attributes = tag.group(3) == null ? Map.<String, Span>of() : attributes(text, tag);
+        var value = attributes.get(VALUE);
         if (isCredential(local, credential)) {
             var run = elementText(text, tag.end(), tag.group(1), ends);
-            return run == null ? null : new Named(local, run);
+            if (run != null) return new Named(local, run, false, false);
+            return value == null ? null : attributeValue(text, value, local, false);
         }
-        if (tag.group(3) == null) return null;
-        var attributes = attributes(text, tag);
         var by = attributes.containsKey(KEY) ? KEY : NAME;
         var naming = attributes.get(by);
         if (naming == null) return null;
         var name = text.substring(naming.start(), naming.end()).strip();
         if (!isCredential(name, credential)) return null;
-        var value = attributes.get(VALUE);
-        Span run;
         if (value != null) {
-            run = trimmed(text, value.start(), value.end());
-        } else if (by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY)) {
-            return null;
-        } else {
-            run = elementText(text, tag.end(), tag.group(1), ends);
+            return attributeValue(text, value, name, FORM_CONTROLS.contains(local.toLowerCase(Locale.ROOT)));
         }
-        return run == null ? null : new Named(name, run);
+        if (by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY)) return null;
+        var run = elementText(text, tag.end(), tag.group(1), ends);
+        return run == null ? null : new Named(name, run, false, false);
+    }
+
+    private static @Nullable Named attributeValue(String text, Span value, String name, boolean label) {
+        int start = value.start();
+        int end = value.end();
+        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
+        while (start < end && Character.isWhitespace(text.charAt(start))) start++;
+        return start == end ? null : new Named(name, new Span(start, end), true, label);
     }
 
     private static boolean isCredential(String name, Map<String, Boolean> credential) {
         return Boolean.TRUE.equals(credential.computeIfAbsent(name, SkillKeyFinder::namesACredential));
     }
 
-    /** Where the value of the {@code tag}'s first {@code key}, {@code name} and {@code value} attribute is, by name. */
+    /**
+     * Where the value of the {@code tag}'s first {@code key}, {@code name} and {@code value} attribute is, by name. A
+     * namespace's prefix is not the name, as Android's {@code android:name} and {@code android:value} write them.
+     */
     private static Map<String, Span> attributes(String text, Matcher tag) {
         var out = new HashMap<String, Span>();
         var a = ATTRIBUTE.matcher(text).region(tag.start(3), tag.end(3));
         while (a.find()) {
-            var attribute = a.group(1).toLowerCase(Locale.ROOT);
+            var qualified = a.group(1);
+            var attribute = qualified.substring(qualified.lastIndexOf(':') + 1).toLowerCase(Locale.ROOT);
             int group = a.start(2) >= 0 ? 2 : 3;
             if (attribute.equals(KEY) || attribute.equals(NAME) || attribute.equals(VALUE)) {
                 out.putIfAbsent(attribute, new Span(a.start(group), a.end(group)));
             }
         }
         return out;
-    }
-
-    /** The run {@code [start, end)} less the space around it; null when nothing else is left. */
-    private static @Nullable Span trimmed(String text, int start, int end) {
-        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
-        while (start < end && Character.isWhitespace(text.charAt(start))) start++;
-        return start == end ? null : new Span(start, end);
     }
 
     /** The name an XML name or a variable called {@code local} gives its value in SKILL.md; null when it gives none. */
@@ -851,11 +878,12 @@ final class SkillKeyFinder {
 
     /**
      * A reference to a value, a path to a key's file, a placeholder for one, or a run such as {@code xxxx} that no
-     * value is.
+     * value is. A {@code bounded} value, as an XML value is, may also be an Android resource reference.
      */
     private static boolean holdsNothing(String v, boolean bounded) {
         var placeholder = bounded ? PLACEHOLDER_IN_ELEMENT : PLACEHOLDER;
-        return v.isEmpty() || REFERENCE.matcher(v).matches() || namesKeyFile(v) && PATH.matcher(v).matches()
+        return v.isEmpty() || REFERENCE.matcher(v).matches() || bounded && RESOURCE_REFERENCE.matcher(v).matches()
+                || namesKeyFile(v) && PATH.matcher(v).matches()
                 || placeholder.matcher(v).find() || v.chars().distinct().count() <= 2;
     }
 
