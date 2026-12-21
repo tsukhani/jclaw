@@ -11,8 +11,10 @@ import {
   computeFleetCost,
   formatBilledSplit,
   formatUsageCost,
+  formatUsageCostTooltip,
   servedByLine,
   turnCost,
+  type HostGroup,
   type MessageUsage,
 } from '~/utils/usage-cost'
 
@@ -240,5 +242,117 @@ describe('a turn priced at the OpenRouter host that served it (JF-1269)', () => 
   it('says nothing about a host the turn did not record', () => {
     expect(servedByLine(listed())).toBeNull()
     expect(servedByLine(listed({ servedBy: ['Together (together)'] }))).toBeNull()
+  })
+})
+
+describe('a turn OpenRouter split across providers, each part priced at its own host (JF-1298)', () => {
+  const cohere: HostGroup = {
+    provider: 'Cohere', servedBy: ['Cohere (cohere/fp8)'], prompt: 500_000, cached: 0, cacheCreation: 0, completion: 0,
+    hostPrices: { promptPrice: 0.1, completionPrice: 0.5, cachedReadPrice: 0.0025, cacheWritePrice: 0.1 },
+  }
+  const relace: HostGroup = {
+    provider: 'Relace', servedBy: ['Relace (relace)'], prompt: 500_000, cached: 0, cacheCreation: 0, completion: 0,
+    hostPrices: { promptPrice: 0.14, completionPrice: 0.4, cachedReadPrice: 0.002, cacheWritePrice: 0.14 },
+  }
+  // Half the million tokens at Cohere's $0.10 and half at Relace's $0.14: $0.12, against $0.10 at the listed price.
+  const split = (groups: HostGroup[] = [cohere, relace], partial: Partial<MessageUsage> = {}) =>
+    listed({ hostGroups: groups, ...partial })
+
+  it('is estimated as the sum of its parts at their hosts\' prices', () => {
+    const cost = turnCost(split())
+
+    expect(cost.billed).toBeNull()
+    expect(cost.estimate).toBeCloseTo(0.12, 12)
+    expect(cost.amount).toBe(cost.estimate)
+    expect(formatUsageCost(split())).toBe('$0.1200')
+  })
+
+  it('has no estimate when no part\'s host charges, as a turn at one such host has none', () => {
+    const free = { promptPrice: 0, completionPrice: 0 }
+
+    expect(computeUsageCostBreakdown(split([{ ...cohere, hostPrices: free }, { ...relace, hostPrices: free }]))).toBeNull()
+    expect(computeUsageCostBreakdown(listed({ servedBy: ['A (a)'], hostPrices: free }))).toBeNull()
+    expect(computeUsageCostBreakdown(split([{ ...cohere, hostPrices: free }, relace]))!.total).toBeCloseTo(0.07, 12)
+  })
+
+  it('shows no chip when the bill matches the sum of its parts', () => {
+    expect(billedDiff(billedSplitOf([split([cohere, relace], { costUsd: 0.12 })]))).toBeNull()
+  })
+
+  it('reads each part\'s cached and written tokens and its output at that part\'s own host', () => {
+    const usage = split([
+      { ...cohere, cached: 200_000, cacheCreation: 100_000, completion: 10_000 },
+      { ...relace, cached: 100_000, completion: 20_000 },
+    ])
+    // Cohere: 200,000 × 0.1 + 200,000 × 0.0025 + 100,000 × 0.1 + 10,000 × 0.5; Relace: 400,000 × 0.14 + 100,000 × 0.002 + 20,000 × 0.4.
+    const cohereCost = 0.02 + 0.0005 + 0.01 + 0.005
+    const relaceCost = 0.056 + 0.0002 + 0.008
+
+    const breakdown = computeUsageCostBreakdown(usage)!
+    expect(breakdown.total).toBeCloseTo(cohereCost + relaceCost, 12)
+    expect(breakdown.uncachedInputTokens).toBe(600_000)
+    expect(breakdown.cacheReadTokens).toBe(300_000)
+    expect(breakdown.cacheWriteTokens).toBe(100_000)
+    expect(breakdown.outputCost).toBeCloseTo(0.005 + 0.008, 12)
+  })
+
+  it('averages its prices over the tokens each applies to, so every input token re-priced at the prompt price stays exact', () => {
+    const breakdown = computeUsageCostBreakdown(split([
+      { ...cohere, prompt: 250_000, cached: 200_000, completion: 1_000 },
+      { ...relace, prompt: 750_000, completion: 3_000 },
+    ]))!
+
+    expect(breakdown.effectivePromptPrice).toBeCloseTo((250_000 * 0.1 + 750_000 * 0.14) / 1_000_000, 12)
+    expect(breakdown.effectiveCachedReadPrice).toBeCloseTo(0.0025, 12)
+    expect(breakdown.effectiveCacheWritePrice).toBeCloseTo((0.1 + 0.14) / 2, 12)
+    expect(breakdown.effectiveCompletionPrice).toBeCloseTo((1_000 * 0.5 + 3_000 * 0.4) / 4_000, 12)
+  })
+
+  it('names every host joined by "and", then the sum against the listed price', () => {
+    expect(servedByLine(split())).toBe('Served by Cohere (cohere/fp8) and Relace (relace), 1.2× the listed price')
+    const third: HostGroup = { ...relace, provider: 'Parasail', servedBy: ['Parasail (parasail)'], prompt: 0 }
+    expect(servedByLine(split([cohere, relace, third])))
+      .toBe('Served by Cohere (cohere/fp8), Relace (relace) and Parasail (parasail), 1.2× the listed price')
+  })
+
+  it('names a part that fits several equally priced hosts as either of them', () => {
+    const together = { ...relace, provider: 'Together', servedBy: ['Together (together)', 'Together (together/fp8)'] }
+
+    expect(servedByLine(split([cohere, together])))
+      .toBe('Served by Cohere (cohere/fp8) and Together (together) or Together (together/fp8), 1.2× the listed price')
+  })
+
+  it('names its hosts alone when there is no listed price to compare with', () => {
+    expect(servedByLine({ ...auto(0.01), hostGroups: [cohere, relace] }))
+      .toBe('Served by Cohere (cohere/fp8) and Relace (relace)')
+  })
+
+  it('breaks its cost tooltip down by part, each led by its host', () => {
+    expect(formatUsageCostTooltip(split([cohere, { ...relace, completion: 2_000 }]))).toBe(
+      'Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M)\n'
+      + 'Relace (relace): Input: $0.070000 (500,000 × $0.14/M) · Output: $0.000800 (2,000 × $0.4/M)',
+    )
+  })
+
+  it('leads a part that fits several equally priced hosts in its tooltip line as either of them, as its served-by line does', () => {
+    const together = { ...relace, provider: 'Together', servedBy: ['Together (together)', 'Together (together/fp8)'] }
+
+    expect(formatUsageCostTooltip(split([cohere, together]))).toBe(
+      'Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M)\n'
+      + 'Together (together) or Together (together/fp8): Input: $0.070000 (500,000 × $0.14/M)',
+    )
+  })
+
+  it('prices, names and breaks down a turn with no parts as before', () => {
+    const one = listed({ servedBy: ['Together (together)'], completion: 2_000, completionPrice: 0.4,
+      hostPrices: { promptPrice: 0.24, completionPrice: 0.96, cachedReadPrice: 0.0048, cacheWritePrice: 0.24 } })
+
+    expect(turnCost(one)).toEqual({ amount: 0.24192, billed: null, estimate: 0.24192 })
+    expect(servedByLine(one)).toBe('Served by Together (together), 2.4× the listed price')
+    expect(formatUsageCostTooltip(one))
+      .toBe('Input: $0.240000 (1,000,000 × $0.24/M) · Output: $0.001920 (2,000 × $0.96/M)')
+    expect(turnCost(listed())).toEqual({ amount: 0.1, billed: null, estimate: 0.1 })
+    expect(servedByLine(listed())).toBeNull()
+    expect(formatUsageCostTooltip(listed())).toBe('Input: $0.100000 (1,000,000 × $0.1/M)')
   })
 })

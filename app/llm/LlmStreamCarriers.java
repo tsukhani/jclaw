@@ -5,8 +5,9 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.Usage;
 import org.jspecify.annotations.Nullable;
 
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -354,11 +355,12 @@ interface LlmStreamCarriers {
          */
         ProviderMetrics providerMetrics = ProviderMetrics.EMPTY;
         /**
-         * The providers the turn's calls name as having served them ({@link Usage#servingProvider}), in first-seen
-         * order, and whether a call that reported usage named none (JF-1297): a turn's summed costs cannot tell two
-         * hosts that charge alike apart, so these say whether the turn ran on one provider.
+         * Each provider the turn's calls name as having served them ({@link Usage#servingProvider}), keyed
+         * case-insensitively in first-seen order, with those calls' part, and whether a call that reported usage named
+         * none (JF-1297): a turn's summed costs cannot tell two hosts that charge alike apart, nor be divided by
+         * provider afterwards (JF-1298).
          */
-        final LinkedHashSet<String> servingProviders = new LinkedHashSet<>();
+        final LinkedHashMap<String, ProviderPart> providerParts = new LinkedHashMap<>();
         boolean someCallUnnamed;
         /** Sum of streamed reasoning-text chars, used as a token fallback when the provider returns 0 reasoning_tokens. */
         int reasoningChars;
@@ -434,6 +436,31 @@ interface LlmStreamCarriers {
 
         private @Nullable DiscardedCall discarded;
 
+        /**
+         * The tokens of the calls that named one serving provider, and OpenRouter's upstream costs for them, under the
+         * provider's spelling in the first of those calls.
+         */
+        public record ProviderPart(String provider, int prompt, int cached, int cacheCreation, int completion,
+                                   double upstreamPromptCost, double upstreamCompletionCost) {
+
+            public static final String UPSTREAM_PROMPT_COST = "cost_details.upstream_inference_prompt_cost";
+            public static final String UPSTREAM_COMPLETION_COST = "cost_details.upstream_inference_completions_cost";
+
+            static ProviderPart of(String provider, Usage u) {
+                var costs = u.providerMetrics().values();
+                return new ProviderPart(provider, u.promptTokens(), u.cachedTokens(), u.cacheCreationTokens(),
+                        u.completionTokens(), costs.getOrDefault(UPSTREAM_PROMPT_COST, 0d),
+                        costs.getOrDefault(UPSTREAM_COMPLETION_COST, 0d));
+            }
+
+            ProviderPart plus(ProviderPart other) {
+                return new ProviderPart(provider, prompt + other.prompt, cached + other.cached,
+                        cacheCreation + other.cacheCreation, completion + other.completion,
+                        upstreamPromptCost + other.upstreamPromptCost,
+                        upstreamCompletionCost + other.upstreamCompletionCost);
+            }
+        }
+
         public synchronized void discarded(DiscardedCall call) {
             discarded = call;
         }
@@ -471,7 +498,8 @@ interface LlmStreamCarriers {
                 providerMetrics = providerMetrics.plus(u.providerMetrics());
                 var serving = u.servingProvider();
                 if (serving == null) someCallUnnamed = true;
-                else if (servingProviders.stream().noneMatch(serving::equalsIgnoreCase)) servingProviders.add(serving);
+                else providerParts.merge(serving.toLowerCase(Locale.ROOT), ProviderPart.of(serving, u),
+                        ProviderPart::plus);
             }
             addJtokkitRound(acc);
             if (acc.reasoningDetected) reasoningDetected = true;
@@ -564,7 +592,10 @@ interface LlmStreamCarriers {
         public int cacheCreationTokens() { return cacheCreationTokens; }
         public double costUsd() { return costUsd; }
         public ProviderMetrics providerMetrics() { return providerMetrics; }
-        public List<String> servingProviders() { return List.copyOf(servingProviders); }
+        public List<String> servingProviders() {
+            return providerParts.values().stream().map(ProviderPart::provider).toList();
+        }
+        public List<ProviderPart> providerParts() { return List.copyOf(providerParts.values()); }
         public boolean someCallUnnamed() { return someCallUnnamed; }
         public int reasoningChars() { return reasoningChars; }
         public boolean reasoningDetected() { return reasoningDetected; }

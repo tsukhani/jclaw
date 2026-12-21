@@ -76,9 +76,32 @@ export interface MessageUsage {
   /** JF-1269: the OpenRouter hosts whose prices reproduce this turn's upstream costs, as "Name (tag)". */
   servedBy?: string[]
   /** JF-1269: the matched host's prices per million tokens, which the estimate uses over the listed ones. */
-  hostPrices?: { promptPrice: number, completionPrice: number, cachedReadPrice?: number, cacheWritePrice?: number }
+  hostPrices?: HostPrices
+  /**
+   * JF-1298: a turn whose calls OpenRouter served through several providers, each provider's part priced at the host
+   * its costs matched; the estimate is their sum. Such a turn records no `servedBy` or `hostPrices`.
+   */
+  hostGroups?: HostGroup[]
   /** JCLAW-1222: why the model router picked this turn's model. Absent for a turn not on the router. */
   route?: MessageRoute
+}
+
+export interface HostPrices {
+  promptPrice: number
+  completionPrice: number
+  cachedReadPrice?: number
+  cacheWritePrice?: number
+}
+
+/** The tokens one provider served in a split turn, and its matched hosts as "Name (tag)". */
+export interface HostGroup {
+  provider: string
+  servedBy: string[]
+  prompt: number
+  cached: number
+  cacheCreation: number
+  completion: number
+  hostPrices: HostPrices
 }
 
 /**
@@ -115,17 +138,32 @@ export interface UsageCostBreakdown {
 }
 
 /**
- * Compute the billable cost of a single turn. Returns null when no pricing info is
- * available at all (both promptPrice and completionPrice absent) — the caller should
- * suppress the cost label in that case.
+ * Compute the billable cost of a single turn: at the matched host's prices when the turn records `hostPrices`, as the
+ * sum of its parts at their hosts' prices when it records `hostGroups`, and at the listed prices otherwise. Returns null
+ * when none of the prices that apply charges anything — the caller should suppress the cost label in that case.
  */
 export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdown | null {
+  const groups = usage.hostGroups ?? []
+  if (groups.length > 0) {
+    if (!groups.some(g => g.hostPrices.promptPrice || g.hostPrices.completionPrice)) return null
+    return sumOfParts(groups)
+  }
   const prices = usage.hostPrices ?? usage
   if (!prices.promptPrice && !prices.completionPrice) return null
+  return breakdownAt(usage, prices)
+}
 
-  const prompt = usage.prompt || 0
-  const cacheReadTokens = usage.cached || 0
-  const cacheWriteTokens = usage.cacheCreation || 0
+interface TokenCounts {
+  prompt: number
+  cached: number
+  cacheCreation?: number
+  completion: number
+}
+
+function breakdownAt(tokens: TokenCounts, prices: Partial<HostPrices>): UsageCostBreakdown {
+  const prompt = tokens.prompt || 0
+  const cacheReadTokens = tokens.cached || 0
+  const cacheWriteTokens = tokens.cacheCreation || 0
   const uncachedInputTokens = Math.max(0, prompt - cacheReadTokens - cacheWriteTokens)
 
   const effectivePromptPrice = prices.promptPrice || 0
@@ -142,7 +180,7 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
   const uncachedInputCost = (uncachedInputTokens / 1_000_000) * effectivePromptPrice
   const cacheReadCost = (cacheReadTokens / 1_000_000) * effectiveCachedReadPrice
   const cacheWriteCost = (cacheWriteTokens / 1_000_000) * effectiveCacheWritePrice
-  const outputCost = (usage.completion / 1_000_000) * effectiveCompletionPrice
+  const outputCost = (tokens.completion / 1_000_000) * effectiveCompletionPrice
   const total = uncachedInputCost + cacheReadCost + cacheWriteCost + outputCost
 
   return {
@@ -161,24 +199,57 @@ export function computeUsageCostBreakdown(usage: MessageUsage): UsageCostBreakdo
   }
 }
 
+/** A split turn's parts added up, each price the parts' prices weighted by the tokens it applies to. */
+function sumOfParts(groups: HostGroup[]): UsageCostBreakdown {
+  const parts = groups.map(g => ({ completion: g.completion, ...breakdownAt(g, g.hostPrices) }))
+  type Part = typeof parts[number]
+  const sum = (field: (p: Part) => number) => parts.reduce((total, p) => total + field(p), 0)
+  const average = (price: (p: Part) => number, weight: (p: Part) => number) => {
+    const weights = sum(weight)
+    return weights > 0 ? sum(p => price(p) * weight(p)) / weights : sum(price) / parts.length
+  }
+  return {
+    uncachedInputTokens: sum(p => p.uncachedInputTokens),
+    cacheReadTokens: sum(p => p.cacheReadTokens),
+    cacheWriteTokens: sum(p => p.cacheWriteTokens),
+    uncachedInputCost: sum(p => p.uncachedInputCost),
+    cacheReadCost: sum(p => p.cacheReadCost),
+    cacheWriteCost: sum(p => p.cacheWriteCost),
+    outputCost: sum(p => p.outputCost),
+    total: sum(p => p.total),
+    // Weighted by every input token, so the conversation page's re-pricing of the whole prompt at it stays exact.
+    effectivePromptPrice: average(p => p.effectivePromptPrice, p => p.uncachedInputTokens + p.cacheReadTokens + p.cacheWriteTokens),
+    effectiveCachedReadPrice: average(p => p.effectiveCachedReadPrice, p => p.cacheReadTokens),
+    effectiveCacheWritePrice: average(p => p.effectiveCacheWritePrice, p => p.cacheWriteTokens),
+    effectiveCompletionPrice: average(p => p.effectiveCompletionPrice, p => p.completion),
+  }
+}
+
 /**
  * The host that served a turn and what its price came to against OpenRouter's listed one (JF-1269), as
- * "Served by Together (together), 6.9× the listed price"; null when the turn records no host.
+ * "Served by Together (together), 6.9× the listed price"; null when the turn records no host. A split turn names each
+ * provider's host, as "Served by Cohere (cohere/fp8) and Relace (relace), 1.2× the listed price" (JF-1298).
  */
 export function servedByLine(usage: MessageUsage): string | null {
-  const hosts = usage.servedBy ?? []
-  if (hosts.length === 0 || !usage.hostPrices) return null
-  const named = namedHosts(hosts)
+  const named = servingHosts(usage)
+  if (named === null) return null
   const atHost = computeUsageCostBreakdown(usage)?.total
-  const listed = computeUsageCostBreakdown({ ...usage, hostPrices: undefined })?.total
+  const listed = computeUsageCostBreakdown({ ...usage, hostPrices: undefined, hostGroups: undefined })?.total
   if (atHost == null || listed == null || listed <= 0) return `Served by ${named}`
   const ratio = atHost / listed
   const comparison = Math.abs(ratio - 1) < 0.05 ? 'at the listed price' : `${ratio.toFixed(1)}× the listed price`
   return `Served by ${named}, ${comparison}`
 }
 
-function namedHosts(hosts: string[]) {
-  if (hosts.length === 1) return hosts[0]
+function servingHosts(usage: MessageUsage): string | null {
+  const groups = usage.hostGroups ?? []
+  if (groups.length > 0) return listNames(groups.map(g => namedHosts(g.servedBy)))
+  const hosts = usage.servedBy ?? []
+  return hosts.length > 0 && usage.hostPrices ? namedHosts(hosts) : null
+}
+
+function namedHosts(hosts: string[]): string {
+  if (hosts.length <= 1) return hosts[0] ?? ''
   if (hosts.length <= 3) return `${hosts.slice(0, -1).join(', ')} or ${hosts.at(-1)}`
   return `${hosts.slice(0, 2).join(', ')} or ${hosts.length - 2} other hosts at the same price`
 }
@@ -886,10 +957,18 @@ export function formatStatCurrency(amount: number): string {
   return dollars % 1 === 0 ? `$${dollars.toFixed(0)}` : `$${dollars.toFixed(2)}`
 }
 
-/** Tooltip breakdown showing each billing category separately. */
+/** Tooltip breakdown showing each billing category separately; a split turn's, one line per provider's part, led by its hosts. */
 export function formatUsageCostTooltip(usage: MessageUsage): string {
   const b = computeUsageCostBreakdown(usage)
   if (b === null) return ''
+  const groups = usage.hostGroups ?? []
+  if (groups.length === 0) return costCategories(b, usage.completion)
+  return groups
+    .map(g => `${namedHosts(g.servedBy)}: ${costCategories(breakdownAt(g, g.hostPrices), g.completion)}`)
+    .join('\n')
+}
+
+function costCategories(b: UsageCostBreakdown, completion: number): string {
   const parts: string[] = []
   if (b.uncachedInputTokens > 0) {
     parts.push(
@@ -906,9 +985,9 @@ export function formatUsageCostTooltip(usage: MessageUsage): string {
       `Cache write: $${b.cacheWriteCost.toFixed(6)} (${b.cacheWriteTokens.toLocaleString()} × $${b.effectiveCacheWritePrice.toFixed(4)}/M)`,
     )
   }
-  if (usage.completion > 0) {
+  if (completion > 0) {
     parts.push(
-      `Output: $${b.outputCost.toFixed(6)} (${usage.completion.toLocaleString()} × $${b.effectiveCompletionPrice}/M)`,
+      `Output: $${b.outputCost.toFixed(6)} (${completion.toLocaleString()} × $${b.effectiveCompletionPrice}/M)`,
     )
   }
   return parts.join(' · ')

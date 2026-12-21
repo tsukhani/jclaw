@@ -11,6 +11,8 @@ import play.test.UnitTest;
 import services.OpenRouterHosts;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /** JF-1269: a turn's usage names the OpenRouter host its upstream costs came from, and records that host's prices. */
@@ -36,8 +38,17 @@ class UsageServingHostTest extends UnitTest {
                "input_cache_read":"0.000000002"}}
             ]}}""";
 
+    /** A provider that prices cache writes apart from input, beside one that lists no cache-write price. */
+    private static final String CACHE_WRITING_AND_COHERE = """
+            {"data":{"id":"vendor/model","endpoints":[
+              {"provider_name":"Anthropic","tag":"anthropic","pricing":{"prompt":"0.000003","completion":"0.000015",
+               "input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+              {"provider_name":"Cohere","tag":"cohere/fp8","pricing":{"prompt":"0.0000001","completion":"0.0000005",
+               "input_cache_read":"0.0000000025"}}
+            ]}}""";
+
     @Test
-    void aTurnWhoseCallsNameTwoProvidersRecordsNoHostEvenWhenItsSummedCostsFitOne() throws Exception {
+    void aTurnWhoseCallsNameTwoProvidersRecordsEachProvidersHostBesideItsOwnTokensAndNoTurnWideHost() throws Exception {
         try (var server = new MockWebServer()) {
             server.start();
             server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
@@ -45,11 +56,171 @@ class UsageServingHostTest extends UnitTest {
             try {
                 OpenRouterHosts.fetch(provider, "vendor/model");
                 // Cohere writes 20 tokens and Relace 2,000: the sum, 2,020 for $0.00081, is within 0.5% of Relace's
-                // $0.40 per M, so the costs alone name Relace.
+                // $0.40 per M, so the summed costs alone would name Relace for the whole turn.
                 var usage = usage(provider,
                         round(10_000, 20, 0.001, 0.00001, "Cohere"),
                         round(20_000, 2_000, 0.002, 0.0008, "Relace"));
 
+                assertFalse(usage.has("servedBy"), usage.toString());
+                assertFalse(usage.has("hostPrices"), usage.toString());
+                assertEquals(JsonParser.parseString("[\"Cohere\",\"Relace\"]"), usage.get("servingProviders"));
+                var prices = removePrices(usage);
+                assertEquals(JsonParser.parseString("""
+                        [{"provider":"Cohere","servedBy":["Cohere (cohere/fp8)"],"prompt":10000,"cached":0,
+                          "cacheCreation":0,"completion":20},
+                         {"provider":"Relace","servedBy":["Relace (relace)"],"prompt":20000,"cached":0,
+                          "cacheCreation":0,"completion":2000}]"""), usage.get("hostGroups"));
+                assertPrices(prices.get(0), 0.1, 0.5, 0.0025, 0.1);
+                assertPrices(prices.get(1), 0.1, 0.4, 0.002, 0.1);
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aProvidersCallsAddUpInItsPartUnderTheSpellingItsFirstCallUsed() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Relace's two calls: 30,000 read, 10,000 of them from its cache at $0.002 per M, and 2,500 output.
+                var usage = usage(provider,
+                        round(20_000, 10_000, 2_000, 0.00102, 0.0008, "RELACE"),
+                        round(10_000, 20, 0.001, 0.00001, "Cohere"),
+                        round(10_000, 0, 500, 0.001, 0.0002, "relace"));
+
+                var prices = removePrices(usage);
+                assertEquals(JsonParser.parseString("""
+                        [{"provider":"RELACE","servedBy":["Relace (relace)"],"prompt":30000,"cached":10000,
+                          "cacheCreation":0,"completion":2500},
+                         {"provider":"Cohere","servedBy":["Cohere (cohere/fp8)"],"prompt":10000,"cached":0,
+                          "cacheCreation":0,"completion":20}]"""), usage.get("hostGroups"));
+                assertPrices(prices.get(0), 0.1, 0.4, 0.002, 0.1);
+                assertEquals(JsonParser.parseString("[\"RELACE\",\"Cohere\"]"), usage.get("servingProviders"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aSplitPartsCacheWritesAddUpAcrossItsCallsAndArePricedAtItsHostsCacheWritePrice() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, CACHE_WRITING_AND_COHERE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Anthropic's calls: 12,000 uncached at $3, 4,000 cache reads at $0.30 and 6,000 cache writes at $3.75
+                // per M, $0.0597, and 300 output at $15 per M, $0.0045.
+                var usage = usage(provider,
+                        round(10_000, 0, 4_000, 100, 0.033, 0.0015, "Anthropic"),
+                        round(10_000, 20, 0.001, 0.00001, "Cohere"),
+                        round(12_000, 4_000, 2_000, 200, 0.0267, 0.003, "Anthropic"));
+
+                var prices = removePrices(usage);
+                assertEquals(JsonParser.parseString("""
+                        [{"provider":"Anthropic","servedBy":["Anthropic (anthropic)"],"prompt":22000,"cached":4000,
+                          "cacheCreation":6000,"completion":300},
+                         {"provider":"Cohere","servedBy":["Cohere (cohere/fp8)"],"prompt":10000,"cached":0,
+                          "cacheCreation":0,"completion":20}]"""), usage.get("hostGroups"));
+                assertPrices(prices.get(0), 3, 15, 0.3, 3.75);
+                assertPrices(prices.get(1), 0.1, 0.5, 0.0025, 0.1);
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aSplitTurnsPartIsMatchedOnlyAmongItsOwnProvidersHosts() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Cohere's call wrote nothing, and both providers read at $0.10 per M, so the whole list fits both.
+                var usage = usage(provider,
+                        round(10_000, 0, 0.001, 0, "Cohere"),
+                        round(20_000, 2_000, 0.002, 0.0008, "Relace"));
+
+                removePrices(usage);
+                var groups = usage.getAsJsonArray("hostGroups");
+                assertEquals(JsonParser.parseString("[\"Cohere (cohere/fp8)\"]"),
+                        groups.get(0).getAsJsonObject().get("servedBy"));
+                assertEquals(JsonParser.parseString("[\"Relace (relace)\"]"),
+                        groups.get(1).getAsJsonObject().get("servedBy"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aSplitTurnOneOfWhosePartsFitsNoneOfItsProvidersHostsRecordsNoHost() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Cohere's call billed three times Cohere's listed input price.
+                var usage = usage(provider,
+                        round(10_000, 20, 0.003, 0.00001, "Cohere"),
+                        round(20_000, 2_000, 0.002, 0.0008, "Relace"));
+
+                assertFalse(usage.has("hostGroups"), usage.toString());
+                assertFalse(usage.has("servedBy"), usage.toString());
+                assertFalse(usage.has("hostPrices"), usage.toString());
+                assertEquals(JsonParser.parseString("[\"Cohere\",\"Relace\"]"), usage.get("servingProviders"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aSplitTurnNamingAProviderTheHostListLacksRecordsNoHostRatherThanMatchingTheWholeList() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Nowhere's call is billed at Relace's prices, so the whole list would name Relace for it.
+                var usage = usage(provider,
+                        round(10_000, 20, 0.001, 0.000008, "Nowhere"),
+                        round(20_000, 2_000, 0.002, 0.0008, "Relace"));
+
+                assertFalse(usage.has("hostGroups"), usage.toString());
+                assertFalse(usage.has("servedBy"), usage.toString());
+                assertFalse(usage.has("hostPrices"), usage.toString());
+                assertEquals(JsonParser.parseString("[\"Nowhere\",\"Relace\"]"), usage.get("servingProviders"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aSplitTurnWithACallThatNamedNoProviderRecordsNoHost() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, COHERE_AND_RELACE));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+
+                var usage = usage(provider,
+                        round(10_000, 20, 0.001, 0.00001, "Cohere"),
+                        round(20_000, 2_000, 0.002, 0.0008, "Relace"),
+                        round(20_000, 2_000, 0.002, 0.0008, null));
+
+                assertFalse(usage.has("hostGroups"), usage.toString());
                 assertFalse(usage.has("servedBy"), usage.toString());
                 assertFalse(usage.has("hostPrices"), usage.toString());
                 assertEquals(JsonParser.parseString("[\"Cohere\",\"Relace\"]"), usage.get("servingProviders"));
@@ -96,6 +267,7 @@ class UsageServingHostTest extends UnitTest {
                 assertEquals(JsonParser.parseString("[\"Together (together)\"]"), usage.get("servedBy"));
                 assertEquals(0.24, usage.getAsJsonObject("hostPrices").get("promptPrice").getAsDouble(), 1e-12);
                 assertEquals(JsonParser.parseString("[\"together\"]"), usage.get("servingProviders"));
+                assertFalse(usage.has("hostGroups"), usage.toString());
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }
@@ -117,6 +289,7 @@ class UsageServingHostTest extends UnitTest {
 
                 assertFalse(usage.has("servedBy"), usage.toString());
                 assertFalse(usage.has("hostPrices"), usage.toString());
+                assertFalse(usage.has("hostGroups"), usage.toString());
                 assertEquals(JsonParser.parseString("[\"Together\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
@@ -295,10 +468,40 @@ class UsageServingHostTest extends UnitTest {
 
     private static Usage round(int prompt, int completion, double promptCost, double completionCost,
                                @Nullable String servedBy) {
-        return new Usage(prompt, completion, prompt + completion, 0, 0, 0, promptCost + completionCost,
+        return round(prompt, 0, completion, promptCost, completionCost, servedBy);
+    }
+
+    private static Usage round(int prompt, int cached, int completion, double promptCost, double completionCost,
+                               @Nullable String servedBy) {
+        return round(prompt, cached, 0, completion, promptCost, completionCost, servedBy);
+    }
+
+    private static Usage round(int prompt, int cached, int cacheCreation, int completion, double promptCost,
+                               double completionCost, @Nullable String servedBy) {
+        return new Usage(prompt, completion, prompt + completion, 0, cached, cacheCreation, promptCost + completionCost,
                 new ProviderMetrics(Map.of(
                         "cost_details.upstream_inference_prompt_cost", promptCost,
                         "cost_details.upstream_inference_completions_cost", completionCost)), servedBy);
+    }
+
+    /** Takes each host group's prices out of {@code usage}, so its tokens and names compare exactly. */
+    private static List<JsonObject> removePrices(JsonObject usage) {
+        assertTrue(usage.has("hostGroups"), usage.toString());
+        var prices = new ArrayList<JsonObject>();
+        for (var group : usage.getAsJsonArray("hostGroups")) {
+            prices.add(group.getAsJsonObject().remove("hostPrices").getAsJsonObject());
+        }
+        return prices;
+    }
+
+    private static void assertPrices(JsonObject prices, double prompt, double completion, double cachedRead,
+                                     double cacheWrite) {
+        assertEquals(java.util.Set.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice"),
+                prices.keySet());
+        assertEquals(prompt, prices.get("promptPrice").getAsDouble(), 1e-12);
+        assertEquals(completion, prices.get("completionPrice").getAsDouble(), 1e-12);
+        assertEquals(cachedRead, prices.get("cachedReadPrice").getAsDouble(), 1e-12);
+        assertEquals(cacheWrite, prices.get("cacheWritePrice").getAsDouble(), 1e-12);
     }
 
     private static JsonObject usage(String provider, Usage... rounds) {

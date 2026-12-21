@@ -12,9 +12,11 @@ import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import services.OpenRouterHosts;
+import services.OpenRouterHosts.Host;
 import services.SessionCompactor;
 
 import java.time.Duration;
+import java.util.List;
 
 import static utils.GsonHolder.GSON;
 
@@ -290,23 +292,29 @@ public final class UsageMetricsBuilder {
      * cached yet starts its fetch, and this turn keeps the listed price.
      *
      * <p>JF-1297: summed costs can fit one host when the calls ran on two that charge alike, so the providers the
-     * responses named ({@code servingProviders}) decide first. Calls naming two, or one beside a call that named
-     * none, record no host. Calls naming one are matched among that provider's hosts only, and record none when none
-     * of them fits. A name no listed host carries is matched against the whole list, as a turn naming none is, since
-     * the response's spelling is OpenRouter's.
+     * responses named ({@code servingProviders}) decide first. A call that named none beside one that named a provider
+     * records no host. Calls naming one are matched among that provider's hosts only, and record none when none of
+     * them fits. In a turn naming one provider, a name no listed host carries is matched against the whole list, as a
+     * turn naming none is, since the response's spelling is OpenRouter's.
+     *
+     * <p>JF-1298: calls naming several providers are priced per provider ({@link #addHostGroups}), never as a whole,
+     * since a turn-wide {@code hostPrices} would price every call at one host. Each part is matched only among its own
+     * provider's hosts, with no fallback, since the whole list holds the other parts' hosts too.
      */
     private static void addServingHost(JsonObject usageMap, LlmProvider.TurnUsage turnUsage) {
-        var named = turnUsage.servingProviders();
-        if (!named.isEmpty()) {
+        var parts = turnUsage.providerParts();
+        if (!parts.isEmpty()) {
             var names = new JsonArray();
-            named.forEach(names::add);
+            turnUsage.servingProviders().forEach(names::add);
             usageMap.add("servingProviders", names);
         }
         if (!(usageMap.get("modelProvider") instanceof JsonPrimitive providerValue)
                 || !(usageMap.get("modelId") instanceof JsonPrimitive modelValue)
                 || !(usageMap.get("providerMetrics") instanceof JsonObject metrics)
-                || !(metrics.get("cost_details.upstream_inference_prompt_cost") instanceof JsonPrimitive promptCost)
-                || !(metrics.get("cost_details.upstream_inference_completions_cost") instanceof JsonPrimitive replyCost)) {
+                || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_PROMPT_COST)
+                        instanceof JsonPrimitive promptCost)
+                || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_COMPLETION_COST)
+                        instanceof JsonPrimitive replyCost)) {
             return;
         }
         var provider = providerValue.getAsString();
@@ -316,9 +324,13 @@ public final class UsageMetricsBuilder {
             if (OpenRouterHosts.listsHosts(provider)) OpenRouterHosts.warm(provider, modelId);
             return;
         }
-        if (!named.isEmpty() && (named.size() > 1 || turnUsage.someCallUnnamed())) return;
-        if (named.size() == 1) {
-            var theirs = hosts.stream().filter(host -> host.name().equalsIgnoreCase(named.getFirst())).toList();
+        if (!parts.isEmpty() && turnUsage.someCallUnnamed()) return;
+        if (parts.size() > 1) {
+            addHostGroups(usageMap, hosts, parts);
+            return;
+        }
+        if (parts.size() == 1) {
+            var theirs = hostsOf(hosts, parts.getFirst());
             if (!theirs.isEmpty()) hosts = theirs;
         }
         long prompt = usageMap.get("prompt").getAsLong();
@@ -327,16 +339,52 @@ public final class UsageMetricsBuilder {
         var matched = OpenRouterHosts.match(hosts, Math.max(0, prompt - cached - cacheWrite), cached, cacheWrite,
                 usageMap.get("completion").getAsLong(), promptCost.getAsDouble(), replyCost.getAsDouble());
         if (matched.isEmpty()) return;
+        usageMap.add("servedBy", labels(matched));
+        usageMap.add("hostPrices", prices(matched.getFirst()));
+    }
+
+    /**
+     * Each provider's part with the hosts its costs fit among that provider's own, as {@code hostGroups}; nothing when
+     * any part fits none, or names a provider the list lacks, so the turn keeps the listed price.
+     */
+    private static void addHostGroups(JsonObject usageMap, List<Host> hosts,
+                                      List<LlmProvider.TurnUsage.ProviderPart> parts) {
+        var groups = new JsonArray();
+        for (LlmProvider.TurnUsage.ProviderPart part : parts) {
+            var matched = OpenRouterHosts.match(hostsOf(hosts, part),
+                    Math.max(0, part.prompt() - part.cached() - part.cacheCreation()), part.cached(),
+                    part.cacheCreation(), part.completion(), part.upstreamPromptCost(), part.upstreamCompletionCost());
+            if (matched.isEmpty()) return;
+            var group = new JsonObject();
+            group.addProperty("provider", part.provider());
+            group.add("servedBy", labels(matched));
+            group.addProperty("prompt", part.prompt());
+            group.addProperty("cached", part.cached());
+            group.addProperty("cacheCreation", part.cacheCreation());
+            group.addProperty("completion", part.completion());
+            group.add("hostPrices", prices(matched.getFirst()));
+            groups.add(group);
+        }
+        usageMap.add("hostGroups", groups);
+    }
+
+    private static List<Host> hostsOf(List<Host> hosts, LlmProvider.TurnUsage.ProviderPart part) {
+        return hosts.stream().filter(host -> host.name().equalsIgnoreCase(part.provider())).toList();
+    }
+
+    private static JsonArray labels(List<Host> hosts) {
         var names = new JsonArray();
-        matched.forEach(host -> names.add(host.label()));
-        usageMap.add("servedBy", names);
-        var host = matched.getFirst();
+        hosts.forEach(host -> names.add(host.label()));
+        return names;
+    }
+
+    private static JsonObject prices(Host host) {
         var prices = new JsonObject();
         prices.addProperty("promptPrice", host.promptPrice());
         prices.addProperty("completionPrice", host.completionPrice());
         prices.addProperty("cachedReadPrice", host.effectiveCachedReadPrice());
         prices.addProperty("cacheWritePrice", host.effectiveCacheWritePrice());
-        usageMap.add("hostPrices", prices);
+        return prices;
     }
 
     /**

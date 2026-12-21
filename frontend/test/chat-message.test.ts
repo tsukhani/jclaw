@@ -3,7 +3,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import type { Message } from '~/types/api'
-import type { MessageUsage } from '~/utils/usage-cost'
+import type { HostGroup, MessageUsage } from '~/utils/usage-cost'
 import { renderMarkdownStreaming } from '~/utils/chat-markdown'
 import { loadPopoverContent } from './popover-content'
 
@@ -611,14 +611,36 @@ describe('ChatMessage usage card', () => {
     c.unmount()
   })
 
+  const servedBy = () => document.body.querySelector('[data-testid="usage-card"] [data-testid="served-by"]')?.textContent?.trim()
+  const costTip = () => [...document.body.querySelectorAll('[data-testid="usage-card"] dl > div')]
+    .find(row => row.querySelector('dt')?.textContent?.trim() === 'Cost')?.getAttribute('title')
+
   it('names the OpenRouter host that served a turn priced at it, which shows no chip (JF-1269)', async () => {
     const { c, rows } = await openCard(43, { ...listed, costUsd: 0.24, servedBy: ['Together (together)'],
       hostPrices: { promptPrice: 0.24, completionPrice: 0, cachedReadPrice: 0.0048, cacheWritePrice: 0.24 } })
 
     expect(rows.Cost).toBe('$0.2400')
     expect(chip()).toBeNull()
-    expect(document.body.querySelector('[data-testid="usage-card"] [data-testid="served-by"]')?.textContent?.trim())
-      .toBe('Served by Together (together), 2.4× the listed price')
+    expect(servedBy()).toBe('Served by Together (together), 2.4× the listed price')
+    expect(costTip()).toBe('Input: $0.240000 (1,000,000 × $0.24/M) · Output: $0.000000 (300 × $0/M)')
+    c.unmount()
+  })
+
+  it('prices a turn OpenRouter split across providers as the sum of its parts at their hosts, and names every host (JF-1298)', async () => {
+    const hostGroups: HostGroup[] = [
+      { provider: 'Cohere', servedBy: ['Cohere (cohere/fp8)'], prompt: 500_000, cached: 0, cacheCreation: 0, completion: 100,
+        hostPrices: { promptPrice: 0.1, completionPrice: 0.5, cachedReadPrice: 0.0025, cacheWritePrice: 0.1 } },
+      { provider: 'Relace', servedBy: ['Relace (relace)'], prompt: 500_000, cached: 0, cacheCreation: 0, completion: 200,
+        hostPrices: { promptPrice: 0.14, completionPrice: 0.4, cachedReadPrice: 0.002, cacheWritePrice: 0.14 } },
+    ]
+    // $0.05 + $0.00005 at Cohere and $0.07 + $0.00008 at Relace, against $0.10 at the listed price.
+    const { c, rows } = await openCard(49, { ...listed, hostGroups })
+
+    expect(rows.Cost).toBe('$0.1201')
+    expect(chip()).toBeNull()
+    expect(servedBy()).toBe('Served by Cohere (cohere/fp8) and Relace (relace), 1.2× the listed price')
+    expect(costTip()).toBe('Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M) · Output: $0.000050 (100 × $0.5/M)\n'
+      + 'Relace (relace): Input: $0.070000 (500,000 × $0.14/M) · Output: $0.000080 (200 × $0.4/M)')
     c.unmount()
   })
 
