@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
@@ -98,12 +99,17 @@ final class SkillKeyFinder {
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
             + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+')|[=\"'])*+)?+>");
-    private static final Pattern ATTRIBUTE = Pattern.compile(
-            "([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+(?:\"([^\"]*+)\"|'([^']*+)')");
+    /** An attribute, its value in quotes or in the escaped quotes of a script's string, as Java's {@code \"} are. */
+    private static final Pattern ATTRIBUTE = Pattern.compile("([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+"
+            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"([^\"\\\\]*+)\\\\\"|\\\\'([^'\\\\]*+)\\\\')");
     private static final String KEY = "key";
     private static final String NAME = "name";
     private static final String VALUE = "value";
-    private static final String PROPERTY = "property";
+    /**
+     * The elements whose text a {@code name} attribute names as a value, not a label: a {@code <property>}, as
+     * Hibernate's and Log4j's are, and Jetty's {@code <Set>}, {@code <Arg>} and {@code <Put>}.
+     */
+    private static final Set<String> VALUE_ELEMENTS = Set.of("property", "set", "arg", "put");
     /** A web form's controls, whose value is mostly a button's label, as a reset_password button's Reset is. */
     private static final Set<String> FORM_CONTROLS = Set.of("input", "button");
     /**
@@ -356,7 +362,7 @@ final class SkillKeyFinder {
      * says.
      */
     private static List<Span> withElements(String text, List<Span> masked, Source source) {
-        if (!text.contains("</") && !text.contains("/>")) return masked;
+        if (text.indexOf('<') < 0) return masked;
         List<Span> out = null;
         var credential = new HashMap<String, Boolean>();
         var ends = new Ends(text);
@@ -393,8 +399,8 @@ final class SkillKeyFinder {
 
     /**
      * A value an XML start tag names, and the name it gives it. {@code attribute}: the value is a {@code value}
-     * attribute's. {@code label}: it is a form control's, or the text of an element other than a {@code <property>}
-     * that a {@code name} attribute names, a value only when it reads as a key.
+     * attribute's. {@code label}: it is a form control's, or the text of an element other than one of
+     * {@link #VALUE_ELEMENTS} that a {@code name} attribute names, a value only when it reads as a key.
      */
     private record Named(String name, Span run, boolean attribute, boolean label) {}
 
@@ -405,8 +411,9 @@ final class SkillKeyFinder {
      * {@code name} attribute names the {@code value} attribute's text, as Spring's
      * {@code <property name="password" value="…"/>} and .NET's {@code <add key="ApiKey" value="…"/>} do; with no
      * {@code value} attribute a {@code key} names its element's text, as a Properties file's
-     * {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s, as Hibernate's does. Any
-     * other element's name names a resource whose text is mostly a label, as Android's
+     * {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s, as Hibernate's does, or
+     * Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name names a resource whose
+     * text is mostly a label, as Android's
      * {@code <string name="prompt_password">Password</string>} is, though it may hold a key, as
      * {@code <string name="maps_api_key">} can.
      */
@@ -428,7 +435,8 @@ final class SkillKeyFinder {
             return attributeValue(text, value, name, FORM_CONTROLS.contains(local.toLowerCase(Locale.ROOT)));
         }
         var run = elementText(text, tag.end(), tag.group(1), ends);
-        return run == null ? null : new Named(name, run, false, by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY));
+        if (run == null) return null;
+        return new Named(name, run, false, by.equals(NAME) && !VALUE_ELEMENTS.contains(local.toLowerCase(Locale.ROOT)));
     }
 
     private static @Nullable Named attributeValue(String text, Span value, String name, boolean label) {
@@ -453,7 +461,7 @@ final class SkillKeyFinder {
         while (a.find()) {
             var qualified = a.group(1);
             var attribute = qualified.substring(qualified.lastIndexOf(':') + 1).toLowerCase(Locale.ROOT);
-            int group = a.start(2) >= 0 ? 2 : 3;
+            int group = IntStream.rangeClosed(2, a.groupCount()).filter(g -> a.start(g) >= 0).findFirst().orElseThrow();
             if (attribute.equals(KEY) || attribute.equals(NAME) || attribute.equals(VALUE)) {
                 out.putIfAbsent(attribute, new Span(a.start(group), a.end(group)));
             }

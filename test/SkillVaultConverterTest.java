@@ -2036,6 +2036,143 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * The text an {@code <entry key>}, a {@code <prop key>} or a {@code <property name>} names for a credential, and
+     * the {@code value} attribute beside such a name, is a value whatever its words, as an element's own name makes
+     * its text one in an XML file: a passphrase of plain words is replaced, and a bare word, which no key is, gets a
+     * check. A Java message bundle of Properties entries in a translations folder, named for its locale, reads as a
+     * translation, so its label stays and a check names it.
+     */
+    @Test
+    void aValueAnAttributeNamesIsAValueWhateverItsWords() throws Exception {
+        var config = "<appSettings>\n  <add key=\"ApiKey\" value=\"%s\"/>\n</appSettings>\n";
+        var properties = "<properties>\n<entry key=\"db.password\">%s</entry>\n</properties>\n";
+        var beans = "<beans>\n  <property name=\"password\" value=\"%s\"/>\n</beans>\n";
+        var hibernate = "<session-factory>\n  <property name=\"hibernate.connection.password\">%s</property>\n"
+                + "</session-factory>\n";
+        var props = "<props>\n  <prop key=\"mail.smtp.password\">%s</prop>\n</props>\n";
+        var bundle = "<properties>\n<entry key=\"error.password\">Mot de passe incorrect</entry>\n</properties>\n";
+        var legacy = "<properties>\n<entry key=\"smtp.password\">correcthorsebatterystaple</entry>\n</properties>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/app.config", config.formatted("correct-horse-battery-config"),
+                "tools/app.xml", properties.formatted("correct horse battery entry"),
+                "tools/beans.xml", beans.formatted("correct horse battery spring"),
+                "tools/hibernate.cfg.xml", hibernate.formatted("correct horse battery hibernate"),
+                "tools/i18n/messages_fr.xml", bundle,
+                "tools/legacy.xml", legacy,
+                "tools/mail.xml", props.formatted("correct-horse-battery-prop"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/app.config (line 2)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/app.xml (line 2)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.xml (line 2)"),
+                new Declared("HIBERNATE_CONNECTION_PASSWORD", SECRET, "tools/hibernate.cfg.xml (line 2)"),
+                new Declared("MAIL_SMTP_PASSWORD", SECRET, "tools/mail.xml (line 2)")), c.declared());
+        assertEquals(List.of(
+                Check.warning("tools/i18n/messages_fr.xml looks like it holds a value JClaw did not replace: check it."),
+                Check.warning("tools/legacy.xml looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/app.config (line 2)\n"
+                + "DB_PASSWORD=   # From tools/app.xml (line 2)\n"
+                + "PASSWORD=   # From tools/beans.xml (line 2)\n"
+                + "HIBERNATE_CONNECTION_PASSWORD=   # From tools/hibernate.cfg.xml (line 2)\n"
+                + "MAIL_SMTP_PASSWORD=   # From tools/mail.xml (line 2)\n```\n",
+                "tools/app.config", config.formatted("$API_KEY"),
+                "tools/app.xml", properties.formatted("$DB_PASSWORD"),
+                "tools/beans.xml", beans.formatted("$PASSWORD"),
+                "tools/hibernate.cfg.xml", hibernate.formatted("$HIBERNATE_CONNECTION_PASSWORD"),
+                "tools/i18n/messages_fr.xml", bundle,
+                "tools/legacy.xml", legacy,
+                "tools/mail.xml", props.formatted("$MAIL_SMTP_PASSWORD")), written(converted));
+    }
+
+    /**
+     * Jetty's XML sets a value by a {@code name} attribute on {@code <Set>}, {@code <Arg>} and {@code <Put>}, as
+     * Hibernate's does on {@code <property>}: their text is a value whatever its words, not a label.
+     */
+    @Test
+    void jettysSetArgAndPutNameTheirTextAsAPropertyDoes() throws Exception {
+        var jetty = "<Configure id=\"Server\" class=\"org.eclipse.jetty.server.Server\">\n"
+                + "  <New id=\"sslContextFactory\" class=\"org.eclipse.jetty.util.ssl.SslContextFactory$Server\">\n"
+                + "    <Set name=\"KeyStorePath\">etc/keystore.p12</Set>\n"
+                + "    <Set name=\"KeyStorePassword\">%s</Set>\n  </New>\n"
+                + "  <New id=\"mail\" class=\"com.example.MailSender\">\n    <Arg name=\"user\">app</Arg>\n"
+                + "    <Arg name=\"password\">%s</Arg>\n  </New>\n"
+                + "  <New id=\"tokens\" class=\"java.util.HashMap\">\n    <Put name=\"apiToken\">%s</Put>\n  </New>\n"
+                + "</Configure>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/jetty-ssl.xml",
+                jetty.formatted("correct horse keystore", "correct-horse-mail", "correct horse token"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("KEY_STORE_PASSWORD", SECRET, "tools/jetty-ssl.xml (line 4)"),
+                new Declared("PASSWORD", SECRET, "tools/jetty-ssl.xml (line 8)"),
+                new Declared("API_TOKEN", SECRET, "tools/jetty-ssl.xml (line 11)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "KEY_STORE_PASSWORD=   # From tools/jetty-ssl.xml (line 4)\n"
+                + "PASSWORD=   # From tools/jetty-ssl.xml (line 8)\n"
+                + "API_TOKEN=   # From tools/jetty-ssl.xml (line 11)\n```\n",
+                "tools/jetty-ssl.xml", jetty.formatted("$KEY_STORE_PASSWORD", "$PASSWORD", "$API_TOKEN")),
+                written(converted));
+    }
+
+    /**
+     * A script's string that holds XML escapes the attributes' quotes, as Java's and JavaScript's do: such an
+     * attribute names a value as a plain one does, so a literal value is replaced, and code between two literals
+     * stays.
+     */
+    @Test
+    void anAttributeInEscapedQuotesNamesAValueAsAPlainOneDoes() throws Exception {
+        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n\n"
+                + "    static String body(String key) {\n"
+                + "        return \"<add key=\\\"ApiKey\\\" value=\\\"\" + key + \"\\\"/>\";\n    }\n}\n";
+        var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Client.java", java.formatted("Tr0ub4dor3java"),
+                "tools/beans.js", js.formatted("Tr0ub4dor3js"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/Client.java (line 2)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.js (line 1)")), c.declared());
+        assertEquals(List.of(Check.keysReplaced("tools/beans.js", List.of("PASSWORD"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/Client.java (line 2)\n"
+                + "PASSWORD=   # From tools/beans.js (line 1)\n```\n",
+                "tools/Client.java", java.formatted("$API_KEY"),
+                "tools/beans.js", js.formatted("$PASSWORD")), written(converted));
+    }
+
+    /**
+     * An attribute names a value in a file with no closing tag: an HTML fragment's {@code <input>}, a void element
+     * written with no {@code />}, and a {@code .config} holding one self-closing {@code <add/>}.
+     */
+    @Test
+    void anAttributeNamesAValueInAFileWithNoClosingTag() throws Exception {
+        var config = "<add key=\"ApiKey\" value=\"%s\"/>\n";
+        var fragment = "<input type=\"hidden\" name=\"api_token\" value=\"%s\">\n"
+                + "<input type=\"submit\" name=\"reset_password\" value=\"Reset\">\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.config", config.formatted("Tr0ub4dor3self"),
+                "tools/hidden.html", fragment.formatted("Tr0ub4dor3void"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/app.config (line 1)"),
+                new Declared("API_TOKEN", SECRET, "tools/hidden.html (line 1)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/app.config (line 1)\n"
+                + "API_TOKEN=   # From tools/hidden.html (line 1)\n```\n",
+                "tools/app.config", config.formatted("$API_KEY"),
+                "tools/hidden.html", fragment.formatted("$API_TOKEN")), written(converted));
+    }
+
+    /**
      * Several words are one value only in an XML file, which a .config, a .wsdl or a file opening with an XML
      * declaration is too, whatever its name: the same element in a text file with none is left as it is.
      */
