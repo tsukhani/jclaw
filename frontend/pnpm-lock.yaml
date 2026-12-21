@@ -214,7 +214,7 @@ importers:
         version: 2.1.1
       cronstrue:
         specifier: ^3.24.0
-        version: 3.67.0
+        version: 3.70.0
       dompurify:
         specifier: ^3.4.18
         version: 3.5.1
@@ -2857,8 +2857,8 @@ packages:
     resolution: {integrity: sha512-/fmHcoczPy5cMcmJ6ex7J7LAwb545V1dNmRrdDGP3hwStg/06IYP56YgBySCSdWGDz2PJYQyDukaR8b8R5o2HA==}
     engines: {node: '>=18.0'}
 
-  cronstrue@3.67.0:
-    resolution: {integrity: sha512-CiIfTGC0/MZTw8HRg7sKcsCcm8ao06Q3sAWJv+gPDygS2QTFpU5GQytm+mEzLNENuq686yOhi1IP1uaH275LpQ==}
+  cronstrue@3.70.0:
+    resolution: {integrity: sha512-CiV9/3LTXco7UBsKzB3aRuNRlrVUUwesmx1oNejPdYkFkqWbiRc3oElOKGlXMFk1qNwp0hWdudV31tb+BE/mbA==}
     hasBin: true
 
   cross-spawn@7.0.6:
@@ -8107,7 +8107,7 @@ snapshots:
 
   croner@11.0.1: {}
 
-  cronstrue@3.67.0: {}
+  cronstrue@3.70.0: {}
 
   cross-spawn@7.0.6:
     dependencies:
