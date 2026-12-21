@@ -1687,6 +1687,172 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * An attribute names a value as an element's own name does: a Properties file's {@code <entry key="db.password">}
+     * text, as {@code storeToXML} writes it, Spring's {@code <property name="password" value="…"/>}, its attributes in
+     * either quotes and either order, and .NET's {@code <add key="ApiKey" value="…"/>} are replaced in place. An entry
+     * or a property not named for a credential, a property reference and a name that only says something about a
+     * password, such as {@code passwordMaxAge}, hold none.
+     */
+    @Test
+    void aValueAnAttributeNamesForACredentialIsReplacedInPlace() throws Exception {
+        var config = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <appSettings>\n"
+                + "    <add key=\"ApiBaseUrl\" value=\"https://api.example.com/v2\"/>\n"
+                + "    <add key=\"ApiKey\" value=\"%s\"/>\n  </appSettings>\n</configuration>\n";
+        var properties = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n"
+                + "<!DOCTYPE properties SYSTEM \"http://java.sun.com/dtd/properties.dtd\">\n<properties>\n"
+                + "<comment>probe</comment>\n<entry key=\"db.url\">jdbc:postgresql://db.internal:5432/app</entry>\n"
+                + "<entry key=\"db.password\">%s</entry>\n<entry key=\"mail.password\">${MAIL_PASSWORD}</entry>\n"
+                + "<entry key=\"passwordMaxAge\">90</entry>\n</properties>\n";
+        var beans = "<beans>\n  <bean id=\"dataSource\" class=\"com.zaxxer.hikari.HikariDataSource\">\n"
+                + "    <property name=\"username\" value=\"app\"/>\n"
+                + "    <property name=\"password\" value=\"%s\"/>\n"
+                + "    <property name=\"maxPoolSize\" value=\"10\"/>\n"
+                + "    <property name=\"passwordMaxAge\" value=\"90\"/>\n  </bean>\n"
+                + "  <bean id=\"mail\">\n    <property value='%s' name='smtpPassword'/>\n"
+                + "    <property name=\"apiToken\" value=\"${mail.token}\"/>\n  </bean>\n</beans>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/app.config", config.formatted("Tr0ub4dor3net"),
+                "tools/app.xml", properties.formatted("Tr0ub4dor3props"),
+                "tools/beans.xml", beans.formatted("Tr0ub4dor3spring", "Tr0ub4dor3smtp"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/app.config (line 5)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/app.xml (line 6)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.xml (line 4)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/beans.xml (line 9)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.config", "keys-replaced", List.of("API_KEY"), null),
+                new ValueFile("tools/app.xml", "keys-replaced", List.of("DB_PASSWORD"), null),
+                new ValueFile("tools/beans.xml", "keys-replaced", List.of("PASSWORD", "SMTP_PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/app.config (line 5)\n"
+                + "DB_PASSWORD=   # From tools/app.xml (line 6)\n"
+                + "PASSWORD=   # From tools/beans.xml (line 4)\n"
+                + "SMTP_PASSWORD=   # From tools/beans.xml (line 9)\n```\n",
+                "tools/app.config", config.formatted("$API_KEY"),
+                "tools/app.xml", properties.formatted("$DB_PASSWORD"),
+                "tools/beans.xml", beans.formatted("$PASSWORD", "$SMTP_PASSWORD")), written(converted));
+    }
+
+    /**
+     * With no {@code value} attribute a {@code key} names its element's text, as Spring's {@code <prop>} gives it,
+     * but a {@code name} only a {@code <property>}'s, as Hibernate's and Log4j's configs give a password: any other
+     * element's name names a resource whose text is a label, as an Android string's is, so it stays with no check. A
+     * bare {@code token} key names a key only by its shape, as a {@code <token>} element does, and an empty or a
+     * blank value, or a tag with no value and no text, holds none.
+     */
+    @Test
+    void aNameAttributeNamesOnlyAPropertysTextSoAnAndroidStringStays() throws Exception {
+        var form = "<form>\n  <field name=\"password\" value=\"\"/>\n  <property name=\"apiKey\"/>\n"
+                + "  <input name=\"secret\" value=\"  \"/>\n</form>\n";
+        var hibernate = "<hibernate-configuration>\n  <session-factory>\n"
+                + "    <property name=\"hibernate.connection.username\">app</property>\n"
+                + "    <property name=\"hibernate.connection.password\">%s</property>\n"
+                + "  </session-factory>\n</hibernate-configuration>\n";
+        var log4j = "<Configuration>\n  <Properties>\n    <Property name=\"smtpPassword\">%s</Property>\n"
+                + "  </Properties>\n</Configuration>\n";
+        var mail = "<beans>\n  <bean id=\"mailSender\">\n    <property name=\"javaMailProperties\">\n      <props>\n"
+                + "        <prop key=\"mail.smtp.password\">%s</prop>\n      </props>\n    </property>\n  </bean>\n"
+                + "</beans>\n";
+        var strings = "<resources>\n  <string name=\"prompt_password\">Password</string>\n"
+                + "  <string name=\"invalid_password\">Password must be at least 8 characters</string>\n</resources>\n";
+        var session = "<entries>\n  <entry key=\"token\">said</entry>\n  <entry key=\"token\">%s</entry>\n</entries>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/form.xml", form,
+                "tools/hibernate.cfg.xml", hibernate.formatted("Tr0ub4dor3hib"),
+                "tools/log4j2.xml", log4j.formatted("Tr0ub4dor3log"),
+                "tools/mail.xml", mail.formatted("Tr0ub4dor3prop"),
+                "tools/res/values/strings.xml", strings,
+                "tools/session.xml", session.formatted("Tr0ub4dor3tk"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HIBERNATE_CONNECTION_PASSWORD", SECRET, "tools/hibernate.cfg.xml (line 4)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/log4j2.xml (line 3)"),
+                new Declared("MAIL_SMTP_PASSWORD", SECRET, "tools/mail.xml (line 5)"),
+                new Declared("TOKEN", SECRET, "tools/session.xml (line 3)")), c.declared());
+        assertEquals(List.of(
+                new ValueFile("tools/hibernate.cfg.xml", "keys-replaced", List.of("HIBERNATE_CONNECTION_PASSWORD"), null),
+                new ValueFile("tools/log4j2.xml", "keys-replaced", List.of("SMTP_PASSWORD"), null),
+                new ValueFile("tools/mail.xml", "keys-replaced", List.of("MAIL_SMTP_PASSWORD"), null),
+                new ValueFile("tools/session.xml", "keys-replaced", List.of("TOKEN"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HIBERNATE_CONNECTION_PASSWORD=   # From tools/hibernate.cfg.xml (line 4)\n"
+                + "SMTP_PASSWORD=   # From tools/log4j2.xml (line 3)\n"
+                + "MAIL_SMTP_PASSWORD=   # From tools/mail.xml (line 5)\n"
+                + "TOKEN=   # From tools/session.xml (line 3)\n```\n",
+                "tools/form.xml", form,
+                "tools/hibernate.cfg.xml", hibernate.formatted("$HIBERNATE_CONNECTION_PASSWORD"),
+                "tools/log4j2.xml", log4j.formatted("$SMTP_PASSWORD"),
+                "tools/mail.xml", mail.formatted("$MAIL_SMTP_PASSWORD"),
+                "tools/res/values/strings.xml", strings,
+                "tools/session.xml", session.formatted("$TOKEN")), written(converted));
+    }
+
+    /**
+     * An attribute's value reads as an element's text does wherever it is: a script's code between two literals
+     * stays and its literal value is replaced, a document's description of several words stays and its one word is
+     * replaced, and a template's value of several words stays with a check line naming the file.
+     */
+    @Test
+    void anAttributesValueReadsAsAnElementsTextInScriptsDocumentsAndTemplates() throws Exception {
+        var py = "def body(key):\n    return '<add key=\"ApiKey\" value=\"' + key + '\"/>'\n\n\n"
+                + "SPRING = '<property name=\"password\" value=\"%s\"/>'\n";
+        var doc = "# Config\n\n```xml\n<add key=\"ApiKey\" value=\"The key from the dashboard\"/>\n"
+                + "<add key=\"ApiKey\" value=\"%s\"/>\n```\n";
+        var template = "<beans>\n  <property name=\"password\" value=\"correct horse battery staple\"/>\n</beans>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "references/config.md", doc.formatted("Tr0ub4dor3doc"),
+                "tools/beans.xml.j2", template,
+                "tools/soap.py", py.formatted("Tr0ub4dor3py"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "references/config.md (line 5)"),
+                new Declared("PASSWORD", SECRET, "tools/soap.py (line 5)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/config.md", "keys-replaced", List.of("API_KEY"), null),
+                new ValueFile("tools/soap.py", "keys-replaced", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/soap.py", List.of("PASSWORD")),
+                Check.warning("tools/beans.xml.j2 looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From references/config.md (line 5)\n"
+                + "PASSWORD=   # From tools/soap.py (line 5)\n```\n",
+                "references/config.md", doc.formatted("$API_KEY"),
+                "tools/beans.xml.j2", template,
+                "tools/soap.py", py.formatted("$PASSWORD")), written(converted));
+    }
+
+    /**
+     * An XML file named as values files are holds values when an attribute names a credential in it, as when an
+     * element's name does: a {@code config.xml} of Properties entries goes to the vault whole, and a
+     * {@code settings.xml} whose entries name none stays.
+     */
+    @Test
+    void anXmlValuesFileWhoseAttributeNamesACredentialGoesToTheVaultWhole() throws Exception {
+        var settings = "<properties>\n<entry key=\"db.url\">jdbc:postgresql://db.internal:5432/app</entry>\n"
+                + "<entry key=\"db.poolSize\">10</entry>\n</properties>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/config.xml", "<properties>\n<entry key=\"db.password\">Tr0ub4dor3cfg</entry>\n</properties>\n",
+                "tools/settings.xml", settings);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("CONFIG", SECRET, "tools/config.xml (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/config.xml", "removed", List.of("CONFIG"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "CONFIG=   # From tools/config.xml (the whole file)\n```\n",
+                "tools/settings.xml", settings), written(converted));
+    }
+
+    /**
      * Several words are one value only in an XML file, which a .config, a .wsdl or a file opening with an XML
      * declaration is too, whatever its name: the same element in a text file with none is left as it is.
      */

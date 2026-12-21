@@ -10,14 +10,16 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
  * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, an armored PGP private key, which it
- * misses, and the text of an XML element named for a credential, less those that hold no value (a
+ * misses, and an XML value an element's name or an attribute names for a credential, less those that hold no value (a
  * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
  * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
  * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
@@ -93,7 +95,13 @@ final class SkillKeyFinder {
      * colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name.
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
-            + "(?:\\s[^<>]*+)?+>");
+            + "(\\s[^<>]*+)?+>");
+    private static final Pattern ATTRIBUTE = Pattern.compile(
+            "([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+(?:\"([^\"]*+)\"|'([^']*+)')");
+    private static final String KEY = "key";
+    private static final String NAME = "name";
+    private static final String VALUE = "value";
+    private static final String PROPERTY = "property";
     private static final String QUOTES = "\"'`";
     /** A script's code between the literals holding its tags, as {@code '+token+'} and PHP's {@code ".$pass."} are. */
     private static final Pattern CONCATENATION = Pattern.compile("(?s)[\"'`]\\s*+[+.&].*[+.&]\\s*+[\"'`]");
@@ -254,12 +262,12 @@ final class SkillKeyFinder {
     /**
      * A range of the text: {@code [start, end)}. Not {@code exact} when it is a whole line the redactor changed but
      * whose masks could not be placed: all of it is then taken as the key. {@code bounded} when it is an XML element's
-     * whole text, which the element's tags end where the value ends, or the value an inventory's host line sets for a
-     * credential, which Ansible's split of the line ends, {@code element} then being the name the element or the
-     * variable gives it as a name reaching SKILL.md, or null when it gives none. {@code phrase} when an element's text
-     * is several words in a data file not known as XML: no value JClaw replaces, but one a check names. {@code value}:
-     * the value an element's text holds when comments, instructions or CDATA sections in it are not part of it, else
-     * null.
+     * whole text, which the element's tags end where the value ends, an attribute's, which its quotes end, or the value
+     * an inventory's host line sets for a credential, which Ansible's split of the line ends, {@code element} then
+     * being the name the element, the attribute naming it or the variable gives it as a name reaching SKILL.md, or null
+     * when it gives none. {@code phrase} when an element's text is several words in a data file not known as XML: no
+     * value JClaw replaces, but one a check names. {@code value}: the value an element's text holds when comments,
+     * instructions or CDATA sections in it are not part of it, else null.
      */
     record Span(int start, int end, boolean exact, boolean bounded, boolean phrase, @Nullable String element,
                 @Nullable String value) {
@@ -281,8 +289,8 @@ final class SkillKeyFinder {
     /**
      * The runs {@link SecretRedactor#redact} replaces, found by lining its output up with {@code text}: each mask
      * stands where the text holds a value, and what lies between two masks is copied unchanged. A text that already
-     * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed. The
-     * text of an XML element named for a credential is a run too.
+     * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed. An
+     * XML value named for a credential is a run too.
      */
     static List<Span> maskedSpans(String text, Source source) {
         var redacted = SecretRedactor.redact(text);
@@ -332,36 +340,100 @@ final class SkillKeyFinder {
     }
 
     /**
-     * {@code masked} with the text of each XML element named for a credential, as {@code <password>} and
-     * {@code <db.password>} are; a plist's {@code <key>} names the value after it and is none. How the text reads
-     * depends on the {@code source}, as {@link #reading} says.
+     * {@code masked} with each XML value named for a credential, as {@link #named} finds one; a plist's {@code <key>}
+     * names the value after it and is none. How the value reads depends on the {@code source}, as {@link #reading}
+     * says.
      */
     private static List<Span> withElements(String text, List<Span> masked, Source source) {
-        if (!text.contains("</")) return masked;
+        if (!text.contains("</") && !text.contains("/>")) return masked;
         List<Span> out = null;
         var credential = new HashMap<String, Boolean>();
         var ends = new Ends(text);
         var m = START_TAG.matcher(text);
         while (m.find()) {
-            var local = m.group(2);
-            if (!Boolean.TRUE.equals(credential.computeIfAbsent(local, SkillKeyFinder::namesACredential))) continue;
-            var run = elementText(text, m.end(), m.group(1), ends);
+            var named = named(text, m, ends, credential);
+            if (named == null) continue;
+            var run = named.run();
             // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
             // coversAll walk the spans in order, so none may overlap another.
             var taken = out != null ? out : masked;
-            if (run == null || taken.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
+            if (taken.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
             var value = valueOf(text, run);
             var reading = reading(value, source);
-            if (reading == Reading.NONE || local.equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
+            if (reading == Reading.NONE || named.name().equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
             if (out == null) out = new ArrayList<>(masked);
-            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, nameOf(local), run.value()));
+            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, nameOf(named.name()),
+                    run.value()));
         }
         if (out == null) return masked;
         out.sort(Comparator.comparingInt(Span::start));
         return out;
     }
 
-    /** The name an element or a variable called {@code local} gives its value in SKILL.md; null when it gives none. */
+    /** A value an XML start tag names, and the name it gives it. */
+    private record Named(String name, Span run) {}
+
+    /**
+     * The value the start tag {@code tag} names for a credential; null when it names none or the value is empty. An
+     * element named for one, as {@code <password>} and {@code <db.password>} are, holds its text. Otherwise a
+     * {@code key} or {@code name} attribute names the {@code value} attribute's text, as Spring's
+     * {@code <property name="password" value="…"/>} and .NET's {@code <add key="ApiKey" value="…"/>} do; with no
+     * {@code value} attribute a {@code key} names its element's text, as a Properties file's
+     * {@code <entry key="db.password">} does, and a {@code name} only a {@code <property>}'s, as Hibernate's does,
+     * since elsewhere a name names a resource whose text is a label, as Android's
+     * {@code <string name="prompt_password">Password</string>} is.
+     */
+    private static @Nullable Named named(String text, Matcher tag, Ends ends, Map<String, Boolean> credential) {
+        var local = tag.group(2);
+        if (isCredential(local, credential)) {
+            var run = elementText(text, tag.end(), tag.group(1), ends);
+            return run == null ? null : new Named(local, run);
+        }
+        if (tag.group(3) == null) return null;
+        var attributes = attributes(text, tag);
+        var by = attributes.containsKey(KEY) ? KEY : NAME;
+        var naming = attributes.get(by);
+        if (naming == null) return null;
+        var name = text.substring(naming.start(), naming.end()).strip();
+        if (!isCredential(name, credential)) return null;
+        var value = attributes.get(VALUE);
+        Span run;
+        if (value != null) {
+            run = trimmed(text, value.start(), value.end());
+        } else if (by.equals(NAME) && !local.equalsIgnoreCase(PROPERTY)) {
+            return null;
+        } else {
+            run = elementText(text, tag.end(), tag.group(1), ends);
+        }
+        return run == null ? null : new Named(name, run);
+    }
+
+    private static boolean isCredential(String name, Map<String, Boolean> credential) {
+        return Boolean.TRUE.equals(credential.computeIfAbsent(name, SkillKeyFinder::namesACredential));
+    }
+
+    /** Where the value of the {@code tag}'s first {@code key}, {@code name} and {@code value} attribute is, by name. */
+    private static Map<String, Span> attributes(String text, Matcher tag) {
+        var out = new HashMap<String, Span>();
+        var a = ATTRIBUTE.matcher(text).region(tag.start(3), tag.end(3));
+        while (a.find()) {
+            var attribute = a.group(1).toLowerCase(Locale.ROOT);
+            int group = a.start(2) >= 0 ? 2 : 3;
+            if (attribute.equals(KEY) || attribute.equals(NAME) || attribute.equals(VALUE)) {
+                out.putIfAbsent(attribute, new Span(a.start(group), a.end(group)));
+            }
+        }
+        return out;
+    }
+
+    /** The run {@code [start, end)} less the space around it; null when nothing else is left. */
+    private static @Nullable Span trimmed(String text, int start, int end) {
+        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
+        while (start < end && Character.isWhitespace(text.charAt(start))) start++;
+        return start == end ? null : new Span(start, end);
+    }
+
+    /** The name an XML name or a variable called {@code local} gives its value in SKILL.md; null when it gives none. */
     private static @Nullable String nameOf(String local) {
         var name = SkillValueFiles.name(local);
         return name.isEmpty() || NO_NAME.contains(name) ? null : name;
@@ -549,11 +621,11 @@ final class SkillKeyFinder {
     }
 
     /**
-     * Whether an element's name says its text is a credential: the redactor masks a value written beside the name and
-     * leaves the name, as for password and api_key but not key or maxTokens, the name is not itself a value, and its
-     * last word is a credential's, since passwordMaxAge and tokenUri only say something about one. A page's cursor,
-     * as S3's NextContinuationToken or nextToken is, names where a listing goes on: the redactor drops only a page
-     * token, by the word before it.
+     * Whether a name an element or an attribute gives says its value is a credential: the redactor masks a value
+     * written beside the name and leaves the name, as for password and api_key but not key or maxTokens, the name is
+     * not itself a value, and its last word is a credential's, since passwordMaxAge and tokenUri only say something
+     * about one. A page's cursor, as S3's NextContinuationToken or nextToken is, names where a listing goes on: the
+     * redactor drops only a page token, by the word before it.
      */
     private static boolean namesACredential(String name) {
         var words = SkillValueFiles.name(name).split("_");
@@ -565,7 +637,7 @@ final class SkillKeyFinder {
                 && SecretRedactor.redact(name + "=x1").equals(name + "=" + MASK);
     }
 
-    /** The name a run is a value of: its element's, for an element's text, else the one written before it. */
+    /** The name a run is a value of: its element's or attribute's, for an XML value, else the one written before it. */
     private static @Nullable String beside(String text, Span span) {
         return span.bounded() ? span.element() : besideName(text, span.start());
     }
@@ -635,7 +707,7 @@ final class SkillKeyFinder {
      * key's shape is a value unless it is plainly a placeholder, and so is a URL whose name {@code beside} it says it
      * is a credential, as a webhook's does when the URL carries a token. A run starting with a brace or a bracket is
      * structure only when it parses as such, since a password can start with one. {@code bounded}: the run is an XML
-     * element's whole text, or the whole value a host line's variable sets.
+     * element's or attribute's whole text, or the whole value a host line's variable sets.
      */
     static boolean isAValue(String raw, @Nullable String beside, boolean bounded) {
         var v = stripEdges(raw);
