@@ -54,7 +54,6 @@ import java.util.function.IntFunction;
  */
 public final class LoadTestRunner {
 
-    private static final String DEFAULT_DB = "default";
     private static final String PARAM_AGENT = "agent";
     private static final String FIELD_CONVERSATION_ID = "conversationId";
     private static final String PROVIDER_PREFIX = "provider.";

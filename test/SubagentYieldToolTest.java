@@ -1173,10 +1173,13 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
     private static void awaitAWriteBlockedOnTheRunRow() throws InterruptedException {
         var deadline = System.nanoTime() + 15_000_000_000L;
         while (System.nanoTime() < deadline) {
-            long blocked = SeparateTx.run(() -> ((Number) JPA.em().createNativeQuery(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
-                            + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
-                    .getSingleResult()).longValue());
+            long blocked = SeparateTx.run(() -> {
+                var count = (Number) JPA.em().createNativeQuery(
+                        "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
+                                + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
+                        .getSingleResult();
+                return count.longValue();
+            });
             if (blocked > 0) return;
             Thread.sleep(20);
         }

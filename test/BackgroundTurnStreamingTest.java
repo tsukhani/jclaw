@@ -1190,6 +1190,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
             Thread.sleep(millis);
             var out = exchange.getResponseBody();
             out.write(contentChunk(content));
+            // Two SSE events whose \n\n separators are the wire format: escapes keep them visible, a text block would not.
             out.write(("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
                     + "\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":4,\"total_tokens\":124}}\n\n"
                     + "data: [DONE]\n\n").getBytes(StandardCharsets.UTF_8));

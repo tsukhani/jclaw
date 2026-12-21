@@ -215,7 +215,7 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
   })
 
   await page.route(url => /^\/api\/subagent-runs\/990\d{3}\/steps$/.test(url.pathname), (route) => {
-    const id = Number(/(\d+)\/steps$/.exec(new URL(route.request().url()).pathname)?.[1])
+    const id = Number(new URL(route.request().url()).pathname.split('/')[3])
     const steps = stub.steps?.[id]
     return steps && route.request().method() === 'GET' ? route.fulfill({ json: steps }) : route.fallback()
   })
@@ -288,7 +288,7 @@ async function observed(row: Locator) {
   }))
 }
 
-async function expectNoLeaks(server: Server, writes: string[] = []) {
+function expectNoLeaks(server: Server, writes: string[] = []) {
   expect(server.unexpected(), 'requests about a stubbed id that no stub answered').toEqual([])
   expect(server.writes(), 'writes the guard answered').toEqual(writes)
 }
@@ -322,7 +322,7 @@ test.describe('UAT-18 chat Background section', () => {
       passed += seconds
       for (const w of ALL_KINDS) await expect(elapsed(w)).toHaveText(clockText(w.elapsedMs / 1000 + passed))
     }
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('a scrape\'s name is a tab stop whose tip gives the whole address (JF-798)', async ({ page, request }) => {
@@ -331,7 +331,7 @@ test.describe('UAT-18 chat Background section', () => {
 
     await rowOf(page, LISTINGS).getByTestId('chat-background-name').focus()
     await expect(page.getByTestId('chat-background-address')).toHaveText(LISTINGS.name)
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('at 1440 a conversation with no background work leaves the rail undocked, its toggle offered', async ({ page, request }) => {
@@ -341,7 +341,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(page.locator('#chat-rail-toggle')).toBeVisible()
     await expect(railDocked(page)).toHaveCount(0)
     await expect(page.locator('#chat-rail-panel-overlay')).toHaveCount(0)
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('a Stop the write guard answers shows Stopping…, and the conversation\'s event re-reads the listing, which moves the run under Just ended with its outcome and reason, announced, while another conversation\'s event reads nothing', async ({ page, request }) => {
@@ -372,7 +372,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(endedTime(row)).toHaveText('· 1:15')
     await expect(page.getByTestId('chat-progress-announcer')).toHaveText(`${RESEARCH.name} stopped`)
     expect(server.reads(), 'listing reads for an event naming another conversation, then one naming this one').toBe(read + 1)
-    await expectNoLeaks(server, [`POST /api/subagent-runs/${RESEARCH.id}/kill`])
+    expectNoLeaks(server, [`POST /api/subagent-runs/${RESEARCH.id}/kill`])
   })
 
   test('a coding run\'s Stop asks first: Cancel sends nothing, and Kill run sends the kill and shows Stopping…', async ({ page, request }) => {
@@ -397,7 +397,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect.poll(() => server.reads(), 'the listing read once the kill is answered').toBe(answered + 1)
     await expect(row.getByTestId('chat-background-status')).toHaveText('Stopping…')
     await expect(row.getByTestId('chat-background-stop')).toHaveCount(0)
-    await expectNoLeaks(server, [`POST /api/subagent-runs/${HOOK.id}/kill`])
+    expectNoLeaks(server, [`POST /api/subagent-runs/${HOOK.id}/kill`])
   })
 
   test('an ended row leaves after 10 s in view, and stays while the pointer is over the section', async ({ page, request }) => {
@@ -426,7 +426,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(ended).toHaveCount(0)
     await expect(page.getByTestId('chat-background-ended')).toHaveCount(0)
     await expect(rowOf(page, DIGEST).getByTestId('chat-background-status')).toHaveText('Running')
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('a subagent row expands to its child conversation\'s latest lines, a coding row to its steps, and Open full run opens the child conversation', async ({ page, request }) => {
@@ -483,7 +483,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(page.getByTestId('subagent-transcript-banner').locator('span', { has: page.locator('strong') }))
       .toHaveText(`Subagent transcript for ${RESEARCH.agentName}`)
     await expect(page.getByText('e2e-uat checked the webhook logs')).toBeVisible()
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('at 700 the rail stays closed, and its toggle carries the running count and names it', async ({ page, request }) => {
@@ -497,7 +497,7 @@ test.describe('UAT-18 chat Background section', () => {
 
     await toggle.click()
     await expect(page.locator('#chat-rail-panel-overlay').getByTestId('chat-background-name')).toHaveText(ALL_KINDS.map(shownName))
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 
   test('View all links the conversation\'s subagents, the scrapes and the tasks', async ({ page, request }) => {
@@ -509,6 +509,6 @@ test.describe('UAT-18 chat Background section', () => {
       .toHaveAttribute('href', `/subagents?parentConversationId=${PARENT}`)
     await expect(viewAll.getByRole('link', { name: 'Scrapes', exact: true })).toHaveAttribute('href', '/scrapes')
     await expect(viewAll.getByRole('link', { name: 'Tasks', exact: true })).toHaveAttribute('href', '/tasks')
-    await expectNoLeaks(server)
+    expectNoLeaks(server)
   })
 })

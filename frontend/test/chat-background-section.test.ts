@@ -638,7 +638,7 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
     serve([penang])
     const w = await mountSection()
     const name = nameOf(w, 'SCRAPE#7')
-    expect([name.attributes('tabindex'), name.attributes('title')]).toEqual(['0', undefined])
+    expect([(name.element as HTMLElement).tabIndex, name.attributes('title')]).toEqual([0, undefined])
 
     ;(name.element as HTMLElement).focus()
     await name.trigger('focus')
@@ -729,7 +729,7 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
       ['head', '/search?city=penang&checkIn=2'],
       ['tail', '026-12-12&checkOut=2026-12-14'],
     ])
-    expect(name.attributes('tabindex')).toBe('0')
+    expect((name.element as HTMLElement).tabIndex).toBe(0)
 
     ;(name.element as HTMLElement).focus()
     await name.trigger('focus')
@@ -742,7 +742,7 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
     const w = await mountSection()
 
     expect(nameParts(w, 'SCRAPE#7')).toEqual([['site', 'held.test']])
-    expect(nameOf(w, 'SCRAPE#7').attributes('tabindex')).toBe('0')
+    expect((nameOf(w, 'SCRAPE#7').element as HTMLElement).tabIndex).toBe(0)
   })
 
   it('leaves every other kind\'s name as it was: cut at its end, no tab stop and no tip', async () => {
@@ -751,8 +751,8 @@ describe('ChatBackgroundSection — a scrape\'s whole address (JF-798)', () => {
 
     for (const key of ['SUBAGENT#41', 'TASK#12', 'CODING#418']) {
       const name = nameOf(w, key)
-      expect([key, name.attributes('tabindex'), name.findAll('[data-part]').length, name.classes('truncate')])
-        .toEqual([key, undefined, 0, true])
+      expect([key, (name.element as HTMLElement).tabIndex, name.findAll('[data-part]').length, name.classes('truncate')])
+        .toEqual([key, -1, 0, true])
     }
     nameOf(w, 'TASK#12').element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await settleTip()

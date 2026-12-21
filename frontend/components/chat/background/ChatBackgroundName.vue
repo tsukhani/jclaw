@@ -42,11 +42,11 @@ function scrollAddress(e: KeyboardEvent, by: number) {
         {{ address }}
       </div>
     </template>
-    <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- the keys only scroll the tip its focus opens; the name is no control -->
-    <span
-      tabindex="0"
+    <!-- A button only so the name is a tab stop that opens its tip: it has no click action. -->
+    <button
+      type="button"
       data-testid="chat-background-name"
-      class="min-w-0 flex text-sm leading-5 text-fg-primary rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+      class="min-w-0 flex text-left text-sm leading-5 text-fg-primary rounded-sm cursor-default focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
       @keydown.down="scrollAddress($event, 40)"
       @keydown.up="scrollAddress($event, -40)"
     >
@@ -68,7 +68,7 @@ function scrollAddress(e: KeyboardEvent, by: number) {
         data-part="tail"
         class="flex min-w-0 justify-end overflow-hidden"
       ><span class="shrink-0 whitespace-nowrap">{{ parts.tail }}</span></span>
-    </span>
+    </button>
   </ChatShellTip>
   <span
     v-else

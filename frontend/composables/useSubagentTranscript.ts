@@ -124,27 +124,33 @@ export function useSubagentTranscript(
     lookbackFrom = null
   }
 
+  // Each read below is true when its fetch answered while the panel was still open, which is when `failed` clears.
+  async function readAll(): Promise<boolean> {
+    const rows = await fetchConversationMessages(childConversationId, 0, isActive)
+    if (!rows || !active) return false
+    show(entry, rows)
+    entry.loaded.value = true
+    // An owed lookback has nothing left to find: a row that commits too late for this read sends its own event.
+    clearLookback()
+    return true
+  }
+
+  async function readAfter(kind: 'new' | 'lookback', from: number): Promise<boolean> {
+    if (kind === 'lookback') clearLookback()
+    else if (running()) oweLookback(from)
+    const rows = await fetchMessagesAfter(childConversationId, kind === 'lookback' ? from : newestId(entry.raw))
+    if (!active) return false
+    if (rows.length) show(entry, mergeRead(entry.raw, rows))
+    return true
+  }
+
   async function readOnce(kind: Exclude<Read, 'none'>): Promise<void> {
     // The first read to owe the lookback sets where it starts: a minute behind the newest row shown when the lookback
     // runs can be past a late row that committed just after that read.
     const from = lookbackFrom ?? lookbackCursor(entry.raw)
     try {
-      if (kind === 'full' || !entry.loaded.value) {
-        const rows = await fetchConversationMessages(childConversationId, 0, isActive)
-        if (!rows || !active) return
-        show(entry, rows)
-        entry.loaded.value = true
-        // An owed lookback has nothing left to find: a row that commits too late for this read sends its own event.
-        clearLookback()
-      }
-      else {
-        if (kind === 'lookback') clearLookback()
-        else if (running()) oweLookback(from)
-        const rows = await fetchMessagesAfter(childConversationId, kind === 'lookback' ? from : newestId(entry.raw))
-        if (!active) return
-        if (rows.length) show(entry, mergeRead(entry.raw, rows))
-      }
-      failed.value = false
+      const shown = kind === 'full' || !entry.loaded.value ? await readAll() : await readAfter(kind, from)
+      if (shown) failed.value = false
     }
     catch (e) {
       console.error('Failed to load subagent transcript:', e)

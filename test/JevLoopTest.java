@@ -699,9 +699,13 @@ class JevLoopTest extends UnitTest {
         public void off(String eventName, Consumer<JsonObject> handler) {}
 
         @Override
-        public void onEvent(Consumer<CDPEvent> handler) {}
+        public void onEvent(Consumer<CDPEvent> handler) {
+            // The loop under test never listens for CDP events, so this fake has none to deliver.
+        }
 
         @Override
-        public void offEvent(Consumer<CDPEvent> handler) {}
+        public void offEvent(Consumer<CDPEvent> handler) {
+            // Nothing was registered by onEvent, so there is nothing to remove.
+        }
     }
 }
