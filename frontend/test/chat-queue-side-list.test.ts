@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
 
@@ -8,8 +8,6 @@ import type { SideConversation, SideNote } from '~/composables/useChatSides'
  * M1-21..M1-23, M1-72: the Queue's Side subpanel (JF-233), as the mockup's `queue-all-paused` state draws every state
  * a side can be in.
  */
-
-enableAutoUnmount(afterEach)
 
 const ZONE = 'Asia/Singapore'
 const NOW = '2026-12-05T07:39:00Z'

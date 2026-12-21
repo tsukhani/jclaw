@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
@@ -130,7 +130,6 @@ beforeEach(() => {
   running = { turn: 70, text: 'Yes please, hold it under Mei Lin Tan', attachmentNames: [], startedAt: '2026-12-05T07:35:40Z' }
   mockupLine()
 })
-enableAutoUnmount(afterEach)
 afterEach(() => {
   unregister.forEach(off => off())
   unregister = []

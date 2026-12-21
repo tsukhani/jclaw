@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatQueue'
@@ -14,7 +14,6 @@ import { until } from './until'
  * test per row of the spec's I/O matrix, driving the page as the operator does.
  */
 
-enableAutoUnmount(afterEach)
 // A page's last reads can land after the file's environment closes, which vitest reports as a teardown error.
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})

@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setResponseStatus } from 'h3'
 import ChatBackgroundDetail from '~/components/chat/background/ChatBackgroundDetail.vue'
 import type { BackgroundItem, BackgroundRow } from '~/composables/useChatBackgroundWork'
@@ -21,8 +21,6 @@ vi.mock('~/composables/useEventBus', () => ({
     onOpen: () => {},
   }),
 }))
-
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   bus.handlers.length = 0

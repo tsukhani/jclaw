@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { setResponseStatus } from 'h3'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import type { ConversationCompaction } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
@@ -32,7 +32,6 @@ function emitBus(type: string, data: unknown) {
   }
 }
 
-enableAutoUnmount(afterEach)
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
 })

@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
@@ -225,7 +225,6 @@ beforeEach(() => {
   ]
   renumber()
 })
-enableAutoUnmount(afterEach)
 afterEach(() => {
   unregister.forEach(off => off())
   unregister = []

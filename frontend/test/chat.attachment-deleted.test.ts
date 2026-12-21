@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setResponseStatus } from 'h3'
 import Chat from '~/pages/chat.vue'
 import { serveConversation } from './conversation-endpoint'
@@ -42,7 +42,6 @@ function reconnectBus() {
   for (const handler of [...bus.opens]) handler()
 }
 
-enableAutoUnmount(afterEach)
 // A page's last reads can land after the file's environment closes, which vitest reports as a teardown error.
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})

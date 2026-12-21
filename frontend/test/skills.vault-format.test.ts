@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { readBody, readMultipartFormData } from 'h3'
 import { defineComponent, h } from 'vue'
 import Skills from '~/pages/skills/[[name]].vue'
@@ -114,9 +114,6 @@ const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace
 const row = (li: Element) => [...li.children].map(text).filter(Boolean).join(' ')
 const button = (label: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
   .find(b => text(b) === label)
-
-// A page left mounted keeps watching the shared router and event bus, and races the next case's page.
-enableAutoUnmount(afterEach)
 
 beforeEach(async () => {
   useState('promotingSkills', () => new Set())

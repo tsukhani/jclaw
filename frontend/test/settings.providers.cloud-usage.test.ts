@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import Settings from '~/pages/settings.vue'
 
@@ -69,8 +69,6 @@ async function mountProviders() {
   await flushPromises()
   return component
 }
-
-enableAutoUnmount(afterEach)
 
 describe('Cloud usage on the Ollama Cloud card', () => {
   beforeEach(() => {

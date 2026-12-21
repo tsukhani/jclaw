@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
@@ -125,7 +125,6 @@ beforeEach(() => {
   running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
   line = [item(44, TICKET)]
 })
-enableAutoUnmount(afterEach)
 afterEach(() => {
   unregister.forEach(off => off())
   unregister = []

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { defineComponent, h, ref, watch, type Ref } from 'vue'
 import { setResponseStatus } from 'h3'
 import { createFetchError } from 'ofetch'
@@ -57,8 +57,6 @@ function untypedFetch(url: string, opts?: Record<string, unknown>) {
 function noResponseTo(url: string, opts?: Record<string, unknown>) {
   return createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never)
 }
-
-enableAutoUnmount(afterEach)
 
 const listings = new Map<number, { running: BackgroundItem[], ended: BackgroundItem[] }>()
 const reads = new Map<number, number>()

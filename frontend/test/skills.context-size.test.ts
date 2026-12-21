@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import Skills from '~/pages/skills/[[name]].vue'
 import type { SkillFile } from '~/types/api'
 
@@ -18,8 +18,6 @@ function setupApi(files: SkillFile[]) {
   registerEndpoint('/api/skills/big-skill/files', () => ({ files, tools: [], commands: [], author: '' }))
   registerEndpoint('/api/skills/big-skill/files/SKILL.md', () => ({ content: '# big-skill' }))
 }
-
-enableAutoUnmount(afterEach)
 
 beforeEach(async () => {
   clearNuxtData()

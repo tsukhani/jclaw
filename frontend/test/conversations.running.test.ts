@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type DOMWrapper } from '@vue/test-utils'
+import { flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { getQuery, type H3Event } from 'h3'
 import Conversations from '~/pages/conversations/index.vue'
 import type { Conversation, ConversationGroup } from '~/types/api'
@@ -29,8 +29,6 @@ function emitBus(type: string, data: unknown) {
     if (entry.type === type) entry.handler(data, type)
   }
 }
-
-enableAutoUnmount(afterEach)
 
 const NOW = new Date('2026-12-16T04:01:05Z')
 

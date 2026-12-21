@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setResponseHeader, setResponseStatus } from 'h3'
 import { createFetchError } from 'ofetch'
 import Chat from '~/pages/chat.vue'
@@ -50,7 +50,6 @@ mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) => 
     : (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)
 })
 
-enableAutoUnmount(afterEach)
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
 })

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, afterAll, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
@@ -16,8 +16,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// A page left mounted shares the router, so it follows a later test's ?conversation= and fetches for it too.
-enableAutoUnmount(afterEach)
 // A page's last reads can land after the file's environment closes, which vitest reports as an unhandled teardown
 // error (Jenkins 1372).
 afterAll(() => {

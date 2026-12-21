@@ -1,4 +1,10 @@
-import { vi } from 'vitest'
+import { afterEach, vi } from 'vitest'
+import { enableAutoUnmount } from '@vue/test-utils'
+
+// Every component a test mounts is unmounted after it (mountSuspended mounts through Vue Test Utils too). One left
+// mounted lives on into the file's later tests: it keeps watching the shared router and event bus, keeps its fetch keys
+// and its timers, and a polling loop that wakes under a later test's fake clock schedules its next sleep there (JF-1301).
+enableAutoUnmount(afterEach)
 
 // Stubs for DOM APIs that jsdom (the Vitest `domEnvironment`) lacks or that
 // tests need answered their own way, and that the app calls at runtime.

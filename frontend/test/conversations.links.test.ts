@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type DOMWrapper } from '@vue/test-utils'
+import { flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { getQuery, setResponseStatus, type H3Event } from 'h3'
 import Conversations from '~/pages/conversations/index.vue'
@@ -80,9 +80,6 @@ for (const other of [9, 12]) {
     })
   }
 }
-
-// The router is shared, so a page left mounted would reload on the next test's navigation.
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   clearNuxtData()

@@ -1,10 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint, mockNuxtImport } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount } from '@vue/test-utils'
 import { setResponseStatus, type H3Event } from 'h3'
 import NotificationBar from '~/components/NotificationBar.vue'
-
-enableAutoUnmount(afterEach)
 
 const { navigateToMock } = vi.hoisted(() => ({ navigateToMock: vi.fn().mockResolvedValue(undefined) }))
 mockNuxtImport('navigateTo', () => navigateToMock)

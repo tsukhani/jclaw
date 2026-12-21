@@ -86,6 +86,8 @@ describe('slack bindings page — Request URL + setup (JCLAW-441)', () => {
   it('pre-fills the public base and builds the full Request URL when editing (funnel live)', async () => {
     bindingsResponse = [binding({ id: 7, webhookBaseUrl: null })]
     const c = await mountSuspended(Slack)
+    // The form takes its base from the funnel's status when it opens, so that read has to have answered first.
+    await flushPromises()
     await c.find('[aria-label="Edit binding"]').trigger('click')
     await nextTick()
     // Base pre-filled from the funnel; full URL built with the binding id.

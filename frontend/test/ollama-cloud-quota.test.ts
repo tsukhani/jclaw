@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { createError } from 'h3'
 import OllamaCloudQuota from '~/components/settings/OllamaCloudQuota.vue'
@@ -66,8 +66,6 @@ registerEndpoint('/api/router/status', async () => {
   await beforeAnswer()
   return answer
 })
-
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   clearNuxtData()

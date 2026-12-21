@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { setResponseStatus } from 'h3'
@@ -24,8 +24,12 @@ function alertText(): string {
 
 /** JCLAW-1131: form validation renders through the one shared error component. */
 describe('PromptFormDialog', () => {
-  afterEach(() => {
+  // Emptied before each test, not after: the setup file unmounts each test's wrapper after it, and that unmount needs
+  // its teleport's anchor still in the body.
+  beforeEach(() => {
     document.body.replaceChildren()
+  })
+  afterEach(() => {
     vi.restoreAllMocks()
   })
 

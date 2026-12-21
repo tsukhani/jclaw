@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import { createError, getQuery } from 'h3'
 import OllamaCloudUsage from '~/components/settings/OllamaCloudUsage.vue'
@@ -61,9 +61,6 @@ registerEndpoint('/api/router/usage/ollama-cloud', async (event) => {
   await beforeAnswer()
   return readings[range] ?? empty(range)
 })
-
-// A mount left from an earlier test keeps its fetch keys alive and answers visibilitychange.
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   clearNuxtData()

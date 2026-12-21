@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { computed, defineComponent, h, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
@@ -159,8 +159,6 @@ const textOf = (w: Wrapper, selector: string) => {
   const found = w.find(selector)
   return found.exists() ? found.text() : null
 }
-
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   localStorage.clear()

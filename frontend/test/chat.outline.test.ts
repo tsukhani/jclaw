@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, afterAll, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import { FADE_MS, HOLD_MS, OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
@@ -16,7 +16,6 @@ import { until } from './until'
  * region.
  */
 
-enableAutoUnmount(afterEach)
 afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
 })

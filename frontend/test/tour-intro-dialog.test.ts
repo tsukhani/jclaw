@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import TourIntroDialog from '~/components/TourIntroDialog.vue'
 
@@ -14,9 +14,10 @@ function findButton(label: string): HTMLButtonElement | undefined {
   return buttons.find(b => (b.textContent ?? '').includes(label)) as HTMLButtonElement | undefined
 }
 
-afterEach(() => {
+beforeEach(() => {
   // Clean up any teleported nodes between tests so DOM lookups stay scoped
-  // to the current mount.
+  // to the current mount. Before each test, not after: the setup file unmounts
+  // each test's wrapper after it, and that unmount needs its teleport's anchor.
   document.body.replaceChildren()
 })
 

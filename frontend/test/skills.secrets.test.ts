@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import Skills from '~/pages/skills/[[name]].vue'
 
 /**
@@ -18,9 +18,6 @@ if (typeof globalThis.EventSource === 'undefined') {
     close() {}
   }
 }
-
-// A page left mounted shares the router, so it would follow the next case's URL too.
-enableAutoUnmount(afterEach)
 
 beforeEach(async () => {
   useState('promotingSkills', () => new Set())

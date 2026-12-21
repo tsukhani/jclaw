@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { flushPromises } from '@vue/test-utils'
 import Skills from '~/pages/skills/[[name]].vue'
 
 /**
@@ -43,11 +43,6 @@ function setupApi() {
     registerEndpoint(`/api/skills/${name}/files/SKILL.md`, () => ({ content: `# ${name}` }))
   }
 }
-
-// Without this, the previous case's Skills instance stays mounted and alive. Two
-// live pages both watch the route; the older one reacts too and the case under
-// test races against it.
-enableAutoUnmount(afterEach)
 
 beforeEach(async () => {
   // useFetch caches by URL across mounts; clear so each case refetches.

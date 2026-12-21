@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { H3Event } from 'h3'
 import { defineComponent, h } from 'vue'
 import Agents from '~/pages/agents/[[name]].vue'
@@ -177,10 +177,6 @@ function setupAgentsApi(opts?: {
   registerEndpoint('/api/agents/2/workspace/AGENT.md', () => ({ content: 'helper instructions' }))
   registerEndpoint('/api/agents/2/workspace/SOUL.md', () => ({ content: 'helper soul' }))
 }
-
-// A page left mounted keeps watching the shared router: one whose fixture lacks the agent a later
-// case routes to replaces the URL with /agents and closes that case's editor.
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   // useFetch caches by URL across mounts; clear so each case sees its own

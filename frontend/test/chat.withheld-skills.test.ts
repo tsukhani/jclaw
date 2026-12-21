@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import type { AgentSkill } from '~/types/api'
 import { fakeConversationStreams } from './conversation-stream'
@@ -17,7 +17,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
 })
-enableAutoUnmount(afterEach)
 
 function setupChatApi(skillsOf: Record<number, () => AgentSkill[] | Promise<AgentSkill[]>>) {
   registerEndpoint('/api/agents', () => [

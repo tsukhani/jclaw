@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { setResponseStatus } from 'h3'
@@ -59,8 +59,6 @@ async function setInView(el: Element, isIntersecting: boolean) {
   }
   await nextTick()
 }
-
-enableAutoUnmount(afterEach)
 
 let listing: { running: BackgroundItem[], ended: BackgroundItem[] } = { running: [], ended: [] }
 function serve(running: BackgroundItem[], ended: BackgroundItem[] = []) {

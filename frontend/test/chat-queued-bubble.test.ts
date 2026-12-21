@@ -1,13 +1,11 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { enableAutoUnmount } from '@vue/test-utils'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import ChatQueuedBubble from '~/components/chat/ChatQueuedBubble.vue'
 import type { Message } from '~/types/api'
 import { regionMarks, stubScrollBoxes, type BoxSize } from './scroll-box'
 
 /** M1-64: a side conversation's answer waiting in its parent's line is drawn as its saved row will be (JF-692). */
-enableAutoUnmount(afterEach)
 
 const TITLE = 'Find which certbot hook reloads nginx'
 const ANSWER = '[Replying to the hook list]\n> deploy\n\nOnly the deploy hook reloads nginx.'

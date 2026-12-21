@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -6,7 +6,9 @@ import InfoTip from '~/components/InfoTip.vue'
 
 // The CSS hover tips it replaced were unreachable by keyboard and could not be dismissed (WCAG 1.4.13).
 describe('InfoTip', () => {
-  afterEach(() => {
+  // Before, not after: the setup file unmounts each test's wrapper after it, and that unmount needs its teleport's
+  // anchor still in the body.
+  beforeEach(() => {
     document.body.replaceChildren()
   })
 
