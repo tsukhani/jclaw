@@ -121,11 +121,11 @@ final class SkillKeyFinder {
     /** A web form's controls, whose value is mostly a button's label, as a reset_password button's Reset is. */
     private static final Set<String> FORM_CONTROLS = Set.of("input", "button");
     private static final String PLIST_KEY = "key";
-    /** The elements after a plist's {@code <key>} that hold a value JClaw reads: a string, and data in base64. */
+    /** A number or a date holds no secret, and another vocabulary's {@code <key>} names a {@code <description>}. */
     private static final Set<String> PLIST_VALUES = Set.of("string", "data");
     /**
-     * A plist key that is a name: a strings file keys each translation by its source text, as
-     * {@code Enter your password} is, which names no value.
+     * A plist key that is a name. A strings file keys each translation by its source text, as
+     * {@code Enter your password}, so the value after any other key is a label.
      */
     private static final Pattern PLIST_KEY_NAME = Pattern.compile("[A-Za-z_][\\w.:-]{0,127}+");
     /**
@@ -414,8 +414,9 @@ final class SkillKeyFinder {
 
     /**
      * A value an XML start tag names, and the name it gives it. {@code attribute}: the value is a {@code value}
-     * attribute's. {@code label}: it is a form control's, or the text of an element other than one of
-     * {@link #VALUE_ELEMENTS} that a {@code name} attribute names, a value only when it reads as a key.
+     * attribute's. {@code label}: it is a form control's, the text of an element other than one of
+     * {@link #VALUE_ELEMENTS} that a {@code name} attribute names, or the value after a plist key that is no name, a
+     * value only when it reads as a key.
      */
     private record Named(String name, Span run, boolean attribute, boolean label) {}
 
@@ -456,21 +457,21 @@ final class SkillKeyFinder {
     /**
      * The value the start tag {@code key}, when it is a plist's {@code <key>}, names for a credential, as
      * {@code <key>apiToken</key>} does: the text of the {@code <string>} or {@code <data>} element right after it,
-     * space and comments aside. Null when the key names none, or no such element follows it, as a flag's
-     * {@code <true/>} does, so the next key's value is never read as this one's.
+     * space and comments aside, a label when the key is no name. Null when the key names none, or no such element
+     * follows it, as a flag's {@code <true/>} does, so the next key's value is never read as this one's.
      */
     private static @Nullable Named plistValue(String text, Matcher key, Ends ends, Map<String, Boolean> credential) {
         if (!key.group(1).equals(PLIST_KEY)) return null;
         var keyElement = element(text, key.end(), PLIST_KEY, ends);
         if (keyElement == null) return null;
         var name = valueOf(text, keyElement.run()).strip();
-        if (!PLIST_KEY_NAME.matcher(name).matches() || !isCredential(name, credential)) return null;
+        if (!isCredential(name, credential)) return null;
         int at = skipSpaceAndMarkup(text, keyElement.past(), ends);
         if (at < 0) return null;
         var tag = START_TAG.matcher(text).region(at, text.length());
         if (!tag.lookingAt() || !PLIST_VALUES.contains(tag.group(1))) return null;
         var run = elementText(text, tag.end(), tag.group(1), ends);
-        return run == null ? null : new Named(name, run, false, false);
+        return run == null ? null : new Named(name, run, false, !PLIST_KEY_NAME.matcher(name).matches());
     }
 
     private static @Nullable String credentialName(String text, @Nullable Span naming,

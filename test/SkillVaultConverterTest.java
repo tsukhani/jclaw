@@ -1743,11 +1743,40 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A key of several words names a label, as a strings file keys a translation by its source text: its string goes
+     * to the vault only when it reads as a key, as {@code Database Password}'s {@code Tr0ub4dor3x}, one word holding a
+     * digit, does, while a translation stays, of several words or of one, as {@code Administratorkennwort} is.
+     */
+    @Test
+    void aPlistKeyOfSeveralWordsSendsTheStringAfterItToTheVaultOnlyWhenItReadsAsAKey() throws Exception {
+        var plist = PLIST_HEAD
+                + "  <key>Database Password</key>\n  <string>%s</string>\n"
+                + "  <key>Enter your password</key>\n  <string>Saisissez votre mot de passe</string>\n"
+                + "  <key>Admin Password</key>\n  <string>Administratorkennwort</string>\n"
+                + "</dict>\n</plist>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Settings.plist", plist.formatted("Tr0ub4dor3x"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DATABASE_PASSWORD", SECRET, "tools/Settings.plist (line 6)")),
+                c.declared());
+        assertEquals(List.of(new ValueFile("tools/Settings.plist", "keys-replaced", List.of("DATABASE_PASSWORD"),
+                null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DATABASE_PASSWORD=   # From tools/Settings.plist (line 6)\n```\n",
+                "tools/Settings.plist", plist.formatted("$DATABASE_PASSWORD")), written(converted));
+    }
+
+    /**
      * What a plist's key names stays when the key names no credential ({@code CFBundleName}), only says something
      * about one ({@code passwordMaxAge}), or is a sentence, as a strings file keys a translation by its source text;
      * when the value after it is no string or data, as a flag's {@code <true/>} is, the next key's string is not read
-     * as its value; and when the value is a reference or a placeholder. Another XML vocabulary's {@code <key>}
-     * followed by anything but a string or data, as an API reference's {@code <description>} is, names no value.
+     * as its value; and when the value is a reference or a placeholder. Only a {@code <key>} and a {@code <string>}
+     * spelled as the plist format spells them count, in lowercase and with no namespace prefix. Another XML
+     * vocabulary's {@code <key>} followed by anything but a string or data, as an API reference's
+     * {@code <description>} is, names no value.
      */
     @Test
     void aPlistValueStaysUnlessItsKeyNamesACredentialAndItHoldsOne() throws Exception {
@@ -1759,6 +1788,10 @@ class SkillVaultConverterTest extends UnitTest {
                 + "  <key>CFBundleShortVersionString</key>\n  <string>1.4.2</string>\n"
                 + "  <key>apiToken</key>\n  <string>${API_TOKEN}</string>\n"
                 + "  <key>password</key>\n  <string>your-password-here</string>\n"
+                + "  <Key>password</Key>\n  <string>Tr0ub4dor3x</string>\n"
+                + "  <p:key>passphrase</p:key>\n  <string>Tr0ub4dor3y</string>\n"
+                + "  <key>clientSecret</key>\n  <String>Tr0ub4dor3z</String>\n"
+                + "  <key>authToken</key>\n  <p:string>Tr0ub4dor3w</p:string>\n"
                 + "</dict>\n</plist>\n";
         var params = "<params>\n  <param>\n    <key>password</key>\n"
                 + "    <description>The account's password, at least 12 characters</description>\n"
