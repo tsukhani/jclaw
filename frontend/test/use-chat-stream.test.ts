@@ -1871,6 +1871,50 @@ describe('useChatStream', () => {
       expect(api.unfinishedCalls.value).toEqual([])
     })
 
+    it('lists a call whose id an earlier turn\'s saved row holds, unfinished until its round is saved', async () => {
+      const deps = onConversation(42)
+      const earlier = savedRound(5, 'c1')
+      deps.messages.value = [{ id: 4, role: 'user', content: 'run it', createdAt: '' }, earlier,
+        { id: 6, role: 'user', content: 'now fetch the page', createdAt: '' }]
+      const { api } = await mountStream(deps)
+      const stream = streamOn(42)
+      stream.send({ type: 'init', conversationId: 42, messageId: 6 })
+      stream.send(started('c1', 'web_fetch'))
+      await flushPromises()
+
+      const bubble = deps.messages.value.at(-1)!
+      expect(bubble.toolCalls).toEqual([
+        { id: 'c1', name: 'web_fetch', icon: 'wrench', arguments: '{}', resultText: null, resultStructured: null, _expanded: false, _running: true, _unsaved: true },
+      ])
+      expect(api.unfinishedCalls.value).toEqual(['c1'])
+
+      stream.send(ended('c1', 'fetched'))
+      stream.send(saved('c1', 'web_fetch', 'fetched, saved'))
+      await flushPromises()
+      expect(bubble.toolCalls!.map(tc => [tc.id, tc.name, tc.resultText, tc._expanded, tc._running, tc._unsaved]))
+        .toEqual([['c1', 'web_fetch', 'fetched, saved', true, undefined, undefined]])
+      expect(earlier.toolCalls!.map(tc => [tc.id, tc.name, tc.resultText])).toEqual([['c1', 'exec', 'ok']])
+      expect(earlier.toolCallsCollapsed, 'the earlier turn\'s row took no call from the bubble').toBeUndefined()
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+
+    it('leaves a replayed call off the bubble when a saved row of its own turn shows it, a request steered in since included', async () => {
+      const deps = onConversation(42)
+      deps.messages.value = [{ id: 6, role: 'user', content: 'fetch the page', createdAt: '' }, savedRound(7, 'c1'),
+        { id: 8, role: 'user', content: 'the second page too', createdAt: '', messageKind: 'steer_redirect' }]
+      const { api } = await mountStream(deps)
+      const stream = streamOn(42)
+      stream.send({ type: 'init', conversationId: 42, messageId: 6 })
+      stream.send(started('c1', 'exec'))
+      stream.send(ended('c1', 'ok'))
+      stream.send(saved('c1', 'exec', 'ok'))
+      stream.send(started('c2', 'web_fetch'))
+      await flushPromises()
+
+      expect(deps.messages.value.at(-1)!.toolCalls!.map(tc => [tc.id, tc.name, tc._running])).toEqual([['c2', 'web_fetch', true]])
+      expect(api.unfinishedCalls.value).toEqual(['c2'])
+    })
+
     it('lists a round\'s calls from the frames after a resync, which leaves no row the starts before it listed', async () => {
       const deps = onConversation(42)
       const { api } = await mountStream(deps)

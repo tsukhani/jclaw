@@ -498,13 +498,13 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   function dropCallsSavedRowsShow() {
     let dropped = false
     for (const m of messages.value) {
-      if (typeof m.id === 'number' || !m.toolCalls?.some(tc => shownOnSavedRow(tc.id))) continue
-      const moved = new Set(m.toolCalls.filter(tc => shownOnSavedRow(tc.id)).map(tc => tc.id))
+      if (typeof m.id === 'number' || !m.toolCalls?.some(tc => shownOnSavedRow(m, tc.id))) continue
+      const moved = new Set(m.toolCalls.filter(tc => shownOnSavedRow(m, tc.id)).map(tc => tc.id))
       m.toolCalls = m.toolCalls.filter(tc => !moved.has(tc.id))
       // As a saved row taking calls from a block the reader left open opens, so does one taking the open bubble's.
       if (m.toolCallsCollapsed === false) {
         for (const r of messages.value) {
-          if (typeof r.id === 'number' && r.toolCalls?.some(tc => moved.has(tc.id))) r.toolCallsCollapsed = false
+          if (savedRowOfTurn(m, r) && r.toolCalls?.some(tc => moved.has(tc.id))) r.toolCallsCollapsed = false
         }
       }
       dropped = true
@@ -803,9 +803,19 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     followToBottom()
   }
 
-  /** A turn joined late already shows its committed rounds' calls on their saved rows. */
-  function shownOnSavedRow(callId: string): boolean {
-    return messages.value.some(r => typeof r.id === 'number' && r.toolCalls?.some(tc => tc.id === callId))
+  /**
+   * Whether `r` is a saved row of `bubble`'s turn. A call's id is the provider's, which nothing keeps unique across
+   * turns, so a call is matched only on the rows saved after its turn's own message; a bubble whose init named no
+   * message matches on every saved row.
+   */
+  function savedRowOfTurn(bubble: Message, r: Message): boolean {
+    if (typeof r.id !== 'number') return false
+    return typeof bubble._answers !== 'number' || r.id > bubble._answers
+  }
+
+  /** A turn joined late, or replayed after a resync, already shows its committed rounds' calls on their saved rows. */
+  function shownOnSavedRow(bubble: Message, callId: string): boolean {
+    return messages.value.some(r => savedRowOfTurn(bubble, r) && r.toolCalls?.some(tc => tc.id === callId))
   }
 
   /** A `{"toolStart":…}` or `{"toolEnd":…}` status: one call of the open round started or ended. True if consumed. */
@@ -833,7 +843,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     turn.callSinceText = true
     unfinishedCalls.value = [...unfinishedCalls.value, call.id]
     // A resync replays a saved round's frames, and its saved row shows the call already.
-    if (shownOnSavedRow(call.id)) return
+    if (shownOnSavedRow(m, call.id)) return
     if (!m.toolCalls) {
       m.toolCalls = []
       m.toolCallsCollapsed = false
@@ -904,7 +914,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // A call whose end came has left the unfinished calls already. A coding run's harness steps come as tool_call frames
     // with no id, while the round that started the run may still wait.
     if (!started || started._running) endCall(event.id)
-    if (shownOnSavedRow(event.id)) return
+    if (shownOnSavedRow(m, event.id)) return
     if (started) {
       // Listed since it started: the saved result replaces the one its end brought, and the row stays open or closed as
       // it is.
