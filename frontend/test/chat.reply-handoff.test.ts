@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 
 type Vm = { selectedAgentId: number, selectedConvoId: number | null, input: string, loadConversation: (id: number) => Promise<void> }
@@ -12,6 +12,13 @@ function twoAgents() {
   ])
   registerEndpoint('/api/conversations', () => [])
   registerEndpoint('/api/subagent-runs', () => [])
+}
+
+/** The composer's quote preview as the operator reads it, line by line: its label, then the quoted text. */
+function quotePreview(component: VueWrapper) {
+  return component.find('[data-testid="reply-quote"]').findAll('div')
+    .filter(line => !line.find('div').exists())
+    .map(line => line.text())
 }
 
 // Its own file, each test unmounting its page: a Chat page left mounted by another spec would take the hand-off first.
@@ -27,9 +34,7 @@ describe('Chat page — a reply handed over from a reminder toast (JCLAW-1299)',
     const component = await mountSuspended(Chat)
     await flushPromises()
 
-    const preview = component.find('[data-testid="reply-quote"]')
-    expect(preview.text()).toContain('Replying to a reminder')
-    expect(preview.text()).toContain('Call the dentist')
+    expect(quotePreview(component)).toEqual(['Replying to a reminder', 'Call the dentist'])
     expect((component.vm as unknown as Vm).selectedAgentId).toBe(2)
     expect(useChatReplyHandoff().value).toBeNull()
     component.unmount()
@@ -54,7 +59,7 @@ describe('Chat page — a reply handed over from a reminder toast (JCLAW-1299)',
 
     expect(vm.selectedConvoId).toBeNull()
     expect(component.text()).not.toContain('earlier talk')
-    expect(component.find('[data-testid="reply-quote"]').text()).toContain('Call the dentist')
+    expect(quotePreview(component)).toEqual(['Replying to a reminder', 'Call the dentist'])
     component.unmount()
   })
 
@@ -74,7 +79,7 @@ describe('Chat page — a reply handed over from a reminder toast (JCLAW-1299)',
     await flushPromises()
 
     expect([vm.selectedAgentId, vm.selectedConvoId, vm.input]).toEqual([2, null, 'half a thought'])
-    expect(component.find('[data-testid="reply-quote"]').text()).toContain('Call the dentist')
+    expect(quotePreview(component)).toEqual(['Replying to a reminder', 'Call the dentist'])
     component.unmount()
   })
 })

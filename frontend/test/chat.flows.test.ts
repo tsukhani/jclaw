@@ -140,6 +140,13 @@ function startTurnsIn42() {
   return serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
 }
 
+/** The composer's quote preview as the operator reads it, line by line: its label, then the quoted text. */
+function quotePreview(component: VueWrapper) {
+  return component.find('[data-testid="reply-quote"]').findAll('div')
+    .filter(line => !line.find('div').exists())
+    .map(line => line.text())
+}
+
 async function sendOnce(component: VueWrapper, text: string) {
   await component.find<HTMLTextAreaElement>('textarea').setValue(text)
   await component.find('form').trigger('submit.prevent')
@@ -436,9 +443,7 @@ describe('Chat page — replying to a message (JCLAW-1299)', () => {
     await send(component, 'first message')
 
     await component.find('[data-testid="reply-message"]').trigger('click')
-    const preview = component.find('[data-testid="reply-quote"]')
-    expect(preview.text()).toContain('Replying to your message')
-    expect(preview.text()).toContain('first message')
+    expect(quotePreview(component)).toEqual(['Replying to your message', 'first message'])
 
     await component.find('[data-testid="reply-quote-dismiss"]').trigger('click')
     expect(component.find('[data-testid="reply-quote"]').exists()).toBe(false)
@@ -472,8 +477,28 @@ describe('Chat page — a quote stays in the chat it was taken from (JF-784)', (
     await sendOnce(component, 'first message')
     await vi.waitFor(() => expect(vm.selectedConvoId).toBe(42))
     await component.find('[data-testid="reply-message"]').trigger('click')
-    expect(component.find('[data-testid="reply-quote"]').text()).toContain('first message')
+    expect(quotePreview(component)).toEqual(['Replying to your message', 'first message'])
     return { bodies, component, vm }
+  }
+
+  function twoAgents() {
+    registerEndpoint('/api/agents', () => [
+      { id: 1, name: 'vision-agent', modelProvider: 'ollama-cloud', modelId: 'qwen2.5-vl',
+        enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+      { id: 2, name: 'helper', modelProvider: 'ollama-cloud', modelId: 'qwen2.5-vl',
+        enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
+    ])
+  }
+
+  async function quotedHelpInNewChat() {
+    const bodies = serveTurnStart(() => ({ status: 'command', conversationId: null, content: 'Commands: /help', saved: false }))
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    await sendOnce(component, '/help')
+    await vi.waitFor(() => expect(component.text()).toContain('Commands: /help'))
+    await component.findAll('[data-testid="reply-message"]').at(-1)!.trigger('click')
+    expect(quotePreview(component)).toEqual(['Replying to the agent', 'Commands: /help'])
+    return { bodies, component, vm: component.vm as unknown as Vm }
   }
 
   async function sendsNoQuote(component: VueWrapper, bodies: Array<Record<string, unknown>>) {
@@ -513,12 +538,7 @@ describe('Chat page — a quote stays in the chat it was taken from (JF-784)', (
 
   it('drops the quote when another agent is picked', async () => {
     setupChatApi()
-    registerEndpoint('/api/agents', () => [
-      { id: 1, name: 'vision-agent', modelProvider: 'ollama-cloud', modelId: 'qwen2.5-vl',
-        enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
-      { id: 2, name: 'helper', modelProvider: 'ollama-cloud', modelId: 'qwen2.5-vl',
-        enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
-    ])
+    twoAgents()
     const { bodies, component, vm } = await quotedIn42()
 
     vm.selectedAgentId = 2
@@ -529,20 +549,64 @@ describe('Chat page — a quote stays in the chat it was taken from (JF-784)', (
     component.unmount()
   })
 
+  it('drops a quote taken in a chat that has no conversation yet when another agent is picked', async () => {
+    setupChatApi()
+    twoAgents()
+    const { bodies, component, vm } = await quotedHelpInNewChat()
+
+    vm.selectedAgentId = 2
+    await flushPromises()
+
+    expect(vm.selectedConvoId).toBeNull()
+    await sendsNoQuote(component, bodies)
+    expect([bodies.at(-1)!.agentId, bodies.at(-1)!.conversationId]).toEqual([2, null])
+    component.unmount()
+  })
+
   it('drops a quote taken in a chat that has no conversation yet on New Chat', async () => {
     setupChatApi()
-    const bodies = serveTurnStart(() => ({ status: 'command', conversationId: null, content: 'Commands: /help', saved: false }))
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    await sendOnce(component, '/help')
-    await vi.waitFor(() => expect(component.text()).toContain('Commands: /help'))
-    await component.findAll('[data-testid="reply-message"]').at(-1)!.trigger('click')
-    expect(component.find('[data-testid="reply-quote"]').text()).toContain('Commands: /help')
+    const { bodies, component, vm } = await quotedHelpInNewChat()
 
-    ;(component.vm as unknown as Vm).newChat()
+    vm.newChat()
     await flushPromises()
 
     await sendsNoQuote(component, bodies)
+    component.unmount()
+  })
+
+  it('sends a quote taken from the old rows while another conversation loads as taken in no conversation', async () => {
+    setupChatApi()
+    const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 43 }))
+    registerEndpoint('/api/conversations/42/messages', () => [
+      { id: 7000, role: 'assistant', content: 'planted in 42', createdAt: '2026-05-15T10:00:00Z' },
+    ])
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    registerEndpoint('/api/conversations/43/messages', async () => {
+      await held
+      return [{ id: 8000, role: 'user', content: 'other conversation', createdAt: '2026-05-15T10:00:00Z' }]
+    })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const vm = component.vm as unknown as Vm
+    await vm.loadConversation(42)
+    await flushPromises()
+
+    const loading = vm.loadConversation(43)
+    await flushPromises()
+    expect([vm.selectedConvoId, component.text().includes('planted in 42')]).toEqual([43, true])
+    await component.find('[data-testid="reply-message"]').trigger('click')
+    release()
+    await loading
+    await flushPromises()
+    expect(component.text()).toContain('other conversation')
+
+    await sendOnce(component, 'about that')
+    await vi.waitFor(() => expect(bodies.at(-1)!.message).toBe('about that'))
+    expect([bodies.at(-1)!.conversationId, bodies.at(-1)!.quote])
+      .toEqual([43, { kind: 'assistant', text: 'planted in 42', conversationId: null }])
     component.unmount()
   })
 

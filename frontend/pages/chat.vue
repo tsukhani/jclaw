@@ -813,7 +813,9 @@ function focusInput() {
 }
 
 function replyToMessage(msg: Message) {
-  pendingQuote.value = { ...quoteFor(msg), conversationId: selectedConvoId.value }
+  // The conversation whose rows are shown, not selectedConvoId: a load keeps the last conversation's rows up until its
+  // own arrive, and a quote taken from them goes out naming no conversation, which the server marks.
+  pendingQuote.value = { ...quoteFor(msg), conversationId: followedConvoId.value }
   focusInput()
 }
 
