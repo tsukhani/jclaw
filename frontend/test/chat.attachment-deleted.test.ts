@@ -247,6 +247,31 @@ describe('Chat page — an attachment deleted in another view (JF-934)', () => {
     expect(deletedMarks(component)).toBe(1)
   })
 
+  // The app's bus is already open when a tab lands on a conversation's address, so the page hears no open and makes no
+  // read of the deleted attachments: the event alone tells it of a delete that commits during its first read.
+  it('shows the picture deleted when another view deletes it while a tab opened at the conversation\'s address waits for its first read', async () => {
+    registerEndpoint('/api/conversations', () => [
+      { id: 5, agentId: 1, agentName: 'main', channelType: 'web', peerId: null, preview: 'draw two charts',
+        messageCount: 4, createdAt: '2026-11-06T10:00:00Z', updatedAt: '2026-11-06T11:00:03Z' },
+    ])
+    let release!: () => void
+    const firstRead = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const asked = serveConversation(5, oldPictures(), () => firstRead)
+    const component = await mountSuspended(Chat, { route: '/chat?conversation=5' })
+    await vi.waitFor(() => expect(asked).toEqual([{ latest: 'true', limit: '100' }]))
+
+    emit('attachment.deleted', { conversationId: 5, uuid: 'pic-1' })
+    deletedAnswer = () => ['pic-1']
+    release()
+
+    await vi.waitFor(() => expect(component.text()).toContain('Here are the charts.'))
+    await settle()
+    expect(previews(component)).toEqual(['/api/attachments/pic-2'])
+    expect(deletedMarks(component)).toBe(1)
+  })
+
   it.each([
     { heard: 'the event names it', hear: () => emit('attachment.deleted', { conversationId: 5, uuid: 'pic-1' }) },
     { heard: 'the read on reconnect lists it', hear: async () => {
